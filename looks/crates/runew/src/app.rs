@@ -317,6 +317,9 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// Finished calls that only looked around, for the one row that says so, until something
+    /// else goes into the conversation.
+    pub fold: Vec<ToolCall>,
     /// Scroll back to the end before the next frame.
     pub to_end: bool,
 }
@@ -457,6 +460,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            fold: Vec::new(),
             to_end: false,
         }
     }
@@ -657,6 +661,9 @@ impl App {
             }
             Event::TextDelta(t) => {
                 self.end_thought();
+                if !t.trim().is_empty() {
+                    self.close_fold();
+                }
                 if let Some(turn) = &mut self.turn {
                     turn.retry = None;
                     turn.streamed_chars += t.chars().count();
@@ -961,46 +968,57 @@ impl App {
             }
             None => (None, 0),
         };
-        self.gap(Block::Tool);
-        self.commits
-            .push(Piece::Call(Box::new(crate::piece::CallPiece {
-                call: call.clone(),
-                elapsed,
-                children,
-                quiet: self.quiet_calls.get(&id).copied(),
-            })));
+        self.commit_call(crate::piece::CallPiece {
+            call: call.clone(),
+            elapsed,
+            children,
+            quiet: self.quiet_calls.get(&id).copied(),
+        });
         self.last_call = Some(call.clone());
         self.log.push(LogEntry::Call(Box::new(call.clone())));
     }
 
-    /// The thinking ended: one dim row says how long it took. The thought itself is in the
-    /// pop-out, not the scrollback.
+    /// The thinking ended. The status row said so while it went on, and the thought itself is
+    /// in the pop-out.
     fn end_thought(&mut self) {
         let Some(turn) = &mut self.turn else { return };
-        let Some(start) = turn.thought_started.take() else {
+        if turn.thought_started.take().is_none() {
             return;
-        };
-        let took = start.elapsed();
+        }
         let fresh = turn.thought[turn.thought_logged..].to_string();
         turn.thought_logged = turn.thought.len();
         if !fresh.trim().is_empty() {
             self.log.push(LogEntry::Thought(fresh));
         }
-        let row = Line::new(vec![
-            plain(" ".repeat(INDENT)),
-            span("∴ ", style::dim()),
-            span(
-                format!("thought for {}", short_secs(took)),
-                style::italic_dim(),
-            ),
-        ]);
+    }
+
+    /// A finished call goes into the conversation: one that only looked around joins the calls
+    /// before it in a single quiet row, anything else is a row of its own.
+    fn commit_call(&mut self, piece: crate::piece::CallPiece) {
+        if piece.quiet.is_none() && transcript::is_routine(&piece.call, &self.cwd) {
+            let mut call = piece.call;
+            // the row only names it, and the log has its output
+            call.output = None;
+            self.fold.push(call);
+            return;
+        }
         self.gap(Block::Tool);
-        self.commits.push(Piece::Rows(vec![row]));
+        self.commits.push(Piece::Call(Box::new(piece)));
+    }
+
+    /// The row of routine calls is done growing: something else comes next.
+    pub fn close_fold(&mut self) {
+        let calls = std::mem::take(&mut self.fold);
+        if !calls.is_empty() {
+            self.gap(Block::Tool);
+            self.commits.push(Piece::Fold(calls));
+        }
     }
 
     /// Rows of kind `b` are about to go into the scrollback: a blank row goes first when the
     /// kind changes. Tool rows in a run stay together; everything else is set apart.
     pub fn gap(&mut self, b: Block) {
+        self.close_fold();
         if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
             self.commits.push(Piece::Blank);
         }
@@ -1119,6 +1137,7 @@ impl App {
                 turn = self.turn.take().expect("put back above");
             }
         }
+        self.close_fold();
         // a refusal whose call never came back is not the next turn's
         self.denials = 0;
         let ok = stop == StopReason::EndTurn;
@@ -1267,6 +1286,7 @@ impl App {
                 HistoryItem::User(t) => {
                     self.user_turns.push(t.clone());
                     self.log.push(LogEntry::User(t.clone()));
+                    self.close_fold();
                     self.commits.push(Piece::Blank);
                     self.commits.push(Piece::User(t.clone()));
                     self.commits.push(Piece::Blank);
@@ -1292,18 +1312,17 @@ impl App {
                     {
                         c.diff = Some(d);
                     }
-                    self.gap(Block::Tool);
-                    self.commits
-                        .push(Piece::Call(Box::new(crate::piece::CallPiece {
-                            call: c.clone(),
-                            elapsed: None,
-                            children: 0,
-                            quiet: None,
-                        })));
+                    self.commit_call(crate::piece::CallPiece {
+                        call: c.clone(),
+                        elapsed: None,
+                        children: 0,
+                        quiet: None,
+                    });
                     self.log.push(LogEntry::Call(Box::new(c)));
                 }
             }
         }
+        self.close_fold();
         self.spoken = true;
     }
 
@@ -1357,6 +1376,7 @@ impl App {
     pub fn echo_user(&mut self, text: &str) {
         self.log.push(LogEntry::User(text.to_string()));
         self.flush_text(true);
+        self.close_fold();
         self.commits.push(Piece::Blank);
         self.commits.push(Piece::User(text.to_string()));
         let mut gap = Line::blank();

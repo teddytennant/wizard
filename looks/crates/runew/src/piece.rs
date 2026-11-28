@@ -24,6 +24,8 @@ pub enum Piece {
     User(String),
     Markdown(String),
     Call(Box<CallPiece>),
+    /// Calls that only looked around, as one row.
+    Fold(Vec<ToolCall>),
     Notice(NoticeLevel, String),
     /// Rows wrapped to the width, rows after the first indented by `hang`.
     Wrapped(Vec<Line>, usize),
@@ -76,6 +78,9 @@ impl Piece {
                 }
                 rows
             }
+            Piece::Fold(calls) => transcript::fold_row(calls, cols, ctx.cwd)
+                .into_iter()
+                .collect(),
             Piece::Notice(level, text) => transcript::notice(*level, text, cols),
             Piece::Wrapped(rows, hang) => rows.iter().flat_map(|l| wrap(l, cols, *hang)).collect(),
         }

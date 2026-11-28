@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::{StopReason, TodoStatus, ToolStatus};
 use ratatui::style::{Modifier, Style};
 
-use crate::app::{questions, todo_rows, App, Payout};
+use crate::app::{questions, todo_rows, App, Block, Payout};
 use crate::feel;
 use crate::menu::{self, Kind};
 use crate::style;
@@ -102,6 +102,12 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
 
     // what is running, and the question waiting on the user
     let mut middle: Vec<Line> = Vec::new();
+    if let Some(row) = transcript::fold_row(&app.fold, cols, &app.cwd) {
+        if app.last_block != Block::Tool && app.last_block != Block::None {
+            middle.push(Line::blank());
+        }
+        middle.push(row);
+    }
     if let Some(turn) = &app.turn {
         let spin = feel::spinner(ms, reduced);
         for id in &turn.running {

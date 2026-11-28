@@ -13,8 +13,6 @@ use crate::text::{self, plain, span, wrap, Line};
 /// The column everything the agent says starts in.
 pub const INDENT: usize = 2;
 
-/// Rows of a command's output shown under it once it has finished.
-const OUTPUT_ROWS: usize = 3;
 /// Rows of a failed command's output: the end of it, where the error is.
 const FAILED_ROWS: usize = 6;
 /// Rows of an edit's diff shown in the scrollback.
@@ -386,13 +384,7 @@ pub fn tool_header(
     ]);
     l.push(span(label(call), style::accent()));
     l.push(plain("  "));
-    // a path inside the project reads relative to it, like everything else on screen
-    let t = target(call);
-    let here = format!("{}/", cwd.display());
-    let t = match t.strip_prefix(&here) {
-        Some(rel) if !rel.is_empty() => rel.to_string(),
-        _ => t,
-    };
+    let t = near_target(call, cwd);
     let mut tail: Vec<text::Span> = Vec::new();
     for f in facts(call) {
         tail.push(f);
@@ -439,17 +431,101 @@ pub fn tool_header(
     l
 }
 
+/// `target`, with a path inside the project relative to it, like everything else on screen.
+fn near_target(call: &ToolCall, cwd: &Path) -> String {
+    let t = target(call);
+    let here = format!("{}/", cwd.display());
+    match t.strip_prefix(&here) {
+        Some(rel) if !rel.is_empty() => rel.to_string(),
+        Some(_) => ".".into(),
+        None if *t == *here.trim_end_matches('/') => ".".into(),
+        _ => t,
+    }
+}
+
+/// A call that worked and changed no file rune knows of: a read, a search, a plain command. A
+/// check keeps its row, since it is why the end of the turn says what it says.
+pub fn is_routine(call: &ToolCall, cwd: &Path) -> bool {
+    if call.status != ToolStatus::Completed || call.diff.is_some() || is_agent(call) {
+        return false;
+    }
+    match call.kind {
+        ToolKind::Edit => false,
+        ToolKind::Execute => crate::checks::parse(&command(call), cwd).is_none(),
+        _ => true,
+    }
+}
+
+/// The whole command of a call that runs one.
+pub fn command(call: &ToolCall) -> String {
+    let cmd = call.input.get("command").and_then(|v| v.as_str());
+    cmd.map_or_else(|| target(call), str::to_string)
+}
+
+/// How much of one name a fold shows, so that the rest of it fits too.
+const FOLD_NAME: usize = 40;
+
+/// Routine calls as one row: the only one of its kind by name, several as a count. `None` when
+/// there is nothing to say.
+pub fn fold_row(calls: &[ToolCall], cols: usize, cwd: &Path) -> Option<Line> {
+    // verb, what one of them is called, what several are, and the distinct names
+    type Group = (&'static str, &'static str, &'static str, usize, Vec<String>);
+    let mut groups: Vec<Group> = Vec::new();
+    for c in calls {
+        let (verb, one, many) = match c.kind {
+            _ if is_listing(c) => ("listed", "folder", "folders"),
+            ToolKind::Read => ("read", "file", "files"),
+            ToolKind::Search => ("searched", "time", "times"),
+            ToolKind::Execute => ("ran", "command", "commands"),
+            ToolKind::Fetch => ("fetched", "page", "pages"),
+            ToolKind::Think => continue,
+            ToolKind::Edit | ToolKind::Other => ("used", "tool", "tools"),
+        };
+        let name = match verb {
+            "used" => label(c),
+            _ => near_target(c, cwd),
+        };
+        let at = groups.iter().position(|g| g.0 == verb);
+        let at = at.unwrap_or_else(|| {
+            groups.push((verb, one, many, 0, Vec::new()));
+            groups.len() - 1
+        });
+        let (.., calls, names) = &mut groups[at];
+        *calls += 1;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let said: Vec<String> = groups
+        .iter()
+        .map(|(verb, one, many, calls, names)| match &names[..] {
+            [name] if !name.is_empty() && (*calls == 1 || *verb != "ran") => {
+                let name = Line::new(vec![plain(name.clone())]).truncate(FOLD_NAME);
+                format!("{verb} {}", name.text())
+            }
+            // a file read twice is one file; a command run twice is two
+            _ if *verb == "read" => format!("{verb} {}", count(names.len(), one, many)),
+            _ => format!("{verb} {}", count(*calls, one, many)),
+        })
+        .collect();
+    (!said.is_empty()).then(|| {
+        Line::new(vec![
+            plain(" ".repeat(INDENT + 2)),
+            span(said.join(", "), style::dim()),
+        ])
+        .truncate(cols)
+    })
+}
+
 /// The rows that hang under a finished call in the scrollback: a few lines of output, or the
 /// diff. `full` shows everything (for the pop-out).
 pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     if let Some(d) = &call.diff {
         return diff_rows(d, cols, if full { usize::MAX } else { DIFF_ROWS });
     }
-    let show_output = matches!(
-        call.kind,
-        ToolKind::Execute | ToolKind::Fetch | ToolKind::Other
-    ) || call.status == ToolStatus::Failed;
-    if !show_output || is_agent(call) && call.status == ToolStatus::Completed && !full {
+    // what worked says so on its row; its output is in the pop-out
+    let show_output = full || call.status == ToolStatus::Failed;
+    if !show_output {
         return Vec::new();
     }
     let raw = call.output.as_deref().unwrap_or("");
@@ -481,39 +557,24 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let failed = call.status == ToolStatus::Failed;
-    let keep = if full {
-        lines.len()
-    } else if failed {
-        FAILED_ROWS
-    } else {
-        OUTPUT_ROWS
-    };
-    let (shown, hidden_before, hidden_after): (Vec<&str>, usize, usize) = if lines.len() <= keep {
-        (lines.clone(), 0, 0)
-    } else if failed {
-        (lines[lines.len() - keep..].to_vec(), lines.len() - keep, 0)
-    } else {
-        (lines[..keep].to_vec(), 0, lines.len() - keep)
-    };
+    // a failure says what went wrong at its end
+    let keep = if full { lines.len() } else { FAILED_ROWS };
+    let hidden = lines.len().saturating_sub(keep);
+    let shown = &lines[hidden..];
     // the column the output's text starts in, under `╰ `
     let pad = INDENT + 3;
     let mut rows = Vec::new();
-    let more = |n: usize| {
-        Line::new(vec![
+    if hidden > 0 {
+        rows.push(Line::new(vec![
             plain(" ".repeat(pad)),
-            span(format!("… +{}", count(n, "line", "lines")), style::dim()),
-        ])
-    };
-    if hidden_before > 0 {
-        rows.push(more(hidden_before));
+            span(
+                format!("… +{}", count(hidden, "line", "lines")),
+                style::dim(),
+            ),
+        ]));
     }
     for (i, l) in shown.iter().enumerate() {
-        let lead = if i == 0 && hidden_before == 0 {
-            "╰ "
-        } else {
-            "  "
-        };
+        let lead = if i == 0 && hidden == 0 { "╰ " } else { "  " };
         let line = Line::new(vec![
             plain(" ".repeat(INDENT + 1)),
             span(lead, style::dim()),
@@ -524,9 +585,6 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         } else {
             rows.push(line.truncate(cols));
         }
-    }
-    if hidden_after > 0 {
-        rows.push(more(hidden_after));
     }
     rows
 }
@@ -673,12 +731,15 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_command_shows_its_head_and_a_failed_one_its_tail() {
+    fn a_finished_command_is_quiet_and_a_failed_one_shows_its_tail() {
         let mut c = call(ToolKind::Execute, "execute", "make");
         c.output = Some((1..=10).map(|i| format!("line {i}\n")).collect());
-        let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
-        assert_eq!(rows.len(), 4);
-        assert!(rows[0].contains("line 1") && rows[3].contains("+7 lines"));
+        assert!(tool_body(&c, 80, false).is_empty());
+        assert_eq!(
+            tool_body(&c, 80, true).len(),
+            10,
+            "all of it in the pop-out"
+        );
         assert!(looks_binary("\u{FFFD}PNG\u{1}\u{2}IHDR\u{FFFD}\u{FFFD}"));
         assert!(!looks_binary("plain text\nwith lines"));
         c.status = ToolStatus::Failed;

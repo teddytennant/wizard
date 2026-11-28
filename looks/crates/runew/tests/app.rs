@@ -313,9 +313,9 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
     };
     app.on_event(Event::Tool(call));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    // the scrollback keeps three lines and says where the rest is
+    // the conversation only names what worked
     let sb = scrollback(&mut app);
-    assert!(sb.contains("+37 lines") && !sb.contains("line 40"), "{sb}");
+    assert!(sb.contains("ran seq 40") && !sb.contains("line 1"), "{sb}");
     keys::on_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
@@ -900,4 +900,71 @@ fn one_passing_test_does_not_win_over_a_failing_suite() {
     assert_eq!(l, Landing::Clean, "{row}");
     // and one after it does
     assert_eq!(landed(&[edit, ("run", suite, true)]).0, Landing::Jackpot);
+}
+
+#[test]
+fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
+    use agent_core::{ToolKind, ToolStatus};
+    let (mut app, _rx) = app();
+    typed(&mut app, "fix it");
+    key(&mut app, KeyCode::Enter);
+    let mut n = 0;
+    let mut call = |app: &mut App, kind, name: &str, title: &str, ok: bool| {
+        n += 1;
+        app.on_event(Event::Tool(agent_core::ToolCall {
+            id: format!("c{n}"),
+            kind,
+            name: name.into(),
+            title: title.into(),
+            output: Some("Process, not slogans.".into()),
+            status: if ok {
+                ToolStatus::Completed
+            } else {
+                ToolStatus::Failed
+            },
+            ..Default::default()
+        }));
+    };
+    app.on_event(Event::ThoughtDelta("hm".into()));
+    call(&mut app, ToolKind::Other, "manual", "", true);
+    call(&mut app, ToolKind::Search, "list_files", "src", true);
+    app.on_event(Event::ThoughtDelta("hmm".into()));
+    for f in ["a.rs", "b.rs", "a.rs"] {
+        call(&mut app, ToolKind::Read, "read_file", f, true);
+    }
+    call(&mut app, ToolKind::Execute, "execute", "git status", true);
+    // it grows on screen before it is done
+    let (rows, _, flow) = runew::live::build(&mut app);
+    let live: Vec<String> = rows[..flow].iter().map(|l| l.text()).collect();
+    let fold = "used manual, listed src, read 2 files, ran git status";
+    assert!(live.iter().any(|r| r.trim() == fold), "{live:?}");
+    call(&mut app, ToolKind::Execute, "execute", "cargo test", true);
+    call(&mut app, ToolKind::Read, "read_file", "gone.rs", false);
+    call(&mut app, ToolKind::Read, "read_file", "c.rs", true);
+    app.on_event(Event::TextDelta("Done.".into()));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let sb = scrollback(&mut app);
+    let at = |s: &str| sb.find(s).unwrap_or_else(|| panic!("no {s:?} in {sb}"));
+    let order = [
+        fold,
+        "run  cargo test",
+        "read  gone.rs",
+        "read c.rs",
+        "Done.",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?} {sb}");
+    assert_eq!(
+        sb.matches("Process, not slogans").count(),
+        1,
+        "the failure's only: {sb}"
+    );
+    assert!(!sb.contains("thought"), "{sb}");
+    // nothing is lost: ctrl+o has every output
+    let all: String = app
+        .transcript_rows(80)
+        .iter()
+        .map(|l| l.text() + "\n")
+        .collect();
+    assert_eq!(all.matches("Process, not slogans").count(), n, "{all}");
 }
