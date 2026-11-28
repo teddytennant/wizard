@@ -51,7 +51,7 @@ impl Piece {
             Piece::Blank => vec![Line::blank()],
             Piece::Mark(raw) => vec![Line::mark(raw)],
             Piece::Rows(rows) => rows.iter().map(|l| l.clone().truncate(cols)).collect(),
-            Piece::User(t) => transcript::user(t, cols, ctx.caps.semantic_prompts()),
+            Piece::User(t) => transcript::user_short(t, cols, ctx.caps.semantic_prompts()),
             Piece::Markdown(src) => transcript::markdown(src, cols),
             Piece::Call(c) => {
                 let mut head = transcript::tool_header(

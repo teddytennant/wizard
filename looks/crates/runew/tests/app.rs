@@ -1275,3 +1275,71 @@ fn the_status_says_what_came_last_and_when_nothing_does() {
     assert_eq!(app.turn.as_ref().unwrap().tokens.target(), after, "once");
     assert!(status(&mut app).contains("↓ ~"));
 }
+
+#[test]
+fn a_long_paste_is_one_marker_and_is_sent_whole() {
+    let (mut app, mut rx) = app();
+    let log: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    typed(&mut app, "fix this: ");
+    keys::on_paste(&mut app, &log.replace('\n', "\r\n"));
+    typed(&mut app, " thanks");
+    assert_eq!(app.editor.text(), "fix this: [pasted #1 · 60 lines] thanks");
+    // ctrl+w from right after it takes the marker and nothing is left of it
+    for _ in 0.." thanks".len() {
+        key(&mut app, KeyCode::Left);
+    }
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert!(
+        !app.editor.text().contains("pasted"),
+        "{}",
+        app.editor.text()
+    );
+    app.editor.set_text("fix this: ");
+    app.editor.set_cursor(10);
+    keys::on_paste(&mut app, &log);
+    key(&mut app, KeyCode::Backspace);
+    assert_eq!(app.editor.text(), "fix this: ", "one backspace");
+    // sent whole, shown short, and it comes back from the history as the marker
+    keys::on_paste(&mut app, &log);
+    key(&mut app, KeyCode::Enter);
+    let want = format!("fix this: {}", log.trim_end());
+    assert_eq!(sent(&mut rx), [Request::Prompt(want)]);
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("line 3") && !sb.contains("line 40") && sb.contains("rows"),
+        "{sb}"
+    );
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.editor.text(), "fix this: [pasted #1 · 60 lines]");
+    // queued behind the turn, then taken back to edit
+    key(&mut app, KeyCode::Enter);
+    assert!(app.queue[0].contains("line 60"));
+    key(&mut app, KeyCode::Up);
+    assert!(
+        app.editor.text().starts_with("fix this: [pasted #1"),
+        "{}",
+        app.editor.text()
+    );
+    // the same again opens it up
+    app.editor.clear();
+    keys::on_paste(&mut app, &log);
+    keys::on_paste(&mut app, &log);
+    assert_eq!(app.editor.text(), log);
+}
+
+#[test]
+fn a_path_is_not_a_command() {
+    let (mut app, mut rx) = app();
+    keys::on_paste(&mut app, "/tmp/nowhere/shot.png");
+    assert!(app.menu.is_none());
+    typed(&mut app, " what is this");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.turn.as_ref().is_some_and(|t| !t.command));
+    assert_eq!(sent(&mut rx).len(), 1);
+    let (mut app, _rx) = self::app();
+    typed(&mut app, "/mod");
+    assert!(app.menu.is_some());
+}

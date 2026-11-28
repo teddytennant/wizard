@@ -273,7 +273,10 @@ queued back in the composer. Esc Esc picks an earlier message and goes back to b
 it: wizard puts the conversation and the files back together, undoing the edits of that message
 and every one after it and deleting files they created. The panel names each of those files
 first, and there is no undo. Files changed by a shell command are not put back. It refuses when
-it cannot tell which of wizard's turns the message is, and the message comes back to the composer. `!cmd` runs a
+it cannot tell which of wizard's turns the message is, and the message comes back to the composer. A
+long paste stands in the composer as one marker (`[pasted #1 · 60 lines]`), which goes out as the
+text and is deleted as one; pasting the same again right after it puts the text in its place. rune
+can't attach images yet: a pasted image path is sent as the path. `!cmd` runs a
 command and hands its output to the model with your next message. `ctrl+r` searches what you
 have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
 `$EDITOR`.

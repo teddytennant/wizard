@@ -151,6 +151,12 @@ fn in_background(call: &ToolCall) -> bool {
             .is_some_and(|o| o.contains("moved to background task"))
 }
 
+/// A `/command`, and not the path that a message starts with.
+pub fn is_command(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or("");
+    word.strip_prefix('/').is_some_and(|w| !w.contains('/'))
+}
+
 /// What messages wait for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
@@ -345,6 +351,8 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// Long pastes, which stand in the draft as markers.
+    pub pastes: crate::paste::Pastes,
     /// When the terminal was last told the progress.
     pub progress_at: Instant,
     /// Finished calls that only looked around, for the one row that says so, until something
@@ -495,6 +503,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            pastes: Default::default(),
             progress_at: Instant::now(),
             fold: Vec::new(),
             composer_at: None,
@@ -1465,6 +1474,12 @@ impl App {
     // sending
     // -----------------------------------------------------------------------------------
 
+    /// The draft, to be sent: its pastes whole. History keeps it as it looked.
+    pub fn take_draft(&mut self) -> String {
+        let draft = self.editor.submit();
+        self.pastes.expand(&draft)
+    }
+
     /// A prompt from the composer: sent now, or queued behind the running turn.
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
@@ -1484,12 +1499,12 @@ impl App {
             }
             return;
         }
-        if text.starts_with('/') && self.hold.is_some() {
+        if is_command(&text) && self.hold.is_some() {
             self.flash("the session is still loading");
             self.editor.set_text(&text);
             return;
         }
-        if text.starts_with('/') && self.local_command(&text) {
+        if is_command(&text) && self.local_command(&text) {
             return;
         }
         if self.turn.is_some() || self.pending.is_some() || self.hold.is_some() {
@@ -1531,7 +1546,7 @@ impl App {
     pub fn start_prompt(&mut self, text: String) {
         self.land_payout();
         self.echo_user(&text);
-        let command = text.starts_with('/');
+        let command = is_command(&text);
         if !command {
             self.user_turns.push(text.clone());
         }
@@ -1838,6 +1853,7 @@ impl App {
             if !self.editor.is_empty() {
                 text = format!("{}\n\n{text}", self.editor.text());
             }
+            let text = self.pastes.collapse(&text);
             self.editor.set_text(&text);
         }
         self.flash(if again { "stopping now" } else { "stopping" });
@@ -1929,7 +1945,7 @@ impl App {
         self.commits.push(Piece::Rows(vec![row]));
         if conversation {
             // anything typed meanwhile stays, under the message
-            let draft = self.draft_under(&r.text);
+            let draft = self.draft_under(&self.pastes.collapse(&r.text));
             self.editor.set_text(&draft);
             // in the full transcript, say where the conversation the model still has ends
             let users: Vec<usize> = (self.session_log_start..self.log.len())
@@ -1950,7 +1966,7 @@ impl App {
     }
 
     fn remember(&mut self, text: &str) {
-        self.editor.history_push(text);
+        self.editor.history_push(&self.pastes.collapse(text));
         let Some(file) = &self.history_file else {
             return;
         };

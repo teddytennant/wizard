@@ -85,11 +85,13 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         // the newest queued message back into the composer, to change or drop it
         KeyCode::Up if app.editor.is_empty() && !app.queue.is_empty() => {
             if let Some(q) = app.queue.pop() {
+                let q = app.pastes.collapse(&q);
                 app.editor.set_text(&q);
             }
             return;
         }
         KeyCode::Char('o') if ctrl => return app.pop_out(),
+        KeyCode::Char('v') if ctrl => return app.flash("rune can't attach images yet"),
         KeyCode::Char('y') if ctrl => return app.copy_reply(),
         KeyCode::Char('g') if ctrl => {
             app.effects.push(Effect::EditDraft);
@@ -141,13 +143,14 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
                 app.editor.insert_newline();
                 return;
             }
-            let text = app.editor.submit();
+            let text = app.take_draft();
             app.menu = None;
             app.submit(text);
             return;
         }
         _ => {}
     }
+    let (before, was) = (app.editor.text().to_string(), app.editor.cursor());
     match app.editor.apply_key(key) {
         KeyOutcome::AtTop => {
             app.editor.history_prev();
@@ -157,6 +160,17 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         }
         _ => {}
     }
+    // a paste's marker goes as one, and the cursor does not stop inside it
+    let (text, at) = (app.editor.text(), app.editor.cursor());
+    if let Some((text, at)) = app.pastes.cut_whole(&before, text, at) {
+        app.editor.set_text(&text);
+        app.editor.set_cursor(at);
+    } else {
+        let to = app.pastes.outside(text, was, at);
+        if to != at {
+            app.editor.set_cursor(to);
+        }
+    }
     refresh_menu(app);
 }
 
@@ -164,7 +178,19 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
 pub fn on_paste(app: &mut App, text: &str) {
     app.help = false;
     let t = text.replace("\r\n", "\n").replace('\r', "\n");
-    app.editor.paste(&t);
+    let (draft, at) = (app.editor.text(), app.editor.cursor());
+    if let Some(start) = app.pastes.marker_before(draft, at, &t) {
+        // the same again: the text itself, to edit
+        let whole = format!("{}{t}{}", &draft[..start], &draft[at..]);
+        app.editor.set_text(&whole);
+        app.editor.set_cursor(start + t.len());
+    } else {
+        let t = app.pastes.add(&t);
+        app.editor.paste(&t);
+    }
+    if crate::paste::is_image_path(text) {
+        app.flash("rune can't attach images yet · wizard gets the path");
+    }
     refresh_menu(app);
 }
 
@@ -180,7 +206,8 @@ pub fn refresh_menu(app: &mut App) {
         return;
     }
     if let Some(rest) = text.strip_prefix('/') {
-        if !rest.contains(char::is_whitespace) && cursor == text.len() {
+        // a path is not a command
+        if !rest.contains(|c: char| c == '/' || c.is_whitespace()) && cursor == text.len() {
             let mut m = match app.menu.take() {
                 Some(m) if m.kind == Kind::Slash => m,
                 _ => List::slash(&app.commands, LOCAL),
@@ -409,7 +436,7 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
     if note {
         match key.code {
             KeyCode::Enter if !draft_empty => {
-                let text = app.editor.submit();
+                let text = app.take_draft();
                 if qs.is_empty() {
                     answer(app, Answer::Deny, text);
                 } else {

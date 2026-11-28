@@ -275,7 +275,7 @@ pub async fn run(
                 Effect::EditDraft => {
                     app.question_drawn(false);
                     termcap::emit(&screen.clear());
-                    let draft = app.editor.text().to_string();
+                    let draft = app.pastes.expand(app.editor.text());
                     let cwd = app.cwd.clone();
                     match tuikit::input::external_editor(
                         &mut guard,
@@ -286,7 +286,8 @@ pub async fn run(
                         Some("vi"),
                     ) {
                         tuikit::input::EditorOutcome::Edited(t) => {
-                            app.editor.set_text(t.trim_end_matches('\n'));
+                            let t = app.pastes.collapse(t.trim_end_matches('\n'));
+                            app.editor.set_text(&t);
                         }
                         tuikit::input::EditorOutcome::NoEditor => {
                             app.flash("set $EDITOR to write the draft in it")

@@ -19,6 +19,24 @@ const FAILED_ROWS: usize = 6;
 const DIFF_ROWS: usize = 14;
 
 /// The user's message: the accent prompt glyph, then the text, wrapped under itself.
+/// How many rows of a long message (a log pasted into it) the conversation shows.
+const USER_ROWS: usize = 10;
+
+/// `user`, cut when it is long: the pop-out has all of it.
+pub fn user_short(text: &str, cols: usize, marks: bool) -> Vec<Line> {
+    let mut rows = user(text, cols, marks);
+    // a row or two more are shown rather than counted
+    if rows.len() > USER_ROWS + 2 {
+        let more = rows.len() - USER_ROWS;
+        rows.truncate(USER_ROWS);
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(format!("… +{}", count(more, "row", "rows")), style::dim()),
+        ]));
+    }
+    rows
+}
+
 pub fn user(text: &str, cols: usize, marks: bool) -> Vec<Line> {
     let mut rows = Vec::new();
     for (i, para) in text::clean(text).lines().enumerate() {
