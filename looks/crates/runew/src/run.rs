@@ -95,7 +95,7 @@ fn term_size() -> Option<(u16, u16)> {
 /// The two ways rune draws: the whole screen, or inline above the shell's prompt.
 pub enum Render {
     Inline(Screen),
-    Full(crate::full::Full),
+    Full(Box<crate::full::Full>),
 }
 
 impl Render {
@@ -181,7 +181,7 @@ pub async fn run(
         links: true,
     };
     let mut screen = if app.fullscreen {
-        Render::Full(crate::full::Full::new(cols, rows, enc))
+        Render::Full(Box::new(crate::full::Full::new(cols, rows, enc)))
     } else {
         Render::Inline(Screen::new(cols, rows, enc))
     };

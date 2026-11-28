@@ -285,9 +285,9 @@ fn running_command(
         facts.push(feel::duration(e));
     }
     let out = text::clean(call.output.as_deref().unwrap_or(""));
-    let lines = out.lines().filter(|l| !l.trim().is_empty());
-    if let Some(newest) = lines.clone().last() {
-        facts.push(transcript::count(lines.count(), "line", "lines"));
+    let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+    if let Some(newest) = lines.last() {
+        facts.push(transcript::count(lines.len(), "line", "lines"));
         facts.push(newest.trim().to_string());
     }
     // after the command where there is room, and never in place of any of it
