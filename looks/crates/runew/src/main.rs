@@ -143,6 +143,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
         backend_wizard::WizardBackend::spawn_with(o.cwd.clone(), o.resume.clone(), true, true)?
     };
     let (msg_tx, msg_rx) = unbounded_channel::<Msg>();
+    run::watch_job_signals(msg_tx.clone());
     let fwd_tx = msg_tx.clone();
     // RUNEW_LOG=file: every backend event, one per line, for a bug report
     let mut log = std::env::var_os("RUNEW_LOG")

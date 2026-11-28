@@ -53,6 +53,33 @@ fn stopping_a_turn_keeps_what_was_queued_and_sends_it_next() {
 }
 
 #[test]
+fn ctrl_c_stops_and_sends_nothing_after() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "draft");
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert!(app.queue.is_empty());
+    assert_eq!(
+        app.editor.text(),
+        "draft\n\nsecond",
+        "the queue comes back, unsent"
+    );
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let reqs = sent(&mut rx);
+    assert!(reqs.contains(&Request::Cancel));
+    assert!(
+        !reqs.contains(&Request::Prompt("second".into())),
+        "{reqs:?}"
+    );
+}
+
+#[test]
 fn up_on_an_empty_composer_takes_back_the_newest_queued_message() {
     let (mut app, _rx) = app();
     app.on_event(Event::TurnStart);

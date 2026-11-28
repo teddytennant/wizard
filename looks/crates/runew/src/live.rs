@@ -170,6 +170,17 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
             span(feel::spinner(ms, reduced), style::accent()),
         ]));
     }
+    // stopping: nothing turns any more, it only says so until the backend confirms
+    if turn.stopping {
+        return Some(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("◼ ", style::dim()),
+            span(
+                format!("stopping · {}", feel::duration(turn.started.elapsed())),
+                style::dim(),
+            ),
+        ]));
+    }
     turn.tokens.step(reduced);
     let since = turn.started.elapsed();
     let (now, held) = feel::verb_at(turn.verb, turn.seed, since.as_millis() as u64, reduced);
@@ -982,7 +993,7 @@ fn help_rows(cols: usize) -> Vec<Line> {
         ("ctrl+g", "write in $EDITOR"),
         ("alt+p", "switch model"),
         ("shift+tab", "plan mode"),
-        ("ctrl+c ctrl+d", "clear · quit"),
+        ("ctrl+c", "stop the turn · clear · quit"),
     ];
     let kw = KEYS.iter().map(|(k, _)| text::width(k)).max().unwrap_or(0);
     let mut rows = Vec::new();

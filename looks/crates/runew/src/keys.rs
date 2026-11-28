@@ -50,11 +50,12 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
     }
     match key.code {
         KeyCode::Char('c') if ctrl => {
-            if !app.editor.is_empty() {
+            // while a turn runs, ctrl+c stops it, first and whatever else is on screen
+            if app.turn.is_some() {
+                app.hard_stop();
+            } else if !app.editor.is_empty() {
                 app.editor.clear();
                 app.menu = None;
-            } else if app.turn.is_some() {
-                app.interrupt();
             } else if app.quit_armed.is_some() {
                 app.quit = true;
             } else {

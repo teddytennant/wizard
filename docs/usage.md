@@ -253,7 +253,8 @@ What it asks of the terminal, where the terminal is known to read it:
 
 Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an
 empty composer sends the next queued message at once, and `↑` takes it back to edit. Esc stops
-the turn, and the queue goes next. Esc Esc picks an earlier message to rewind the code, the
+the turn, and the queue goes next; ctrl+c stops it and sends nothing after, putting what was
+queued back in the composer. Esc Esc picks an earlier message to rewind the code, the
 conversation or both to before it, and gives the message back to the composer. `!cmd` runs a
 command and hands its output to the model with your next message. `ctrl+r` searches what you
 have sent, `alt+p` switches model, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in

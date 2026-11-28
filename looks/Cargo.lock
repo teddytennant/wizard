@@ -1457,6 +1457,7 @@ dependencies = [
  "libc",
  "ratatui",
  "serde_json",
+ "signal-hook",
  "similar",
  "tokio",
  "tuikit",

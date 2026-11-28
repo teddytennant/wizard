@@ -35,8 +35,10 @@ pub enum Effect {
     Shell(String),
     /// Wipe the live region and draw it again (ctrl+l).
     Redraw,
-    /// ctrl+z.
+    /// ctrl+z, or a SIGTSTP from anywhere.
     Suspend,
+    /// SIGCONT: take the terminal back and draw it all.
+    Continue,
 }
 
 pub struct Turn {
@@ -1479,6 +1481,26 @@ impl App {
                 "stopping · the queue goes next"
             });
         }
+    }
+
+    /// ctrl+c: stop, and send nothing after it. What was queued comes back to the composer,
+    /// unsent. A second ctrl+c while the turn is still winding down asks again, which the
+    /// backend takes as "end it now".
+    pub fn hard_stop(&mut self) {
+        let again = self.turn.as_ref().is_some_and(|t| t.stopping);
+        if let Some(t) = &mut self.turn {
+            t.stopping = true;
+        }
+        self.pending = None;
+        self.send(Request::Cancel);
+        if !self.queue.is_empty() {
+            let mut text = std::mem::take(&mut self.queue).join("\n\n");
+            if !self.editor.is_empty() {
+                text = format!("{}\n\n{text}", self.editor.text());
+            }
+            self.editor.set_text(&text);
+        }
+        self.flash(if again { "stopping now" } else { "stopping" });
     }
 
     /// Esc Esc: pick an earlier message to go back to.

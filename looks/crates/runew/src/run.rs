@@ -24,6 +24,28 @@ pub enum Msg {
         output: String,
         code: Option<i32>,
     },
+    /// Stopped from outside (SIGTSTP from a script, the shell's `suspend`).
+    Stop,
+    /// Continued (SIGCONT), after any stop: one rune could tidy up for or not (SIGSTOP).
+    Cont,
+}
+
+/// Turn SIGTSTP and SIGCONT into messages for the loop, which owns the terminal. A stop from
+/// anywhere then puts the terminal back before the process stops, and a continue takes the
+/// terminal again and draws everything, the way rune's own ctrl+z does.
+pub fn watch_job_signals(tx: UnboundedSender<Msg>) {
+    use signal_hook::consts::{SIGCONT, SIGTSTP};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTSTP, SIGCONT]) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for sig in signals.forever() {
+            let m = if sig == SIGTSTP { Msg::Stop } else { Msg::Cont };
+            if tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// Full screen takes the alternate screen and the wheel (button and wheel reports only, not
@@ -140,6 +162,7 @@ pub async fn run(
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
+    let mut suspended = false;
     let mut last_view = String::new();
     let mut in_view = false;
     loop {
@@ -254,11 +277,24 @@ pub async fn run(
                 Effect::Suspend => {
                     termcap::emit(&screen.clear());
                     guard.suspend();
+                    // SIGTSTP is ours now (see watch_job_signals), so the stop is SIGSTOP; the
+                    // SIGCONT that wakes us is the one that resumes
                     // SAFETY: raising a signal on our own process.
                     unsafe {
-                        libc::raise(libc::SIGTSTP);
+                        libc::raise(libc::SIGSTOP);
                     }
-                    let _ = guard.resume();
+                    suspended = true;
+                }
+                Effect::Continue => {
+                    // after our own stop, or one we never saw (a debugger's SIGSTOP): the shell
+                    // may have the tty in cooked mode again, so take it back either way
+                    if suspended {
+                        let _ = guard.resume();
+                    } else {
+                        guard.suspend();
+                        let _ = guard.resume();
+                    }
+                    suspended = false;
                     screen.forget();
                 }
             }
@@ -364,6 +400,8 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::FocusLost => app.focused = false,
         TermEvent::Msg(Msg::Backend(e)) => app.on_event(*e),
         TermEvent::Msg(Msg::Files(f)) => app.files = f,
+        TermEvent::Msg(Msg::Stop) => app.effects.push(Effect::Suspend),
+        TermEvent::Msg(Msg::Cont) => app.effects.push(Effect::Continue),
         TermEvent::Msg(Msg::ShellDone { cmd, output, code }) => {
             shell_done(app, &cmd, &output, code)
         }

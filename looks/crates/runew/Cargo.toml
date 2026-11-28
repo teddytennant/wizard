@@ -26,6 +26,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = "2"
 base64 = "0.22"
 libc = "0.2"
+signal-hook = "0.3"
 
 [dev-dependencies]
 vt100 = "0.15"
