@@ -1065,6 +1065,13 @@ fn is_list_item(t: &str) -> bool {
     }
 }
 
+/// Where a growing markdown source can be cut so the part before it renders the same no matter
+/// what is appended: just past the last safe blank line, or `None`. A look that writes finished
+/// blocks into the terminal's scrollback cuts here.
+pub fn stable_boundary(src: &str) -> Option<usize> {
+    stable_boundary_in(src, MAX_TAIL)
+}
+
 /// Index just past the last blank line that is safe to cut at: not inside a code fence, and
 /// the content after it does not look like a continuation (indented). `None` if there is none.
 /// When more than `max_tail` bytes would be left after that, the end of a plain line near the
