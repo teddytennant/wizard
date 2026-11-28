@@ -93,7 +93,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
         KeyCode::Char('o') if ctrl => return app.pop_out(),
-        KeyCode::Char('v') if ctrl => return app.flash("rune can't attach images yet"),
+        KeyCode::Char('v') if ctrl => return app.effects.push(Effect::PasteImage),
         KeyCode::Char('y') if ctrl => return app.copy_reply(),
         KeyCode::Char('g') if ctrl => {
             app.effects.push(Effect::EditDraft);
@@ -174,6 +174,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
 pub fn on_paste(app: &mut App, text: &str) {
     app.help = false;
     let t = text.replace("\r\n", "\n").replace('\r', "\n");
+    if let Some(image) = crate::paste::image_path(&t) {
+        return attach(app, &image);
+    }
     let (draft, at) = (app.editor.text(), app.editor.cursor());
     if let Some(start) = app.pastes.marker_before(draft, at, &t) {
         // the same again: the text itself, to edit
@@ -184,8 +187,14 @@ pub fn on_paste(app: &mut App, text: &str) {
         let t = app.pastes.add(&t);
         app.editor.paste(&t);
     }
-    if crate::paste::is_image_path(text) {
-        app.flash("rune can't attach images yet · wizard gets the path");
+    refresh_menu(app);
+}
+
+/// An image goes into the draft as a marker.
+pub fn attach(app: &mut App, image: &std::path::Path) {
+    match app.pastes.add_image(image, &crate::paste::image_dir()) {
+        Ok(marker) => app.editor.paste(&format!("{marker} ")),
+        Err(e) => app.flash(format!("could not attach the image: {e}")),
     }
     refresh_menu(app);
 }

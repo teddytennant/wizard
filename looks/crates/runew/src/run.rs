@@ -19,6 +19,8 @@ use crate::{feel, keys, live};
 pub enum Msg {
     Backend(Box<Event>),
     Files(Vec<String>),
+    /// What was on the clipboard, for ctrl+v.
+    Image(Option<std::path::PathBuf>),
     ShellOutput {
         id: usize,
         text: String,
@@ -307,6 +309,13 @@ pub async fn run(
                         s.group = group;
                     }
                 }
+                Effect::PasteImage => {
+                    let tx = msg_tx.clone();
+                    tokio::spawn(async move {
+                        let dir = crate::paste::image_dir();
+                        let _ = tx.send(Msg::Image(crate::paste::clipboard_image(dir).await));
+                    });
+                }
                 Effect::Suspend => {
                     app.question_drawn(false);
                     termcap::emit(&screen.clear());
@@ -506,6 +515,10 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::Files(f)) => app.files = f,
         TermEvent::Msg(Msg::Stop) => app.effects.push(Effect::Suspend),
         TermEvent::Msg(Msg::Cont) => app.effects.push(Effect::Continue),
+        TermEvent::Msg(Msg::Image(Some(image))) => keys::attach(app, &image),
+        TermEvent::Msg(Msg::Image(None)) => {
+            app.flash("no image on the clipboard of the machine rune runs on")
+        }
         TermEvent::Msg(Msg::ShellOutput { id, text }) => {
             if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
                 s.push(&text);

@@ -31,6 +31,8 @@ pub enum Effect {
     Pager { title: String, text: String },
     /// Edit the draft in `$EDITOR`.
     EditDraft,
+    /// Attach the image on the clipboard.
+    PasteImage,
     /// Run a shell command typed after `!`.
     Shell(String),
     /// Wipe the live region and draw it again (ctrl+l).

@@ -4,6 +4,8 @@
 //!
 //! A marker is whole or it is gone: half of one would be sent as it is, and the text lost.
 
+use std::path::{Path, PathBuf};
+
 use crate::text::width;
 
 /// Pastes of at least this many lines, or this many characters, become markers. The composer
@@ -37,6 +39,20 @@ impl Pastes {
         marker
     }
 
+    /// What to put in the draft for an image: a marker that goes out as `@path`, which wizard
+    /// attaches the image for.
+    pub fn add_image(&mut self, image: &Path, dir: &Path) -> std::io::Result<String> {
+        let at = format!("@{}", plain_path(image, dir)?.display());
+        if let Some((m, _)) = self.list.iter().find(|(_, t)| *t == at) {
+            return Ok(m.clone());
+        }
+        let name = image.file_name().unwrap_or_default().to_string_lossy();
+        let name = crate::text::clean(&name);
+        let marker = format!("[image #{} · {name}]", self.list.len() + 1);
+        self.list.push((marker.clone(), at));
+        Ok(marker)
+    }
+
     /// Where the markers are in `draft`, in bytes, in order.
     fn spans(&self, draft: &str) -> Vec<(usize, usize, usize)> {
         let mut v: Vec<_> = (0..self.list.len())
@@ -67,7 +83,16 @@ impl Pastes {
         let mut at = 0;
         for (start, end, n) in self.spans(draft) {
             out.push_str(&draft[at..start]);
-            out.push_str(&self.list[n].1);
+            let text = &self.list[n].1;
+            // a file is only one when it stands between spaces
+            let file = text.starts_with('@') && self.list[n].0.starts_with("[image ");
+            if file && !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.push_str(text);
+            if file && draft[end..].starts_with(|c: char| !c.is_whitespace()) {
+                out.push(' ');
+            }
             at = end;
         }
         out.push_str(&draft[at..]);
@@ -124,14 +149,106 @@ impl Pastes {
     }
 }
 
-/// Whether a paste is the path of an image, as a terminal gives for a dropped file.
-pub fn is_image_path(text: &str) -> bool {
+/// The image a paste is the path of, as a terminal gives for a dropped file.
+pub fn image_path(text: &str) -> Option<PathBuf> {
     let t = text.trim().trim_matches(['\'', '"']);
-    let t = t.strip_prefix("file://").unwrap_or(t).replace("\\ ", " ");
-    let image = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+    if t.contains('\n') || width(t) > 1000 {
+        return None;
+    }
+    let t = t.strip_prefix("file://").unwrap_or(t);
+    // as it is, or with the spaces a shell needs escaped
+    [t.to_string(), t.replace('\\', "")]
         .iter()
-        .any(|e| t.to_ascii_lowercase().ends_with(e));
-    image && width(&t) < 1000 && !t.contains('\n') && std::path::Path::new(&t).is_file()
+        .map(PathBuf::from)
+        .find(|p| is_image(p) && p.is_file())
+        .and_then(|p| p.canonicalize().ok())
+}
+
+fn is_image(p: &Path) -> bool {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    ["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// A path wizard can be given for `image`. It reads `@path` up to the first space, so an image
+/// whose path has one is copied to where it has none.
+fn plain_path(image: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    if !image.to_string_lossy().contains(char::is_whitespace) {
+        return Ok(image.to_path_buf());
+    }
+    let name = image.file_name().unwrap_or_default().to_string_lossy();
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .collect();
+    let to = private_file(dir, &name)?;
+    // not `fs::copy`, which would give it the image's permissions too
+    std::fs::write(&to, std::fs::read(image)?)?;
+    Ok(to)
+}
+
+/// A new empty file in `dir` that only the user can read, `name` at its end.
+fn private_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // in a shared /tmp it can be one somebody else made first, or a link to anywhere
+    let made = std::fs::symlink_metadata(dir)?;
+    // SAFETY: geteuid has no preconditions.
+    let ours = made.uid() == unsafe { libc::geteuid() };
+    if !made.is_dir() || !ours || made.mode() & 0o077 != 0 {
+        let text = format!("{} is open to other users", dir.display());
+        return Err(std::io::Error::other(text));
+    }
+    for n in 0..10_000 {
+        let path = dir.join(format!("{}-{n}-{name}", std::process::id()));
+        let new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        match new {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free name"))
+}
+
+/// Where rune keeps images it had to write: wizard reads one when the message is sent, and a
+/// message can wait in the queue or come back later.
+pub fn image_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rune-images")
+}
+
+/// The image on the clipboard of the machine rune runs on, written to a file in `dir`.
+pub async fn clipboard_image(dir: PathBuf) -> Option<PathBuf> {
+    const READ: &[&[&str]] = &[
+        &["wl-paste", "--no-newline", "--type", "image/png"],
+        &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"],
+        &["pngpaste", "-"],
+    ];
+    for cmd in READ {
+        let out = tokio::process::Command::new(cmd[0])
+            .args(&cmd[1..])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(std::time::Duration::from_secs(3), out).await;
+        if let Ok(Ok(out)) = out {
+            if out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+                let path = private_file(&dir, "clipboard.png").ok()?;
+                std::fs::write(&path, &out.stdout).ok()?;
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -158,6 +275,70 @@ mod tests {
         let odd = format!("[pasted #1 · 60 lines]\n{}", log(8));
         let m = p.add(&odd);
         assert_eq!(p.expand(&m), odd);
+    }
+
+    #[test]
+    fn an_image_goes_out_as_a_path_wizard_reads() {
+        let dir = std::env::temp_dir().join(format!("rune-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("with space")).unwrap();
+        let plain = dir.join("shot.png");
+        let spaced = dir.join("with space").join("Screen Shot 1.PNG");
+        for f in [&plain, &spaced] {
+            std::fs::write(f, "png").unwrap();
+        }
+        let (a, b) = (plain.to_str().unwrap(), spaced.to_str().unwrap());
+        // as terminals give them
+        for (pasted, file) in [
+            (a.to_string(), &plain),
+            (format!("{a}\n"), &plain),
+            (format!("file://{a}"), &plain),
+            (format!("'{b}'"), &spaced),
+            (b.replace(' ', "\\ "), &spaced),
+        ] {
+            let got = image_path(&pasted);
+            assert_eq!(got, file.canonicalize().ok(), "{pasted:?}");
+        }
+        for not in [
+            "shot.png",
+            "/nowhere/shot.png",
+            "see a.png",
+            "/etc/passwd",
+            "",
+        ] {
+            assert_eq!(image_path(not), None, "{not:?}");
+        }
+        let mut p = Pastes::default();
+        let out = dir.join("out");
+        let m = p.add_image(&plain, &out).unwrap();
+        assert_eq!(m, "[image #1 · shot.png]");
+        // between spaces, or wizard does not see it
+        assert_eq!(p.expand(&format!("what is{m}?")), format!("what is @{a} ?"));
+        assert_eq!(p.expand(&m), format!("@{a}"));
+        assert_eq!(
+            p.collapse(&format!("what is @{a} ?")),
+            format!("what is {m} ?")
+        );
+        let sent = p.add_image(&spaced, &out).map(|m| p.expand(&m)).unwrap();
+        assert!(!sent.contains(char::is_whitespace), "{sent}");
+        let copy = Path::new(sent.strip_prefix('@').unwrap());
+        assert_eq!(std::fs::read(copy).unwrap(), b"png");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "only the user can read it");
+        // a directory others can get into, or a link, is not used
+        let open = dir.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&out, &link).unwrap();
+        for bad in [&open, &link] {
+            assert!(
+                Pastes::default().add_image(&spaced, bad).is_err(),
+                "{bad:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
