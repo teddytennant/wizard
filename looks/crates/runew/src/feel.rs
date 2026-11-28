@@ -394,17 +394,30 @@ impl Reel {
     }
 }
 
+/// How a turn ended, for its last reel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Done,
+    Stopped,
+    Failed,
+}
+
 /// The three reels of a turn: did it change files, did its commands end green (each judged by
 /// its last run, so a test that failed and then passed is a hit), and did it finish. Three
 /// hits, the jackpot, is the turn that changed the code and left the checks passing.
-pub fn reels(edits: usize, runs: usize, still_red: usize, finished: bool) -> [Reel; 3] {
+pub fn reels(edits: usize, runs: usize, still_red: usize, finished: Finish) -> [Reel; 3] {
     let changed = if edits > 0 { Reel::Hit } else { Reel::Blank };
     let ran = match (runs, still_red) {
         (0, _) => Reel::Blank,
         (_, 0) => Reel::Hit,
         _ => Reel::Miss,
     };
-    let done = if finished { Reel::Hit } else { Reel::Miss };
+    let done = match finished {
+        Finish::Done => Reel::Hit,
+        // the user stopped it: nothing went wrong, nothing landed
+        Finish::Stopped => Reel::Blank,
+        Finish::Failed => Reel::Miss,
+    };
     [changed, ran, done]
 }
 
@@ -516,10 +529,16 @@ mod tests {
 
     #[test]
     fn reels_encode_the_outcome() {
-        assert!(jackpot(&reels(2, 3, 0, true)));
-        assert_eq!(reels(0, 1, 1, true), [Reel::Blank, Reel::Miss, Reel::Hit]);
-        assert_eq!(reels(0, 0, 0, true), [Reel::Blank, Reel::Blank, Reel::Hit]);
-        assert_eq!(reels(0, 0, 0, false)[2], Reel::Miss);
+        assert!(jackpot(&reels(2, 3, 0, Finish::Done)));
+        assert_eq!(
+            reels(0, 1, 1, Finish::Done),
+            [Reel::Blank, Reel::Miss, Reel::Hit]
+        );
+        assert_eq!(
+            reels(0, 0, 0, Finish::Done),
+            [Reel::Blank, Reel::Blank, Reel::Hit]
+        );
+        assert_eq!(reels(0, 0, 0, Finish::Failed)[2], Reel::Miss);
     }
 
     #[test]

@@ -225,9 +225,9 @@ row, the composer and a line of model, mode and branch.
 
 While a turn runs, the status row rolls a word for the turn and shows the clock, the tokens so
 far and what is in flight (`running cargo test`). When the turn ends, three reels land left to
-right: did it change files, did its commands end green, and did it finish. Each command counts
+right: did it change files, did its commands end green, and did it finish (`·` when you stopped it, `✕` when it failed). Each command counts
 by its last run, so a test that failed and then passed is a hit (the line says `1 red → green`),
-and one you stopped is not a failure. Three `◆` is the jackpot, the turn that changed the code
+and a call you stopped or refused is neither: its row says `stopped` or `denied`. Three `◆` is the jackpot, the turn that changed the code
 and left the checks passing, and a bright band runs along the line. The facts beside the reels
 are true from the first frame. The word comes from a couple of hundred, and one used lately does
 not come back soon (`~/.local/state/rune/feel.json` keeps those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.

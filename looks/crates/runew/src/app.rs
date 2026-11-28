@@ -75,6 +75,8 @@ pub struct Turn {
     pub last_run: HashMap<String, bool>,
     /// Commands that failed at some point in the turn.
     pub ever_failed: std::collections::HashSet<String>,
+    /// Esc was pressed: whatever ends from here on was stopped, not failed.
+    pub stopping: bool,
     pub tools: usize,
     pub usage_before: Usage,
     pub todos_changed: bool,
@@ -109,6 +111,7 @@ impl Turn {
             failed_runs: 0,
             last_run: HashMap::new(),
             ever_failed: std::collections::HashSet::new(),
+            stopping: false,
             tools: 0,
             usage_before: usage.clone(),
             todos_changed: false,
@@ -279,6 +282,10 @@ pub struct App {
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
     pub session_log_start: usize,
+    /// Calls that ended failed because the user stopped or refused them, by id, and which.
+    pub quiet_calls: HashMap<String, &'static str>,
+    /// Denials answered whose call has not reported its end yet.
+    pub denials: usize,
     /// The session list has been asked for, and has come back.
     pub sessions_asked: bool,
     pub sessions_loaded: bool,
@@ -413,6 +420,8 @@ impl App {
             quiet_commands: 0,
             view: None,
             session_log_start: 0,
+            quiet_calls: HashMap::new(),
+            denials: 0,
             sessions_asked: false,
             sessions_loaded: false,
         }
@@ -757,10 +766,26 @@ impl App {
             Some(turn) => {
                 turn.running.retain(|r| r != &id);
                 turn.tools += 1;
-                let interrupted = call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT);
+                // a call the user stopped (Esc, then wizard kills it) or refused did not fail:
+                // it is said as what it was and counts for nothing
+                let failed = call.status == ToolStatus::Failed;
+                let verdict = if !failed {
+                    None
+                } else if turn.stopping
+                    || call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT)
+                {
+                    Some("stopped")
+                } else if self.denials > 0 {
+                    self.denials -= 1;
+                    Some("denied")
+                } else {
+                    None
+                };
+                if let Some(v) = verdict {
+                    self.quiet_calls.insert(id.clone(), v);
+                }
                 match call.kind {
-                    // a command the user stopped did not fail; it is not counted at all
-                    ToolKind::Execute if !interrupted => {
+                    ToolKind::Execute if verdict.is_none() => {
                         turn.runs += 1;
                         let key = transcript::target(call);
                         let ok = call.status != ToolStatus::Failed;
@@ -787,9 +812,13 @@ impl App {
             }
             None => (None, 0),
         };
-        let mut rows = vec![transcript::tool_header(
+        let mut head = transcript::tool_header(
             call, "●", elapsed, children, self.cols, &self.caps, &self.cwd,
-        )];
+        );
+        if let Some(v) = self.quiet_calls.get(&id) {
+            transcript::mark_quiet(&mut head, v);
+        }
+        let mut rows = vec![head];
         rows.extend(transcript::tool_body(call, self.cols, false));
         self.gap(Block::Tool);
         self.commit(rows);
@@ -961,7 +990,16 @@ impl App {
             self.payout = Some(Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
-                reels: feel::reels(turn.edits, turn.runs, still_red, finished),
+                reels: feel::reels(
+                    turn.edits,
+                    turn.runs,
+                    still_red,
+                    match stop {
+                        StopReason::EndTurn => feel::Finish::Done,
+                        StopReason::Cancelled => feel::Finish::Stopped,
+                        StopReason::MaxTurns | StopReason::Error => feel::Finish::Failed,
+                    },
+                ),
                 past,
                 took: turn.started.elapsed(),
                 edits: turn.edits,
@@ -1333,9 +1371,12 @@ impl App {
                     rows.push(Line::blank());
                 }
                 LogEntry::Call(c) => {
-                    rows.push(transcript::tool_header(
-                        c, "●", None, 0, cols, &self.caps, &self.cwd,
-                    ));
+                    let mut head =
+                        transcript::tool_header(c, "●", None, 0, cols, &self.caps, &self.cwd);
+                    if let Some(v) = self.quiet_calls.get(&c.id) {
+                        transcript::mark_quiet(&mut head, v);
+                    }
+                    rows.push(head);
                     let mut body = transcript::tool_body(c, cols, true);
                     if body.is_empty() && transcript::is_agent(c) {
                         body = transcript::notice(
@@ -1384,6 +1425,9 @@ impl App {
     }
 
     pub fn interrupt(&mut self) {
+        if let Some(t) = &mut self.turn {
+            t.stopping = true;
+        }
         if self.turn.is_some() {
             self.send(Request::Cancel);
             self.flash(if self.queue.is_empty() {

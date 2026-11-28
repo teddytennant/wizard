@@ -530,6 +530,9 @@ fn answer(app: &mut App, a: Answer, note: String) {
         Answer::Always => (true, DecideScope::Always),
         Answer::Deny => (false, DecideScope::Once),
     };
+    if !allow && !crate::app::is_plan_request(&p.req) {
+        app.denials += 1;
+    }
     app.send(Request::Decide {
         id,
         allow,

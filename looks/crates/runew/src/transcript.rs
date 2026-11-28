@@ -292,6 +292,17 @@ pub fn state_glyph(status: ToolStatus, spin: &'static str) -> text::Span {
     }
 }
 
+/// A header for a call the user stopped or refused: a dim square and the word, not a red cross.
+pub fn mark_quiet(head: &mut Line, word: &str) {
+    if let Some(g) = head.spans.get_mut(1) {
+        *g = span("◼", style::dim());
+    }
+    // the exit code of a killed command is not news
+    head.spans
+        .retain(|s| !(s.text.starts_with("exit ") && s.style == style::err()));
+    head.push(span(format!("  {word}"), style::dim()));
+}
+
 /// The one header row of a call: glyph, label, target, facts, time.
 pub fn tool_header(
     call: &ToolCall,

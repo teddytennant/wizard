@@ -399,20 +399,68 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
 
 #[test]
 fn a_stopped_command_is_not_a_failure() {
+    // real wizard finishes the killed call itself, failed, before the turn ends
     let (mut app, _rx) = app();
     typed(&mut app, "run it");
     key(&mut app, KeyCode::Enter);
+    let mut call = agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "sleep 30 && echo done".into(),
+        status: agent_core::ToolStatus::Running,
+        ..Default::default()
+    };
+    app.on_event(Event::Tool(call.clone()));
+    key(&mut app, KeyCode::Esc);
+    call.status = agent_core::ToolStatus::Failed;
+    call.output = Some("terminated by signal".into());
+    app.on_event(Event::Tool(call));
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("◼ run") && sb.contains("stopped") && !sb.contains("✕ run"),
+        "{sb}"
+    );
+    let p = app.payout.as_ref().unwrap();
+    assert_eq!(p.reels, [runew::feel::Reel::Blank; 3], "{:?}", p.reels);
+    let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
+    assert!(
+        line.starts_with("  ···  Stopped after") && !line.contains("failing"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_denied_call_is_not_a_failure() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "edit it");
+    key(&mut app, KeyCode::Enter);
+    let req = agent_core::PermissionRequest {
+        id: "p".into(),
+        tool: "Bash".into(),
+        title: "rm -rf build".into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req));
+    arm(&mut app);
+    key(&mut app, KeyCode::Esc);
     app.on_event(Event::Tool(agent_core::ToolCall {
         id: "1".into(),
         name: "execute".into(),
         kind: agent_core::ToolKind::Execute,
-        title: "sleep 100".into(),
-        status: agent_core::ToolStatus::Running,
+        title: "rm -rf build".into(),
+        status: agent_core::ToolStatus::Failed,
+        output: Some("The user denied this tool call".into()),
         ..Default::default()
     }));
-    app.on_event(Event::TurnEnd(StopReason::Cancelled));
-    let p = app.payout.as_ref().unwrap();
-    assert_eq!(p.reels[1], runew::feel::Reel::Blank, "{:?}", p.reels);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("denied") && !sb.contains("✕ run"), "{sb}");
+    assert_eq!(
+        app.payout.as_ref().unwrap().reels[1],
+        runew::feel::Reel::Blank
+    );
 }
 
 #[test]
