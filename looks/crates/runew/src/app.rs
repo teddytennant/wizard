@@ -335,7 +335,7 @@ pub enum LogEntry {
     Text(String),
     Thought(String),
     Notice(NoticeLevel, String),
-    Call(ToolCall),
+    Call(Box<ToolCall>),
 }
 
 pub struct Rewind {
@@ -726,7 +726,7 @@ impl App {
         self.gap(Block::Tool);
         self.commit(rows);
         self.last_call = Some(call.clone());
-        self.log.push(LogEntry::Call(call.clone()));
+        self.log.push(LogEntry::Call(Box::new(call.clone())));
     }
 
     /// The thinking ended: one dim row says how long it took. The thought itself is in the
@@ -1018,7 +1018,7 @@ impl App {
                     rows.extend(transcript::tool_body(&c, self.cols, false));
                     self.gap(Block::Tool);
                     self.commit(rows);
-                    self.log.push(LogEntry::Call(c));
+                    self.log.push(LogEntry::Call(Box::new(c)));
                 }
             }
         }
