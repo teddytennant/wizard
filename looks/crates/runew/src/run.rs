@@ -58,6 +58,8 @@ pub async fn run(
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
+    let mut last_view = String::new();
+    let mut in_view = false;
     loop {
         if dirty {
             dirty = false;
@@ -71,10 +73,29 @@ pub async fn run(
                 }
             }
             app.expire();
-            let (live, cursor) = live::build(app);
-            let commits = std::mem::take(&mut app.commits);
-            let bytes = screen.frame(&commits, &live, cursor);
-            termcap::emit(&bytes);
+            if let Some(mut v) = app.view.take() {
+                // the main screen waits under the view; its live region is drawn on the way out
+                if !in_view {
+                    termcap::emit(crate::view::ENTER);
+                    in_view = true;
+                    last_view.clear();
+                }
+                let bytes = v.frame(app, screen.rows() as usize);
+                if bytes != last_view {
+                    termcap::emit(&bytes);
+                    last_view = bytes;
+                }
+                app.view = Some(v);
+            } else {
+                if in_view {
+                    termcap::emit(crate::view::LEAVE);
+                    in_view = false;
+                }
+                let (live, cursor) = live::build(app);
+                let commits = std::mem::take(&mut app.commits);
+                let bytes = screen.frame(&commits, &live, cursor);
+                termcap::emit(&bytes);
+            }
         }
         if app.quit {
             break;
@@ -177,6 +198,9 @@ pub async fn run(
         }
         dirty = true;
     }
+    if app.view.take().is_some() || in_view {
+        termcap::emit(crate::view::LEAVE);
+    }
     // leave the scrollback as the record: finished rows stay, the live region goes
     app.flush_text(true);
     app.land_payout();
@@ -198,6 +222,15 @@ fn handle(app: &mut App, screen: &mut Screen, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => {
             use crossterm::event::{KeyCode, KeyModifiers};
+            if let Some(mut v) = app.view.take() {
+                // closing it leaves `view` empty, and the next frame leaves the alternate screen
+                if k.kind == crossterm::event::KeyEventKind::Release
+                    || v.key(k, screen.rows() as usize)
+                {
+                    app.view = Some(v);
+                }
+                return;
+            }
             if k.code == KeyCode::Char('z') && k.modifiers.contains(KeyModifiers::CONTROL) {
                 app.effects.push(Effect::Suspend);
                 return;

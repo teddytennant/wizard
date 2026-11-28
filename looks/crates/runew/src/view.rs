@@ -1,0 +1,214 @@
+//! ctrl+o: the whole session, nothing cut, in a view of its own.
+//!
+//! This is the one place rune takes the alternate screen, and only while it is open: the
+//! scrollback keeps a few lines of each call, and this is where the rest is. It is live (a
+//! call that finishes while it is open appears in it), it scrolls and searches with the keys
+//! a pager has, and the loop keeps running underneath, so a question from the model is said
+//! on its bottom row instead of waiting behind it. Closing it puts the terminal back exactly
+//! as it was: the main screen and its scrollback were never touched.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::App;
+use crate::style;
+use crate::text::{encode, plain, span, Encoding, Line};
+
+#[derive(Debug, Default)]
+pub struct View {
+    /// Rows scrolled up from the bottom. Zero follows the end as it grows.
+    pub up: usize,
+    /// A search being typed after `/`.
+    pub typing: Option<String>,
+    /// The last search, for `n` and `N`.
+    pub query: String,
+    /// Rows of the last render, kept for search.
+    rows: Vec<String>,
+    /// The render is from this many log entries at this width.
+    key: (usize, usize),
+    lines: Vec<Line>,
+    pub note: String,
+}
+
+/// Enter the alternate screen, with wheel scrolling sent as arrow keys (mode 1007) since rune
+/// does not take the mouse.
+pub const ENTER: &str = "\x1b[?1049h\x1b[?1007h\x1b[H\x1b[2J";
+pub const LEAVE: &str = "\x1b[2J\x1b[?1007l\x1b[?1049l";
+
+impl View {
+    fn refresh(&mut self, app: &App) {
+        let key = (app.log.len() + app.calls.len(), app.cols);
+        if key != self.key || self.lines.is_empty() {
+            self.lines = app.transcript_rows(app.cols);
+            self.rows = self.lines.iter().map(|l| l.text().to_lowercase()).collect();
+            self.key = key;
+        }
+    }
+
+    /// The frame: the visible window of the transcript and one status row.
+    pub fn frame(&mut self, app: &App, rows: usize) -> String {
+        self.refresh(app);
+        let body = rows.saturating_sub(1).max(1);
+        let total = self.lines.len();
+        let max_up = total.saturating_sub(body);
+        self.up = self.up.min(max_up);
+        let end = total - self.up;
+        let start = end.saturating_sub(body);
+        let enc = Encoding {
+            color: !app.caps.no_color,
+            links: true,
+        };
+        let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[H");
+        for i in 0..body {
+            out.push_str("\x1b[K");
+            if let Some(l) = self.lines.get(start + i) {
+                let l = self.highlight(l.clone(), start + i);
+                out.push_str(&encode(&l.truncate(app.cols), enc));
+            }
+            out.push_str("\r\n");
+        }
+        out.push_str("\x1b[K");
+        out.push_str(&encode(
+            &self.status(app, start, end, total).truncate(app.cols),
+            enc,
+        ));
+        out.push_str("\x1b[?2026l");
+        out
+    }
+
+    fn highlight(&self, l: Line, idx: usize) -> Line {
+        if self.query.is_empty() || !self.rows.get(idx).is_some_and(|r| r.contains(&self.query)) {
+            return l;
+        }
+        let mut l = l;
+        for s in &mut l.spans {
+            s.style = s.style.add_modifier(ratatui::style::Modifier::REVERSED);
+        }
+        l
+    }
+
+    fn status(&self, app: &App, start: usize, end: usize, total: usize) -> Line {
+        let mut l = Line::new(vec![span(" transcript ", style::accent())]);
+        if let Some(t) = &self.typing {
+            l.push(span(format!("/{t}"), style::bold()));
+            l.push(span("▏", style::accent()));
+            return l;
+        }
+        let pos = if total == 0 {
+            "empty".to_string()
+        } else {
+            format!("{}-{end} of {total}", start + 1)
+        };
+        l.push(span(pos, style::dim()));
+        if app.pending.is_some() {
+            l.push(span(
+                "  · wizard is waiting for your answer · q",
+                style::warn(),
+            ));
+        } else if app.turn.is_some() {
+            l.push(span("  · running, live", style::dim()));
+        }
+        if !self.note.is_empty() {
+            l.push(span(format!("  · {}", self.note), style::accent()));
+        }
+        l.push(span(
+            "   q close · / search · n N · g G · space b",
+            style::dim(),
+        ));
+        l
+    }
+
+    fn find(&mut self, forward: bool, body: usize) {
+        if self.query.is_empty() {
+            return;
+        }
+        let total = self.rows.len();
+        // the row at the top of the window now
+        let top = total.saturating_sub(self.up).saturating_sub(body);
+        let hits: Vec<usize> = (0..total)
+            .filter(|&i| self.rows[i].contains(&self.query))
+            .collect();
+        let next = if forward {
+            hits.iter()
+                .copied()
+                .find(|&i| i > top)
+                .or(hits.first().copied())
+        } else {
+            hits.iter()
+                .rev()
+                .copied()
+                .find(|&i| i < top)
+                .or(hits.last().copied())
+        };
+        match next {
+            Some(i) => {
+                // put the hit on the top row
+                self.up = total
+                    .saturating_sub(i + body)
+                    .min(total.saturating_sub(body));
+                self.note = format!("{} matches", hits.len());
+            }
+            None => self.note = "no match".into(),
+        }
+    }
+
+    /// A key while the view is open. Returns false when it closes.
+    pub fn key(&mut self, k: KeyEvent, rows: usize) -> bool {
+        let body = rows.saturating_sub(1).max(1);
+        if let Some(t) = self.typing.as_mut() {
+            match k.code {
+                KeyCode::Enter => {
+                    self.query = t.to_lowercase();
+                    self.typing = None;
+                    self.find(true, body);
+                }
+                KeyCode::Esc => self.typing = None,
+                KeyCode::Backspace => {
+                    t.pop();
+                }
+                KeyCode::Char(c) => t.push(c),
+                _ => {}
+            }
+            return true;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        self.note.clear();
+        match k.code {
+            KeyCode::Char('q') | KeyCode::Esc => return false,
+            KeyCode::Char('o') if ctrl => return false,
+            KeyCode::Char('c') if ctrl => return false,
+            KeyCode::Up | KeyCode::Char('k') => self.up += 1,
+            KeyCode::Down | KeyCode::Char('j') => self.up = self.up.saturating_sub(1),
+            KeyCode::Char('u') if ctrl => self.up += body / 2,
+            KeyCode::Char('d') if ctrl => self.up = self.up.saturating_sub(body / 2),
+            KeyCode::PageUp | KeyCode::Char('b') => self.up += body,
+            KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Char('f') => {
+                self.up = self.up.saturating_sub(body)
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.up = usize::MAX / 2,
+            KeyCode::End | KeyCode::Char('G') => self.up = 0,
+            KeyCode::Char('/') => self.typing = Some(String::new()),
+            KeyCode::Char('n') => self.find(true, body),
+            KeyCode::Char('N') => self.find(false, body),
+            _ => {}
+        }
+        true
+    }
+}
+
+/// A divider in the transcript.
+pub fn divider(text: &str, cols: usize) -> Line {
+    let lead = "── ";
+    let w = crate::text::width(text) + 4;
+    Line::new(vec![
+        span(lead, style::dim()),
+        span(text.to_string(), style::warn()),
+        span(
+            format!(" {}", "─".repeat(cols.saturating_sub(w).min(60))),
+            style::dim(),
+        ),
+    ])
+}
+
+pub fn blank() -> Line {
+    Line::new(vec![plain("")])
+}

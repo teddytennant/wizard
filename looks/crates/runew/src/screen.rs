@@ -1,7 +1,8 @@
 //! The inline screen: finished rows go into the terminal's scrollback, and only a small live
 //! region at the bottom is redrawn.
 //!
-//! rune never takes the alternate screen. Everything the conversation produced is ordinary
+//! The conversation never goes to the alternate screen (only ctrl+o's view does, while it is
+//! open). Everything the conversation produced is ordinary
 //! terminal output, so the terminal's own scrollback, search, selection, reflow and
 //! jump-to-prompt work on it, and it is still there after rune exits. The live region (the
 //! streaming tail, running tools, the status line, the composer) sits right below the last

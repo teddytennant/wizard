@@ -265,6 +265,10 @@ pub struct App {
     pub feel: FeelState,
     /// Commands sent without the user typing them, whose turns have not started yet.
     pub quiet_commands: usize,
+    /// ctrl+o's view, while it is open.
+    pub view: Option<crate::view::View>,
+    /// Where the current session's entries start in `log`.
+    pub session_log_start: usize,
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
@@ -338,6 +342,8 @@ pub enum LogEntry {
     Thought(String),
     Notice(NoticeLevel, String),
     Call(Box<ToolCall>),
+    /// A divider: where a rewind cut the conversation, where a new session began.
+    Mark(String),
 }
 
 pub struct Rewind {
@@ -402,6 +408,8 @@ impl App {
             log: Vec::new(),
             feel: FeelState::default(),
             quiet_commands: 0,
+            view: None,
+            session_log_start: 0,
         }
     }
 
@@ -1009,6 +1017,10 @@ impl App {
     fn replay(&mut self, items: Vec<HistoryItem>) {
         // a replayed session is the session now: its messages are the ones a rewind counts
         self.user_turns.clear();
+        if !self.log.is_empty() {
+            self.log.push(LogEntry::Mark("resumed session".into()));
+        }
+        self.session_log_start = self.log.len();
         let marks = self.caps.semantic_prompts();
         for item in items {
             match item {
@@ -1151,6 +1163,8 @@ impl App {
                     .push(rule.with(span(" new session", style::dim())));
                 self.todos.clear();
                 self.user_turns.clear();
+                self.log.push(LogEntry::Mark("new session".into()));
+                self.session_log_start = self.log.len();
                 self.send(Request::NewSession);
                 true
             }
@@ -1198,26 +1212,39 @@ impl App {
 
     /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a
     /// pager.
+    /// ctrl+o: the whole session. In Rex it opens in a split beside this pane, wrapped to the
+    /// split's width; elsewhere in rune's own view, which stays live while it is open.
     pub fn pop_out(&mut self) {
         if self.log.is_empty() {
             self.flash("nothing to show yet");
             return;
         }
-        let text = self.full_transcript(160);
-        self.effects.push(Effect::Pager {
-            title: "transcript".into(),
-            text,
-        });
+        if self.caps.in_rex() {
+            // the split takes 45% of this pane, less its border
+            let width = (self.cols * 45 / 100).saturating_sub(2).max(30);
+            let enc = crate::text::Encoding {
+                color: !self.caps.no_color,
+                links: false,
+            };
+            let mut text = String::new();
+            for r in self.transcript_rows(width) {
+                text.push_str(&crate::text::encode(&r, enc));
+                text.push('\n');
+            }
+            self.effects.push(Effect::Pager {
+                title: "transcript".into(),
+                text,
+            });
+        } else {
+            // the loop enters the alternate screen before it draws the first frame of it
+            self.view = Some(crate::view::View::default());
+        }
     }
 
-    /// The whole session with nothing cut: every call's full output and diff, each
-    /// subagent's steps, the thinking. The scrollback keeps a few lines of each call; this is
-    /// where the rest is.
-    pub fn full_transcript(&self, cols: usize) -> String {
-        let enc = crate::text::Encoding {
-            color: !self.caps.no_color,
-            links: false,
-        };
+    /// The whole session with nothing cut, at `cols`: every call's full output and diff, each
+    /// subagent's steps, the thinking, and where a rewind cut the conversation. The scrollback
+    /// keeps a few lines of each call; this is where the rest is.
+    pub fn transcript_rows(&self, cols: usize) -> Vec<Line> {
         let mut rows: Vec<Line> = Vec::new();
         for entry in &self.log {
             match entry {
@@ -1245,6 +1272,10 @@ impl App {
                     rows.extend(transcript::notice(*level, t, cols));
                     rows.push(Line::blank());
                 }
+                LogEntry::Mark(t) => {
+                    rows.push(crate::view::divider(t, cols));
+                    rows.push(Line::blank());
+                }
                 LogEntry::Call(c) => {
                     rows.push(transcript::tool_header(
                         c, "●", None, 0, cols, &self.caps, &self.cwd,
@@ -1267,11 +1298,19 @@ impl App {
                     kids.sort_by(|a, b| a.id.cmp(&b.id));
                     for k in kids {
                         rows.push(
-                            transcript::tool_header(k, "●", None, 0, cols, &self.caps, &self.cwd)
-                                .indent(4),
+                            transcript::tool_header(
+                                k,
+                                "●",
+                                None,
+                                0,
+                                cols.saturating_sub(4),
+                                &self.caps,
+                                &self.cwd,
+                            )
+                            .indent(4),
                         );
                         rows.extend(
-                            transcript::tool_body(k, cols, true)
+                            transcript::tool_body(k, cols.saturating_sub(4), true)
                                 .into_iter()
                                 .map(|r| r.indent(4)),
                         );
@@ -1279,15 +1318,9 @@ impl App {
                 }
             }
         }
-        let mut out = String::new();
-        for r in rows {
-            out.push_str(&crate::text::encode(&r, enc));
-            out.push('\n');
-        }
-        out
+        rows
     }
 
-    /// Stop the turn. What was queued behind it goes next, as it would have.
     /// Send a `/command` for a key, without echoing it as a message.
     pub fn quiet_command(&mut self, text: &str) {
         self.quiet_commands += 1;
@@ -1370,6 +1403,20 @@ impl App {
         if conversation {
             self.user_turns.truncate(r.turn);
             self.editor.set_text(&r.text);
+            // in the full transcript, say where the conversation the model still has ends
+            let users: Vec<usize> = (self.session_log_start..self.log.len())
+                .filter(|&i| matches!(self.log[i], LogEntry::User(_)))
+                .collect();
+            if let Some(&at) = users.get(r.turn) {
+                self.log.insert(
+                    at,
+                    LogEntry::Mark(
+                        "rewound: from here down is no longer in the conversation".into(),
+                    ),
+                );
+            }
+            self.log
+                .push(LogEntry::Mark(format!("↶ rewound to before “{first}”")));
         }
         self.todos.clear();
     }

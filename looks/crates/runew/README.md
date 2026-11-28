@@ -1,6 +1,6 @@
 # runew
 
-`wizard-ui-rune`, Wizard's inline look. It never takes the alternate screen or the mouse: what the
+`wizard-ui-rune`, Wizard's inline look. It never takes the mouse, and the alternate screen only while the `ctrl+o` view is open: what the
 session produces is written into the terminal's scrollback as it finishes, and only the running
 part at the bottom is redrawn. The terminal's own search, selection, reflow and jump-to-prompt work
 on the whole conversation, and it is still there after you quit.

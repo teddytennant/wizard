@@ -268,3 +268,49 @@ fn shift_tab_toggles_plan_mode_without_a_payout() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     assert!(app.payout.is_none(), "a command turn pays nothing out");
 }
+
+#[test]
+fn the_transcript_view_holds_every_call_whole_and_searches() {
+    let (mut app, _rx) = app();
+    app.cols = 60;
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let out: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+    let call = agent_core::ToolCall {
+        id: "c1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "seq 40".into(),
+        status: agent_core::ToolStatus::Completed,
+        output: Some(out),
+        ..Default::default()
+    };
+    app.on_event(Event::Tool(call));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    // the scrollback keeps three lines and says where the rest is
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("+37 lines · ctrl+o") && !sb.contains("line 40"),
+        "{sb}"
+    );
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    );
+    let mut v = app.view.take().expect("ctrl+o opens the view");
+    let frame = v.frame(&app, 20);
+    assert!(
+        frame.contains("line 40"),
+        "the view opens at the end, whole"
+    );
+    assert!(v.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), 20));
+    for c in "line 7".chars() {
+        v.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), 20);
+    }
+    v.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 20);
+    assert!(v.frame(&app, 20).contains("line 7"));
+    assert!(
+        !v.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), 20),
+        "q closes it"
+    );
+}

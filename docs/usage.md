@@ -137,7 +137,7 @@ The TUI can wear another coding agent's chrome. `/ui` lists the looks and
 | `pi` | Pi's layout, as its own UI (`wizard-ui-pi`) |
 | `jcode` | jcode's layout, as its own UI (`wizard-ui-jcode`): numbered prompts, a header that scrolls away with the transcript, the composer right under the last line until the screen fills |
 | `claude` | Claude Code's layout, as its own UI (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and coloured diffs |
-| `rune` | Wizard's inline UI (`wizard-ui-rune`). It never takes the alternate screen or the mouse: finished output goes into the terminal's own scrollback, so the terminal's search, selection and reflow work on it and it stays after you quit. Only the running part at the bottom is redrawn. See [rune](#rune) |
+| `rune` | Wizard's inline UI (`wizard-ui-rune`). It never takes the mouse, and takes the alternate screen only for the `ctrl+o` view: finished output goes into the terminal's own scrollback, so the terminal's search, selection and reflow work on it and it stays after you quit. Only the running part at the bottom is redrawn. See [rune](#rune) |
 
 **Full looks.** `opencode`, `pi`, `jcode`, `claude` and `rune` are separate programs installed
 next to `wizard`, and so are `codex` and `grok` when `wizard-ui-codex` or
@@ -242,7 +242,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 8 | file paths and the working directory are links |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | `ctrl+y` copies the last reply |
-| Rex | `ctrl+o` opens the whole session, every call's output uncut, in a split beside the pane; the next one replaces it. Outside Rex it opens in `$PAGER` |
+| Rex | `ctrl+o` opens the whole session, every call's output uncut, in a split beside the pane, wrapped to the split; the next one replaces it |
 
 Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an
 empty composer sends the next queued message at once, and `↑` takes it back to edit. Esc stops
@@ -251,6 +251,12 @@ conversation or both to before it, and gives the message back to the composer. `
 command and hands its output to the model with your next message. `ctrl+r` searches what you
 have sent, `alt+p` switches model, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
 `$EDITOR`.
+
+`ctrl+o` outside Rex opens the transcript view: the whole session with every call's output,
+diff and subagent steps uncut, the thinking, and dividers where a rewind cut the conversation.
+It is the only thing that takes the alternate screen, and only while it is open. It stays live,
+says on its last row when wizard is waiting for an answer, scrolls with `j k space b g G` (or
+the wheel), searches with `/`, `n` and `N`, and `q` puts the terminal back as it was.
 
 ## Copying text out
 

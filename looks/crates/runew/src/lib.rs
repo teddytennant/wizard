@@ -11,3 +11,4 @@ pub mod style;
 pub mod termcap;
 pub mod text;
 pub mod transcript;
+pub mod view;
