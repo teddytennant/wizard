@@ -404,7 +404,7 @@ pub fn payout_ms(jackpot: bool) -> u64 {
 /// The column, from the start of the facts, a jackpot's sweep is at `ms` after the turn
 /// ended, or `None` when there is no sweep or it is over.
 pub fn sweep(ms: u64, width: usize, on: bool) -> Option<usize> {
-    if !on || ms < LAND_MS || ms >= LAND_MS + SWEEP_MS || width == 0 {
+    if !on || !(LAND_MS..LAND_MS + SWEEP_MS).contains(&ms) || width == 0 {
         return None;
     }
     Some(((ms - LAND_MS) * width as u64 / SWEEP_MS) as usize)
