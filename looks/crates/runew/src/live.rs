@@ -350,14 +350,14 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
             5,
         ))];
         if p.went_green > 0 {
-            f.push(plain(" "));
+            f.push(plain(", "));
             f.push(span(
                 roll(format!("{} red → green", p.went_green), 6),
                 style::ok(),
             ));
         }
         if p.failed_runs > 0 {
-            f.push(plain(" "));
+            f.push(plain(", "));
             f.push(span(
                 roll(format!("{} still failing", p.failed_runs), 6),
                 style::err(),
@@ -491,6 +491,22 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
 
 fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     let mut rows = Vec::new();
+    // lists with a filter of their own show it, so what is typed is never invisible
+    if matches!(m.kind, Kind::Models | Kind::Sessions | Kind::Rewind) && !m.query.is_empty() {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(format!("{} ", m.title), style::accent()),
+            span(m.query.clone(), style::bold()),
+            span("▏", style::accent()),
+        ]));
+    }
+    if m.loading && m.shown.is_empty() {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span("loading sessions…", style::dim()),
+        ]));
+        return rows;
+    }
     if m.shown.is_empty() {
         let what = match m.kind {
             Kind::Files => "no file matches",
@@ -960,7 +976,9 @@ fn help_rows(cols: usize) -> Vec<Line> {
     ];
     let kw = KEYS.iter().map(|(k, _)| text::width(k)).max().unwrap_or(0);
     let mut rows = Vec::new();
-    let two = cols >= 2 * (kw + 28) + 4;
+    let dw = KEYS.iter().map(|(_, d)| text::width(d)).max().unwrap_or(0);
+    let left = INDENT + kw + 2 + dw + 3;
+    let two = cols >= 2 * left;
     let col = |(k, d): &(&str, &str)| {
         Line::new(vec![
             plain(" ".repeat(INDENT)),
@@ -971,7 +989,7 @@ fn help_rows(cols: usize) -> Vec<Line> {
     if two {
         let half = KEYS.len().div_ceil(2);
         for (i, k) in KEYS.iter().enumerate().take(half) {
-            let mut l = col(k).pad_to(kw + 32);
+            let mut l = col(k).pad_to(left);
             if let Some(r) = KEYS.get(i + half) {
                 for s in col(r).spans {
                     l.push(s);

@@ -392,7 +392,7 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
     assert!(runew::feel::jackpot(&p.reels), "{:?}", p.reels);
     let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
-        line.contains("2 runs 1 red → green") && !line.contains("failing"),
+        line.contains("2 runs, 1 red → green") && !line.contains("failing"),
         "{line}"
     );
 }
@@ -413,4 +413,43 @@ fn a_stopped_command_is_not_a_failure() {
     app.on_event(Event::TurnEnd(StopReason::Cancelled));
     let p = app.payout.as_ref().unwrap();
     assert_eq!(p.reels[1], runew::feel::Reel::Blank, "{:?}", p.reels);
+}
+
+#[test]
+fn resume_waits_for_the_list_and_keeps_what_was_typed() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Ready {
+        session_id: "s0".into(),
+        config: Default::default(),
+    });
+    assert!(
+        sent(&mut rx).contains(&Request::ListSessions),
+        "the list is asked for at startup"
+    );
+    typed(&mut app, "/resume");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.menu.as_ref().is_some_and(|m| m.loading));
+    typed(&mut app, "pars");
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        app.menu.is_some(),
+        "Enter waits for the list instead of closing it"
+    );
+    app.on_event(Event::Sessions(vec![
+        agent_core::SessionInfo {
+            id: "a".into(),
+            title: "Fix the parser".into(),
+            cwd: String::new(),
+            updated: 0,
+        },
+        agent_core::SessionInfo {
+            id: "b".into(),
+            title: "Add a flag".into(),
+            cwd: String::new(),
+            updated: 0,
+        },
+    ]));
+    let m = app.menu.as_ref().unwrap();
+    assert_eq!(m.query, "pars");
+    assert_eq!(m.selected().map(|i| i.value.as_str()), Some("a"));
 }

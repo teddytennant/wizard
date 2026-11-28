@@ -123,7 +123,13 @@ pub fn target(call: &ToolCall) -> String {
         .unwrap_or_default()
     };
     let t = text::clean(&t);
-    t.lines().next().unwrap_or("").trim().to_string()
+    let first = t.lines().next().unwrap_or("").trim();
+    // a command of several lines says that it goes on
+    if t.trim().lines().count() > 1 {
+        format!("{first} …")
+    } else {
+        first.to_string()
+    }
 }
 
 /// The target is a file path that can be a link.

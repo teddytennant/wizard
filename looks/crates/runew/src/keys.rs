@@ -237,6 +237,10 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Tab | KeyCode::Enter => {
             let enter = key.code == KeyCode::Enter;
             let Some(item) = m.selected().cloned() else {
+                if m.loading {
+                    // the list is on its way; Enter waits for it
+                    return true;
+                }
                 app.menu = None;
                 // nothing matched: Enter means what it always means
                 return !enter || kind != Kind::Slash;

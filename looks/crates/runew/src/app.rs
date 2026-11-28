@@ -279,6 +279,9 @@ pub struct App {
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
     pub session_log_start: usize,
+    /// The session list has been asked for, and has come back.
+    pub sessions_asked: bool,
+    pub sessions_loaded: bool,
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
@@ -410,6 +413,8 @@ impl App {
             quiet_commands: 0,
             view: None,
             session_log_start: 0,
+            sessions_asked: false,
+            sessions_loaded: false,
         }
     }
 
@@ -490,17 +495,27 @@ impl App {
             Event::Ready { session_id, config } => {
                 self.session_id = session_id;
                 self.set_config(config);
+                // the session list can take seconds; ask once now so /resume is instant
+                if !self.sessions_asked {
+                    self.sessions_asked = true;
+                    self.send(Request::ListSessions);
+                }
             }
             Event::Commands(c) => self.commands = c,
             Event::ConfigChanged(c) => self.set_config(c),
             Event::Sessions(s) => {
                 self.sessions = s;
-                if self
+                self.sessions_loaded = true;
+                if let Some(m) = self
                     .menu
                     .as_ref()
-                    .is_some_and(|m| m.kind == crate::menu::Kind::Sessions)
+                    .filter(|m| m.kind == crate::menu::Kind::Sessions)
                 {
-                    self.menu = Some(Menu::sessions(&self.sessions, &self.cwd));
+                    // keep what was typed while the list was loading
+                    let q = m.query.clone();
+                    let mut fresh = Menu::sessions(&self.sessions, &self.cwd);
+                    fresh.filter(&q);
+                    self.menu = Some(fresh);
                 }
             }
             Event::History { items, .. } => {
@@ -1077,6 +1092,14 @@ impl App {
                         self.calls.insert(c.id.clone(), c);
                         continue;
                     }
+                    let mut c = c;
+                    if let Some(d) = c
+                        .diff
+                        .as_ref()
+                        .and_then(|d| transcript::placed_diff(d, &self.cwd, true))
+                    {
+                        c.diff = Some(d);
+                    }
                     let mut rows = vec![transcript::tool_header(
                         &c, "●", None, 0, self.cols, &self.caps, &self.cwd,
                     )];
@@ -1201,7 +1224,9 @@ impl App {
             }
             "resume" | "sessions" => {
                 self.send(Request::ListSessions);
-                self.menu = Some(Menu::sessions(&self.sessions, &self.cwd));
+                let mut m = Menu::sessions(&self.sessions, &self.cwd);
+                m.loading = !self.sessions_loaded;
+                self.menu = Some(m);
                 true
             }
             "model" if arg.is_empty() => {

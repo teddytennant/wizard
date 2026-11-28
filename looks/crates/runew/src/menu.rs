@@ -34,6 +34,8 @@ pub struct List {
     /// For `@`: byte offset of the `@` in the draft.
     pub anchor: usize,
     pub title: &'static str,
+    /// The items are still on their way (the session list takes a moment with many sessions).
+    pub loading: bool,
 }
 
 /// Rows of the list on screen at once.
@@ -51,6 +53,7 @@ impl List {
             query: String::new(),
             anchor: 0,
             title,
+            loading: false,
         };
         l.filter("");
         l
