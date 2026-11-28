@@ -1,6 +1,6 @@
 //! Regression tests for docs/critics/openw-code-r1.md findings that live in the core.
 
-use agent_core::{Event, NoticeLevel, Request};
+use agent_core::{Event, NoticeLevel, Request, StopReason};
 use backend_wizard::core::{Action, Core};
 
 fn ready() -> Core {
@@ -94,4 +94,30 @@ fn the_session_listing_follows_the_cursor_past_21_pages_and_says_when_it_stops()
             .any(|(l, t)| *l == NoticeLevel::Warn && t.contains("stopped")),
         "{said:?}"
     );
+}
+
+fn ends(acts: &[Action]) -> usize {
+    acts.iter()
+        .filter(|a| matches!(a, Action::Emit(Event::TurnEnd(StopReason::Cancelled))))
+        .count()
+}
+
+/// A prompt sent before there is a session (or while the hidden usage probe runs) waits in the
+/// core, and a cancel drops it. The frontend counts the prompt as its turn, so it has to hear
+/// that the turn is over, or it says "stopping" for good.
+#[test]
+fn cancel_ends_the_turn_of_a_prompt_that_never_started() {
+    let mut c = Core::new("/w".into(), None, "wizard".into());
+    c.start();
+    c.on_request(Request::Prompt("A".into()));
+    assert_eq!(ends(&c.on_request(Request::Cancel)), 1);
+    // nothing was waiting: nothing to end
+    assert_eq!(ends(&c.on_request(Request::Cancel)), 0);
+    // a turn that did start ends when wizard says so, not twice
+    let mut c = ready();
+    c.on_request(Request::Prompt("A".into()));
+    c.on_request(Request::Prompt("B".into()));
+    assert_eq!(ends(&c.on_request(Request::Cancel)), 0);
+    let acts = c.on_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#);
+    assert_eq!(ends(&acts), 1);
 }

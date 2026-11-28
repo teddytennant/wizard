@@ -342,6 +342,11 @@ impl Core {
                         ),
                     );
                 }
+                // a prompt that never started has no turn here to end, but it has one in the
+                // frontend, which would wait for its end forever
+                if dropped > 0 && self.turn.is_none() {
+                    self.emit(Event::TurnEnd(StopReason::Cancelled));
+                }
                 if self.turn.is_some() {
                     if let Some(sid) = self.session.clone() {
                         self.notify("session/cancel", json!({"sessionId": sid}));
