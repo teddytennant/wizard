@@ -190,12 +190,14 @@ pub fn refresh_menu(app: &mut App) {
         }
     }
     if let Some((at, word)) = menu::at_token(&text, cursor) {
-        if app.files.is_empty() {
-            app.files = menu::list_files(&app.cwd);
-        }
         let mut m = match app.menu.take() {
             Some(m) if m.kind == Kind::Files && m.anchor == at => m,
-            _ => List::files(&app.files, at),
+            _ => {
+                // the tree changes under a session (the agent writes files, a checkout, another
+                // pane): read it again each time the list opens, which is milliseconds for git
+                app.files = menu::list_files(&app.cwd);
+                List::files(&app.files, at)
+            }
         };
         m.filter(word);
         app.menu = Some(m);

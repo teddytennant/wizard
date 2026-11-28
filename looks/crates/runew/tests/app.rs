@@ -583,3 +583,32 @@ fn the_tab_says_when_the_session_waits_on_you() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     assert_eq!(app.tab_status().state, State::Done);
 }
+
+#[test]
+fn the_file_list_sees_files_made_after_launch() {
+    let dir = std::env::temp_dir().join(format!("rune-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("old.rs"), "").unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let mut app = App::new(Caps::from_lookup(&|_| None), dir.clone(), tx);
+    typed(&mut app, "@ol");
+    assert_eq!(
+        app.menu
+            .as_ref()
+            .and_then(|m| m.selected())
+            .map(|i| i.value.as_str()),
+        Some("old.rs")
+    );
+    app.editor.clear();
+    app.menu = None;
+    std::fs::write(dir.join("newmod.py"), "").unwrap();
+    typed(&mut app, "@newm");
+    assert_eq!(
+        app.menu
+            .as_ref()
+            .and_then(|m| m.selected())
+            .map(|i| i.value.as_str()),
+        Some("newmod.py")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
