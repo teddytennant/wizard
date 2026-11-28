@@ -28,12 +28,39 @@ Environment:
   NO_COLOR=1                No color, the glyphs still say everything
 ";
 
+/// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "rune"`),
+/// `wizard --resume` comes back here with the newest session of the project; started on its
+/// own, it is this binary as it was typed, with the session's id.
+fn resume_command(by_wizard: bool, session: &str) -> String {
+    if by_wizard {
+        return "wizard --resume".to_string();
+    }
+    let me = std::env::args()
+        .next()
+        .unwrap_or_else(|| "wizard-ui-rune".into());
+    let path = std::path::Path::new(&me);
+    // a name found on PATH is shown as the name, anything else as the path that ran
+    let on_path = path.parent().is_some_and(|d| {
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|x| x == d))
+    });
+    let shown = if !me.contains('/') || on_path {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(me.clone())
+    } else {
+        me.clone()
+    };
+    format!("{shown} -r {session}")
+}
+
 struct Opts {
     cwd: PathBuf,
     resume: Option<String>,
     model: Option<String>,
     prompt: Option<String>,
     mock: bool,
+    /// `wizard` started this look (it names itself in the env it passes down).
+    by_wizard: bool,
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>, String> {
@@ -83,6 +110,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
         model,
         prompt: (!words.is_empty()).then(|| words.join(" ")),
         mock: std::env::var("RUNEW_BACKEND").as_deref() == Ok("mock"),
+        // wizard sets every look's variable when it starts one; a person sets only this one
+        by_wizard: ["RUNEW_WIZARD_BIN", "CLAUDEW_WIZARD_BIN"]
+            .iter()
+            .all(|k| std::env::var_os(k).is_some_and(|b| !b.is_empty())),
     }))
 }
 
@@ -161,7 +192,10 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let result = run::run(&mut app, msg_tx, msg_rx).await;
     let _ = tokio::time::timeout(Duration::from_secs(3), fwd).await;
     if app.switch_to.is_none() && !app.session_id.is_empty() && app.spoken && !o.mock {
-        println!("\x1b[2mresume with  wizard --resume\x1b[0m");
+        println!(
+            "\x1b[2mresume with  {}\x1b[0m",
+            resume_command(o.by_wizard, &app.session_id)
+        );
     }
     result
 }
@@ -229,6 +263,12 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_way_back_names_this_session() {
+        assert_eq!(resume_command(true, "s1"), "wizard --resume");
+        assert!(resume_command(false, "2026-11-28T17-13-54").ends_with(" -r 2026-11-28T17-13-54"));
     }
 
     #[test]
