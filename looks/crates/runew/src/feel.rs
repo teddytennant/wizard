@@ -192,6 +192,28 @@ pub fn reel_stop(i: usize) -> u64 {
 /// The payout has finished moving and can go into scrollback.
 pub const PAYOUT_MS: u64 = 140 + 110 * 3 + 120;
 
+/// How long a jackpot's sweep takes to run along the line.
+pub const SWEEP_MS: u64 = 420;
+
+/// When a payout is done moving: a jackpot also waits for its sweep.
+pub fn payout_ms(jackpot: bool) -> u64 {
+    if jackpot {
+        reel_stop(2) + SWEEP_MS + 60
+    } else {
+        PAYOUT_MS
+    }
+}
+
+/// The column, from the start of the facts, a jackpot's sweep is at `ms` after the turn
+/// ended, or `None` when there is no sweep or it is over.
+pub fn sweep(ms: u64, width: usize, on: bool) -> Option<usize> {
+    let start = reel_stop(2);
+    if !on || ms < start || ms >= start + SWEEP_MS || width == 0 {
+        return None;
+    }
+    Some(((ms - start) * width as u64 / SWEEP_MS) as usize)
+}
+
 /// What reel `i` shows `ms` after the turn ended: a blur of symbols, then where it stopped.
 pub fn reel_face(
     i: usize,
@@ -205,25 +227,6 @@ pub fn reel_face(
     }
     let k = mix(seed ^ (i as u64 * 7919) ^ (ms / 40)) % REEL.len() as u64;
     (REEL[k as usize], false)
-}
-
-/// A number on the payout line while its reel is still turning: random digits of the same
-/// width, so the line does not jump when it lands.
-pub fn rolling_digits(real: &str, ms: u64, stop: u64, seed: u64, reduced: bool) -> String {
-    if reduced || ms >= stop {
-        return real.to_string();
-    }
-    real.chars()
-        .enumerate()
-        .map(|(i, c)| {
-            if c.is_ascii_digit() {
-                let d = mix(seed ^ ((i as u64) << 20) ^ (ms / 35)) % 10;
-                char::from(b'0' + d as u8)
-            } else {
-                c
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -274,11 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn payout_digits_keep_their_width_while_rolling() {
-        let r = rolling_digits("1.2k", 10, 300, 9, false);
-        assert_eq!(r.len(), 4);
-        assert_eq!(&r[1..2], ".");
-        assert_eq!(rolling_digits("1.2k", 300, 300, 9, false), "1.2k");
+    fn a_sweep_runs_once_after_the_last_reel() {
+        assert_eq!(sweep(reel_stop(2) - 1, 40, true), None);
+        assert_eq!(sweep(reel_stop(2), 40, true), Some(0));
+        assert!(sweep(reel_stop(2) + SWEEP_MS - 1, 40, true).unwrap() < 40);
+        assert_eq!(sweep(reel_stop(2) + SWEEP_MS, 40, true), None);
+        assert_eq!(sweep(reel_stop(2) + 10, 40, false), None);
     }
 
     #[test]

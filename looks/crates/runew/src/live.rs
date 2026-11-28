@@ -63,7 +63,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
     let (composer, (cr, cc)) = composer_rows(app);
     let base = bottom.len();
     bottom.extend(composer);
-    if app.pending.is_none() || !app.editor.is_empty() {
+    if app.pending.as_ref().is_none_or(|p| p.note) || !app.editor.is_empty() {
         cursor = Some((base + cr, cc));
     }
     if let Some(m) = &app.menu {
@@ -315,8 +315,8 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
         Style::default()
     };
     l.push(span(format!("{lead} "), lead_st));
-    let stop = feel::reel_stop(2);
-    let roll = |s: String, salt: u64| feel::rolling_digits(&s, ms, stop, p.seed ^ salt, reduced);
+    // the facts are true from the first frame: only the reels move
+    let roll = |s: String, _salt: u64| s;
     let took = if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
     } else {
@@ -378,7 +378,36 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
             l.push(s);
         }
     }
-    l.truncate(cols)
+    let l = l.truncate(cols);
+    // a jackpot: once the last reel lands, one bright band runs along the line
+    match feel::sweep(ms, l.width(), jackpot && !reduced) {
+        Some(at) => sweep(l, INDENT + 3, at),
+        None => l,
+    }
+}
+
+/// `l` with the columns around `at` (counted from `from`) drawn bright.
+fn sweep(l: Line, from: usize, at: usize) -> Line {
+    let mut out = Line {
+        spans: Vec::new(),
+        raw: l.raw,
+        rowless: l.rowless,
+    };
+    let mut col = 0;
+    for s in l.spans {
+        for ch in s.text.chars() {
+            let w = text::width(&ch.to_string());
+            let lit = col >= from && (col - from).abs_diff(at) <= 1;
+            let st = if lit { style::accent_bright() } else { s.style };
+            out.spans.push(text::Span {
+                text: ch.to_string(),
+                style: st,
+                link: s.link.clone(),
+            });
+            col += w;
+        }
+    }
+    out
 }
 
 fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
@@ -393,7 +422,9 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
     };
     let text = app.editor.text().to_string();
     if text.is_empty() {
-        let hint = if app.pending.is_some() {
+        let hint = if app.pending.as_ref().is_some_and(|p| p.note) {
+            "the reason, or your answer"
+        } else if app.pending.is_some() {
             ""
         } else if busy {
             "type to queue the next message"
@@ -667,29 +698,34 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             } else {
                 ""
             };
+            let here = i == p.sel && !p.note;
             let mut l = Line::new(vec![
-                plain(" ".repeat(INDENT + 2)),
+                plain(" ".repeat(INDENT + 1)),
+                span(if here { "› " } else { "  " }, style::accent()),
                 span(format!("{} ", i + 1), style::accent()),
                 span(mark, style::accent()),
-                plain(text::clean(label)),
+                span(
+                    text::clean(label),
+                    if here {
+                        style::bold()
+                    } else {
+                        Style::default()
+                    },
+                ),
             ]);
             if !desc.is_empty() {
                 l.push(span(format!("  {}", text::clean(desc)), style::dim()));
             }
             rows.push(l.truncate(cols));
         }
-        let keys = if q.multi {
-            "1-9 toggle · ↵ done · or type an answer · esc skip"
+        let keys = if p.note {
+            "type the answer below · ↵ sends · esc back to the options"
+        } else if q.multi {
+            "1-9 or space toggles · ↵ done · tab to type an answer · esc skip"
         } else {
-            "1-9 pick · or type an answer and ↵ · esc skip"
+            "1-9 or ↵ picks · tab to type an answer · esc skip"
         };
-        rows.push(
-            Line::new(vec![
-                plain(" ".repeat(INDENT + 2)),
-                span(keys, style::dim()),
-            ])
-            .truncate(cols),
-        );
+        rows.push(hint_row(keys, cols));
         return rows;
     }
     if req.tool == "ExitPlanMode" {
@@ -709,16 +745,15 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 span(format!("… +{} lines", n - keep), style::dim()),
             ]));
         }
-        rows.push(
-            Line::new(vec![
-                plain(" ".repeat(INDENT + 2)),
-                span(
-                    "y build it · n keep planning · or type what to change and ↵",
-                    style::dim(),
-                ),
-            ])
-            .truncate(cols),
-        );
+        rows.extend(option_rows(p, cols));
+        rows.push(hint_row(
+            if p.note {
+                "say what to change below · ↵ sends · esc back"
+            } else {
+                "1-2 or ↵ · tab to say what to change · esc keep planning"
+            },
+            cols,
+        ));
         return rows;
     }
     let call = agent_core::ToolCall {
@@ -758,22 +793,55 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         let max = room.saturating_sub(3).clamp(3, 16);
         rows.extend(transcript::diff_rows(d, cols, max));
     }
-    let mut keys = vec![span("y", style::accent()), span(" allow · ", style::dim())];
-    if !req.rule.is_empty() {
-        keys.push(span("a", style::accent()));
-        keys.push(span(
-            format!(" always {} · ", text::clean(&req.rule)),
-            style::dim(),
-        ));
-    }
-    keys.push(span("n", style::accent()));
-    keys.push(span(" deny · or type why and ↵", style::dim()));
-    let mut k = Line::new(vec![plain(" ".repeat(INDENT + 2))]);
-    for s in keys {
-        k.push(s);
-    }
-    rows.push(k.truncate(cols));
+    rows.extend(option_rows(p, cols));
+    rows.push(hint_row(
+        &if p.note {
+            "tell it why below · ↵ denies with the reason · esc back".to_string()
+        } else {
+            let n = crate::app::answer_options(req).len();
+            format!("1-{n} or ↵ · tab to deny with a reason · esc deny")
+        },
+        cols,
+    ));
     rows
+}
+
+/// The numbered answers of a permission or plan prompt, the highlighted one marked.
+fn option_rows(p: &crate::app::Pending, cols: usize) -> Vec<Line> {
+    crate::app::answer_options(&p.req)
+        .iter()
+        .enumerate()
+        .map(|(i, (a, label))| {
+            let here = i == p.sel && !p.note;
+            let st = match a {
+                crate::app::Answer::Deny => Style::default(),
+                _ if here => style::bold(),
+                _ => Style::default(),
+            };
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 1)),
+                span(if here { "› " } else { "  " }, style::accent()),
+                span(format!("{} ", i + 1), style::accent()),
+                span(
+                    label.clone(),
+                    if here {
+                        st.add_modifier(Modifier::BOLD)
+                    } else {
+                        st
+                    },
+                ),
+            ])
+            .truncate(cols)
+        })
+        .collect()
+}
+
+fn hint_row(text: &str, cols: usize) -> Line {
+    Line::new(vec![
+        plain(" ".repeat(INDENT + 2)),
+        span(text.to_string(), style::dim()),
+    ])
+    .truncate(cols)
 }
 
 fn rewind_rows(app: &App) -> Vec<Line> {
@@ -939,11 +1007,12 @@ mod tests {
             l,
             "  ◆◆◆  Scried for 14s · 2 edits +12 −3 · 3 runs · ↓ 4.1k"
         );
-        // while it rolls, the line keeps its width
-        let rolling = payout_row(&p, 50, false, 100);
+        // the facts are true in the first frame; only the three reels move
+        let first = payout_row(&p, 0, false, 100).text();
+        let landed = payout_row(&p, u64::MAX, false, 100).text();
         assert_eq!(
-            rolling.width(),
-            payout_row(&p, u64::MAX, false, 100).width()
+            first.chars().skip(5).collect::<String>(),
+            landed.chars().skip(5).collect::<String>()
         );
     }
 

@@ -148,6 +148,47 @@ pub struct Pending {
     /// Which question of an `AskUserQuestion` is being answered.
     pub question: usize,
     pub answers: Vec<(String, String)>,
+    /// The highlighted option.
+    pub sel: usize,
+    /// Tab was pressed: the composer holds a reason (or a typed answer), not a message.
+    pub note: bool,
+}
+
+/// How long a question has to be on screen before a key answers it. Keys typed in the
+/// moment it appears were meant for something else.
+pub const ARM: Duration = Duration::from_millis(350);
+
+/// What an option of a permission prompt does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    Always,
+    Deny,
+}
+
+/// The options of a permission or plan prompt, in the order they are numbered.
+pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
+    if req.tool == "ExitPlanMode" {
+        return vec![
+            (Answer::Allow, "build it".into()),
+            (Answer::Deny, "keep planning".into()),
+        ];
+    }
+    let mut v = vec![(Answer::Allow, "allow".into())];
+    if !req.rule.is_empty() {
+        v.push((
+            Answer::Always,
+            format!("always allow {}", crate::text::clean(&req.rule)),
+        ));
+    }
+    v.push((Answer::Deny, "deny".into()));
+    v
+}
+
+impl Pending {
+    pub fn armed(&self) -> bool {
+        self.since.elapsed() >= ARM
+    }
 }
 
 pub struct App {
@@ -449,6 +490,8 @@ impl App {
                     picked,
                     question: 0,
                     answers: Vec::new(),
+                    sel: 0,
+                    note: false,
                 });
                 self.set_progress(Progress::Paused(self.todo_percent()));
                 if !self.focused {

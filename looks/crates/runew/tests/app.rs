@@ -112,8 +112,37 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
     assert!(app.commits.is_empty());
 }
 
+fn arm(app: &mut App) {
+    if let Some(p) = app.pending.as_mut() {
+        p.since -= runew::app::ARM;
+    }
+}
+
 #[test]
-fn a_permission_is_answered_with_one_key_and_a_typed_note_denies() {
+fn typing_never_answers_a_permission() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    let req = agent_core::PermissionRequest {
+        id: "p1".into(),
+        tool: "Write".into(),
+        rule: "src/**".into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req));
+    arm(&mut app);
+    // a sentence that starts with the old one-letter answers
+    typed(&mut app, "actually no");
+    assert!(sent(&mut rx).is_empty(), "letters answered the prompt");
+    assert_eq!(app.editor.text(), "actually no");
+    assert!(app.pending.is_some());
+    // Enter with a draft queues it as a message; it does not answer
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty());
+    assert_eq!(app.queue, ["actually no"]);
+}
+
+#[test]
+fn a_permission_is_a_number_or_enter_once_it_has_been_seen() {
     let (mut app, mut rx) = app();
     app.on_event(Event::TurnStart);
     let req = agent_core::PermissionRequest {
@@ -122,12 +151,28 @@ fn a_permission_is_answered_with_one_key_and_a_typed_note_denies() {
         ..Default::default()
     };
     app.on_event(Event::Permission(req.clone()));
-    key(&mut app, KeyCode::Char('y'));
+    // the moment it appears, Enter is swallowed and a digit is text
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty());
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('1'));
     assert!(matches!(
         &sent(&mut rx)[..],
         [Request::Decide { allow: true, .. }]
     ));
+    // no rule: allow, deny. ↓ then Enter denies
+    app.on_event(Event::Permission(req.clone()));
+    arm(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: false, .. }]
+    ));
+    // tab, a reason, Enter: denied with the reason
     app.on_event(Event::Permission(req));
+    arm(&mut app);
+    key(&mut app, KeyCode::Tab);
     typed(&mut app, "use cargo nextest");
     key(&mut app, KeyCode::Enter);
     match &sent(&mut rx)[..] {

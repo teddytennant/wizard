@@ -8,7 +8,7 @@ use agent_core::{DecideScope, Request};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tuikit::editor::KeyOutcome;
 
-use crate::app::{questions, App, Effect};
+use crate::app::{answer_options, questions, Answer, App, Effect};
 use crate::menu::{self, Kind, List};
 
 const LOCAL: &[(&str, &str)] = &[
@@ -339,111 +339,195 @@ fn rewind_key(app: &mut App, key: KeyEvent) {
 }
 
 /// Keys while the model waits on an answer. Returns false to let the key through to the
-/// composer, which is where a note or a typed answer goes.
+/// composer.
+///
+/// Nothing typed as text can answer: an answer is a digit, or Enter on the highlighted option,
+/// and only with the composer empty and the question on screen for a moment ([`ARM`]). A
+/// letter goes into the composer as the next message would. Tab makes the composer the
+/// reason (or a typed answer), and Enter then sends that.
 fn pending_key(app: &mut App, key: KeyEvent) -> bool {
-    let Some(p) = app.pending.as_mut() else {
+    let Some(p) = app.pending.as_ref() else {
         return false;
     };
-    let draft_empty = app.editor.is_empty();
-    let id = p.req.id.clone();
     let qs = questions(&p.req);
+    let draft_empty = app.editor.is_empty();
+    let armed = p.armed();
+    let note = p.note;
     let plain_key = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-    if !qs.is_empty() {
-        let qi = p.question.min(qs.len() - 1);
-        let q = &qs[qi];
+    let n_opts = if qs.is_empty() {
+        answer_options(&p.req).len()
+    } else {
+        qs[p.question.min(qs.len() - 1)].options.len()
+    };
+    if note {
         match key.code {
-            KeyCode::Char(c) if draft_empty && plain_key && c.is_ascii_digit() && c != '0' => {
-                let i = (c as u8 - b'1') as usize;
-                if i >= q.options.len() {
-                    return true;
-                }
-                if q.multi {
-                    if let Some(v) = p.picked.get_mut(qi).and_then(|v| v.get_mut(i)) {
-                        *v = !*v;
-                    }
-                    return true;
-                }
-                p.answers.push((q.question.clone(), q.options[i].0.clone()));
-            }
-            KeyCode::Enter => {
-                let answer = if !draft_empty {
-                    app.editor.submit()
-                } else if q.multi {
-                    let picks: Vec<String> = q
-                        .options
-                        .iter()
-                        .zip(p.picked.get(qi).cloned().unwrap_or_default())
-                        .filter(|(_, on)| *on)
-                        .map(|(o, _)| o.0.clone())
-                        .collect();
-                    if picks.is_empty() {
-                        return true;
-                    }
-                    picks.join(", ")
+            KeyCode::Enter if !draft_empty => {
+                let text = app.editor.submit();
+                if qs.is_empty() {
+                    answer(app, Answer::Deny, text);
                 } else {
-                    return true;
-                };
-                let p = app.pending.as_mut().expect("checked above");
-                p.answers.push((q.question.clone(), answer));
+                    answer_question(app, text);
+                }
+                true
             }
             KeyCode::Esc => {
-                app.send(Request::Decide {
-                    id,
-                    allow: false,
-                    scope: DecideScope::Once,
-                    note: String::new(),
-                });
-                app.pending = None;
-                app.after_answer();
-                return true;
+                if let Some(p) = app.pending.as_mut() {
+                    p.note = false;
+                }
+                true
             }
-            _ => return false,
+            KeyCode::Enter => true,
+            _ => false,
         }
-        let p = app.pending.as_mut().expect("checked above");
-        p.question += 1;
-        if p.question >= qs.len() {
-            let answers = std::mem::take(&mut p.answers);
-            app.send(Request::Answer { id, answers });
-            app.pending = None;
-            app.after_answer();
+    } else {
+        match key.code {
+            KeyCode::Tab if plain_key => {
+                if let Some(p) = app.pending.as_mut() {
+                    p.note = true;
+                }
+                true
+            }
+            KeyCode::Esc => {
+                answer(app, Answer::Deny, String::new());
+                true
+            }
+            _ if !draft_empty => false,
+            KeyCode::Up => {
+                if let Some(p) = app.pending.as_mut() {
+                    p.sel = (p.sel + n_opts.max(1) - 1) % n_opts.max(1);
+                }
+                true
+            }
+            KeyCode::Down => {
+                if let Some(p) = app.pending.as_mut() {
+                    p.sel = (p.sel + 1) % n_opts.max(1);
+                }
+                true
+            }
+            // in the moment the question appears, Enter answers nothing and a digit is text
+            KeyCode::Enter if !armed => true,
+            KeyCode::Char(_) if !armed => false,
+            KeyCode::Char(c) if plain_key && c.is_ascii_digit() && c != '0' => {
+                let i = (c as u8 - b'1') as usize;
+                if i < n_opts {
+                    pick(app, i, &qs);
+                }
+                true
+            }
+            KeyCode::Char(' ') if !qs.is_empty() => {
+                let sel = app.pending.as_ref().map_or(0, |p| p.sel);
+                pick(app, sel, &qs);
+                true
+            }
+            KeyCode::Enter => {
+                let sel = app.pending.as_ref().map_or(0, |p| p.sel);
+                if qs.is_empty() {
+                    pick(app, sel, &qs);
+                } else {
+                    let q = &qs[app
+                        .pending
+                        .as_ref()
+                        .map_or(0, |p| p.question)
+                        .min(qs.len() - 1)];
+                    if q.multi {
+                        let p = app.pending.as_ref().expect("checked above");
+                        let picks: Vec<String> = q
+                            .options
+                            .iter()
+                            .zip(p.picked.get(p.question).cloned().unwrap_or_default())
+                            .filter(|(_, on)| *on)
+                            .map(|(o, _)| o.0.clone())
+                            .collect();
+                        if picks.is_empty() {
+                            pick(app, sel, &qs);
+                            let p = app.pending.as_ref().expect("checked above");
+                            let one = q.options.get(sel).map(|o| o.0.clone()).unwrap_or_default();
+                            let _ = p;
+                            answer_question(app, one);
+                        } else {
+                            answer_question(app, picks.join(", "));
+                        }
+                    } else {
+                        pick(app, sel, &qs);
+                    }
+                }
+                true
+            }
+            _ => false,
         }
-        return true;
     }
-    let decide = |app: &mut App, allow: bool, scope: DecideScope, note: String| {
-        app.send(Request::Decide {
-            id: id.clone(),
-            allow,
-            scope,
-            note,
-        });
+}
+
+/// Option `i`: an answer to a permission or plan, a pick for a question.
+fn pick(app: &mut App, i: usize, qs: &[crate::app::Question]) {
+    let Some(p) = app.pending.as_mut() else {
+        return;
+    };
+    if qs.is_empty() {
+        let opts = answer_options(&p.req);
+        if let Some(a) = opts.get(i).map(|o| o.0) {
+            answer(app, a, String::new());
+        }
+        return;
+    }
+    let qi = p.question.min(qs.len() - 1);
+    let q = &qs[qi];
+    p.sel = i;
+    if q.multi {
+        if let Some(v) = p.picked.get_mut(qi).and_then(|v| v.get_mut(i)) {
+            *v = !*v;
+        }
+        return;
+    }
+    if let Some(o) = q.options.get(i) {
+        let label = o.0.clone();
+        answer_question(app, label);
+    }
+}
+
+/// The current question is answered with `text`; on to the next, or back to the model.
+fn answer_question(app: &mut App, text: String) {
+    let Some(p) = app.pending.as_mut() else {
+        return;
+    };
+    let qs = questions(&p.req);
+    if qs.is_empty() {
+        return;
+    }
+    let q = &qs[p.question.min(qs.len() - 1)];
+    p.answers.push((q.question.clone(), text));
+    p.question += 1;
+    p.sel = 0;
+    p.note = false;
+    if p.question >= qs.len() {
+        let id = p.req.id.clone();
+        let answers = std::mem::take(&mut p.answers);
+        app.send(Request::Answer { id, answers });
         app.pending = None;
         app.after_answer();
-    };
-    match key.code {
-        KeyCode::Char('y') if draft_empty && plain_key => {
-            decide(app, true, DecideScope::Once, String::new())
-        }
-        KeyCode::Char('a')
-            if draft_empty
-                && plain_key
-                && !app.pending.as_ref().is_some_and(|p| p.req.rule.is_empty()) =>
-        {
-            decide(app, true, DecideScope::Always, String::new())
-        }
-        KeyCode::Char('n') if draft_empty && plain_key => {
-            decide(app, false, DecideScope::Once, String::new())
-        }
-        KeyCode::Esc => decide(app, false, DecideScope::Once, String::new()),
-        KeyCode::Enter if draft_empty => decide(app, true, DecideScope::Once, String::new()),
-        KeyCode::Enter => {
-            let note = app.editor.submit();
-            decide(app, false, DecideScope::Once, note)
-        }
-        _ => return false,
     }
-    true
+}
+
+fn answer(app: &mut App, a: Answer, note: String) {
+    let Some(p) = app.pending.as_ref() else {
+        return;
+    };
+    let id = p.req.id.clone();
+    let (allow, scope) = match a {
+        Answer::Allow => (true, DecideScope::Once),
+        Answer::Always => (true, DecideScope::Always),
+        Answer::Deny => (false, DecideScope::Once),
+    };
+    app.send(Request::Decide {
+        id,
+        allow,
+        scope,
+        note,
+    });
+    app.pending = None;
+    app.after_answer();
 }
 
 impl App {
@@ -468,7 +552,8 @@ impl App {
             self.quit_armed = None;
         }
         if let Some(p) = &self.payout {
-            let landed = p.ended.elapsed().as_millis() as u64 >= crate::feel::PAYOUT_MS
+            let ms = p.ended.elapsed().as_millis() as u64;
+            let landed = ms >= crate::feel::payout_ms(crate::feel::jackpot(&p.reels))
                 || self.caps.reduced_motion;
             // usage comes in just after the turn ends; wait a moment for the real count
             let waited = !p.usage_wait || p.ended.elapsed() > Duration::from_millis(1500);
