@@ -102,6 +102,38 @@ pub fn is_agent(call: &ToolCall) -> bool {
     )
 }
 
+/// All of what a permission request would do, uncut: its command, or what it names.
+pub fn request_text(req: &PermissionRequest) -> String {
+    let cmd = req.input.get("command").and_then(|v| v.as_str());
+    let text = text::clean(cmd.unwrap_or(&req.title));
+    if text.trim().is_empty() {
+        return target(&request_call(req));
+    }
+    text
+}
+
+fn request_call(req: &PermissionRequest) -> ToolCall {
+    ToolCall {
+        name: req.tool.clone(),
+        kind: req.kind,
+        title: req.title.clone(),
+        input: req.input.clone(),
+        diff: req.diff.clone(),
+        ..ToolCall::default()
+    }
+}
+
+/// `request_text` wrapped to `cols`.
+pub fn request_rows(req: &PermissionRequest, cols: usize) -> Vec<Line> {
+    request_text(req)
+        .lines()
+        .flat_map(|l| {
+            let row = Line::new(vec![plain(" ".repeat(INDENT + 2)), plain(l.to_string())]);
+            text::wrap(&row, cols, INDENT + 2)
+        })
+        .collect()
+}
+
 /// What the tool acted on, in one line.
 pub fn target(call: &ToolCall) -> String {
     let from_input = |k: &str| {
@@ -573,14 +605,7 @@ pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
 
 /// What a permission request is about, in one line, for a notification.
 pub fn target_of_request(req: &PermissionRequest) -> String {
-    let call = ToolCall {
-        name: req.tool.clone(),
-        kind: req.kind,
-        title: req.title.clone(),
-        input: req.input.clone(),
-        diff: req.diff.clone(),
-        ..ToolCall::default()
-    };
+    let call = request_call(req);
     format!("{} {}", label(&call), target(&call))
 }
 

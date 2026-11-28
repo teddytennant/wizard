@@ -167,7 +167,11 @@ pub struct Payout {
 /// The prompt the model is holding for an answer.
 pub struct Pending {
     pub req: PermissionRequest,
+    /// When it arrived.
     pub since: Instant,
+    /// When all of it came on screen, `None` while any of it is not. Keys answer only what
+    /// the user can see, so this is what arms them, and not `since`.
+    pub shown: Option<Instant>,
     /// Picks for a multi-select question, by question index.
     pub picked: Vec<Vec<bool>>,
     /// Which question of an `AskUserQuestion` is being answered.
@@ -212,7 +216,7 @@ pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
 
 impl Pending {
     pub fn armed(&self) -> bool {
-        self.since.elapsed() >= ARM
+        self.shown.is_some_and(|t| t.elapsed() >= ARM)
     }
 }
 
@@ -301,6 +305,8 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// Scroll back to the end before the next frame.
+    pub to_end: bool,
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
@@ -439,6 +445,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            to_end: false,
         }
     }
 
@@ -704,6 +711,7 @@ impl App {
                 self.pending = Some(Pending {
                     req,
                     since: Instant::now(),
+                    shown: None,
                     picked,
                     question: 0,
                     answers: Vec::new(),
@@ -1444,7 +1452,7 @@ impl App {
     /// ctrl+o: the whole session. In Rex it opens in a split beside this pane, wrapped to the
     /// split's width; elsewhere in rune's own view, which stays live while it is open.
     pub fn pop_out(&mut self) {
-        if self.log.is_empty() {
+        if self.log.is_empty() && self.pending.is_none() {
             self.flash("nothing to show yet");
             return;
         }
@@ -1468,6 +1476,29 @@ impl App {
             // the loop enters the alternate screen before it draws the first frame of it
             self.view = Some(crate::view::View::default());
         }
+    }
+
+    /// A frame was drawn, or something else took the screen. `whole` is whether every row of
+    /// the waiting question is on it.
+    pub fn question_drawn(&mut self, whole: bool) {
+        let away = self.plan_away();
+        if let Some(p) = &mut self.pending {
+            if !whole || away {
+                p.shown = None;
+            } else if p.shown.is_none() {
+                p.shown = Some(Instant::now());
+            }
+        }
+    }
+
+    /// A plan waits for approval and its text, which is in the conversation and not in the
+    /// question, is scrolled out of view.
+    pub fn plan_away(&self) -> bool {
+        self.below > 0
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| is_plan_request(&p.req))
     }
 
     /// The whole session with nothing cut, at `cols`: every call's full output and diff, each
@@ -1548,6 +1579,18 @@ impl App {
                         );
                     }
                 }
+            }
+        }
+        // what waits for an answer, whole: the prompt may have had to cut it
+        if let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| questions(&p.req).is_empty())
+        {
+            rows.push(crate::view::divider("waiting for your answer", cols));
+            rows.extend(transcript::request_rows(&p.req, cols));
+            if let Some(d) = &p.req.diff {
+                rows.extend(transcript::diff_rows(d, cols, usize::MAX));
             }
         }
         rows

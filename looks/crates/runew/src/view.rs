@@ -36,7 +36,8 @@ pub const LEAVE: &str = "\x1b[2J\x1b[?1007l\x1b[?1049l";
 
 impl View {
     fn refresh(&mut self, app: &App) {
-        let key = (app.log.len() + app.calls.len(), app.cols);
+        let waiting = app.pending.is_some() as usize;
+        let key = (app.log.len() + app.calls.len() + waiting, app.cols);
         if key != self.key || self.lines.is_empty() {
             self.lines = app.transcript_rows(app.cols);
             self.rows = self.lines.iter().map(|l| l.text().to_lowercase()).collect();

@@ -137,9 +137,11 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
     assert!(app.commits.is_empty());
 }
 
+/// The question has been on screen, whole, for long enough to be answered.
 fn arm(app: &mut App) {
-    if let Some(p) = app.pending.as_mut() {
-        p.since -= runew::app::ARM;
+    app.question_drawn(true);
+    if let Some(t) = app.pending.as_mut().and_then(|p| p.shown.as_mut()) {
+        *t -= runew::app::ARM;
     }
 }
 
@@ -653,4 +655,132 @@ fn providers_are_not_switched_in_the_middle_of_a_turn() {
     app.submit("/provider".into());
     assert!(app.menu.is_none() && sent(&mut rx).is_empty());
     assert!(app.flash.is_some(), "it says why");
+}
+
+fn ask(app: &mut App, tool: &str, input: serde_json::Value) {
+    app.on_event(Event::Permission(agent_core::PermissionRequest {
+        id: "q".into(),
+        tool: tool.into(),
+        kind: if tool == "execute" {
+            agent_core::ToolKind::Execute
+        } else {
+            agent_core::ToolKind::Other
+        },
+        title: input
+            .get("command")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .into(),
+        input,
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn a_question_that_has_not_been_drawn_cannot_be_answered_however_old_it_is() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    ask(
+        &mut app,
+        "execute",
+        serde_json::json!({"command": "rm -rf build"}),
+    );
+    app.pending.as_mut().unwrap().since -= std::time::Duration::from_secs(60);
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        sent(&mut rx).is_empty() && app.pending.is_some(),
+        "it was never on screen"
+    );
+    // on screen, then off it again (the ctrl+o view, a stop, a window too small): not answerable
+    arm(&mut app);
+    app.question_drawn(false);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some());
+    // back on screen starts the wait again
+    app.question_drawn(true);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some());
+    arm(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: true, .. }]
+    ));
+}
+
+#[test]
+fn a_plan_scrolled_out_of_view_is_shown_before_it_can_be_approved() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    ask(
+        &mut app,
+        "exit_plan",
+        serde_json::json!({"plan": "1. drop the table"}),
+    );
+    for code in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Tab] {
+        arm(&mut app);
+        app.below = 12;
+        key(&mut app, code);
+        assert!(std::mem::take(&mut app.to_end), "{code:?} goes to the plan");
+        assert!(
+            sent(&mut rx).is_empty() && app.pending.is_some(),
+            "{code:?} only shows it"
+        );
+        assert!(!app.pending.as_ref().unwrap().armed() && app.editor.is_empty());
+    }
+}
+
+#[test]
+fn the_next_of_several_questions_waits_to_be_seen_too() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    let q = |t: &str| serde_json::json!({"question": t, "options": [{"label": "yes"}, {"label": "no"}]});
+    ask(
+        &mut app,
+        "AskUserQuestion",
+        serde_json::json!({"questions": [q("one?"), q("two?")]}),
+    );
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('1'));
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty() && app.pending.as_ref().unwrap().question == 1);
+}
+
+#[test]
+fn the_question_is_pinned_and_shows_the_whole_command() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (60, 30);
+    app.on_event(Event::TurnStart);
+    let cmd = format!(
+        "git status {} && rm -rf /important",
+        "--porcelain ".repeat(8)
+    );
+    ask(&mut app, "execute", serde_json::json!({ "command": cmd }));
+    let (rows, _, flow) = runew::live::build(&mut app);
+    let pinned: Vec<String> = rows[flow..].iter().map(|l| l.text()).collect();
+    assert!(
+        pinned.iter().any(|r| r.contains("1 allow")),
+        "pinned, so scrolling cannot hide it: {pinned:?}"
+    );
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert!(
+        squash(&pinned.concat()).contains(&squash("&& rm -rf /important")),
+        "{pinned:?}"
+    );
+    // more than fits says so, and ctrl+o has all of it
+    app.pending = None;
+    let long: String = (0..60).map(|i| format!("echo step-{i}\n")).collect();
+    ask(&mut app, "execute", serde_json::json!({ "command": long }));
+    let (rows, _, flow) = runew::live::build(&mut app);
+    assert!(
+        rows[flow..].len() <= app.rows,
+        "{} rows",
+        rows[flow..].len()
+    );
+    let text: String = rows[flow..].iter().map(|l| l.text() + "\n").collect();
+    assert!(text.contains("more") && text.contains("ctrl+o"), "{text}");
+    assert!(app
+        .transcript_rows(80)
+        .iter()
+        .any(|l| l.text().contains("step-59")));
 }

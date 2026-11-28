@@ -222,6 +222,7 @@ pub async fn run(
                     in_view = true;
                     last_view.clear();
                 }
+                app.question_drawn(false);
                 let bytes = v.frame(app, screen.rows() as usize);
                 if bytes != last_view {
                     termcap::emit(&bytes);
@@ -237,17 +238,7 @@ pub async fn run(
                     }
                     in_view = false;
                 }
-                if let Render::Full(f) = &screen {
-                    app.below = f.below();
-                }
-                let (live, cursor, flow) = live::build(app);
-                let commits = std::mem::take(&mut app.commits);
-                let ctx = crate::piece::Ctx {
-                    caps: &app.caps,
-                    cwd: &app.cwd,
-                };
-                let bytes = screen.frame(commits, &ctx, &live, flow, cursor);
-                termcap::emit(&bytes);
+                draw(app, &mut screen);
             }
         }
         if app.quit {
@@ -278,6 +269,7 @@ pub async fn run(
                     }
                 }
                 Effect::EditDraft => {
+                    app.question_drawn(false);
                     termcap::emit(&screen.clear());
                     let draft = app.editor.text().to_string();
                     let cwd = app.cwd.clone();
@@ -309,6 +301,7 @@ pub async fn run(
                     });
                 }
                 Effect::Suspend => {
+                    app.question_drawn(false);
                     termcap::emit(&screen.clear());
                     guard.suspend();
                     termcap::emit("rune is suspended · fg to bring it back\r\n");
@@ -409,6 +402,35 @@ pub async fn run(
     Ok(())
 }
 
+/// One frame of the main screen.
+fn draw(app: &mut App, screen: &mut Render) {
+    if let (true, Render::Full(f)) = (std::mem::take(&mut app.to_end), &mut *screen) {
+        f.to_end();
+    }
+    // the footer says how much is below the window, which is only known once the frame is
+    // laid out: when that changed, the rows are built once more
+    for _ in 0..2 {
+        let (live, cursor, flow) = live::build(app);
+        let commits = std::mem::take(&mut app.commits);
+        let ctx = crate::piece::Ctx {
+            caps: &app.caps,
+            cwd: &app.cwd,
+        };
+        let bytes = screen.frame(commits, &ctx, &live, flow, cursor);
+        termcap::emit(&bytes);
+        let below = match &*screen {
+            Render::Full(f) => f.below(),
+            Render::Inline(_) => 0,
+        };
+        let settled = below == app.below;
+        app.below = below;
+        app.question_drawn(live.len() - flow <= screen.rows() as usize);
+        if settled {
+            break;
+        }
+    }
+}
+
 fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => {
@@ -437,7 +459,7 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
                     }
                     _ => {}
                 }
-                if k.code == KeyCode::Enter && app.menu.is_none() {
+                if k.code == KeyCode::Enter && app.menu.is_none() && app.pending.is_none() {
                     f.scroll(-(f.below() as isize), view);
                 }
             }

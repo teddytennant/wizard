@@ -375,6 +375,21 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
     let Some(p) = app.pending.as_ref() else {
         return false;
     };
+    // a plan is read before it is answered: a key pressed while its text is scrolled away
+    // goes back to it, and does nothing else
+    let bare = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let answers = match key.code {
+        KeyCode::Enter | KeyCode::Tab | KeyCode::Esc | KeyCode::Up | KeyCode::Down => true,
+        KeyCode::Char(c) => c.is_ascii_digit() && app.editor.is_empty(),
+        _ => false,
+    };
+    if bare && answers && app.plan_away() {
+        app.to_end = true;
+        app.question_drawn(false);
+        return true;
+    }
     let qs = questions(&p.req);
     let draft_empty = app.editor.is_empty();
     let armed = p.armed();
@@ -526,6 +541,8 @@ fn answer_question(app: &mut App, text: String) {
     p.answers.push((q.question.clone(), text.clone()));
     let asked = crate::text::clean(&q.question);
     p.question += 1;
+    // the next one has not been seen yet
+    p.shown = None;
     p.sel = 0;
     p.note = false;
     if p.question >= qs.len() {

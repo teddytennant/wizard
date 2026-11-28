@@ -126,6 +126,11 @@ impl Full {
         self.anchor = (top < last_top).then_some(top);
     }
 
+    /// Follow the end again.
+    pub fn to_end(&mut self) {
+        self.anchor = None;
+    }
+
     /// Rows of the transcript area for a bottom of `bottom` rows.
     pub fn view_rows(&self, bottom: usize) -> usize {
         (self.rows as usize).saturating_sub(bottom).max(1)

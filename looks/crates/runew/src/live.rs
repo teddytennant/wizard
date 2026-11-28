@@ -62,6 +62,8 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         bottom.push(Line::blank());
         bottom.extend(help_rows(cols));
     }
+    // the question is pinned with the composer, where scrolling back cannot hide it
+    let question_at = bottom.len();
     bottom.push(Line::new(vec![span("─".repeat(cols), style::dim())]));
     let (composer, (cr, cc)) = composer_rows(app);
     let base = bottom.len();
@@ -77,6 +79,26 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         bottom.extend(menu_rows(m, cols));
     }
     bottom.push(footer(app));
+    if app.pending.is_some() {
+        // with room for it, a row of the conversation and a blank one stay above the question
+        let room = app.rows.saturating_sub(bottom.len() + 2);
+        let mut question = permission_rows(app, room);
+        if bottom.len() + question.len() < app.rows {
+            question.insert(0, Line::blank());
+        }
+        cursor = cursor.map(|(r, c)| (r + question.len(), c));
+        bottom.splice(question_at..question_at, question);
+        // keys do not answer a question that is cut off, and it says why
+        if bottom.len() > app.rows {
+            if let Some(last) = bottom.last_mut() {
+                *last = Line::new(vec![
+                    plain(" ".repeat(INDENT)),
+                    span("window too short to answer · esc to deny", style::warn()),
+                ])
+                .truncate(cols);
+            }
+        }
+    }
 
     // what is running, and the question waiting on the user
     let mut middle: Vec<Line> = Vec::new();
@@ -137,15 +159,6 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         middle.push(Line::blank());
         middle.extend(rewind_rows(app));
     }
-    if app.pending.is_some() {
-        let room = app
-            .rows
-            .saturating_sub(bottom.len() + middle.len() + 3)
-            .max(4);
-        middle.push(Line::blank());
-        middle.extend(permission_rows(app, room));
-    }
-
     let max = app.rows.saturating_sub(1).max(1);
     let room = max.saturating_sub(bottom.len() + middle.len()).max(2);
     let mut rows = app.tail_rows(room);
@@ -638,6 +651,8 @@ fn footer(app: &App) -> Line {
         vec![span("ctrl+c again to quit", style::warn())]
     } else if let Some((f, _)) = &app.flash {
         vec![span(f.clone(), style::accent())]
+    } else if app.plan_away() {
+        vec![span("waiting for your answer · End", style::warn())]
     } else if app.below > 0 {
         vec![span(format!("↓ {} more · End", app.below), style::accent())]
     } else if app.turn.is_some() && app.pending.is_none() {
@@ -839,27 +854,39 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         g.style = style::warn();
     }
     rows.push(head);
-    // the whole command, when the header had to cut it
-    let full = transcript::target(&call);
-    let cmd = req
-        .input
-        .get("command")
-        .and_then(|v| v.as_str())
-        .map(text::clean);
-    if let Some(cmd) = cmd.filter(|c| c.len() > full.len() || c.lines().count() > 1) {
-        for l in cmd.lines().take(room.saturating_sub(3).max(2)) {
-            rows.push(
-                Line::new(vec![
-                    plain(" ".repeat(INDENT + 2)),
-                    span(format!("$ {l}"), style::dim()),
-                ])
-                .truncate(cols),
-            );
-        }
+    // what is being approved, all of it, when the header had to cut it
+    let room = room.saturating_sub(rows.len() + answer_rows(p) + 1);
+    let mut detail = Vec::new();
+    if !rows[0]
+        .text()
+        .contains(transcript::request_text(req).trim())
+    {
+        detail = transcript::request_rows(req, cols);
     }
+    if detail.len() > room {
+        let keep = room.saturating_sub(1);
+        let more = detail.len() - keep;
+        detail.truncate(keep);
+        detail.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(
+                    format!("… +{more} more rows · ctrl+o shows all of it"),
+                    style::warn(),
+                ),
+            ])
+            .truncate(cols),
+        );
+    }
+    let room = room.saturating_sub(detail.len());
+    rows.extend(detail);
     if let Some(d) = &req.diff {
-        let max = room.saturating_sub(3).clamp(3, 16);
-        rows.extend(transcript::diff_rows(d, cols, max));
+        // one row of the room is for the count of what does not fit
+        rows.extend(transcript::diff_rows(
+            d,
+            cols,
+            room.saturating_sub(1).min(16),
+        ));
     }
     rows.extend(option_rows(p, cols));
     rows.push(hint_row(
@@ -871,6 +898,10 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         cols,
     ));
     rows
+}
+
+fn answer_rows(p: &crate::app::Pending) -> usize {
+    crate::app::answer_options(&p.req).len()
 }
 
 /// The numbered answers of a permission or plan prompt, the highlighted one marked.
