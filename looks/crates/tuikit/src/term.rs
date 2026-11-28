@@ -54,6 +54,9 @@ pub struct TermOptions {
     /// when the terminal supports it.
     pub keyboard_enhancement: bool,
     pub hide_cursor: bool,
+    /// Only button and wheel reports (modes 1000 and 1006), not every movement of the pointer
+    /// the way `mouse` asks for. Undone on every way out, a signal included, like the rest.
+    pub wheel: bool,
 }
 
 impl Default for TermOptions {
@@ -65,6 +68,7 @@ impl Default for TermOptions {
             focus_events: false,
             keyboard_enhancement: true,
             hide_cursor: false,
+            wheel: false,
         }
     }
 }
@@ -89,6 +93,8 @@ const F_TITLE: u16 = 512;
 const F_SYNC: u16 = 1024;
 /// Mode 2027, grapheme clusters.
 const F_G2027: u16 = 2048;
+/// Modes 1000 and 1006: buttons and the wheel.
+const F_WHEEL: u16 = 4096;
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static KBD_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -253,6 +259,9 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
     }
     if flags & F_MOUSE != 0 {
         queue!(w, DisableMouseCapture)?;
+    }
+    if flags & F_WHEEL != 0 {
+        w.write_all(b"\x1b[?1006l\x1b[?1000l")?;
     }
     queue!(w, Show)?;
     if flags & F_ALT != 0 {
@@ -428,6 +437,11 @@ impl TermGuard {
             }
             if opts.hide_cursor {
                 execute!(out, Hide)?;
+            }
+            if opts.wheel {
+                out.write_all(b"\x1b[?1000h\x1b[?1006h")?;
+                out.flush()?;
+                flag_set(F_WHEEL, true);
             }
             Ok(())
         })();

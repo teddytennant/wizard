@@ -235,6 +235,7 @@ async fn run(args: Args) -> Result<String> {
         focus_events: true,
         keyboard_enhancement: true,
         hide_cursor: false,
+        wheel: false,
     })?;
     // Ctrl+\\ is a key here, not a core dump.
     ignore_sigquit();
