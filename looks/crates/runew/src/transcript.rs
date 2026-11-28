@@ -498,7 +498,12 @@ pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
                 } else {
                     l.push(span(body, st));
                 }
-                rows.push(l.truncate(cols));
+                // the uncut view wraps a long line under its code column; the scrollback cuts it
+                if max == usize::MAX {
+                    rows.extend(wrap(&l, cols, INDENT + 1 + numw + 3));
+                } else {
+                    rows.push(l.truncate(cols));
+                }
             }
         }
     }

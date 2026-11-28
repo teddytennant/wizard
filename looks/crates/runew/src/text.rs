@@ -240,11 +240,17 @@ pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
     for (text, style, link, is_space) in tokens {
         let w = width(&text);
         if is_space {
-            if used + w <= room(&rows) && used > 0 {
+            // a row's own indent is kept: on the first row it is the line's (a gutter, the
+            // program's indentation); a wrapped row gets the hang instead, so a space that
+            // would start it, or end the row before it, is dropped
+            let keep = if rows.is_empty() {
+                used + w <= room(&rows)
+            } else {
+                used > 0 && used + w <= room(&rows)
+            };
+            if keep {
                 row.spans.push(Span { text, style, link });
                 used += w;
-            } else if used > 0 {
-                // the space that would end the row is dropped
             }
             continue;
         }
@@ -253,7 +259,9 @@ pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
             used += w;
             continue;
         }
-        if used > 0 {
+        // a word too long for any row starts filling this one; a shorter one moves down
+        let next_room = cols.saturating_sub(hang).max(1);
+        if used > 0 && w <= next_room {
             trim_trailing_space(&mut row);
             rows.push(std::mem::take(&mut row));
             used = 0;
@@ -261,7 +269,7 @@ pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
         // break a word that does not fit on an empty row
         let mut rest = text.as_str();
         loop {
-            let fit = room(&rows);
+            let fit = room(&rows).saturating_sub(used);
             let piece = take_cols(rest, fit.max(1));
             let piece = if piece.is_empty() {
                 rest.graphemes(true).next().unwrap_or("").to_string()
@@ -463,6 +471,29 @@ mod tests {
             texts(&wrap(&l, 10, 2)),
             ["the quick", "  brown", "  fox", "  jumps"]
         );
+    }
+
+    #[test]
+    fn wrap_keeps_the_lines_own_indent() {
+        let l = Line::new(vec![
+            plain("    "),
+            plain("  File \"x.py\", line 3, in main and more"),
+        ]);
+        let rows = texts(&wrap(&l, 24, 6));
+        assert!(rows[0].starts_with("      File"), "{rows:?}");
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|r| r.starts_with("      ") && !r.starts_with("       ")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_word_longer_than_any_row_starts_on_the_row_it_follows() {
+        let l = Line::new(vec![plain("   ╰ "), plain("x".repeat(30))]);
+        let rows = texts(&wrap(&l, 12, 5));
+        assert!(rows[0].starts_with("   ╰ xxxxxxx"), "{rows:?}");
     }
 
     #[test]

@@ -411,9 +411,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
     if text.is_empty() {
         let hint = if app.pending.as_ref().is_some_and(|p| p.note) {
             "why"
-        } else if app.pending.is_some() {
-            ""
-        } else if busy {
+        } else if app.pending.is_some() || busy {
             ""
         } else if !app.spoken {
             "? for shortcuts"
