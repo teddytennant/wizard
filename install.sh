@@ -1959,7 +1959,7 @@ build_from_source() {
 # --- full looks ---------------------------------------------------------
 #
 # Current releases ship wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-# wizard-ui-grok, wizard-ui-jcode and wizard-ui-claude in the same tarball as
+# wizard-ui-grok, wizard-ui-jcode, wizard-ui-claude and wizard-ui-rune in the same tarball as
 # wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
 # source install, or a tarball that did not contain them. A missing toolchain
 # or a failed build is a warning: wizard itself is already installed, and /ui
@@ -1978,7 +1978,7 @@ look_bundled() {
 
 install_bundled_looks() {
     local unpack="$1" name bin
-    for name in opencode pi codex grok jcode claude; do
+    for name in opencode pi codex grok jcode claude rune; do
         bin="$(find "$unpack" -type f -name "wizard-ui-${name}" | head -n1 || true)"
         if [ -z "$bin" ]; then
             continue
@@ -2000,7 +2000,7 @@ install_looks() {
         return
     fi
     local missing=0 name
-    for name in opencode pi codex grok jcode claude; do
+    for name in opencode pi codex grok jcode claude rune; do
         look_bundled "$name" || missing=1
     done
     if [ "$missing" = 0 ]; then
@@ -2008,7 +2008,7 @@ install_looks() {
     fi
     if ! cargo_works; then
         warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-jcode, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude next to wizard."
+        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-jcode, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-ui-rune next to wizard."
         return
     fi
     # A source install has already cloned the tree the looks are in.
@@ -2032,13 +2032,13 @@ install_looks() {
             return
         fi
     fi
-    say "Building the full looks (codex, grok, jcode, opencode, pi, claude) ..."
-    if ! ( cd "${src}/looks" && cargo build --release -p codexw -p grokw -p jcodew -p openw -p piw -p claudew ); then
+    say "Building the full looks (codex, grok, jcode, opencode, pi, claude, rune) ..."
+    if ! ( cd "${src}/looks" && cargo build --release -p codexw -p grokw -p jcodew -p openw -p piw -p claudew -p runew ); then
         warn "the full looks failed to build; wizard is installed without them"
         return
     fi
     local name bin
-    for name in codex grok jcode opencode pi claude; do
+    for name in codex grok jcode opencode pi claude rune; do
         if look_bundled "$name"; then
             continue
         fi

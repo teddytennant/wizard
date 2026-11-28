@@ -280,7 +280,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       # The six full looks (wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-      # wizard-ui-grok, wizard-ui-jcode, wizard-ui-claude) ship in the same tarball as wizard. install.sh and
+      # wizard-ui-grok, wizard-ui-jcode, wizard-ui-claude, wizard-ui-rune) ship in the same tarball as wizard. install.sh and
       # wizard update place them beside it, so a machine without cargo still
       # gets /ui opencode and the rest. They are built from looks/, their own
       # cargo workspace in this tree.
@@ -305,7 +305,7 @@ jobs:
           RUSTFLAGS: ${{ contains(matrix.target, '-musl') && '-C target-feature=+crt-static' || '' }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked --target ${{ matrix.target }} -p openw -p piw -p codexw -p grokw -p jcodew -p claudew
+        run: cargo build --release --locked --target ${{ matrix.target }} -p openw -p piw -p codexw -p grokw -p jcodew -p claudew -p runew
 
       - name: Package
         run: |
@@ -322,9 +322,10 @@ jobs:
           cp "$looks/grokw" "$stage/wizard-ui-grok"
           cp "$looks/jcodew" "$stage/wizard-ui-jcode"
           cp "$looks/claudew" "$stage/wizard-ui-claude"
+          cp "$looks/runew" "$stage/wizard-ui-rune"
           strip "$stage"/*
           tar -C "$stage" -czf "wizard-${{ matrix.target }}.tar.gz" \
-            wizard wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-jcode wizard-ui-claude
+            wizard wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-jcode wizard-ui-claude wizard-ui-rune
 
       # Start what we are about to ship. Deliberately the unpacked tarball and
       # not target/release/wizard: strip and tar are the last two things that
@@ -351,7 +352,7 @@ jobs:
           rm -rf musl-check && mkdir musl-check
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C musl-check
           found=0
-          for bin in musl-check/wizard musl-check/wizard-ui-opencode musl-check/wizard-ui-pi musl-check/wizard-ui-codex musl-check/wizard-ui-grok musl-check/wizard-ui-jcode musl-check/wizard-ui-claude; do
+          for bin in musl-check/wizard musl-check/wizard-ui-opencode musl-check/wizard-ui-pi musl-check/wizard-ui-codex musl-check/wizard-ui-grok musl-check/wizard-ui-jcode musl-check/wizard-ui-claude musl-check/wizard-ui-rune; do
             test -f "$bin"
             found=$((found + 1))
             if readelf -l "$bin" | grep -q INTERP; then

@@ -1,7 +1,7 @@
 //! UI skins: which interface Wizard starts in.
 //!
 //! [`crate::theme`] answers "what color is an accent". This module answers the
-//! other half: which look is on. Seven ship:
+//! other half: which look is on. Eight ship:
 //!
 //! - `wizard` — the house look, drawn in this process: one rule over the
 //!   composer, `❯`/`·` gutters, a status line of facts and nothing decorative.
@@ -9,6 +9,9 @@
 //!   which the other looks do not use.
 //! - `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` — full terminal UIs
 //!   with those layouts.
+//! - `rune` — Wizard's own full UI that never takes the alternate screen: the
+//!   conversation is the terminal's scrollback, and only the live region at the
+//!   bottom is redrawn.
 //!   `/ui` and onboarding write `[ui] skin` and start the matching
 //!   `wizard-ui-*` binary next to this one. The product name inside each is
 //!   Wizard. The look is the only thing that differs.
@@ -85,11 +88,13 @@ pub enum Skin {
     Jcode,
     /// Claude Code's layout, as a full UI.
     Claude,
+    /// Wizard's inline UI: the conversation lives in the terminal's scrollback.
+    Rune,
 }
 
 impl Skin {
     /// Every skin, in the order pickers and listings show them.
-    pub const ALL: [Skin; 7] = [
+    pub const ALL: [Skin; 8] = [
         Skin::Wizard,
         Skin::Codex,
         Skin::Grok,
@@ -97,6 +102,7 @@ impl Skin {
         Skin::Pi,
         Skin::Jcode,
         Skin::Claude,
+        Skin::Rune,
     ];
 
     /// The key written to `[ui] skin` and accepted by `/ui <name>`.
@@ -109,6 +115,7 @@ impl Skin {
             Skin::Pi => "pi",
             Skin::Jcode => "jcode",
             Skin::Claude => "claude",
+            Skin::Rune => "rune",
         }
     }
 
@@ -122,6 +129,7 @@ impl Skin {
             Skin::Pi => "pi",
             Skin::Jcode => "jcode",
             Skin::Claude => "claude",
+            Skin::Rune => "rune",
         }
     }
 
@@ -135,6 +143,7 @@ impl Skin {
             Skin::Pi => "the pi layout, as its own UI (restarts into it)",
             Skin::Jcode => "the jcode layout, as its own UI (restarts into it)",
             Skin::Claude => "the claude code layout, as its own UI (restarts into it)",
+            Skin::Rune => "inline, in your terminal's own scrollback (restarts into it)",
         }
     }
 
@@ -150,6 +159,7 @@ impl Skin {
             Skin::Pi => Some("wizard-ui-pi"),
             Skin::Jcode => Some("wizard-ui-jcode"),
             Skin::Claude => Some("wizard-ui-claude"),
+            Skin::Rune => Some("wizard-ui-rune"),
         }
     }
 
@@ -171,6 +181,7 @@ impl Skin {
             "pi" | "piw" => Some(Skin::Pi),
             "jcode" | "j-code" | "jcodew" => Some(Skin::Jcode),
             "claude" | "claude-code" | "claudecode" | "claudew" => Some(Skin::Claude),
+            "rune" | "runew" | "inline" => Some(Skin::Rune),
             _ => None,
         }
     }
@@ -191,7 +202,9 @@ impl Skin {
             // Pi, OpenCode, jcode and claude share this frame and keep the monochrome palette,
             // which is also what a name that does not load falls back to.
             Skin::Wizard => "wizard",
-            Skin::Opencode | Skin::Pi | Skin::Jcode | Skin::Claude => crate::theme::DEFAULT_THEME,
+            Skin::Opencode | Skin::Pi | Skin::Jcode | Skin::Claude | Skin::Rune => {
+                crate::theme::DEFAULT_THEME
+            }
             Skin::Codex => "codex",
             Skin::Grok => "grok",
         }
@@ -202,7 +215,9 @@ impl Skin {
     /// exhaustive and the old chrome tests still have something to draw.
     pub fn chrome(self) -> &'static Chrome {
         match self {
-            Skin::Wizard | Skin::Opencode | Skin::Pi | Skin::Jcode | Skin::Claude => &WIZARD,
+            Skin::Wizard | Skin::Opencode | Skin::Pi | Skin::Jcode | Skin::Claude | Skin::Rune => {
+                &WIZARD
+            }
             Skin::Codex => &CODEX,
             Skin::Grok => &GROK,
         }

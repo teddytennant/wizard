@@ -104,6 +104,7 @@ fn house_skin() -> bool {
             | skin::Skin::Pi
             | skin::Skin::Jcode
             | skin::Skin::Claude
+            | skin::Skin::Rune
     )
 }
 
@@ -187,13 +188,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match skin::active() {
         skin::Skin::Codex => codex::draw(frame, app),
         skin::Skin::Grok => grok::draw(frame, app),
-        // Opencode, Pi, Jcode and Claude have no in-process frame. If one is active
+        // Opencode, Pi, Jcode, Claude and Rune have no in-process frame. If one is active
         // here, the companion exec failed and the house frame is the fallback.
         skin::Skin::Wizard
         | skin::Skin::Opencode
         | skin::Skin::Pi
         | skin::Skin::Jcode
-        | skin::Skin::Claude => draw_house(frame, app),
+        | skin::Skin::Claude
+        | skin::Skin::Rune => draw_house(frame, app),
     }
     // A drag over an overlay copies the overlay, which has no gutter.
     if overlay_open(app) {
