@@ -63,6 +63,15 @@ pub fn options(full: bool) -> TermOptions {
     }
 }
 
+/// A status rune never posts, so the next real one always goes out.
+fn unsent_status() -> agent_core::status::Status {
+    agent_core::status::Status {
+        state: agent_core::status::State::Error,
+        msg: "\0".into(),
+        title: String::new(),
+    }
+}
+
 /// The process groups of everything below this process, other than our own: wizard starts
 /// each shell command in a group of its own. Read from /proc, so it is empty off Linux.
 fn descendant_groups() -> Vec<i32> {
@@ -212,11 +221,7 @@ pub async fn run(
     let mut dirty = true;
     let mut own_stop = false;
     // not a status rune would post, so the first frame says "idle" too
-    let mut last_status = agent_core::status::Status {
-        state: agent_core::status::State::Error,
-        msg: "\0".into(),
-        title: String::new(),
-    };
+    let mut last_status = unsent_status();
     let mut last_view = String::new();
     let mut in_view = false;
     loop {
@@ -357,6 +362,8 @@ pub async fn run(
                     }
                     let _ = guard.resume();
                     screen.forget();
+                    // the terminal dropped the status when the job stopped: send it again
+                    last_status = unsent_status();
                     own_stop = true;
                 }
                 Effect::Continue => {
@@ -368,6 +375,7 @@ pub async fn run(
                         guard.suspend();
                         let _ = guard.resume();
                         screen.forget();
+                        last_status = unsent_status();
                     }
                 }
             }
