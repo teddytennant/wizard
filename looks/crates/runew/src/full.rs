@@ -21,8 +21,14 @@ pub struct Full {
     /// The pieces laid out at `laid_at`, end to end.
     lines: Vec<Line>,
     laid_at: usize,
-    /// Rows scrolled up from the bottom of the transcript.
-    pub up: usize,
+    /// Scrolled back: the row of the conversation at the top of the window, held there while
+    /// anything below it grows. `None` follows the end.
+    anchor: Option<usize>,
+    /// Rows of the conversation and the window's height at the last frame, for scrolling.
+    total: usize,
+    view: usize,
+    /// Rows below the window at the last frame.
+    below: usize,
     /// Where the cursor was left, `None` when hidden.
     cursor_at: Option<(usize, usize)>,
 }
@@ -37,7 +43,10 @@ impl Full {
             pieces: Vec::new(),
             lines: Vec::new(),
             laid_at: 0,
-            up: 0,
+            anchor: None,
+            total: 0,
+            view: 1,
+            below: 0,
             cursor_at: None,
         }
     }
@@ -85,12 +94,8 @@ impl Full {
         let w = self.row_cols();
         for p in pieces {
             if self.laid_at == w {
-                let rows = Self::lay(&p, w, ctx);
-                // a reader scrolled up keeps their place as new rows arrive below
-                if self.up > 0 {
-                    self.up += rows.len();
-                }
-                self.lines.extend(rows);
+                // rows arrive below a reader who scrolled back: the anchor holds their place
+                self.lines.extend(Self::lay(&p, w, ctx));
             }
             self.pieces.push(p);
         }
@@ -101,19 +106,24 @@ impl Full {
     fn relay(&mut self, ctx: &Ctx) {
         let w = self.row_cols();
         if self.laid_at != w {
+            let before = self.lines.len().max(1);
             self.lines = self
                 .pieces
                 .iter()
                 .flat_map(|p| Self::lay(p, w, ctx))
                 .collect();
+            // the same place, about, in the conversation laid out again
+            self.anchor = self.anchor.map(|a| a * self.lines.len() / before);
             self.laid_at = w;
         }
     }
 
-    pub fn scroll(&mut self, by: isize, view: usize) {
-        let max = self.lines.len().saturating_sub(view);
-        let up = self.up as isize + by;
-        self.up = up.clamp(0, max as isize) as usize;
+    /// Scroll `by` rows back (negative: forward). Reaching the end follows it again.
+    pub fn scroll(&mut self, by: isize, _view: usize) {
+        let last_top = self.total.saturating_sub(self.view);
+        let top = self.anchor.unwrap_or(last_top) as isize - by;
+        let top = top.clamp(0, last_top as isize) as usize;
+        self.anchor = (top < last_top).then_some(top);
     }
 
     /// Rows of the transcript area for a bottom of `bottom` rows.
@@ -123,7 +133,7 @@ impl Full {
 
     /// Rows of transcript below the window, when scrolled up.
     pub fn below(&self) -> usize {
-        self.up
+        self.below
     }
 
     /// One frame. The transcript and `live[..flow]` (what is still moving in the
@@ -152,10 +162,18 @@ impl Full {
             .collect();
         let view = rows - pinned.len();
         let content: Vec<&Line> = self.lines.iter().chain(moving.iter()).collect();
-        let max_up = content.len().saturating_sub(view);
-        self.up = self.up.min(max_up);
-        let end = content.len() - self.up;
-        let start = end.saturating_sub(view);
+        let last_top = content.len().saturating_sub(view);
+        let start = match self.anchor {
+            Some(a) if a < last_top => a,
+            _ => {
+                self.anchor = None;
+                last_top
+            }
+        };
+        let end = (start + view).min(content.len());
+        self.total = content.len();
+        self.view = view;
+        self.below = content.len() - end;
         let mut screen: Vec<String> = Vec::with_capacity(rows);
         for i in 0..view {
             // a short conversation starts at the top, like a page, with what is running
@@ -278,6 +296,33 @@ mod tests {
         f.push(vec![rows(&["row 20"])], &ctx(&e));
         let s = t.show(f.frame(&ctx(&e), &bottom, 0, None));
         assert_eq!(s[0], "row 10");
+    }
+
+    #[test]
+    fn a_reader_scrolled_back_stays_put_while_the_turn_grows() {
+        let e = env();
+        let mut t = Term::new(6, 30);
+        let mut f = Full::new(30, 6, Encoding::default());
+        let many: Vec<String> = (0..20).map(|i| format!("row {i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        f.push(vec![rows(&many)], &ctx(&e));
+        let mut live = vec![l("› x")];
+        t.show(f.frame(&ctx(&e), &live, 0, None));
+        f.scroll(5, 5);
+        let s = t.show(f.frame(&ctx(&e), &live, 0, None));
+        assert_eq!(s[0], "row 10");
+        // the running part of the turn gains rows under the window
+        for i in 0..4 {
+            live.insert(0, l(&format!("streaming {i}")));
+            let s = t.show(f.frame(&ctx(&e), &live, i + 1, None));
+            assert_eq!(s[0], "row 10", "frame {i}");
+        }
+        assert!(f.below() > 0);
+        // back to the end follows it again
+        f.scroll(-1000, 5);
+        let s = t.show(f.frame(&ctx(&e), &live, 4, None));
+        assert_eq!(f.below(), 0);
+        assert!(s[..5].iter().any(|r| r.starts_with("streaming")), "{s:?}");
     }
 
     #[test]
