@@ -80,7 +80,11 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
                 continue;
             };
             // the call waiting on the user is the question below, not a row of its own
-            if app.pending.is_some() && call.status == ToolStatus::Pending {
+            if app
+                .pending
+                .as_ref()
+                .is_some_and(|p| call.status == ToolStatus::Pending || call.name == p.req.tool)
+            {
                 continue;
             }
             let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
@@ -121,6 +125,10 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
             middle.push(Line::blank());
             middle.extend(todo_rows(&app.todos, cols, true));
         }
+    }
+    if app.rewind.is_some() {
+        middle.push(Line::blank());
+        middle.extend(rewind_rows(app));
     }
     if app.pending.is_some() {
         let room = app
@@ -455,6 +463,13 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
         rows.push(Line::new(vec![plain("  "), span(what, style::dim())]));
         return rows;
     }
+    if m.kind == Kind::Rewind {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span("rewind ", style::accent()),
+            span("to before which message?", style::dim()),
+        ]));
+    }
     if m.kind == Kind::History {
         rows.push(Line::new(vec![
             plain("  "),
@@ -761,12 +776,93 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     rows
 }
 
+fn rewind_rows(app: &App) -> Vec<Line> {
+    let Some(r) = &app.rewind else {
+        return Vec::new();
+    };
+    let cols = app.cols;
+    let first = text::clean(r.text.lines().next().unwrap_or(""));
+    let mut rows = vec![Line::new(vec![
+        plain(" ".repeat(INDENT)),
+        span("↶ ", style::accent()),
+        span("rewind to before ", Style::default()),
+        span(format!("“{first}”"), style::bold()),
+    ])
+    .truncate(cols)];
+    let pad = || plain(" ".repeat(INDENT + 2));
+    let Some(p) = &r.preview else {
+        rows.push(Line::new(vec![
+            pad(),
+            span("asking what it would undo…", style::dim()),
+        ]));
+        return rows;
+    };
+    let code = if p.can_rewind_files && !p.files.is_empty() {
+        let names: Vec<&str> = p.files.iter().map(String::as_str).take(4).collect();
+        let more = if p.files.len() > 4 {
+            format!(" +{}", p.files.len() - 4)
+        } else {
+            String::new()
+        };
+        vec![
+            span("code  ", style::accent()),
+            plain(transcript::count(p.files.len(), "file", "files")),
+            span(format!("  +{}", p.insertions), style::ok()),
+            span(format!(" −{}", p.deletions), style::err()),
+            span(format!("  {}{more}", names.join(", ")), style::dim()),
+        ]
+    } else if p.can_rewind_files {
+        vec![
+            span("code  ", style::accent()),
+            span("nothing changed since", style::dim()),
+        ]
+    } else {
+        vec![
+            span("code  ", style::dim()),
+            span("can't be put back", style::dim()),
+        ]
+    };
+    let mut l = Line::new(vec![pad()]);
+    for s in code {
+        l.push(s);
+    }
+    rows.push(l.truncate(cols));
+    if !p.note.is_empty() {
+        rows.push(Line::new(vec![pad(), span(text::clean(&p.note), style::dim())]).truncate(cols));
+    }
+    let mut keys = Line::new(vec![pad()]);
+    let both = p.can_rewind_conversation && p.can_rewind_files;
+    if both {
+        keys.push(span("↵", style::accent()));
+        keys.push(span(" code and conversation · ", style::dim()));
+        keys.push(span("c", style::accent()));
+        keys.push(span(" conversation only · ", style::dim()));
+        keys.push(span("f", style::accent()));
+        keys.push(span(" code only · ", style::dim()));
+    } else if p.can_rewind_conversation || p.can_rewind_files {
+        keys.push(span("↵", style::accent()));
+        keys.push(span(
+            if p.can_rewind_conversation {
+                " conversation · "
+            } else {
+                " code · "
+            },
+            style::dim(),
+        ));
+    }
+    keys.push(span("esc", style::accent()));
+    keys.push(span(" cancel", style::dim()));
+    rows.push(keys.truncate(cols));
+    rows
+}
+
 fn help_rows(cols: usize) -> Vec<Line> {
     const KEYS: &[(&str, &str)] = &[
         ("↵", "send · queue while busy"),
         ("shift+↵ alt+↵", "new line"),
         ("esc", "stop the turn · close"),
-        ("↑ ↓", "earlier messages"),
+        ("esc esc", "rewind to an earlier message"),
+        ("↑ ↓", "earlier messages · ↑ edits the queue"),
         ("ctrl+r", "search what you sent"),
         ("/  @  !", "commands · files · shell"),
         ("ctrl+o", "last output in full"),

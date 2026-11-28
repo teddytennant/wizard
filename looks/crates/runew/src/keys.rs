@@ -17,6 +17,7 @@ const LOCAL: &[(&str, &str)] = &[
     ("model", "switch model"),
     ("copy", "copy the last reply"),
     ("view", "the last tool output in full"),
+    ("rewind", "go back to before an earlier message"),
     ("keys", "what the keys do"),
     ("quit", "leave"),
 ];
@@ -38,6 +39,10 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         }
     }
     if app.pending.is_some() && pending_key(app, key) {
+        return;
+    }
+    if app.rewind.is_some() {
+        rewind_key(app, key);
         return;
     }
     if app.menu.is_some() && menu_key(app, key) {
@@ -64,6 +69,21 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => {
             if app.turn.is_some() {
                 app.interrupt();
+            } else if app
+                .esc_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(600))
+            {
+                app.esc_at = None;
+                app.open_rewind();
+            } else {
+                app.esc_at = Some(Instant::now());
+            }
+            return;
+        }
+        // the newest queued message back into the composer, to change or drop it
+        KeyCode::Up if app.editor.is_empty() && !app.queue.is_empty() => {
+            if let Some(q) = app.queue.pop() {
+                app.editor.set_text(&q);
             }
             return;
         }
@@ -152,7 +172,7 @@ pub fn refresh_menu(app: &mut App) {
     let cursor = app.editor.cursor();
     let keep_other = matches!(
         app.menu.as_ref().map(|m| m.kind),
-        Some(Kind::Models | Kind::Sessions | Kind::History)
+        Some(Kind::Models | Kind::Sessions | Kind::History | Kind::Rewind)
     );
     if keep_other {
         return;
@@ -236,12 +256,14 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
             m.filter(&q);
             true
         }
-        KeyCode::Char(c) if matches!(kind, Kind::Models | Kind::Sessions) && !ctrl => {
+        KeyCode::Char(c)
+            if matches!(kind, Kind::Models | Kind::Sessions | Kind::Rewind) && !ctrl =>
+        {
             let q = format!("{}{c}", m.query);
             m.filter(&q);
             true
         }
-        KeyCode::Backspace if matches!(kind, Kind::Models | Kind::Sessions) => {
+        KeyCode::Backspace if matches!(kind, Kind::Models | Kind::Sessions | Kind::Rewind) => {
             let mut q = m.query.clone();
             q.pop();
             m.filter(&q);
@@ -293,6 +315,26 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         Kind::History => {
             app.editor.set_text(&item.value);
         }
+        Kind::Rewind => {
+            if let Ok(turn) = item.value.parse() {
+                app.preview_rewind(turn);
+            }
+        }
+    }
+}
+
+/// Keys while a rewind waits on its choice.
+fn rewind_key(app: &mut App, key: KeyEvent) {
+    let (files_ok, conv_ok) = match app.rewind.as_ref().and_then(|r| r.preview.as_ref()) {
+        Some(p) => (p.can_rewind_files, p.can_rewind_conversation),
+        None => (false, false),
+    };
+    match key.code {
+        KeyCode::Esc => app.rewind = None,
+        KeyCode::Enter => app.do_rewind(conv_ok, files_ok),
+        KeyCode::Char('c') if conv_ok => app.do_rewind(true, false),
+        KeyCode::Char('f') if files_ok => app.do_rewind(false, true),
+        _ => {}
     }
 }
 

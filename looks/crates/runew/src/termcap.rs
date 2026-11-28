@@ -100,8 +100,10 @@ impl Caps {
             )
     }
 
+    /// Rex's split API can put a pane beside this one. Not through a nested multiplexer:
+    /// the block Rex names is then the one tmux runs in, not the pane rune is in.
     pub fn in_rex(&self) -> bool {
-        self.rex_block.is_some()
+        self.rex_block.is_some() && !self.nested_mux
     }
 
     /// A `file://` URL for a path, absolute against `cwd`.
@@ -228,6 +230,9 @@ mod tests {
         let c = caps(&[("TERM_PROGRAM", "ghostty"), ("REX_BLOCK", "block:1")]);
         assert_eq!(c.term, Term::Rex);
         assert!(c.in_rex() && c.progress());
+        // tmux inside a Rex block inherits REX_BLOCK, which names the block tmux is in
+        let c = caps(&[("REX_BLOCK", "block:1"), ("TMUX", "/tmp/t,1,0")]);
+        assert!(!c.in_rex());
     }
 
     #[test]

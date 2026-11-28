@@ -87,7 +87,10 @@ pub async fn run(
                 Effect::Pager { title, text } => {
                     if app.caps.in_rex() {
                         match rex_split(app, &title, &text) {
-                            Ok(()) => app.flash("opened beside this pane"),
+                            Ok(id) => {
+                                app.popout_block = id;
+                                app.flash("opened beside this pane · q closes it");
+                            }
                             Err(e) => app.flash(format!("rex split failed: {e}")),
                         }
                     } else {
@@ -313,8 +316,23 @@ fn scratch_file(stem: &str, text: &str) -> Result<PathBuf> {
 }
 
 /// The text in a Rex split to the right of this pane. `q` closes it.
-fn rex_split(app: &App, title: &str, text: &str) -> Result<()> {
+/// The next pop-out replaces the last one rather than stacking another beside it. Returns
+/// the new block's id.
+fn rex_split(app: &App, title: &str, text: &str) -> Result<Option<String>> {
     let path = scratch_file(title, text)?;
+    if let Some(old) = &app.popout_block {
+        let mut close = std::process::Command::new("rex");
+        close.args(["block", "close"]);
+        if let Some(s) = &app.caps.rex_session {
+            close.args(["-s", s]);
+        }
+        let _ = close
+            .arg(old)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     let mut cmd = std::process::Command::new("rex");
     cmd.arg("split");
     if let Some(s) = &app.caps.rex_session {
@@ -324,19 +342,30 @@ fn rex_split(app: &App, title: &str, text: &str) -> Result<()> {
         cmd.args(["-b", b]);
     }
     let label: String = title.chars().take(40).collect();
-    cmd.args(["--split=right", "--ratio", "45", "--label", &label, "-c"])
-        .arg(&app.cwd)
-        .args(["--", "less", "-R", "-+F"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
+    cmd.args([
+        "--split=right",
+        "--ratio",
+        "45",
+        "--json",
+        "--label",
+        &label,
+        "-c",
+    ])
+    .arg(&app.cwd)
+    .args(["--", "less", "-R", "-+F"])
+    .arg(&path)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
     let out = cmd.output().context("running rex")?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("{}", e.lines().next().unwrap_or("failed"));
     }
-    Ok(())
+    let id = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .ok()
+        .and_then(|v| v.get("block_ids")?.get(0)?.as_str().map(str::to_string));
+    Ok(id)
 }
 
 /// The text in `$PAGER` (or `less -R`), taking the terminal until it quits.

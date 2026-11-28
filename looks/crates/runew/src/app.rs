@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, SessionInfo, SlashCommand,
-    StopReason, Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
+    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
+    SessionInfo, SlashCommand, StopReason, Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tuikit::editor::Editor;
@@ -203,6 +203,22 @@ pub struct App {
     pub progress: Progress,
     header_done: bool,
     pub last_block: Block,
+    /// What the user said this session, in order: the turns a rewind can go back to.
+    pub user_turns: Vec<String>,
+    /// The rewind being decided: which message, and what the backend says it would undo.
+    pub rewind: Option<Rewind>,
+    /// A rewind cut the conversation: the history that follows is already in the scrollback.
+    skip_history: bool,
+    /// When Esc was last pressed with nothing to stop, for Esc Esc.
+    pub esc_at: Option<Instant>,
+    /// The Rex block a pop-out opened, replaced by the next one.
+    pub popout_block: Option<String>,
+}
+
+pub struct Rewind {
+    pub turn: usize,
+    pub text: String,
+    pub preview: Option<RewindPreview>,
 }
 
 pub const QUEUE_SHOWN: usize = 3;
@@ -253,6 +269,11 @@ impl App {
             progress: Progress::Off,
             header_done: false,
             last_block: Block::None,
+            user_turns: Vec::new(),
+            rewind: None,
+            skip_history: false,
+            esc_at: None,
+            popout_block: None,
         }
     }
 
@@ -346,7 +367,20 @@ impl App {
                     self.menu = Some(Menu::sessions(&self.sessions, &self.cwd));
                 }
             }
-            Event::History { items, .. } => self.replay(items),
+            Event::History { items, .. } => {
+                if std::mem::take(&mut self.skip_history) {
+                    // the conversation before the cut is already above; only the count changes
+                    self.user_turns = items
+                        .iter()
+                        .filter_map(|i| match i {
+                            HistoryItem::User(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                } else {
+                    self.replay(items);
+                }
+            }
             Event::TurnStart => {
                 if self.turn.is_none() {
                     let seed = self.next_seed();
@@ -421,7 +455,13 @@ impl App {
                     self.notify("wizard needs an answer", &what);
                 }
             }
-            Event::RewindPreview(_) => {}
+            Event::RewindPreview(p) => {
+                if let Some(r) = &mut self.rewind {
+                    if r.turn == p.turn {
+                        r.preview = Some(p);
+                    }
+                }
+            }
         }
     }
 
@@ -810,6 +850,7 @@ impl App {
         for item in items {
             match item {
                 HistoryItem::User(t) => {
+                    self.user_turns.push(t.clone());
                     self.commits.push(Line::blank());
                     let rows = transcript::user(&t, self.cols, marks);
                     self.commit(rows);
@@ -873,6 +914,7 @@ impl App {
     }
 
     pub fn steer(&mut self, text: String) {
+        self.user_turns.push(text.clone());
         self.echo_user(&text);
         let seed = self.next_seed();
         let mut t = Turn::new(&text, false, &self.usage, seed);
@@ -902,6 +944,9 @@ impl App {
         self.land_payout();
         self.echo_user(&text);
         let command = text.starts_with('/');
+        if !command {
+            self.user_turns.push(text.clone());
+        }
         let seed = self.next_seed();
         self.turn = Some(Turn::new(&text, command, &self.usage, seed));
         self.set_progress(Progress::Busy);
@@ -959,6 +1004,10 @@ impl App {
                 self.pop_out();
                 true
             }
+            "rewind" | "undo" => {
+                self.open_rewind();
+                true
+            }
             _ => false,
         }
     }
@@ -1010,12 +1059,85 @@ impl App {
         });
     }
 
+    /// Stop the turn. What was queued behind it goes next, as it would have.
     pub fn interrupt(&mut self) {
         if self.turn.is_some() {
-            self.queue.clear();
             self.send(Request::Cancel);
-            self.flash("stopping…");
+            self.flash(if self.queue.is_empty() {
+                "stopping…"
+            } else {
+                "stopping · the queue goes next"
+            });
         }
+    }
+
+    /// Esc Esc: pick an earlier message to go back to.
+    pub fn open_rewind(&mut self) {
+        if self.user_turns.is_empty() {
+            self.flash("nothing to rewind yet");
+            return;
+        }
+        self.menu = Some(crate::menu::List::rewind(&self.user_turns));
+    }
+
+    /// A message was picked: ask the backend what going back to it would undo.
+    pub fn preview_rewind(&mut self, turn: usize) {
+        let text = self.user_turns.get(turn).cloned().unwrap_or_default();
+        self.rewind = Some(Rewind {
+            turn,
+            text,
+            preview: None,
+        });
+        self.send(Request::RewindPreview { turn });
+    }
+
+    /// Go back: the conversation, the files, or both. The scrollback keeps what happened
+    /// (it is the terminal's, and it is true); a mark says where the session went back to, and
+    /// the message comes back to the composer to be sent again or changed.
+    pub fn do_rewind(&mut self, conversation: bool, files: bool) {
+        let Some(r) = self.rewind.take() else { return };
+        if !conversation && !files {
+            return;
+        }
+        self.land_payout();
+        self.send(Request::Rewind {
+            turn: r.turn,
+            conversation,
+            files,
+        });
+        self.skip_history = conversation;
+        let what = match (conversation, files) {
+            (true, true) => "code and conversation",
+            (true, false) => "conversation",
+            _ => "code",
+        };
+        let mut row = Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("↶ ", style::accent()),
+            span(format!("rewound the {what} to before "), style::dim()),
+        ]);
+        let first = crate::text::clean(r.text.lines().next().unwrap_or(""));
+        row.push(span(format!("“{first}”"), style::bold()));
+        if let Some(p) = r.preview.as_ref().filter(|_| files) {
+            if !p.files.is_empty() {
+                row.push(span(
+                    format!(
+                        "  {} · +{} −{}",
+                        transcript::count(p.files.len(), "file", "files"),
+                        p.insertions,
+                        p.deletions
+                    ),
+                    style::dim(),
+                ));
+            }
+        }
+        self.gap(Block::Notice);
+        self.commits.push(row.truncate(self.cols));
+        if conversation {
+            self.user_turns.truncate(r.turn);
+            self.editor.set_text(&r.text);
+        }
+        self.todos.clear();
     }
 
     fn remember(&mut self, text: &str) {

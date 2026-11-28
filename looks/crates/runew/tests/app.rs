@@ -1,0 +1,176 @@
+//! The app driven with backend events and keys, no terminal: what it sends and what it puts in
+//! the scrollback.
+
+use agent_core::{Event, Request, RewindPreview, StopReason};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use runew::app::App;
+use runew::keys;
+use runew::termcap::Caps;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+fn app() -> (App, UnboundedReceiver<Request>) {
+    let (tx, rx) = unbounded_channel();
+    let caps = Caps::from_lookup(&|_| None);
+    (App::new(caps, std::env::temp_dir(), tx), rx)
+}
+
+fn key(app: &mut App, code: KeyCode) {
+    keys::on_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+fn typed(app: &mut App, s: &str) {
+    for c in s.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+fn sent(rx: &mut UnboundedReceiver<Request>) -> Vec<Request> {
+    let mut v = Vec::new();
+    while let Ok(r) = rx.try_recv() {
+        v.push(r);
+    }
+    v
+}
+
+fn scrollback(app: &mut App) -> String {
+    std::mem::take(&mut app.commits)
+        .iter()
+        .map(|l| l.text() + "\n")
+        .collect()
+}
+
+#[test]
+fn stopping_a_turn_keeps_what_was_queued_and_sends_it_next() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.queue, ["second"]);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.queue, ["second"], "esc kept the queue");
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let reqs = sent(&mut rx);
+    assert!(reqs.contains(&Request::Cancel));
+    assert_eq!(reqs.last(), Some(&Request::Prompt("second".into())));
+}
+
+#[test]
+fn up_on_an_empty_composer_takes_back_the_newest_queued_message() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    typed(&mut app, "later");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.queue.len(), 1);
+    key(&mut app, KeyCode::Up);
+    assert!(app.queue.is_empty());
+    assert_eq!(app.editor.text(), "later");
+}
+
+#[test]
+fn esc_esc_rewinds_and_gives_the_message_back() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "do the thing");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    sent(&mut rx);
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.menu.is_some(), "esc esc opens the list of messages");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::RewindPreview { turn: 0 }]);
+    app.on_event(Event::RewindPreview(RewindPreview {
+        turn: 0,
+        can_rewind_files: true,
+        files: vec!["a.rs".into()],
+        insertions: 2,
+        deletions: 1,
+        can_rewind_conversation: true,
+        note: String::new(),
+    }));
+    scrollback(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Rewind {
+            turn: 0,
+            conversation: true,
+            files: true
+        }]
+    );
+    assert_eq!(app.editor.text(), "do the thing");
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("rewound the code and conversation to before “do the thing”"),
+        "{sb}"
+    );
+    // the replay of the cut conversation is not drawn again under it
+    app.on_event(Event::History {
+        session_id: "s2".into(),
+        items: vec![],
+    });
+    assert!(app.commits.is_empty());
+}
+
+#[test]
+fn a_permission_is_answered_with_one_key_and_a_typed_note_denies() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    let req = agent_core::PermissionRequest {
+        id: "p1".into(),
+        tool: "Bash".into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req.clone()));
+    key(&mut app, KeyCode::Char('y'));
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: true, .. }]
+    ));
+    app.on_event(Event::Permission(req));
+    typed(&mut app, "use cargo nextest");
+    key(&mut app, KeyCode::Enter);
+    match &sent(&mut rx)[..] {
+        [Request::Decide {
+            allow: false, note, ..
+        }] => assert_eq!(note, "use cargo nextest"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn retries_stay_on_the_reel_line_unless_the_turn_fails() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    let n = |t: &str| Event::Notice {
+        level: agent_core::NoticeLevel::Warn,
+        text: t.into(),
+    };
+    app.on_event(n(
+        "LLM unavailable (429); sleeping 5.0s then retrying (attempt 1)",
+    ));
+    assert!(scrollback(&mut app).is_empty());
+    app.on_event(Event::TurnEnd(StopReason::Error));
+    assert!(scrollback(&mut app).contains("attempt 1"));
+}
+
+#[test]
+fn streamed_text_reaches_the_scrollback_block_by_block() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    // a block is final once the line after the blank under it is complete: until then that
+    // line could still turn the two into one list
+    app.on_event(Event::TextDelta(
+        "First paragraph.\n\nSecond line\nand".into(),
+    ));
+    let _ = app.tail_rows(10);
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("First paragraph."), "{sb}");
+    assert!(
+        !sb.contains("Second"),
+        "the block still being written stays live: {sb}"
+    );
+    app.on_event(Event::TextDelta(" more.".into()));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(scrollback(&mut app).contains("Second line and more."));
+}

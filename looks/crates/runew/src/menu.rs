@@ -20,6 +20,8 @@ pub enum Kind {
     Models,
     Sessions,
     History,
+    /// The user's earlier messages, to go back to.
+    Rewind,
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +171,26 @@ impl List {
             }
         }
         List::new(Kind::History, "history", all)
+    }
+
+    /// The user's messages this session, newest first, to rewind to. `value` is the turn.
+    pub fn rewind(turns: &[String]) -> List {
+        let all = turns
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, t)| Item {
+                label: crate::text::clean(t.lines().next().unwrap_or("")),
+                detail: if i + 1 == turns.len() {
+                    "last".into()
+                } else {
+                    format!("{} back", turns.len() - i)
+                },
+                value: i.to_string(),
+                takes_arg: false,
+            })
+            .collect();
+        List::new(Kind::Rewind, "rewind", all)
     }
 
     /// Show what matches `q`, best first. An empty query keeps the original order.

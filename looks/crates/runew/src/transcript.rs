@@ -281,7 +281,7 @@ pub fn tool_header(
     }
     if let Some(e) = elapsed.filter(|e| e.as_millis() >= 100) {
         if !tail.is_empty() {
-            tail.push(plain(" "));
+            tail.push(plain("  "));
         }
         let s = if e.as_secs() < 10 {
             format!("{:.1}s", e.as_secs_f64())
