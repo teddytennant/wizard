@@ -75,7 +75,7 @@ pub struct Join {
 
 /// Render `src` into lines no wider than `width` (a zero width renders nothing).
 pub fn render(src: &str, width: u16, theme: &Theme, opts: &MarkdownOptions) -> Vec<Line<'static>> {
-    render_joins(src, width, theme, opts).0
+    render_with(src, width, theme, opts, false).0
 }
 
 /// What was dropped between each of `rows` and the one before it when `line` was wrapped.
@@ -103,6 +103,16 @@ pub fn render_joins(
     theme: &Theme,
     opts: &MarkdownOptions,
 ) -> (Vec<Line<'static>>, Vec<Join>) {
+    render_with(src, width, theme, opts, true)
+}
+
+fn render_with(
+    src: &str,
+    width: u16,
+    theme: &Theme,
+    opts: &MarkdownOptions,
+    joins: bool,
+) -> (Vec<Line<'static>>, Vec<Join>) {
     if width == 0 {
         return Default::default();
     }
@@ -113,6 +123,7 @@ pub fn render_joins(
         src
     };
     let mut r = Renderer::new(width as usize, theme, *opts);
+    r.want_joins = joins;
     if opts.opencode_blocks {
         r.index_lines(&src);
     }
@@ -154,6 +165,8 @@ struct Renderer<'t> {
     width: usize,
     out: Vec<Line<'static>>,
     joins: Vec<Join>,
+    /// Most callers do not copy text, and working `joins` out takes time.
+    want_joins: bool,
     ctx: Vec<Ctx>,
     inline: Vec<Span<'static>>,
     styles: Vec<Style>,
@@ -186,6 +199,7 @@ impl<'t> Renderer<'t> {
             width,
             out: Vec::new(),
             joins: Vec::new(),
+            want_joins: false,
             ctx: Vec::new(),
             inline: Vec::new(),
             styles: vec![Style::new().fg(t.markdown_text)],
@@ -308,6 +322,10 @@ impl<'t> Renderer<'t> {
 
     /// Emit the rows `line` was wrapped into.
     fn emit_wrapped(&mut self, line: &[Span<'static>], rows: Vec<Vec<Span<'static>>>) {
+        if !self.want_joins {
+            rows.into_iter().for_each(|row| self.emit(row));
+            return;
+        }
         let glue = row_glue(line, &rows);
         for (row, glue) in rows.into_iter().zip(glue) {
             let width = spans_width(&row);
@@ -832,8 +850,12 @@ impl<'t> Renderer<'t> {
                     WrapMode::Char
                 };
                 let wrapped = wrap_spans(&line, avail, mode);
-                let glue = row_glue(&line, &wrapped);
-                rows.extend(wrapped.into_iter().zip(glue));
+                if self.want_joins {
+                    let glue = row_glue(&line, &wrapped);
+                    rows.extend(wrapped.into_iter().zip(glue));
+                } else {
+                    rows.extend(wrapped.into_iter().map(|r| (r, None)));
+                }
             } else {
                 rows.push((line, None));
             }
