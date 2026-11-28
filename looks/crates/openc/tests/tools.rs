@@ -612,6 +612,7 @@ fn preview(turn: usize) -> RewindPreview {
         deletions: 1,
         can_rewind_conversation: true,
         note: String::new(),
+        together: false,
     }
 }
 

@@ -7,8 +7,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use agent_core::{
-    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, SessionInfo, SlashCommand,
-    StopReason, Todo, ToolCall,
+    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
+    SessionInfo, SlashCommand, StopReason, Todo, ToolCall,
 };
 use serde_json::{json, Value};
 
@@ -44,6 +44,17 @@ enum Pending {
     Prompt,
     /// Hidden `/status` run after a turn, only to read the usage lines.
     Probe,
+    /// Hidden `/rewind`, for a rewind the frontend asked for.
+    Rewind,
+}
+
+/// What a hidden `/rewind` is for.
+#[derive(Clone, Copy, Debug)]
+enum RewindJob {
+    /// Bare `/rewind`, to answer [`Request::RewindPreview`] for this user message.
+    Preview { turn: usize },
+    /// `/rewind <n>`: going back to before this user message.
+    Run { turn: usize },
 }
 
 struct Turn {
@@ -128,6 +139,12 @@ pub struct Core {
     ask: bool,
     /// Questions waiting on the frontend: our id, then wizard's request id and its options.
     asks: HashMap<String, (Value, Vec<Value>)>,
+    /// The user's messages in this session, in order: what a rewind's `turn` counts.
+    prompts: Vec<String>,
+    /// The hidden `/rewind` in flight and what it has said so far.
+    rewind: Option<(RewindJob, String)>,
+    /// Wizard's own turn number for a user message, from the last preview.
+    rewind_turns: HashMap<usize, u64>,
     out: Vec<Action>,
 }
 
@@ -156,6 +173,9 @@ impl Core {
             session_cwds: HashMap::new(),
             ask: false,
             asks: HashMap::new(),
+            prompts: Vec::new(),
+            rewind: None,
+            rewind_turns: HashMap::new(),
             out: Vec::new(),
         }
     }
@@ -167,6 +187,14 @@ impl Core {
 
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// Id of the hidden `/rewind` request while it is in flight, for a test harness.
+    pub fn rewind_request_id(&self) -> Option<u64> {
+        self.pending
+            .iter()
+            .find(|(_, p)| matches!(p, Pending::Rewind))
+            .map(|(id, _)| *id)
     }
 
     /// Id of the hidden `/status` request while it is in flight. Lets a test
@@ -281,7 +309,11 @@ impl Core {
     }
 
     fn idle(&self) -> bool {
-        self.session.is_some() && self.turn.is_none() && self.probe.is_none() && !self.opening()
+        self.session.is_some()
+            && self.turn.is_none()
+            && self.probe.is_none()
+            && self.rewind.is_none()
+            && !self.opening()
     }
 
     pub fn on_request(&mut self, r: Request) -> Vec<Action> {
@@ -376,7 +408,17 @@ impl Core {
                 out.extend(self.on_request(Request::Prompt(text)));
                 return out;
             }
-            Request::Answer { .. } | Request::RewindPreview { .. } | Request::Rewind { .. } => {}
+            Request::RewindPreview { turn } => self.rewind_preview(turn),
+            Request::Rewind {
+                turn,
+                conversation,
+                files,
+            } => {
+                if conversation || files {
+                    self.rewind_run(turn);
+                }
+            }
+            Request::Answer { .. } => {}
         }
         self.take()
     }
@@ -484,6 +526,9 @@ impl Core {
         let Some(sid) = self.session.clone() else {
             return;
         };
+        if self.command_of(&text).is_none() {
+            self.prompts.push(text.clone());
+        }
         self.turn = Some(Turn {
             text: text.clone(),
             buf: String::new(),
@@ -666,6 +711,14 @@ impl Core {
                 self.enter_session(&result);
                 let mut replay = replay.unwrap_or_default();
                 replay.flush();
+                self.prompts = replay
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        HistoryItem::User(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 self.emit(Event::History {
                     session_id: id.clone(),
                     items: std::mem::take(&mut replay.items),
@@ -748,6 +801,60 @@ impl Core {
                 self.emit(Event::ConfigChanged(c));
             }
             Pending::Prompt => self.end_turn(err, &result),
+            Pending::Rewind => {
+                let Some((job, text)) = self.rewind.take() else {
+                    return self.pump();
+                };
+                if let Some(e) = err {
+                    self.notice(
+                        NoticeLevel::Error,
+                        format!("rewind failed: {}", wire::rpc_error_text(e)),
+                    );
+                    return self.pump();
+                }
+                match job {
+                    RewindJob::Preview { turn } => {
+                        let cands = wire::parse_rewind_list(&text);
+                        let mut p = RewindPreview {
+                            turn,
+                            together: true,
+                            ..Default::default()
+                        };
+                        match wire::rewind_target(turn, &self.prompts, &cands) {
+                            Some(c) => {
+                                self.rewind_turns.insert(turn, c.turn);
+                                p.can_rewind_conversation = true;
+                                p.can_rewind_files = true;
+                                p.files = c.files.clone();
+                            }
+                            None => p.note = "wizard has no checkpoint for that message".into(),
+                        }
+                        self.emit(Event::RewindPreview(p));
+                        self.pump();
+                    }
+                    RewindJob::Run { turn } => {
+                        let said = text.trim();
+                        if said.starts_with("rewound") {
+                            self.prompts.truncate(turn);
+                            self.rewind_turns.clear();
+                            // the session file was cut: load it again so the frontend gets the
+                            // conversation as it now is
+                            match self.session.clone() {
+                                Some(sid) => self.open_load(sid, false),
+                                None => self.pump(),
+                            }
+                        } else {
+                            let msg = if said.is_empty() {
+                                "rewind failed".to_string()
+                            } else {
+                                said.to_string()
+                            };
+                            self.notice(NoticeLevel::Error, msg);
+                            self.pump();
+                        }
+                    }
+                }
+            }
             Pending::Probe => {
                 let text = self.probe.take().unwrap_or_default();
                 if err.is_none() {
@@ -761,6 +868,8 @@ impl Core {
     }
 
     fn enter_session(&mut self, result: &Value) {
+        self.prompts.clear();
+        self.rewind_turns.clear();
         if let Some(o) = result.get("configOptions").and_then(Value::as_array) {
             self.options = o.clone();
         }
@@ -795,6 +904,52 @@ impl Core {
             return;
         }
         self.pump();
+    }
+
+    /// Answer a [`Request::RewindPreview`]: wizard's bare `/rewind` lists the turns it can go
+    /// back to, run hidden like the usage probe.
+    fn rewind_preview(&mut self, turn: usize) {
+        let refuse = |core: &mut Core, note: &str| {
+            core.emit(Event::RewindPreview(RewindPreview {
+                turn,
+                note: note.into(),
+                together: true,
+                ..Default::default()
+            }));
+        };
+        if !self.commands.iter().any(|c| c.name == "rewind") {
+            return refuse(self, "this wizard has no /rewind");
+        }
+        if !self.idle() {
+            return refuse(self, "finish or stop the turn first");
+        }
+        self.start_rewind("/rewind".into(), RewindJob::Preview { turn });
+    }
+
+    /// `/rewind <n>` for the user message a preview mapped to wizard's turn `n`.
+    fn rewind_run(&mut self, turn: usize) {
+        let Some(n) = self.rewind_turns.get(&turn).copied() else {
+            return self.notice(NoticeLevel::Warn, "Nothing to rewind to for that message.");
+        };
+        if !self.idle() {
+            return self.notice(
+                NoticeLevel::Warn,
+                "Finish or stop the turn before rewinding.",
+            );
+        }
+        self.start_rewind(format!("/rewind {n}"), RewindJob::Run { turn });
+    }
+
+    fn start_rewind(&mut self, text: String, job: RewindJob) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        self.rewind = Some((job, String::new()));
+        self.request(
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": text}]}),
+            Pending::Rewind,
+        );
     }
 
     /// Run the hidden `/status` to read the usage lines. False when it cannot run now.
@@ -910,7 +1065,9 @@ impl Core {
         if let Some((level, t)) = wire::wizard_notice(&text) {
             return self.notice(level, t);
         }
-        if let Some(buf) = &mut self.probe {
+        if let Some((_, buf)) = &mut self.rewind {
+            buf.push_str(&text);
+        } else if let Some(buf) = &mut self.probe {
             buf.push_str(&text);
         } else if self
             .turn

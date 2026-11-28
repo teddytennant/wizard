@@ -483,6 +483,69 @@ pub fn parse_todo_lines(text: &str) -> Vec<Todo> {
 /// Parse `/status` or `/cost` text: `usage: 27821 prompt + 196 completion tokens`
 /// and `context: 9377 tokens`. ACP carries no usage notification, so this is
 /// the only per-session number the server will give.
+/// One turn wizard's bare `/rewind` offers to go back to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RewindCandidate {
+    pub turn: u64,
+    /// The first line of the prompt that started it, as wizard shortened it.
+    pub prompt: String,
+    pub files: Vec<String>,
+}
+
+/// Wizard's `/rewind` list (`rewind to before turn:` then `  12 — prompt · a.rs, b.rs` rows),
+/// oldest first. A row whose detail has no ` · ` is a prompt with no files.
+pub fn parse_rewind_list(text: &str) -> Vec<RewindCandidate> {
+    let mut v: Vec<RewindCandidate> = text
+        .lines()
+        .filter_map(|l| {
+            let (n, rest) = l.trim().split_once(" — ").or_else(|| {
+                // a candidate with neither prompt nor files is a bare number
+                let t = l.trim();
+                t.parse::<u64>().ok().map(|_| (t, ""))
+            })?;
+            let turn = n.trim().parse().ok()?;
+            let (prompt, files) = match rest.rsplit_once(" · ") {
+                Some((p, f)) => (p.to_string(), f.split(", ").map(str::to_string).collect()),
+                None => (rest.to_string(), Vec::new()),
+            };
+            Some(RewindCandidate {
+                turn,
+                prompt,
+                files,
+            })
+        })
+        .collect();
+    v.sort_by_key(|c| c.turn);
+    v
+}
+
+/// The candidate for the `turn`th user message of `prompts`. Wizard lists its most recent
+/// turns, so they are lined up from the newest end, and a prompt that does not start the way
+/// the candidate's does is looked for by its text instead.
+pub fn rewind_target<'a>(
+    turn: usize,
+    prompts: &[String],
+    cands: &'a [RewindCandidate],
+) -> Option<&'a RewindCandidate> {
+    let want = prompts.get(turn)?;
+    let first = want.lines().next().unwrap_or("").trim();
+    let fits = |c: &RewindCandidate| {
+        let p = c.prompt.trim().trim_end_matches(['…', '.']).trim();
+        p.is_empty() || first.starts_with(p) || p.starts_with(first)
+    };
+    let from_end = prompts.len() - turn;
+    if let Some(c) = cands.len().checked_sub(from_end).and_then(|i| cands.get(i)) {
+        if fits(c) {
+            return Some(c);
+        }
+    }
+    // the same text may have been sent twice; take the one nearest the end's alignment
+    cands
+        .iter()
+        .rev()
+        .find(|c| !c.prompt.trim().is_empty() && fits(c))
+}
+
 pub fn parse_usage(text: &str) -> Option<Usage> {
     let mut u = Usage::default();
     let mut found = false;
@@ -558,5 +621,37 @@ mod tests {
     #[test]
     fn a_small_output_is_untouched() {
         assert_eq!(cap_output("hello\n".into()), "hello\n");
+    }
+}
+
+#[cfg(test)]
+mod rewind_tests {
+    use super::*;
+
+    #[test]
+    fn the_rewind_list_parses_oldest_first() {
+        let c = parse_rewind_list(
+            "rewind to before turn:\n  12 — b · x.rs, y.rs\n  9 — a\n\n/rewind <turn> ...",
+        );
+        assert_eq!(c.len(), 2);
+        assert_eq!(
+            (c[0].turn, c[0].prompt.as_str(), c[0].files.len()),
+            (9, "a", 0)
+        );
+        assert_eq!(c[1].files, ["x.rs", "y.rs"]);
+        assert!(parse_rewind_list("nothing to rewind yet").is_empty());
+    }
+
+    #[test]
+    fn a_message_lines_up_from_the_newest_end() {
+        let cands = parse_rewind_list("  5 — second\n  4 — first");
+        let prompts = vec![
+            "old, before the window".to_string(),
+            "first".into(),
+            "second".into(),
+        ];
+        assert_eq!(rewind_target(2, &prompts, &cands).map(|c| c.turn), Some(5));
+        assert_eq!(rewind_target(1, &prompts, &cands).map(|c| c.turn), Some(4));
+        assert_eq!(rewind_target(0, &prompts, &cands), None);
     }
 }

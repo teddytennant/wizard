@@ -176,6 +176,10 @@ pub struct RewindPreview {
     pub can_rewind_conversation: bool,
     /// Why one of the two is not possible, empty when both are.
     pub note: String,
+    /// The backend can only put the code and the conversation back together (wizard's
+    /// `/rewind` does both), so a frontend offers the one choice.
+    #[serde(default)]
+    pub together: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

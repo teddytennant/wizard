@@ -244,6 +244,7 @@ impl MockBackend {
                             } else {
                                 String::new()
                             },
+                            together: false,
                         }));
                     }
                     Request::Rewind {

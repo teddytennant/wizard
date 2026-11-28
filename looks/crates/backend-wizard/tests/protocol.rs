@@ -508,3 +508,86 @@ fn error_detail_is_never_raw_json() {
     let e = json!({"code": -32002, "message": "Resource not found", "data": {"uri": "s9"}});
     assert_eq!(wire::rpc_error_text(&e), "Resource not found");
 }
+
+/// Rewind goes through wizard's own `/rewind`, run hidden: the bare command lists the turns
+/// for a preview, `/rewind <n>` goes back, and the cut session is loaded again.
+#[test]
+fn rewind_maps_a_user_message_to_wizards_turn_and_reloads_the_session() {
+    let mut run = ready();
+    run.inbound(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"status","description":"d"},{"name":"rewind","description":"d"}]}}}),
+    );
+    for text in ["fix the parser", "add tests"] {
+        run.request(Request::Prompt(text.into()));
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    }
+    drain(&mut run);
+    run.request(Request::RewindPreview { turn: 1 });
+    let id = run
+        .core
+        .rewind_request_id()
+        .expect("a hidden /rewind is in flight");
+    let sent_text = |run: &common::Run| {
+        run.sent.last().unwrap()["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(sent_text(&run), "/rewind");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "rewind to before turn:\n  8 — add tests · lib.rs\n  7 — fix the parser · parser.rs, mod.rs\n\n/rewind <turn> restores the files and truncates the conversation.",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let evs = drain(&mut run);
+    let p = evs
+        .iter()
+        .find_map(|e| match e {
+            Event::RewindPreview(p) => Some(p.clone()),
+            _ => None,
+        })
+        .expect("a preview");
+    assert_eq!(
+        (p.turn, p.files.clone(), p.together),
+        (1, vec!["lib.rs".to_string()], true)
+    );
+    assert!(p.can_rewind_conversation && p.can_rewind_files);
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e,
+            Event::TextDelta(_) | Event::Notice { .. } | Event::TurnStart
+        )),
+        "{evs:?}"
+    );
+
+    run.request(Request::Rewind {
+        turn: 1,
+        conversation: true,
+        files: true,
+    });
+    assert_eq!(sent_text(&run), "/rewind 8");
+    let id = run.core.rewind_request_id().unwrap();
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "rewound to before turn 8: restored lib.rs; conversation truncated",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    assert_eq!(run.sent.last().unwrap()["method"], "session/load");
+}
+
+#[test]
+fn a_rewind_preview_mid_turn_says_why_it_cannot() {
+    let mut run = ready();
+    run.inbound(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"available_commands_update","availableCommands":[{"name":"rewind","description":"d"}]}}}));
+    run.request(Request::Prompt("go".into()));
+    drain(&mut run);
+    run.request(Request::RewindPreview { turn: 0 });
+    let evs = drain(&mut run);
+    assert!(evs.iter().any(|e| matches!(e, Event::RewindPreview(p) if !p.can_rewind_conversation && p.note.contains("turn"))));
+}
