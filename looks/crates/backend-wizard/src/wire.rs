@@ -495,19 +495,53 @@ pub struct RewindCandidate {
 }
 
 impl RewindCandidate {
-    /// Wizard keeps the first line of a message, cut to this many characters.
+    /// Wizard keeps the first line of a message, cut to this many characters and no more: it
+    /// can start or end in spaces, and they tell messages apart like any other character.
     const PROMPT_CHARS: usize = 120;
 
-    fn snippet(prompt: &str) -> String {
+    /// Every label wizard may have kept for `prompt`. It puts files in place of `@path`
+    /// before it keeps one: an image as its name, any other file as a code block, whose first
+    /// row ends the line. A path that was no file then stays as it is, and which it was cannot
+    /// be seen now.
+    fn labels(prompt: &str) -> Vec<String> {
+        const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
         let first = prompt.lines().next().unwrap_or("");
-        let cut: String = first.chars().take(Self::PROMPT_CHARS).collect();
-        cut.trim().to_string()
+        // the line so far, and whether a code block ended it
+        let mut all = vec![(String::new(), false)];
+        for word in first.split_inclusive(char::is_whitespace) {
+            let token = word.trim_end_matches(char::is_whitespace);
+            let path = token
+                .strip_prefix('@')
+                .filter(|p| !p.is_empty() && !p.starts_with('@') && all.len() < 64);
+            let mut ended = Vec::new();
+            for (line, done) in all.iter_mut().filter(|l| !l.1) {
+                if let Some(path) = path {
+                    let file = std::path::Path::new(path);
+                    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if IMAGES.contains(&ext.to_ascii_lowercase().as_str()) {
+                        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or(path);
+                        let space = &word[token.len()..];
+                        ended.push((format!("{line}[image: {name}]{space}"), *done));
+                    } else {
+                        // the fence is longer than any in the file
+                        let fences = (3..=6).map(|n| "`".repeat(n));
+                        ended.extend(fences.map(|f| (format!("{line}{f}{path}"), true)));
+                    }
+                }
+                line.push_str(word);
+            }
+            all.extend(ended);
+        }
+        let cut = |l: String| l.chars().take(Self::PROMPT_CHARS).collect();
+        all.into_iter().map(|(l, _)| cut(l)).collect()
     }
 
     /// What follows `prompt` on the row, when the row is that message's.
     fn after(&self, prompt: &str) -> Option<&str> {
-        let rest = self.detail.strip_prefix(&Self::snippet(prompt))?;
-        (rest.is_empty() || rest.starts_with(" · ")).then_some(rest)
+        Self::labels(prompt).iter().find_map(|label| {
+            let rest = self.detail.strip_prefix(label.as_str())?;
+            (rest.is_empty() || rest.starts_with(" · ")).then_some(rest)
+        })
     }
 
     /// The files of this turn. Knowing the message tells a ` · ` in it from the one before
@@ -515,7 +549,7 @@ impl RewindCandidate {
     fn files_of(&self, prompt: Option<&String>) -> Vec<String> {
         match prompt.and_then(|p| self.after(p)) {
             Some("") => Vec::new(),
-            Some(rest) => split_files(rest.trim_start_matches(" · ")),
+            Some(rest) => split_files(rest.strip_prefix(" · ").unwrap_or(rest)),
             None => self.files.clone(),
         }
     }
@@ -531,10 +565,10 @@ pub fn parse_rewind_list(text: &str) -> Vec<RewindCandidate> {
     let mut v: Vec<RewindCandidate> = text
         .lines()
         .filter_map(|l| {
-            // a candidate with neither prompt nor files has nothing after the dash
-            let (n, rest) = l.trim().split_once('—')?;
-            let turn = n.trim().parse().ok()?;
-            let detail = rest.trim().to_string();
+            // the spaces after the dash are the message's own, but for the first
+            let (n, rest) = l.strip_prefix("  ")?.split_once(" —")?;
+            let turn = n.parse().ok()?;
+            let detail = rest.strip_prefix(' ').unwrap_or(rest).to_string();
             let (prompt, files) = match detail.rsplit_once(" · ") {
                 Some((p, f)) => (p.to_string(), split_files(f)),
                 None => (detail.clone(), Vec::new()),
@@ -574,12 +608,10 @@ pub fn rewind_target<'a>(
     }
     let mut rows = cands.iter().filter(|c| c.after(want).is_some());
     let only = rows.next().filter(|_| rows.next().is_none())?;
-    let said = RewindCandidate::snippet(want);
-    let times = prompts
-        .iter()
-        .filter(|p| RewindCandidate::snippet(p) == said)
-        .count();
-    (times == 1 && !said.is_empty()).then_some(only)
+    // and no other message could be that row's
+    let times = prompts.iter().filter(|p| only.after(p).is_some()).count();
+    let blank = want.lines().next().unwrap_or("").trim().is_empty();
+    (times == 1 && !blank).then_some(only)
 }
 
 /// Every file going back to before `target` changes: wizard undoes that turn's edits and
@@ -749,6 +781,101 @@ mod rewind_tests {
         assert_eq!(turn(0, &["one\ntwo", &long], &list), Some(1));
         // a message may look like one with files, and a turn may have neither
         assert_eq!(turn(0, &["a · b", ""], "  2 — \n  1 — a · b"), Some(1));
+    }
+
+    /// The list as wizard writes it: the first line of each message, cut to 120 characters
+    /// and not trimmed, and the files after ` · `.
+    fn wizards_list(turns: &[(&str, &str)]) -> String {
+        let mut text = String::from("rewind to before turn:\n");
+        for (i, (prompt, files)) in turns.iter().enumerate().rev() {
+            let first = prompt.lines().next().unwrap_or_default();
+            let said: String = first.chars().take(120).collect();
+            let detail = match (said.is_empty(), files.is_empty()) {
+                (false, false) => format!("{said} · {files}"),
+                (false, true) => said,
+                (true, false) => files.to_string(),
+                (true, true) => String::new(),
+            };
+            text.push_str(&format!("  {} — {detail}\n", i + 1));
+        }
+        text + "\n/rewind <turn> restores the files and truncates the conversation."
+    }
+
+    #[test]
+    fn every_message_is_found_wherever_its_spaces_are() {
+        let at = |n: usize| format!("{} {}", "x".repeat(n - 1), "y".repeat(40));
+        let mut prompts: Vec<String> = (117..=123).map(at).collect();
+        prompts.extend([
+            format!("{}   {}", "x".repeat(118), "y".repeat(40)),
+            format!("{}\t{}", "x".repeat(119), "y".repeat(40)),
+            format!("{} · {}", "x".repeat(117), "y".repeat(40)),
+            format!("{} · {}", "x".repeat(118), "y".repeat(40)),
+            format!("{} · {}", "x".repeat(119), "y".repeat(40)),
+            format!("日{} 本", "x".repeat(118)),
+            "  indented".into(),
+            "trailing   \nsecond line".into(),
+            "\ttab".into(),
+            "a — b".into(),
+            "a · b.rs, c.rs".into(),
+        ]);
+        for prompt in &prompts {
+            for files in ["", "README.md", "a.rs, b.rs"] {
+                let all = ["before".to_string(), prompt.clone(), "after".to_string()];
+                let turns = [("before", ""), (prompt.as_str(), files), ("after", "z.rs")];
+                let cands = parse_rewind_list(&wizards_list(&turns));
+                let found = rewind_target(1, &all, &cands);
+                let found = found.unwrap_or_else(|| panic!("{prompt:?} with {files:?}: {cands:?}"));
+                assert_eq!(found.turn, 2, "{prompt:?}");
+                let mut want = match files {
+                    "" => Vec::new(),
+                    f => split_files(f),
+                };
+                want.push("z.rs".to_string());
+                assert_eq!(rewind_files(found, &all, &cands), want, "{prompt:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn messages_that_name_files_are_found() {
+        for (prompt, label) in [
+            ("fix @src/main.rs please", "fix ```src/main.rs"),
+            ("@README.md", "```README.md"),
+            ("see @a.md and @b.md", "see ```a.md"),
+            ("see @gone.md and @b.md", "see @gone.md and ````b.md"),
+            ("see @gone.md there", "see @gone.md there"),
+            ("what is @/tmp/shot.png ?", "what is [image: shot.png] ?"),
+            ("@a.PNG vs @b.rs", "[image: a.PNG] vs ```b.rs"),
+            ("mail me@host @@x @", "mail me@host @@x @"),
+        ] {
+            for files in ["", "x.rs"] {
+                let all = [prompt.to_string(), "after".to_string()];
+                let list = wizards_list(&[(label, files), ("after", "")]);
+                let cands = parse_rewind_list(&list);
+                let found = rewind_target(0, &all, &cands).map(|c| c.turn);
+                assert_eq!(found, Some(1), "{prompt:?} as {label:?}");
+            }
+        }
+        // two messages with one label are told apart by where they are, or not at all
+        let two = ["fix @a.rs now".to_string(), "fix @a.rs again".to_string()];
+        let list = wizards_list(&[("fix ```a.rs", "a.rs"), ("fix ```a.rs", "b.rs")]);
+        let cands = parse_rewind_list(&list);
+        assert_eq!(rewind_target(0, &two, &cands).map(|c| c.turn), Some(1));
+        assert_eq!(rewind_target(1, &two, &cands).map(|c| c.turn), Some(2));
+        let short = parse_rewind_list(&wizards_list(&[("fix ```a.rs", "a.rs"), ("other", "")]));
+        assert_eq!(rewind_target(0, &two, &short), None);
+        // many names do not take forever
+        let many = "@a.rs ".repeat(60);
+        assert!(RewindCandidate::labels(&many).len() < 400);
+    }
+
+    #[test]
+    fn spaces_still_tell_messages_apart() {
+        // the same but for where its spaces are is another message
+        let two = ["a  b".to_string(), "a b".to_string()];
+        let list = wizards_list(&[("a b", "x.rs"), ("a b", "")]);
+        assert_eq!(rewind_target(0, &two, &parse_rewind_list(&list)), None);
+        assert_eq!(turn(0, &["one "], "  1 — one more"), None);
     }
 
     #[test]
