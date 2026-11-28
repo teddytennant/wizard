@@ -211,6 +211,12 @@ pub async fn run(
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
     let mut own_stop = false;
+    // not a status rune would post, so the first frame says "idle" too
+    let mut last_status = agent_core::status::Status {
+        state: agent_core::status::State::Error,
+        msg: "\0".into(),
+        title: String::new(),
+    };
     let mut last_view = String::new();
     let mut in_view = false;
     loop {
@@ -226,6 +232,12 @@ pub async fn run(
                 }
             }
             app.expire();
+            // the tab says what the session is doing; the pump writes it between frames
+            let status = app.tab_status();
+            if status != last_status {
+                agent_core::status::post(status.clone());
+                last_status = status;
+            }
             if let Some(mut v) = app.view.take() {
                 // the main screen waits under the view; its live region is drawn on the way out
                 if !in_view {

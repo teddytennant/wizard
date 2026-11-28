@@ -562,3 +562,24 @@ fn resume_waits_for_the_list_and_keeps_what_was_typed() {
     assert_eq!(m.query, "pars");
     assert_eq!(m.selected().map(|i| i.value.as_str()), Some("a"));
 }
+
+#[test]
+fn the_tab_says_when_the_session_waits_on_you() {
+    use agent_core::status::{Kind, State};
+    let (mut app, _rx) = app();
+    assert_eq!(app.tab_status().state, State::Idle);
+    typed(&mut app, "do it");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.tab_status().state, State::Working);
+    assert_eq!(app.tab_status().title, "do it");
+    app.on_event(Event::Permission(agent_core::PermissionRequest {
+        id: "p".into(),
+        tool: "Bash".into(),
+        title: "rm -rf build".into(),
+        ..Default::default()
+    }));
+    assert_eq!(app.tab_status().state, State::Blocked(Kind::Permission));
+    app.pending = None;
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert_eq!(app.tab_status().state, State::Done);
+}

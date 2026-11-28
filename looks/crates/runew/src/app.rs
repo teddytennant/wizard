@@ -439,6 +439,42 @@ impl App {
         }
     }
 
+    /// What the session is doing, for the terminal's tab (OSC 7501 in Rex): working, blocked
+    /// on a permission or a question, done, or failed. rune says it itself, from what is on
+    /// screen, whatever the backend tells the terminal or does not.
+    pub fn tab_status(&self) -> agent_core::status::Status {
+        use agent_core::status::{Kind, State, Status};
+        let title = self.user_turns.first().cloned().unwrap_or_default();
+        let (state, msg) = if self.fatal.is_some() {
+            (State::Error, self.fatal.clone().unwrap_or_default())
+        } else if let Some(p) = &self.pending {
+            let kind = if questions(&p.req).is_empty() {
+                Kind::Permission
+            } else {
+                Kind::Question
+            };
+            let what = if is_plan_request(&p.req) {
+                "plan ready".to_string()
+            } else {
+                transcript::target_of_request(&p.req)
+            };
+            (State::Blocked(kind), what)
+        } else if let Some(t) = &self.turn {
+            let doing = t
+                .running
+                .last()
+                .and_then(|id| self.calls.get(id))
+                .map(|c| format!("{} {}", transcript::label(c), transcript::target(c)))
+                .unwrap_or_default();
+            (State::Working, doing)
+        } else if self.user_turns.is_empty() {
+            (State::Idle, String::new())
+        } else {
+            (State::Done, String::new())
+        };
+        Status { state, msg, title }
+    }
+
     /// The one row rune starts with, written before anything else.
     pub fn commit_header(&mut self) {
         if !self.header_done {
