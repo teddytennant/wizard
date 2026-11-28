@@ -207,7 +207,20 @@ impl List {
                 .map(|i| (i.clone(), Vec::new()))
                 .collect();
         } else {
-            let mut scored: Vec<(i32, usize, Item, Vec<usize>)> = self
+            // what was typed in full comes first, then names that start with it, then the
+            // fuzzy rest: `/mode` and Enter runs /mode, never /model
+            let ql = q.to_lowercase();
+            let tier = |hay: &str| -> u8 {
+                let h = hay.to_lowercase();
+                if h == ql {
+                    0
+                } else if h.starts_with(&ql) {
+                    1
+                } else {
+                    2
+                }
+            };
+            let mut scored: Vec<(u8, i32, usize, Item, Vec<usize>)> = self
                 .all
                 .iter()
                 .enumerate()
@@ -222,15 +235,15 @@ impl List {
                         } else {
                             m.indices
                         };
-                        (m.score, n, i.clone(), idx)
+                        (tier(hay), m.score, n, i.clone(), idx)
                     })
                 })
                 .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            scored.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
             self.shown = scored
                 .into_iter()
                 .take(200)
-                .map(|(_, _, i, x)| (i, x))
+                .map(|(_, _, _, i, x)| (i, x))
                 .collect();
         }
         self.sel = self.sel.min(self.shown.len().saturating_sub(1));
@@ -366,6 +379,22 @@ mod tests {
         assert_eq!(l.selected().unwrap().value, "compact");
         l.filter("mod");
         assert!(l.selected().unwrap().takes_arg);
+        // a name typed in full wins over a longer one it starts
+        let cmds = vec![
+            SlashCommand {
+                name: "model".into(),
+                description: String::new(),
+                input_hint: String::new(),
+            },
+            SlashCommand {
+                name: "mode".into(),
+                description: String::new(),
+                input_hint: String::new(),
+            },
+        ];
+        let mut l = List::slash(&cmds, &[]);
+        l.filter("mode");
+        assert_eq!(l.selected().unwrap().value, "mode");
     }
 
     #[test]
