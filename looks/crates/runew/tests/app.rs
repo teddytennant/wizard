@@ -220,3 +220,51 @@ fn streamed_text_reaches_the_scrollback_block_by_block() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     assert!(scrollback(&mut app).contains("Second line and more."));
 }
+
+#[test]
+fn wizards_exit_plan_shows_the_plan_in_full_and_asks_about_it() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::TurnStart);
+    let plan = "1. Rename foo to bar\n2. Run the tests";
+    let req = agent_core::PermissionRequest {
+        id: "p1".into(),
+        tool: "exit_plan".into(),
+        title: "Ready to code?".into(),
+        input: serde_json::json!({ "plan": plan }),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req));
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("Rename foo to bar") && sb.contains("Run the tests"),
+        "{sb}"
+    );
+    let opts: Vec<String> = runew::app::answer_options(&app.pending.as_ref().unwrap().req)
+        .into_iter()
+        .map(|o| o.1)
+        .collect();
+    assert_eq!(opts, ["build it", "keep planning"]);
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('1'));
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: true, .. }]
+    ));
+}
+
+#[test]
+fn shift_tab_toggles_plan_mode_without_a_payout() {
+    let (mut app, mut rx) = app();
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    );
+    assert_eq!(sent(&mut rx), [Request::Prompt("/plan".into())]);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: "plan mode on".into(),
+    });
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(app.payout.is_none(), "a command turn pays nothing out");
+}

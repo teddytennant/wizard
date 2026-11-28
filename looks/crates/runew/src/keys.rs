@@ -108,7 +108,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
         KeyCode::BackTab => {
-            app.send(Request::Prompt("/plan".into()));
+            app.quiet_command("/plan");
             app.plan = !app.plan;
             app.flash(if app.plan {
                 "plan mode on"

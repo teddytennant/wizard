@@ -174,7 +174,7 @@ pub enum Answer {
 
 /// The options of a permission or plan prompt, in the order they are numbered.
 pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
-    if req.tool == "ExitPlanMode" {
+    if is_plan_request(req) {
         return vec![
             (Answer::Allow, "build it".into()),
             (Answer::Deny, "keep planning".into()),
@@ -263,6 +263,8 @@ pub struct App {
     /// Everything finished this session, whole, for ctrl+o.
     pub log: Vec<LogEntry>,
     pub feel: FeelState,
+    /// Commands sent without the user typing them, whose turns have not started yet.
+    pub quiet_commands: usize,
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
@@ -399,6 +401,7 @@ impl App {
             popout_block: None,
             log: Vec::new(),
             feel: FeelState::default(),
+            quiet_commands: 0,
         }
     }
 
@@ -508,9 +511,13 @@ impl App {
             }
             Event::TurnStart => {
                 if self.turn.is_none() {
+                    // a command rune sent on its own (shift+tab's /plan) is a command turn:
+                    // no reel and no payout
+                    let command = self.quiet_commands > 0;
+                    self.quiet_commands = self.quiet_commands.saturating_sub(1);
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
-                    self.turn = Some(Turn::new("", false, &self.usage, seed, verb));
+                    self.turn = Some(Turn::new("", command, &self.usage, seed, verb));
                 }
                 self.set_progress(Progress::Busy);
             }
@@ -564,6 +571,19 @@ impl App {
             }
             Event::Permission(req) => {
                 self.flush_text(true);
+                if is_plan_request(&req) {
+                    let plan = plan_text(&req);
+                    if !plan.is_empty() {
+                        self.gap(Block::Plan);
+                        self.commits.push(Line::new(vec![
+                            plain(" ".repeat(INDENT)),
+                            span("plan", style::accent()),
+                        ]));
+                        let rows = transcript::markdown(&plan, self.cols);
+                        self.commit(rows);
+                        self.log.push(LogEntry::Text(format!("**plan**\n\n{plan}")));
+                    }
+                }
                 let picked = questions(&req)
                     .iter()
                     .map(|q| vec![false; q.options.len()])
@@ -1268,6 +1288,12 @@ impl App {
     }
 
     /// Stop the turn. What was queued behind it goes next, as it would have.
+    /// Send a `/command` for a key, without echoing it as a message.
+    pub fn quiet_command(&mut self, text: &str) {
+        self.quiet_commands += 1;
+        self.send(Request::Prompt(text.to_string()));
+    }
+
     pub fn interrupt(&mut self) {
         if self.turn.is_some() {
             self.send(Request::Cancel);
@@ -1480,8 +1506,32 @@ pub struct Question {
     pub options: Vec<(String, String)>,
 }
 
+/// A finished plan waiting for approval: Claude Code's `ExitPlanMode`, wizard's `exit_plan`.
+pub fn is_plan_request(req: &PermissionRequest) -> bool {
+    matches!(
+        req.tool.as_str(),
+        "ExitPlanMode" | "exit_plan" | "exit_plan_mode"
+    )
+}
+
+/// The plan's text, from whichever field the tool put it in.
+pub fn plan_text(req: &PermissionRequest) -> String {
+    ["plan", "text", "content", "summary"]
+        .iter()
+        .find_map(|k| {
+            req.input
+                .get(*k)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+/// Clarifying questions: Claude Code's `AskUserQuestion` (options are objects with a label and
+/// a description) and wizard's `interview` (options may be plain strings).
 pub fn questions(req: &PermissionRequest) -> Vec<Question> {
-    if req.tool != "AskUserQuestion" {
+    if !matches!(req.tool.as_str(), "AskUserQuestion" | "interview") {
         return Vec::new();
     }
     let Some(qs) = req.input.get("questions").and_then(|q| q.as_array()) else {
@@ -1502,10 +1552,14 @@ pub fn questions(req: &PermissionRequest) -> Vec<Question> {
                     .and_then(|o| o.as_array())
                     .into_iter()
                     .flatten()
-                    .map(|o| {
-                        let s =
-                            |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        (s("label"), s("description"))
+                    .map(|o| match o.as_str() {
+                        Some(plain) => (plain.to_string(), String::new()),
+                        None => {
+                            let s = |k: &str| {
+                                o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
+                            };
+                            (s("label"), s("description"))
+                        }
                     })
                     .collect(),
             }

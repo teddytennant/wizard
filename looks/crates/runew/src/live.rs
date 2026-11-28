@@ -728,23 +728,22 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.push(hint_row(keys, cols));
         return rows;
     }
-    if req.tool == "ExitPlanMode" {
+    if crate::app::is_plan_request(req) {
+        // the plan itself went into the scrollback when it arrived, whole; this is the question
+        let has = !crate::app::plan_text(req).is_empty();
         rows.push(Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("? ", style::warn()),
             span("plan ready", style::accent()),
+            span(
+                if has {
+                    "  above, in full"
+                } else {
+                    "  wizard sent no plan text"
+                },
+                style::dim(),
+            ),
         ]));
-        let plan = req.input.get("plan").and_then(|v| v.as_str()).unwrap_or("");
-        let md = transcript::markdown(plan, cols);
-        let keep = room.saturating_sub(3).max(3);
-        let n = md.len();
-        rows.extend(md.into_iter().take(keep));
-        if n > keep {
-            rows.push(Line::new(vec![
-                plain(" ".repeat(INDENT + 2)),
-                span(format!("… +{} lines", n - keep), style::dim()),
-            ]));
-        }
         rows.extend(option_rows(p, cols));
         rows.push(hint_row(
             if p.note {
