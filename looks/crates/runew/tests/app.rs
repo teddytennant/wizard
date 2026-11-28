@@ -612,3 +612,45 @@ fn the_file_list_sees_files_made_after_launch() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_command_sent_for_a_key_mid_turn_never_ends_the_message_after_it() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "second");
+    key(&mut app, KeyCode::Enter);
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    );
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    // the command goes first and has the turn to itself
+    let reqs = sent(&mut rx);
+    assert_eq!(
+        reqs.last(),
+        Some(&Request::Prompt("/plan".into())),
+        "{reqs:?}"
+    );
+    assert!(app.turn.as_ref().is_some_and(|t| t.command));
+    assert_eq!(app.queue, ["second"]);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    // only then the message, whose turn is its own
+    assert_eq!(sent(&mut rx), [Request::Prompt("second".into())]);
+    assert!(app
+        .turn
+        .as_ref()
+        .is_some_and(|t| !t.command && t.prompt == "second"));
+}
+
+#[test]
+fn providers_are_not_switched_in_the_middle_of_a_turn() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "first");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    app.submit("/provider".into());
+    assert!(app.menu.is_none() && sent(&mut rx).is_empty());
+    assert!(app.flash.is_some(), "it says why");
+}

@@ -282,12 +282,10 @@ pub struct App {
     /// Everything finished this session, whole, for ctrl+o.
     pub log: Vec<LogEntry>,
     pub feel: FeelState,
-    /// Commands sent without the user typing them, whose turns have not started yet.
-    pub quiet_commands: usize,
+    /// Commands for keys pressed mid-turn, run when it ends.
+    pub quiet_queue: std::collections::VecDeque<String>,
     /// A bare /provider went to wizard for its list, which opens as a menu.
     pub provider_wanted: bool,
-    /// wizard's last provider list, shown while a fresh one comes.
-    pub providers_text: Option<String>,
     /// ctrl+o's view, while it is open.
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
@@ -431,10 +429,9 @@ impl App {
             popout_block: None,
             log: Vec::new(),
             feel: FeelState::default(),
-            quiet_commands: 0,
+            quiet_queue: std::collections::VecDeque::new(),
             view: None,
             provider_wanted: false,
-            providers_text: None,
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
@@ -625,13 +622,9 @@ impl App {
             }
             Event::TurnStart => {
                 if self.turn.is_none() {
-                    // a command rune sent on its own (shift+tab's /plan) is a command turn:
-                    // no reel and no payout
-                    let command = self.quiet_commands > 0;
-                    self.quiet_commands = self.quiet_commands.saturating_sub(1);
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
-                    self.turn = Some(Turn::new("", command, &self.usage, seed, verb));
+                    self.turn = Some(Turn::new("", false, &self.usage, seed, verb));
                 }
                 self.set_progress(Progress::Busy);
             }
@@ -762,7 +755,6 @@ impl App {
         if self.provider_wanted {
             if let Some(mut list) = crate::menu::List::providers(&text) {
                 self.provider_wanted = false;
-                self.providers_text = Some(text.clone());
                 // keep what was typed into the list while it was loading
                 if let Some(q) = self
                     .menu
@@ -1182,6 +1174,11 @@ impl App {
     }
 
     fn after_turn(&mut self) {
+        if self.fatal.is_none() {
+            if let Some(cmd) = self.quiet_queue.pop_front() {
+                return self.quiet_command(&cmd);
+            }
+        }
         if !self.queue.is_empty() && self.fatal.is_none() {
             let next = self.queue.remove(0);
             self.start_prompt(next);
@@ -1395,14 +1392,13 @@ impl App {
                 true
             }
             "provider" | "providers" if arg.is_empty() => {
+                if self.turn.is_some() || self.pending.is_some() {
+                    self.flash("finish or stop the turn first (esc)");
+                    return true;
+                }
                 // wizard answers a bare /provider with a list; it opens as a menu instead
                 self.provider_wanted = true;
-                // the last list shows at once; wizard's answer takes seconds and replaces it
-                self.menu = Some(match &self.providers_text {
-                    Some(t) => crate::menu::List::providers(t)
-                        .unwrap_or_else(crate::menu::List::providers_loading),
-                    None => crate::menu::List::providers_loading(),
-                });
+                self.menu = Some(crate::menu::List::providers_loading());
                 self.quiet_command("/provider");
                 true
             }
@@ -1557,9 +1553,17 @@ impl App {
         rows
     }
 
-    /// Send a `/command` for a key, without echoing it as a message.
+    /// Run a `/command` for a key, without echoing it as a message. It gets a turn of its
+    /// own, with no payout: mid-turn it waits for the end, and goes before queued messages,
+    /// so its end is never taken for theirs.
     pub fn quiet_command(&mut self, text: &str) {
-        self.quiet_commands += 1;
+        if self.turn.is_some() || self.pending.is_some() {
+            self.quiet_queue.push_back(text.to_string());
+            return;
+        }
+        self.land_payout();
+        let seed = self.next_seed();
+        self.turn = Some(Turn::new(text, true, &self.usage, seed, 0));
         self.send(Request::Prompt(text.to_string()));
     }
 

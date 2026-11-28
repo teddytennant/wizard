@@ -178,9 +178,6 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     if let Some(m) = &o.model {
         let _ = tx.send(Request::SetModel(m.clone()));
     }
-    if let Some(plan) = agent_core::handed_plan() {
-        let _ = tx.send(Request::Prompt(plan.to_string()));
-    }
     {
         let cwd = o.cwd.clone();
         let tx = msg_tx.clone();
@@ -194,8 +191,12 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
         wizard_version().unwrap_or_default()
     };
     app.commit_header();
+    if let Some(plan) = agent_core::handed_plan() {
+        app.quiet_command(plan);
+    }
     if let Some(p) = o.prompt {
-        app.start_prompt(p);
+        // behind the plan command, when there is one
+        app.submit(p);
     }
     let result = run::run(&mut app, msg_tx, msg_rx).await;
     let _ = tokio::time::timeout(Duration::from_secs(3), fwd).await;
