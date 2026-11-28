@@ -120,16 +120,21 @@ pub(crate) fn flush() {
     if out.is_empty() {
         return;
     }
+    let mut stdout = io::stdout().lock();
+    if crate::term::leaving() {
+        return;
+    }
     TITLE_PUSHED.fetch_or(out.starts_with("\x1b[22;0t"), Ordering::Relaxed);
     REPORTED.fetch_or(supported(), Ordering::Relaxed);
-    let mut stdout = io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
 }
 
 /// Withdraw the report and put the title back. Whatever has the terminal
-/// next is not this session working.
-pub(crate) fn clear() {
+/// next is not this session working. Post a status again to bring them back.
+pub fn clear() {
+    // locked first: a title another thread is writing is then either undone here or never sent
+    let mut stdout = io::stdout().lock();
     let mut out = String::new();
     if REPORTED.swap(false, Ordering::Relaxed) {
         out.push_str("\x1b]7501;state=clear\x1b\\");
@@ -142,7 +147,6 @@ pub(crate) fn clear() {
     if out.is_empty() {
         return;
     }
-    let mut stdout = io::stdout();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
 }

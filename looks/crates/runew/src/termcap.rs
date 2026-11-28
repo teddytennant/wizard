@@ -149,6 +149,10 @@ pub enum Progress {
 }
 
 /// OSC 9;4 for `p`.
+/// How often a progress report is sent again. Ghostty drops one after 15 seconds, in case the
+/// program that sent it is gone.
+pub const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub fn progress_seq(p: Progress) -> String {
     let body = match p {
         Progress::Off => "0".to_string(),
@@ -208,6 +212,9 @@ pub fn emit(s: &str) {
         return;
     }
     let mut out = std::io::stdout().lock();
+    if tuikit::term::leaving() {
+        return;
+    }
     let _ = out.write_all(s.as_bytes());
     let _ = out.flush();
 }

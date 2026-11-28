@@ -1,7 +1,7 @@
 //! Terminal lifecycle and the event pump.
 //!
 //! [`TermGuard`] puts the terminal in full-screen mode and puts it back on drop, on panic, and
-//! on SIGINT/SIGTERM/SIGHUP. [`EventPump`] merges crossterm events, a tick, and the app's own
+//! on SIGINT/SIGTERM/SIGHUP/SIGQUIT. [`EventPump`] merges crossterm events, a tick, and the app's own
 //! message channel into one stream, collapsing resize bursts.
 
 use crossterm::cursor::{Hide, Show};
@@ -95,6 +95,8 @@ const F_SYNC: u16 = 1024;
 const F_G2027: u16 = 2048;
 /// Modes 1000, 1002 and 1006: buttons, drags and the wheel.
 const F_WHEEL: u16 = 4096;
+/// An OSC 9;4 progress report is showing.
+const F_PROGRESS: u16 = 8192;
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static KBD_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -236,6 +238,9 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
     if flags & F_G2027 != 0 {
         w.write_all(b"\x1b[?2027l")?;
     }
+    if flags & F_PROGRESS != 0 {
+        w.write_all(b"\x1b]9;4;0\x07")?;
+    }
     if flags & F_TITLE != 0 {
         w.write_all(b"\x1b[23;0t")?;
     }
@@ -269,6 +274,20 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
     }
     w.flush()
 }
+
+/// Record whether the app has an OSC 9;4 progress report showing, so it is cleared with the
+/// rest on every way out and when the terminal is handed over.
+pub fn note_progress(showing: bool) {
+    flag_set(F_PROGRESS, showing);
+}
+
+/// A signal is ending the process and the terminal is already as it was: draw nothing more.
+/// Check it with stdout locked, or a frame can still follow the restore.
+pub fn leaving() -> bool {
+    LEAVING.load(Ordering::SeqCst)
+}
+
+static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Idempotent restore. Safe from a panic hook or a signal thread.
 pub fn restore_terminal() {
@@ -333,6 +352,7 @@ fn install_hooks() {
             if policy == PanicPolicy::Restore {
                 // Restore first so the panic message is readable on the normal screen.
                 restore_terminal();
+                crate::status::clear();
                 prev(info);
             } else if policy == PanicPolicy::Hold {
                 let t = std::thread::current();
@@ -360,14 +380,18 @@ fn install_hooks() {
         }));
         #[cfg(unix)]
         {
-            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
+            use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
             use signal_hook::iterator::Signals;
-            if let Ok(mut signals) = Signals::new([SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2]) {
+            if let Ok(mut signals) =
+                Signals::new([SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2])
+            {
                 std::thread::Builder::new()
                     .name("tuikit-signals".into())
                     .spawn(move || {
                         if let Some(sig) = signals.forever().next() {
+                            LEAVING.store(true, Ordering::SeqCst);
                             restore_terminal();
+                            crate::status::clear();
                             // No destructor runs after this thread exits the process, so the
                             // backend's tool processes are killed here or they outlive us.
                             agent_core::procs::kill_all();

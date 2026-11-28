@@ -333,6 +333,8 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// When the terminal was last told the progress.
+    pub progress_at: Instant,
     /// Finished calls that only looked around, for the one row that says so, until something
     /// else goes into the conversation.
     pub fold: Vec<ToolCall>,
@@ -481,6 +483,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            progress_at: Instant::now(),
             fold: Vec::new(),
             composer_at: None,
             to_end: false,
@@ -1297,9 +1300,25 @@ impl App {
             return;
         }
         self.progress = p;
+        self.send_progress();
+    }
+
+    /// Tell the terminal where things are, again if need be: it forgets after a while, and
+    /// when it was handed to something else.
+    pub fn send_progress(&mut self) {
         if self.caps.progress() {
-            termcap::emit(&termcap::progress_seq(p));
+            tuikit::term::note_progress(self.progress != Progress::Off);
+            termcap::emit(&termcap::progress_seq(self.progress));
+            self.progress_at = Instant::now();
         }
+    }
+
+    /// How long until the report on the terminal has to be sent again. `None` when there is
+    /// none, or it is an error that nobody is waiting on.
+    pub fn progress_due(&self) -> Option<Duration> {
+        let live = !matches!(self.progress, Progress::Off | Progress::Error);
+        (live && self.caps.progress())
+            .then(|| termcap::PROGRESS_EVERY.saturating_sub(self.progress_at.elapsed()))
     }
 
     pub fn todo_percent(&self) -> u8 {

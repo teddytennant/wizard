@@ -206,6 +206,9 @@ pub async fn run(
                 }
             }
             app.expire();
+            if app.progress_due().is_some_and(|d| d.is_zero()) {
+                app.send_progress();
+            }
             // the tab says what the session is doing; the pump writes it between frames
             let status = app.tab_status();
             if status != last_status {
@@ -264,6 +267,7 @@ pub async fn run(
                         guard.suspend();
                         let _ = page(&text);
                         let _ = guard.resume();
+                        app.send_progress();
                         input_ctl.resume();
                         screen.forget();
                     }
@@ -289,6 +293,7 @@ pub async fn run(
                         }
                         tuikit::input::EditorOutcome::Failed(e) => app.flash(e),
                     }
+                    app.send_progress();
                     screen.forget();
                 }
                 Effect::Shell(cmd) => {
@@ -304,6 +309,8 @@ pub async fn run(
                     app.question_drawn(false);
                     termcap::emit(&screen.clear());
                     guard.suspend();
+                    // the stopped job is not this session working
+                    tuikit::status::clear();
                     termcap::emit("rune is suspended · fg to bring it back\r\n");
                     // the whole job stops, not just this process: wizard, and the commands it
                     // runs in process groups of their own, would otherwise go on editing the
@@ -323,6 +330,7 @@ pub async fn run(
                         }
                     }
                     let _ = guard.resume();
+                    app.send_progress();
                     screen.forget();
                     // the terminal dropped the status when the job stopped: send it again
                     last_status = unsent_status();
@@ -336,6 +344,7 @@ pub async fn run(
                         // the tty back in cooked mode, so take it again
                         guard.suspend();
                         let _ = guard.resume();
+                        app.send_progress();
                         screen.forget();
                         last_status = unsent_status();
                     }
@@ -354,7 +363,7 @@ pub async fn run(
         let wait = if app.animating() || edge != 0 {
             Some(feel::TICK)
         } else {
-            None
+            app.progress_due()
         };
         let first = match wait {
             Some(d) => tokio::select! {
