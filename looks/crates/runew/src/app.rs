@@ -72,16 +72,12 @@ pub struct Turn {
     pub added: usize,
     pub removed: usize,
     pub runs: usize,
-    pub failed_runs: usize,
-    /// Each command's outcome the last time it ran, by its text: a check that failed and
-    /// then passed ends green.
-    pub last_run: HashMap<String, bool>,
-    /// Commands that failed at some point in the turn.
-    pub ever_failed: std::collections::HashSet<String>,
+    /// What its tests, builds and linters say about the tree.
+    pub checks: crate::checks::Ledger,
+    /// When a file last changed.
+    pub edited: Option<Instant>,
     /// Esc was pressed: whatever ends from here on was stopped, not failed.
     pub stopping: bool,
-    /// Runs that were checks: tests, builds, linters.
-    pub checks: usize,
     pub tools: usize,
     pub usage_before: Usage,
     pub todos_changed: bool,
@@ -113,11 +109,9 @@ impl Turn {
             added: 0,
             removed: 0,
             runs: 0,
-            failed_runs: 0,
-            last_run: HashMap::new(),
-            ever_failed: std::collections::HashSet::new(),
+            checks: Default::default(),
+            edited: None,
             stopping: false,
-            checks: 0,
             tools: 0,
             usage_before: usage.clone(),
             todos_changed: false,
@@ -125,6 +119,24 @@ impl Turn {
             retry_text: String::new(),
         }
     }
+}
+
+impl Turn {
+    fn file_changed(&mut self) {
+        self.edited = Some(Instant::now());
+        self.checks.edited();
+    }
+}
+
+/// A command that returned before it ended: started in the background, or moved there when its
+/// time ran out.
+fn in_background(call: &ToolCall) -> bool {
+    let asked = |k: &str| call.input.get(k).and_then(|v| v.as_bool()) == Some(true);
+    asked("run_in_background")
+        || call
+            .output
+            .as_deref()
+            .is_some_and(|o| o.contains("moved to background task"))
 }
 
 /// What kind of thing went into the scrollback last, for the spacing between things.
@@ -833,6 +845,9 @@ impl App {
                     e.0 += 1;
                 }
                 e.1 = format!("{} {}", transcript::label(&call), transcript::target(&call));
+                if finished && call.kind == ToolKind::Edit {
+                    turn.file_changed();
+                }
             }
             self.calls.insert(id, call);
             return;
@@ -916,18 +931,21 @@ impl App {
                             .and_then(|v| v.as_str())
                             .map(str::to_string);
                         let cmd = cmd.unwrap_or_else(|| transcript::target(call));
-                        if let Some(family) = check_family(&cmd) {
-                            turn.checks += 1;
-                            let ok = call.status != ToolStatus::Failed;
-                            if !ok {
-                                turn.failed_runs += 1;
-                                turn.ever_failed.insert(family.clone());
-                            }
-                            turn.last_run.insert(family, ok);
+                        if let Some(run) = crate::checks::parse(&cmd, &self.cwd) {
+                            let across = turn.edited > turn.tool_started.get(&id).copied();
+                            let ended = if across || in_background(call) {
+                                crate::checks::Ended::Unknown
+                            } else if call.status == ToolStatus::Failed {
+                                crate::checks::Ended::Failed
+                            } else {
+                                crate::checks::Ended::Passed
+                            };
+                            turn.checks.record(&run, ended);
                         }
                     }
                     ToolKind::Edit if call.status == ToolStatus::Completed => {
                         turn.edits += 1;
+                        turn.file_changed();
                         if let Some(d) = &call.diff {
                             let (a, r) = transcript::diff_counts(d);
                             turn.added += a;
@@ -1119,13 +1137,7 @@ impl App {
             if finished {
                 self.feel.record(turn.verb);
             }
-            // judged by how each command ended: red then green is green
-            let still_red = turn.last_run.values().filter(|ok| !**ok).count();
-            let went_green = turn
-                .ever_failed
-                .iter()
-                .filter(|k| turn.last_run.get(*k) == Some(&true))
-                .count();
+            let still_red = turn.checks.red();
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
             self.payout = Some(Payout {
@@ -1133,7 +1145,7 @@ impl App {
                 seed: turn.seed,
                 landing: feel::landing(
                     turn.edits,
-                    turn.checks,
+                    turn.checks.passing(),
                     still_red,
                     match stop {
                         StopReason::EndTurn => feel::Finish::Done,
@@ -1148,7 +1160,7 @@ impl App {
                 removed: turn.removed,
                 runs: turn.runs,
                 failed_runs: still_red,
-                went_green,
+                went_green: turn.checks.green(),
                 tokens: turn.tokens.target(),
                 tokens_exact: false,
                 cost: None,
@@ -1770,64 +1782,6 @@ impl App {
         }
         self.history_file = Some(file);
     }
-}
-
-/// The kind of check a command is, when it is one: `cargo test`, `pytest`, `npm run lint`.
-/// Each kind counts by its last run, whatever flags or pipes it had. Anything else (a grep, a
-/// listing, a one-off script) is not a check and says nothing about whether the turn worked.
-pub fn check_family(cmd: &str) -> Option<String> {
-    for seg in cmd.split(['&', ';', '|', '\n']) {
-        let words: Vec<&str> = seg
-            .split_whitespace()
-            .filter(|w| !w.contains('=') || w.starts_with('-'))
-            .skip_while(|w| matches!(*w, "time" | "env" | "sudo" | "nice" | "command" | "exec"))
-            .collect();
-        let Some(&first) = words.first() else {
-            continue;
-        };
-        let tool = first.rsplit('/').next().unwrap_or(first);
-        let sub = |i: usize| words.get(i).copied().unwrap_or("");
-        let fam = match tool {
-            "cargo"
-                if matches!(
-                    sub(1),
-                    "test" | "check" | "clippy" | "build" | "nextest" | "fmt" | "t" | "c" | "b"
-                ) =>
-            {
-                Some(format!("cargo {}", sub(1)))
-            }
-            "cargo" if sub(1) == "blaze" => Some(format!("cargo {}", sub(2))),
-            "npm" | "pnpm" | "yarn" | "bun" => {
-                let s = if sub(1) == "run" { sub(2) } else { sub(1) };
-                ["test", "lint", "build", "typecheck", "check", "tsc"]
-                    .contains(&s)
-                    .then(|| format!("{tool} {s}"))
-            }
-            "pytest" | "tox" | "nox" | "tsc" | "eslint" | "ruff" | "mypy" | "pyright" | "jest"
-            | "vitest" | "rspec" | "ctest" | "phpunit" | "shellcheck" | "clippy-driver" => {
-                Some(tool.to_string())
-            }
-            "python" | "python3" | "uv" | "poetry"
-                if words.iter().any(|w| *w == "pytest" || *w == "unittest") =>
-            {
-                Some("pytest".into())
-            }
-            "go" if matches!(sub(1), "test" | "vet" | "build") => Some(format!("go {}", sub(1))),
-            "make" | "just" | "ninja" => Some(format!("{tool} {}", sub(1)).trim().to_string()),
-            "zig" if matches!(sub(1), "build" | "test") => Some(format!("zig {}", sub(1))),
-            "deno" | "mix" | "swift" | "dotnet" | "gradle" | "mvn" | "./gradlew"
-                if sub(1) == "test" =>
-            {
-                Some(format!("{tool} test"))
-            }
-            "gradlew" if sub(1) == "test" => Some("gradle test".into()),
-            _ => None,
-        };
-        if fam.is_some() {
-            return fam;
-        }
-    }
-    None
 }
 
 /// Wizard's retry chatter: a dropped stream, a provider that is down for a moment.

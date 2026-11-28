@@ -422,23 +422,6 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
 
 #[test]
 fn only_checks_color_the_landing() {
-    use runew::app::check_family;
-    assert_eq!(
-        check_family("cargo test --lib 2>&1 | tail -20").as_deref(),
-        Some("cargo test")
-    );
-    assert_eq!(
-        check_family("cd x && RUST_LOG=1 pytest -q tests/").as_deref(),
-        Some("pytest")
-    );
-    assert_eq!(
-        check_family("python3 -m pytest -k add").as_deref(),
-        Some("pytest")
-    );
-    assert_eq!(check_family("npm run lint").as_deref(), Some("npm lint"));
-    assert_eq!(check_family("grep -n div calc.py"), None);
-    assert_eq!(check_family("ls -la && head calc.py"), None);
-    assert_eq!(check_family("python3 -c 'import t; t.test_add()'"), None);
     // a probe that exits 1 leaves a correct turn green
     let (mut app, _rx) = app();
     typed(&mut app, "where is div");
@@ -864,4 +847,57 @@ fn a_message_queued_behind_a_stuck_turn_goes_once_wizard_is_back() {
         .turn
         .as_ref()
         .is_some_and(|t| t.prompt == "next" && !t.stopping));
+}
+
+/// The turn the jackpot was once wrong about, on rune's own events.
+fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (runew::feel::Landing, String) {
+    let (mut app, _rx) = app();
+    typed(&mut app, "change it");
+    key(&mut app, KeyCode::Enter);
+    for (i, (kind, input, ok)) in calls.iter().enumerate() {
+        app.on_event(Event::Tool(agent_core::ToolCall {
+            id: i.to_string(),
+            kind: match *kind {
+                "edit" => agent_core::ToolKind::Edit,
+                _ => agent_core::ToolKind::Execute,
+            },
+            name: kind.to_string(),
+            input: input.clone(),
+            status: match ok {
+                true => agent_core::ToolStatus::Completed,
+                false => agent_core::ToolStatus::Failed,
+            },
+            ..Default::default()
+        }));
+    }
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let p = app.payout.as_ref().unwrap();
+    (
+        p.landing,
+        runew::live::payout_row(p, u64::MAX, true, 120).text(),
+    )
+}
+
+#[test]
+fn one_passing_test_does_not_win_over_a_failing_suite() {
+    use runew::feel::Landing;
+    use serde_json::json;
+    let edit = ("edit", json!({"path": "main.py"}), true);
+    let suite = json!({"command": "python3 -m unittest"});
+    let one = json!({"command": "python3 -m unittest test_main.T.test_type"});
+    let (l, row) = landed(&[
+        edit.clone(),
+        ("run", suite.clone(), false),
+        ("run", one, true),
+    ]);
+    assert_eq!(l, Landing::Red, "{row}");
+    assert!(!row.contains("green") && row.contains("failing"), "{row}");
+    // a pass from before the edit, and one that has not ended, win nothing
+    let (l, row) = landed(&[("run", suite.clone(), true), edit.clone()]);
+    assert_eq!(l, Landing::Clean, "{row}");
+    let bg = json!({"command": "python3 -m unittest", "run_in_background": true});
+    let (l, row) = landed(&[edit.clone(), ("run", bg, true)]);
+    assert_eq!(l, Landing::Clean, "{row}");
+    // and one after it does
+    assert_eq!(landed(&[edit, ("run", suite, true)]).0, Landing::Jackpot);
 }

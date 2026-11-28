@@ -374,14 +374,13 @@ pub enum Finish {
     Failed,
 }
 
-/// Where a turn lands. Each command counts by its last run, so a test that failed and then
-/// passed is green.
-pub fn landing(edits: usize, runs: usize, still_red: usize, finished: Finish) -> Landing {
+/// Where a turn lands. `passing`: a check passed after the last edit, and none is in doubt.
+pub fn landing(edits: usize, passing: bool, still_red: usize, finished: Finish) -> Landing {
     match finished {
         Finish::Stopped => Landing::Stopped,
         Finish::Failed => Landing::Red,
         Finish::Done if still_red > 0 => Landing::Red,
-        Finish::Done if edits > 0 && runs > 0 => Landing::Jackpot,
+        Finish::Done if edits > 0 && passing => Landing::Jackpot,
         Finish::Done => Landing::Clean,
     }
 }
@@ -477,12 +476,12 @@ mod tests {
 
     #[test]
     fn the_landing_says_how_the_turn_ended() {
-        assert_eq!(landing(2, 3, 0, Finish::Done), Landing::Jackpot);
-        assert_eq!(landing(0, 1, 1, Finish::Done), Landing::Red);
-        assert_eq!(landing(0, 0, 0, Finish::Done), Landing::Clean);
-        assert_eq!(landing(1, 0, 0, Finish::Done), Landing::Clean);
-        assert_eq!(landing(2, 3, 0, Finish::Stopped), Landing::Stopped);
-        assert_eq!(landing(0, 0, 0, Finish::Failed), Landing::Red);
+        assert_eq!(landing(2, true, 0, Finish::Done), Landing::Jackpot);
+        assert_eq!(landing(0, true, 1, Finish::Done), Landing::Red);
+        assert_eq!(landing(0, false, 0, Finish::Done), Landing::Clean);
+        assert_eq!(landing(1, false, 0, Finish::Done), Landing::Clean);
+        assert_eq!(landing(2, true, 0, Finish::Stopped), Landing::Stopped);
+        assert_eq!(landing(0, false, 0, Finish::Failed), Landing::Red);
     }
 
     #[test]

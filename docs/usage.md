@@ -233,8 +233,9 @@ the clock, the tokens so far and what is in flight (`running cargo test`). When 
 the moon lands on one glyph and the line says what happened: `✦ Tempered for 12s · 2 edits +12
 −3 · 3 runs`. `✦` is a turn that finished, `✕` one that left a check failing or failed itself, `◼`
 one you stopped. A turn that changed the code and left every check it ran passing gets a bright
-band run along the line. Each command counts by its last run, so a test that failed and then
-passed reads `1 red → green`, and a call you stopped or refused says `stopped` or `denied` on its
+band run along the line. A check that failed reads `1 red → green` only once the same check
+passes in the same directory with no edit since. A narrower run never clears it, and when the
+status could belong to something else (`cargo test; echo done`) rune claims nothing. A call you stopped or refused says `stopped` or `denied` on its
 row and counts for nothing. The facts are true from the first frame. The word comes from a couple
 of hundred, and one used lately does not come back soon (`~/.local/state/rune/feel.json` keeps
 those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
