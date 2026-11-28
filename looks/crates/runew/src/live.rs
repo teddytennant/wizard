@@ -1,0 +1,865 @@
+//! The live region: everything below the last finished row. Built fresh every frame, so it is
+//! always exactly the current state, and kept short, so a frame is a few rows of bytes.
+
+use std::time::Duration;
+
+use agent_core::{StopReason, TodoStatus, ToolStatus};
+use ratatui::style::{Modifier, Style};
+
+use crate::app::{questions, todo_rows, App, Payout};
+use crate::feel::{self, Reel};
+use crate::menu::{self, Kind};
+use crate::style;
+use crate::text::{self, plain, span, Line};
+use crate::transcript::{self, INDENT};
+
+/// The rows, and where the cursor goes among them.
+pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
+    let cols = app.cols;
+    let ms = app.ms();
+    let reduced = app.reduced();
+
+    // the bottom first: the block being streamed gets whatever room is left above it
+    let mut bottom: Vec<Line> = Vec::new();
+    let mut cursor = None;
+
+    if let Some(row) = status_row(app, ms) {
+        bottom.push(Line::blank());
+        bottom.push(row);
+    } else if let Some(p) = &app.payout {
+        bottom.push(Line::blank());
+        bottom.push(payout_row(
+            p,
+            p.ended.elapsed().as_millis() as u64,
+            reduced,
+            cols,
+        ));
+    }
+    for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
+        let lead = if i == 0 { "↳ " } else { "  " };
+        bottom.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span(lead, style::dim()),
+                span(q.lines().next().unwrap_or("").to_string(), style::dim()),
+            ])
+            .truncate(cols),
+        );
+    }
+    if app.queue.len() > crate::app::QUEUE_SHOWN {
+        bottom.push(Line::new(vec![
+            plain(" ".repeat(INDENT + 2)),
+            span(
+                format!("+{} more queued", app.queue.len() - crate::app::QUEUE_SHOWN),
+                style::dim(),
+            ),
+        ]));
+    }
+    if app.help {
+        bottom.push(Line::blank());
+        bottom.extend(help_rows(cols));
+    }
+    bottom.push(Line::new(vec![span("─".repeat(cols), style::dim())]));
+    let (composer, (cr, cc)) = composer_rows(app);
+    let base = bottom.len();
+    bottom.extend(composer);
+    if app.pending.is_none() || !app.editor.is_empty() {
+        cursor = Some((base + cr, cc));
+    }
+    if let Some(m) = &app.menu {
+        bottom.extend(menu_rows(m, cols));
+    }
+    bottom.push(footer(app));
+
+    // what is running, and the question waiting on the user
+    let mut middle: Vec<Line> = Vec::new();
+    if let Some(turn) = &app.turn {
+        let spin = feel::spinner(ms, reduced);
+        for id in &turn.running {
+            let Some(call) = app.calls.get(id) else {
+                continue;
+            };
+            // the call waiting on the user is the question below, not a row of its own
+            if app.pending.is_some() && call.status == ToolStatus::Pending {
+                continue;
+            }
+            let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
+            let kids = turn.children.get(id);
+            middle.push(transcript::tool_header(
+                call,
+                spin,
+                elapsed,
+                kids.map_or(0, |k| k.0),
+                cols,
+                &app.caps,
+                &app.cwd,
+            ));
+            // the newest thing it is doing: a subagent's last step, a command's last line
+            let under = match kids {
+                Some((_, last)) if !last.is_empty() => Some(last.clone()),
+                _ => call.output.as_deref().and_then(|o| {
+                    text::clean(o)
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .map(str::to_string)
+                }),
+            };
+            if let Some(u) = under.filter(|_| call.status == ToolStatus::Running || kids.is_some())
+            {
+                middle.push(
+                    Line::new(vec![
+                        plain(" ".repeat(INDENT + 1)),
+                        span("╰ ", style::dim()),
+                        span(u, style::dim()),
+                    ])
+                    .truncate(cols),
+                );
+            }
+        }
+        if !app.todos.is_empty() && app.todos.iter().any(|t| t.status != TodoStatus::Completed) {
+            middle.push(Line::blank());
+            middle.extend(todo_rows(&app.todos, cols, true));
+        }
+    }
+    if app.pending.is_some() {
+        let room = app
+            .rows
+            .saturating_sub(bottom.len() + middle.len() + 3)
+            .max(4);
+        middle.push(Line::blank());
+        middle.extend(permission_rows(app, room));
+    }
+
+    let max = app.rows.saturating_sub(1).max(1);
+    let room = max.saturating_sub(bottom.len() + middle.len()).max(2);
+    let mut rows = app.tail_rows(room);
+    let top = rows.len() + middle.len();
+    rows.extend(middle);
+    rows.extend(bottom);
+    let cursor = cursor.map(|(r, c)| (r + top, c));
+    (rows, cursor)
+}
+
+/// The reel line of a running turn: the glyph, the verb it rolled, the clock, the tokens, and
+/// what is in flight right now.
+fn status_row(app: &mut App, ms: u64) -> Option<Line> {
+    let reduced = app.reduced();
+    let cols = app.cols;
+    let pending = app.pending.is_some();
+    let doing = doing(app);
+    let turn = app.turn.as_mut()?;
+    if turn.command {
+        return Some(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(feel::spinner(ms, reduced), style::accent()),
+        ]));
+    }
+    turn.tokens.step(reduced);
+    let since = turn.started.elapsed();
+    let (now, _, held) = feel::verb(turn.seed, since.as_millis() as u64, reduced);
+    let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
+    let glyph = if pending {
+        "◇"
+    } else {
+        feel::spinner(ms, reduced)
+    };
+    l.push(span(glyph, style::accent_bright()));
+    l.push(plain(" "));
+    let word = format!("{now}…");
+    let band = if held && !pending {
+        feel::shimmer(since.as_millis() as u64, word.chars().count(), reduced)
+    } else {
+        None
+    };
+    for (i, c) in word.chars().enumerate() {
+        let lit = band.is_some_and(|b| i + 1 >= b && i <= b + 1);
+        let st = if !held {
+            style::dim().patch(style::accent())
+        } else if lit {
+            style::accent_bright()
+        } else {
+            style::accent()
+        };
+        l.push(span(c.to_string(), st));
+    }
+    let mut facts = vec![feel::duration(Duration::from_secs(since.as_secs()))];
+    let shown = turn.tokens.shown();
+    if shown > 0 {
+        facts.push(format!("↓ {}", feel::compact(shown)));
+    }
+    for f in facts {
+        l.push(span(" · ", style::dim()));
+        l.push(span(f, style::dim()));
+    }
+    if !doing.is_empty() {
+        l.push(span(" · ", style::dim()));
+        l.push(plain(doing));
+    }
+    let hint = if pending {
+        ""
+    } else if !app.queue.is_empty() {
+        "↵ sends next now · esc stops"
+    } else {
+        "esc stops"
+    };
+    Some(right(l.truncate(cols), hint, cols))
+}
+
+/// What the turn is doing this moment, in plain words.
+fn doing(app: &App) -> String {
+    let Some(turn) = &app.turn else {
+        return String::new();
+    };
+    if app.pending.is_some() {
+        return "waiting for you".into();
+    }
+    if let Some(r) = &turn.retry {
+        return r.clone();
+    }
+    if let Some(id) = turn.running.last() {
+        if let Some(c) = app.calls.get(id) {
+            let what = match c.kind {
+                agent_core::ToolKind::Execute => {
+                    format!("running {}", first_word(&transcript::target(c)))
+                }
+                agent_core::ToolKind::Read => "reading".into(),
+                agent_core::ToolKind::Edit => "editing".into(),
+                agent_core::ToolKind::Search => "searching".into(),
+                agent_core::ToolKind::Fetch => "fetching".into(),
+                _ if transcript::is_agent(c) => "agent at work".into(),
+                _ => transcript::label(c),
+            };
+            return if turn.running.len() > 1 {
+                format!("{what} +{}", turn.running.len() - 1)
+            } else {
+                what
+            };
+        }
+    }
+    if turn.thought_started.is_some() {
+        return "thinking".into();
+    }
+    if !turn.text[turn.text_done..].trim().is_empty() {
+        return "writing".into();
+    }
+    String::new()
+}
+
+fn first_word(cmd: &str) -> String {
+    let mut words = cmd.split_whitespace().filter(|w| !w.contains('='));
+    let w = words.next().unwrap_or("");
+    let base = w.rsplit('/').next().unwrap_or(w);
+    match base {
+        "cargo" | "npm" | "pnpm" | "yarn" | "go" | "git" | "make" | "uv" | "bun" | "zig"
+        | "python" | "python3" => match words.next() {
+            Some(sub) if !sub.starts_with('-') => format!("{base} {sub}"),
+            _ => base.to_string(),
+        },
+        _ => base.to_string(),
+    }
+}
+
+/// `hint` set against the right edge of `l`, when it fits.
+fn right(mut l: Line, hint: &str, cols: usize) -> Line {
+    if hint.is_empty() {
+        return l;
+    }
+    let w = l.width();
+    let hw = text::width(hint);
+    if w + hw + 2 <= cols {
+        l.push(plain(" ".repeat(cols - w - hw)));
+        l.push(span(hint.to_string(), style::dim()));
+    }
+    l
+}
+
+/// The payout line, `ms` after the turn ended. `reduced` (or a time far enough on) shows it
+/// landed.
+pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
+    let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
+    let jackpot = feel::jackpot(&p.reels);
+    let all_landed = reduced || ms >= feel::reel_stop(2);
+    for (i, r) in p.reels.iter().enumerate() {
+        let (face, landed) = feel::reel_face(i, *r, ms, p.seed, reduced);
+        let st = if !landed {
+            style::dim().patch(style::accent())
+        } else {
+            match r {
+                Reel::Hit if jackpot => style::accent_bright(),
+                Reel::Hit => style::accent(),
+                Reel::Miss => style::err(),
+                Reel::Blank => style::dim(),
+            }
+        };
+        l.push(span(face, st));
+    }
+    l.push(plain("  "));
+    let lead = match p.stop {
+        StopReason::EndTurn => format!("{} for", p.past),
+        StopReason::Cancelled => "Stopped after".into(),
+        StopReason::MaxTurns => "Turn limit after".into(),
+        StopReason::Error => "Failed after".into(),
+    };
+    let lead_st = if jackpot && all_landed {
+        style::bold()
+    } else {
+        Style::default()
+    };
+    l.push(span(format!("{lead} "), lead_st));
+    let stop = feel::reel_stop(2);
+    let roll = |s: String, salt: u64| feel::rolling_digits(&s, ms, stop, p.seed ^ salt, reduced);
+    let took = if p.took < Duration::from_secs(10) {
+        format!("{:.1}s", p.took.as_secs_f64())
+    } else {
+        feel::duration(p.took)
+    };
+    l.push(span(roll(took, 1), lead_st));
+    let mut facts: Vec<Vec<text::Span>> = Vec::new();
+    if p.edits > 0 {
+        facts.push(vec![
+            plain(roll(
+                if p.edits == 1 {
+                    "1 edit".into()
+                } else {
+                    format!("{} edits", p.edits)
+                },
+                2,
+            )),
+            plain(" "),
+            span(roll(format!("+{}", p.added), 3), style::ok()),
+            plain(" "),
+            span(roll(format!("−{}", p.removed), 4), style::err()),
+        ]);
+    }
+    if p.runs > 0 {
+        let mut f = vec![plain(roll(
+            if p.runs == 1 {
+                "1 run".into()
+            } else {
+                format!("{} runs", p.runs)
+            },
+            5,
+        ))];
+        if p.failed_runs > 0 {
+            f.push(plain(" "));
+            f.push(span(
+                roll(format!("{} failed", p.failed_runs), 6),
+                style::err(),
+            ));
+        }
+        facts.push(f);
+    }
+    if p.tokens > 0 {
+        let approx = if p.tokens_exact { "" } else { "~" };
+        facts.push(vec![plain(roll(
+            format!("↓ {approx}{}", feel::compact(p.tokens)),
+            7,
+        ))]);
+    }
+    if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
+        facts.push(vec![plain(roll(format!("${c:.2}"), 8))]);
+    }
+    for f in facts {
+        l.push(span(" · ", style::dim()));
+        for s in f {
+            let mut s = s;
+            if s.style == Style::default() {
+                s.style = style::dim();
+            }
+            l.push(s);
+        }
+    }
+    l.truncate(cols)
+}
+
+fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
+    let cols = app.cols;
+    let inner = cols.saturating_sub(2).max(1);
+    app.editor.set_wrap_width(inner as u16);
+    let busy = app.turn.is_some();
+    let glyph_st = if busy || app.pending.is_some() {
+        style::dim()
+    } else {
+        style::accent_bright()
+    };
+    let text = app.editor.text().to_string();
+    if text.is_empty() {
+        let hint = if app.pending.is_some() {
+            ""
+        } else if busy {
+            "type to queue the next message"
+        } else if !app.spoken {
+            "ask wizard anything · / commands · @ files · ! shell · ? keys"
+        } else {
+            ""
+        };
+        let l = Line::new(vec![span("› ", glyph_st), span(hint, style::dim())]).truncate(cols);
+        return (vec![l], (0, 2));
+    }
+    let layout = app.editor.layout(inner);
+    let cursor = app.editor.cursor();
+    let mut crow = 0;
+    let mut ccol = 0;
+    for (i, r) in layout.iter().enumerate() {
+        if cursor >= r.start && (cursor < r.next || (r.last_in_line && cursor <= r.next)) {
+            crow = i;
+            ccol = text::width(&text[r.start..cursor.clamp(r.start, r.end.max(r.start))]);
+            if cursor > r.end {
+                ccol = text::width(&text[r.start..r.end]);
+            }
+            break;
+        }
+    }
+    const MAX: usize = 8;
+    let start = if layout.len() > MAX {
+        (crow + 1).saturating_sub(MAX)
+    } else {
+        0
+    };
+    let end = (start + MAX).min(layout.len());
+    let mut rows = Vec::new();
+    for (i, r) in layout[start..end].iter().enumerate() {
+        let lead = if start + i == 0 {
+            span("› ", glyph_st)
+        } else {
+            plain("  ")
+        };
+        let body = text[r.start..r.end].replace('\t', "    ");
+        rows.push(Line::new(vec![lead, plain(body)]));
+    }
+    if layout.len() > MAX {
+        let more = layout.len() - MAX;
+        if let Some(last) = rows.last_mut() {
+            let _ = more;
+            let w = last.width();
+            let tag = format!("{} rows", layout.len());
+            if w + tag.len() + 2 < cols {
+                last.push(plain(" ".repeat(cols - w - tag.len())));
+                last.push(span(tag, style::dim()));
+            }
+        }
+    }
+    (rows, (crow - start, ccol + 2))
+}
+
+fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
+    let mut rows = Vec::new();
+    if m.shown.is_empty() {
+        let what = match m.kind {
+            Kind::Files => "no file matches",
+            Kind::History => "no earlier message matches",
+            Kind::Sessions => "no saved sessions",
+            _ => "nothing matches",
+        };
+        rows.push(Line::new(vec![plain("  "), span(what, style::dim())]));
+        return rows;
+    }
+    if m.kind == Kind::History {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span("history ", style::accent()),
+            span(m.query.clone(), style::bold()),
+            span("▏", style::accent()),
+        ]));
+    }
+    let win = m.window();
+    let label_w = m.shown[win.clone()]
+        .iter()
+        .map(|(i, _)| text::width(&i.label))
+        .max()
+        .unwrap_or(0)
+        .min(cols / 2);
+    for idx in win.clone() {
+        let (item, hits) = &m.shown[idx];
+        let sel = idx == m.sel;
+        let mut l = Line::new(vec![span(if sel { "› " } else { "  " }, style::accent())]);
+        let base = if sel { style::bold() } else { Style::default() };
+        for (ci, ch) in item.label.chars().enumerate() {
+            let st = if hits.contains(&ci) {
+                base.patch(style::accent()).add_modifier(Modifier::BOLD)
+            } else {
+                base
+            };
+            l.push(span(ch.to_string(), st));
+        }
+        let l = Line::new(l.spans).truncate(label_w + 2);
+        let mut l = l.pad_to(label_w + 4);
+        if !item.detail.is_empty() {
+            l.push(span(item.detail.clone(), style::dim()));
+        }
+        rows.push(l.truncate(cols));
+    }
+    if m.shown.len() > win.len() {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(format!("{}/{}", m.sel + 1, m.shown.len()), style::dim()),
+        ]));
+    }
+    rows
+}
+
+fn footer(app: &App) -> Line {
+    let cols = app.cols;
+    let mut parts: Vec<text::Span> = Vec::new();
+    let model = model_name(&app.cfg.model);
+    if !model.is_empty() {
+        parts.push(plain(model));
+    }
+    if !app.cfg.effort.is_empty() && app.cfg.effort != "default" {
+        parts.push(plain(app.cfg.effort.clone()));
+    }
+    if app.plan {
+        parts.push(span("plan", style::warn()));
+    } else if !app.cfg.mode.is_empty() && app.cfg.mode != "genie" && app.cfg.mode != "default" {
+        parts.push(plain(app.cfg.mode.clone()));
+    }
+    if !app.cfg.permission_mode.is_empty() && app.cfg.permission_mode != "default" {
+        parts.push(plain(app.cfg.permission_mode.clone()));
+    }
+    if !app.branch.is_empty() {
+        parts.push(plain(format!("⎇ {}", app.branch)));
+    }
+    let mut l = Line::new(vec![plain("  ")]);
+    for (i, p) in parts.into_iter().enumerate() {
+        if i > 0 {
+            l.push(span(" · ", style::dim()));
+        }
+        let mut p = p;
+        if p.style == Style::default() {
+            p.style = style::dim();
+        }
+        l.push(p);
+    }
+    // right side: a message that is passing, or the context gauge
+    let rhs: Vec<text::Span> = if let Some(e) = &app.fatal {
+        vec![span(
+            format!(
+                "wizard stopped: {}",
+                text::clean(e).lines().next().unwrap_or("")
+            ),
+            style::err(),
+        )]
+    } else if app.quit_armed.is_some() {
+        vec![span("ctrl+c again to quit", style::warn())]
+    } else if let Some((f, _)) = &app.flash {
+        vec![span(f.clone(), style::accent())]
+    } else {
+        gauge(app)
+    };
+    let rw: usize = rhs.iter().map(text::Span::width).sum();
+    let lw = l.width();
+    if lw + rw + 3 <= cols {
+        l.push(plain(" ".repeat(cols - lw - rw)));
+        for s in rhs {
+            l.push(s);
+        }
+        l
+    } else {
+        // narrow: the message wins over the chips
+        let mut short = Line::new(vec![plain("  ")]);
+        for s in rhs {
+            short.push(s);
+        }
+        if app.flash.is_some() || app.quit_armed.is_some() || app.fatal.is_some() {
+            short.truncate(cols)
+        } else {
+            l.truncate(cols)
+        }
+    }
+}
+
+/// `━━━━──── 41%` when the window is known, `41k ctx` when only the size is.
+fn gauge(app: &App) -> Vec<text::Span> {
+    let u = &app.usage;
+    if u.context_tokens == 0 {
+        return Vec::new();
+    }
+    if let Some(pct) = (u.context_tokens * 100).checked_div(u.context_window) {
+        let pct = pct.min(100) as usize;
+        let filled = (pct * 8).div_ceil(100).min(8);
+        let st = if pct >= 85 {
+            style::warn()
+        } else {
+            style::dim()
+        };
+        vec![
+            span("━".repeat(filled), st),
+            span("─".repeat(8 - filled), style::dim()),
+            span(format!(" {pct}%"), st),
+        ]
+    } else {
+        vec![span(
+            format!("{} ctx", feel::compact(u.context_tokens)),
+            style::dim(),
+        )]
+    }
+}
+
+pub fn model_name(id: &str) -> String {
+    id.rsplit('/').next().unwrap_or(id).to_string()
+}
+
+fn permission_rows(app: &App, room: usize) -> Vec<Line> {
+    let Some(p) = &app.pending else {
+        return Vec::new();
+    };
+    let cols = app.cols;
+    let req = &p.req;
+    let mut rows = Vec::new();
+    let qs = questions(req);
+    if !qs.is_empty() {
+        let q = &qs[p.question.min(qs.len() - 1)];
+        let head = if q.header.is_empty() {
+            "question".to_string()
+        } else {
+            q.header.to_lowercase()
+        };
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("? ", style::warn()),
+            span(head, style::accent()),
+            span(
+                if qs.len() > 1 {
+                    format!("  {}/{}", p.question + 1, qs.len())
+                } else {
+                    String::new()
+                },
+                style::dim(),
+            ),
+        ]));
+        rows.extend(text::wrap(
+            &Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(text::clean(&q.question), style::bold()),
+            ]),
+            cols,
+            INDENT + 2,
+        ));
+        for (i, (label, desc)) in q.options.iter().enumerate().take(9) {
+            let on = p
+                .picked
+                .get(p.question)
+                .and_then(|v| v.get(i))
+                .copied()
+                .unwrap_or(false);
+            let mark = if q.multi {
+                if on {
+                    "◆ "
+                } else {
+                    "◇ "
+                }
+            } else {
+                ""
+            };
+            let mut l = Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(format!("{} ", i + 1), style::accent()),
+                span(mark, style::accent()),
+                plain(text::clean(label)),
+            ]);
+            if !desc.is_empty() {
+                l.push(span(format!("  {}", text::clean(desc)), style::dim()));
+            }
+            rows.push(l.truncate(cols));
+        }
+        let keys = if q.multi {
+            "1-9 toggle · ↵ done · or type an answer · esc skip"
+        } else {
+            "1-9 pick · or type an answer and ↵ · esc skip"
+        };
+        rows.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(keys, style::dim()),
+            ])
+            .truncate(cols),
+        );
+        return rows;
+    }
+    if req.tool == "ExitPlanMode" {
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("? ", style::warn()),
+            span("plan ready", style::accent()),
+        ]));
+        let plan = req.input.get("plan").and_then(|v| v.as_str()).unwrap_or("");
+        let md = transcript::markdown(plan, cols);
+        let keep = room.saturating_sub(3).max(3);
+        let n = md.len();
+        rows.extend(md.into_iter().take(keep));
+        if n > keep {
+            rows.push(Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(format!("… +{} lines", n - keep), style::dim()),
+            ]));
+        }
+        rows.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(
+                    "y build it · n keep planning · or type what to change and ↵",
+                    style::dim(),
+                ),
+            ])
+            .truncate(cols),
+        );
+        return rows;
+    }
+    let call = agent_core::ToolCall {
+        id: req.id.clone(),
+        name: req.tool.clone(),
+        kind: req.kind,
+        title: req.title.clone(),
+        input: req.input.clone(),
+        status: ToolStatus::Pending,
+        diff: req.diff.clone(),
+        ..Default::default()
+    };
+    let mut head = transcript::tool_header(&call, "?", None, 0, cols, &app.caps, &app.cwd);
+    if let Some(g) = head.spans.get_mut(1) {
+        g.style = style::warn();
+    }
+    rows.push(head);
+    // the whole command, when the header had to cut it
+    let full = transcript::target(&call);
+    let cmd = req
+        .input
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(text::clean);
+    if let Some(cmd) = cmd.filter(|c| c.len() > full.len() || c.lines().count() > 1) {
+        for l in cmd.lines().take(room.saturating_sub(3).max(2)) {
+            rows.push(
+                Line::new(vec![
+                    plain(" ".repeat(INDENT + 2)),
+                    span(format!("$ {l}"), style::dim()),
+                ])
+                .truncate(cols),
+            );
+        }
+    }
+    if let Some(d) = &req.diff {
+        let max = room.saturating_sub(3).clamp(3, 16);
+        rows.extend(transcript::diff_rows(d, cols, max));
+    }
+    let mut keys = vec![span("y", style::accent()), span(" allow · ", style::dim())];
+    if !req.rule.is_empty() {
+        keys.push(span("a", style::accent()));
+        keys.push(span(
+            format!(" always {} · ", text::clean(&req.rule)),
+            style::dim(),
+        ));
+    }
+    keys.push(span("n", style::accent()));
+    keys.push(span(" deny · or type why and ↵", style::dim()));
+    let mut k = Line::new(vec![plain(" ".repeat(INDENT + 2))]);
+    for s in keys {
+        k.push(s);
+    }
+    rows.push(k.truncate(cols));
+    rows
+}
+
+fn help_rows(cols: usize) -> Vec<Line> {
+    const KEYS: &[(&str, &str)] = &[
+        ("↵", "send · queue while busy"),
+        ("shift+↵ alt+↵", "new line"),
+        ("esc", "stop the turn · close"),
+        ("↑ ↓", "earlier messages"),
+        ("ctrl+r", "search what you sent"),
+        ("/  @  !", "commands · files · shell"),
+        ("ctrl+o", "last output in full"),
+        ("ctrl+y", "copy the last reply"),
+        ("ctrl+g", "write in $EDITOR"),
+        ("alt+p", "switch model"),
+        ("shift+tab", "plan mode"),
+        ("ctrl+c ctrl+d", "clear · quit"),
+    ];
+    let kw = KEYS.iter().map(|(k, _)| text::width(k)).max().unwrap_or(0);
+    let mut rows = Vec::new();
+    let two = cols >= 2 * (kw + 28) + 4;
+    let col = |(k, d): &(&str, &str)| {
+        Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(format!("{k:<kw$}  "), style::accent()),
+            span(d.to_string(), style::dim()),
+        ])
+    };
+    if two {
+        let half = KEYS.len().div_ceil(2);
+        for (i, k) in KEYS.iter().enumerate().take(half) {
+            let mut l = col(k).pad_to(kw + 32);
+            if let Some(r) = KEYS.get(i + half) {
+                for s in col(r).spans {
+                    l.push(s);
+                }
+            }
+            rows.push(l.truncate(cols));
+        }
+    } else {
+        rows.extend(KEYS.iter().map(|k| col(k).truncate(cols)));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_running_word_names_the_tool_not_the_flags() {
+        assert_eq!(first_word("cargo test --lib"), "cargo test");
+        assert_eq!(first_word("RUST_LOG=1 /usr/bin/make -j4"), "make");
+        assert_eq!(first_word("ls -la"), "ls");
+    }
+
+    fn payout(reels: [Reel; 3]) -> Payout {
+        Payout {
+            ended: std::time::Instant::now(),
+            seed: 1,
+            reels,
+            past: "Scried",
+            took: Duration::from_secs(14),
+            edits: 2,
+            added: 12,
+            removed: 3,
+            runs: 3,
+            failed_runs: 0,
+            tokens: 4100,
+            tokens_exact: true,
+            cost: None,
+            ok: true,
+            stop: StopReason::EndTurn,
+            usage_wait: false,
+        }
+    }
+
+    #[test]
+    fn the_payout_lands_on_the_facts() {
+        let p = payout([Reel::Hit; 3]);
+        let l = payout_row(&p, u64::MAX, false, 100).text();
+        assert_eq!(
+            l,
+            "  ◆◆◆  Scried for 14s · 2 edits +12 −3 · 3 runs · ↓ 4.1k"
+        );
+        // while it rolls, the line keeps its width
+        let rolling = payout_row(&p, 50, false, 100);
+        assert_eq!(
+            rolling.width(),
+            payout_row(&p, u64::MAX, false, 100).width()
+        );
+    }
+
+    #[test]
+    fn an_estimate_says_it_is_one() {
+        let mut p = payout([Reel::Blank, Reel::Blank, Reel::Hit]);
+        p.tokens_exact = false;
+        p.edits = 0;
+        p.runs = 0;
+        assert_eq!(
+            payout_row(&p, u64::MAX, true, 100).text(),
+            "  ··◆  Scried for 14s · ↓ ~4.1k"
+        );
+    }
+}

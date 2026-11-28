@@ -1,0 +1,31 @@
+[package]
+name = "runew"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "runew"
+path = "src/main.rs"
+
+[lib]
+name = "runew"
+path = "src/lib.rs"
+
+[dependencies]
+agent-core.workspace = true
+tuikit.workspace = true
+backend-wizard.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+similar = "2"
+base64 = "0.22"
+libc = "0.2"
+
+[dev-dependencies]
+vt100 = "0.15"

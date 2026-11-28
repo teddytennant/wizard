@@ -1,0 +1,1211 @@
+//! The session as rune sees it, and what each backend event does to it.
+//!
+//! The rule everything here follows: a thing goes into the scrollback the moment it is final,
+//! and nothing that is final stays in the live region. The live region is only what is still
+//! moving (the block being written, the calls still running, the reel) and the composer.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use agent_core::{
+    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, SessionInfo, SlashCommand,
+    StopReason, Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
+};
+use tokio::sync::mpsc::UnboundedSender;
+use tuikit::editor::Editor;
+
+use crate::feel::{self, Odometer};
+use crate::menu::Menu;
+use crate::style;
+use crate::termcap::{self, Caps, Progress};
+use crate::text::{plain, span, Line};
+use crate::transcript::{self, INDENT};
+
+/// What the loop needs done that the app cannot do from inside an event: things that take
+/// the terminal away for a while.
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    /// Show this text in a pager, or a Rex split beside us.
+    Pager { title: String, text: String },
+    /// Edit the draft in `$EDITOR`.
+    EditDraft,
+    /// Run a shell command typed after `!`.
+    Shell(String),
+    /// Wipe the live region and draw it again (ctrl+l).
+    Redraw,
+    /// ctrl+z.
+    Suspend,
+}
+
+pub struct Turn {
+    pub started: Instant,
+    pub seed: u64,
+    /// The prompt, for the notification and the payout.
+    pub prompt: String,
+    /// A `/command`: no reel and no payout, its answer is a notice.
+    pub command: bool,
+    /// Text of the block being streamed since the last tool call.
+    pub text: String,
+    /// Bytes of `text` already in the scrollback as whole blocks.
+    pub text_done: usize,
+    /// Rows of the block after `text_done` already in the scrollback, because the block grew
+    /// taller than the live region has room for.
+    pub tail_done: usize,
+    pub thought: String,
+    pub thought_started: Option<Instant>,
+    /// Calls at the top level, in the order they started, until they finish.
+    pub running: Vec<String>,
+    pub tool_started: HashMap<String, Instant>,
+    /// Steps a subagent has taken, by its call id, and the last one.
+    pub children: HashMap<String, (usize, String)>,
+    pub streamed_chars: usize,
+    pub tokens: Odometer,
+    pub edits: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub runs: usize,
+    pub failed_runs: usize,
+    pub tools: usize,
+    pub usage_before: Usage,
+    pub todos_changed: bool,
+    /// The backend is retrying: what to say about it, and its last full message.
+    pub retry: Option<String>,
+    pub retry_text: String,
+}
+
+impl Turn {
+    fn new(prompt: &str, command: bool, usage: &Usage, seed: u64) -> Turn {
+        Turn {
+            started: Instant::now(),
+            seed,
+            prompt: prompt.to_string(),
+            command,
+            text: String::new(),
+            text_done: 0,
+            tail_done: 0,
+            thought: String::new(),
+            thought_started: None,
+            running: Vec::new(),
+            tool_started: HashMap::new(),
+            children: HashMap::new(),
+            streamed_chars: 0,
+            tokens: Odometer::default(),
+            edits: 0,
+            added: 0,
+            removed: 0,
+            runs: 0,
+            failed_runs: 0,
+            tools: 0,
+            usage_before: usage.clone(),
+            todos_changed: false,
+            retry: None,
+            retry_text: String::new(),
+        }
+    }
+}
+
+/// What kind of thing went into the scrollback last, for the spacing between things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    /// Nothing, or a row that already ends in a blank (the user's message).
+    None,
+    Text,
+    Tool,
+    Notice,
+    Plan,
+    Payout,
+}
+
+/// The line a finished turn leaves, while its reels are still landing.
+pub struct Payout {
+    pub ended: Instant,
+    pub seed: u64,
+    pub reels: [feel::Reel; 3],
+    pub past: &'static str,
+    pub took: Duration,
+    pub edits: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub runs: usize,
+    pub failed_runs: usize,
+    /// Output tokens, and whether that is the backend's count or an estimate from the text.
+    pub tokens: u64,
+    pub tokens_exact: bool,
+    pub cost: Option<f64>,
+    pub ok: bool,
+    pub stop: StopReason,
+    /// Waiting this long at most for the backend's usage before landing without it.
+    pub usage_wait: bool,
+}
+
+/// The prompt the model is holding for an answer.
+pub struct Pending {
+    pub req: PermissionRequest,
+    pub since: Instant,
+    /// Picks for a multi-select question, by question index.
+    pub picked: Vec<Vec<bool>>,
+    /// Which question of an `AskUserQuestion` is being answered.
+    pub question: usize,
+    pub answers: Vec<(String, String)>,
+}
+
+pub struct App {
+    pub caps: Caps,
+    pub cwd: PathBuf,
+    pub cfg: Config,
+    pub session_id: String,
+    pub commands: Vec<SlashCommand>,
+    pub sessions: Vec<SessionInfo>,
+    pub tx: UnboundedSender<Request>,
+    /// Rows ready for the scrollback, written on the next frame.
+    pub commits: Vec<Line>,
+    pub turn: Option<Turn>,
+    pub payout: Option<Payout>,
+    pub calls: HashMap<String, ToolCall>,
+    pub todos: Vec<Todo>,
+    pub usage: Usage,
+    pub pending: Option<Pending>,
+    /// Prompts typed while a turn runs, sent in order when it ends.
+    pub queue: Vec<String>,
+    pub editor: Editor,
+    pub menu: Option<Menu>,
+    pub files: Vec<String>,
+    /// A short message on the status line that goes away by itself.
+    pub flash: Option<(String, Instant)>,
+    pub quit_armed: Option<Instant>,
+    pub focused: bool,
+    pub quit: bool,
+    /// Columns a row may use.
+    pub cols: usize,
+    /// Rows the terminal has.
+    pub rows: usize,
+    pub clock: Instant,
+    pub help: bool,
+    pub last_reply: String,
+    /// The last finished call, for ctrl+o.
+    pub last_call: Option<ToolCall>,
+    pub effects: Vec<Effect>,
+    pub branch: String,
+    pub fatal: Option<String>,
+    pub history_file: Option<PathBuf>,
+    /// Output of `!` commands, given to the model with the next prompt.
+    pub shell_context: Vec<String>,
+    /// Something has been said this session: the empty-state hint is gone.
+    pub spoken: bool,
+    pub plan: bool,
+    /// The look the user switched to with `/ui`. The loop quits so wizard can start it.
+    pub switch_to: Option<String>,
+    seq: u64,
+    /// The session's usage when the turn now paying out started.
+    turn_usage_before: Option<Usage>,
+    pub version: String,
+    pub progress: Progress,
+    header_done: bool,
+    pub last_block: Block,
+}
+
+pub const QUEUE_SHOWN: usize = 3;
+
+impl App {
+    pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
+        let branch = git_branch(&cwd);
+        App {
+            caps,
+            cwd,
+            cfg: Config::default(),
+            session_id: String::new(),
+            commands: Vec::new(),
+            sessions: Vec::new(),
+            tx,
+            commits: Vec::new(),
+            turn: None,
+            payout: None,
+            calls: HashMap::new(),
+            todos: Vec::new(),
+            usage: Usage::default(),
+            pending: None,
+            queue: Vec::new(),
+            editor: Editor::new(),
+            menu: None,
+            files: Vec::new(),
+            flash: None,
+            quit_armed: None,
+            focused: true,
+            quit: false,
+            cols: 79,
+            rows: 24,
+            clock: Instant::now(),
+            help: false,
+            last_reply: String::new(),
+            last_call: None,
+            effects: Vec::new(),
+            branch,
+            fatal: None,
+            history_file: None,
+            shell_context: Vec::new(),
+            spoken: false,
+            plan: agent_core::handed_plan().is_some(),
+            switch_to: None,
+            seq: 0,
+            turn_usage_before: None,
+            version: String::new(),
+            progress: Progress::Off,
+            header_done: false,
+            last_block: Block::None,
+        }
+    }
+
+    /// The one row rune starts with, written before anything else.
+    pub fn commit_header(&mut self) {
+        if !self.header_done {
+            self.header_done = true;
+            let row = self.header();
+            self.commits.push(row);
+        }
+    }
+
+    /// The one row rune starts with: what is running and where. The model is on the status
+    /// line, which can change; this row cannot.
+    fn header(&self) -> Line {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = self.cwd.display().to_string();
+        let dir = match dir.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() => format!("~{rest}"),
+            _ => dir,
+        };
+        let mut l = Line::new(vec![
+            span("◆ ", style::accent_bright()),
+            span("wizard", style::bold()),
+        ]);
+        if !self.version.is_empty() {
+            l.push(span(format!(" {}", self.version), style::dim()));
+        }
+        let url = self
+            .caps
+            .file_url(&self.cwd, &self.cwd.display().to_string());
+        l.push(span(format!("  {dir}"), style::dim()).link(url));
+        l.truncate(self.cols)
+    }
+
+    pub fn ms(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
+    fn next_seed(&mut self) -> u64 {
+        self.seq += 1;
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        feel::mix(t ^ self.seq.wrapping_mul(0x9e3779b97f4a7c15))
+    }
+
+    pub fn send(&self, r: Request) {
+        let _ = self.tx.send(r);
+    }
+
+    pub fn flash(&mut self, msg: impl Into<String>) {
+        self.flash = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn commit(&mut self, rows: Vec<Line>) {
+        self.commits.extend(rows);
+    }
+
+    pub fn reduced(&self) -> bool {
+        self.caps.reduced_motion
+    }
+
+    /// Something on screen is moving and the loop has to keep drawing.
+    pub fn animating(&self) -> bool {
+        self.turn.is_some()
+            || self.payout.is_some()
+            || self.flash.is_some()
+            || self.quit_armed.is_some()
+    }
+
+    // -----------------------------------------------------------------------------------
+    // backend events
+    // -----------------------------------------------------------------------------------
+
+    pub fn on_event(&mut self, ev: Event) {
+        match ev {
+            Event::Ready { session_id, config } => {
+                self.session_id = session_id;
+                self.set_config(config);
+            }
+            Event::Commands(c) => self.commands = c,
+            Event::ConfigChanged(c) => self.set_config(c),
+            Event::Sessions(s) => {
+                self.sessions = s;
+                if self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|m| m.kind == crate::menu::Kind::Sessions)
+                {
+                    self.menu = Some(Menu::sessions(&self.sessions, &self.cwd));
+                }
+            }
+            Event::History { items, .. } => self.replay(items),
+            Event::TurnStart => {
+                if self.turn.is_none() {
+                    let seed = self.next_seed();
+                    self.turn = Some(Turn::new("", false, &self.usage, seed));
+                }
+                self.set_progress(Progress::Busy);
+            }
+            Event::TextDelta(t) => {
+                self.end_thought();
+                if let Some(turn) = &mut self.turn {
+                    turn.retry = None;
+                    turn.streamed_chars += t.chars().count();
+                    turn.text.push_str(&t);
+                    let est = (turn.streamed_chars as u64).div_ceil(4);
+                    turn.tokens.set(est.max(turn.tokens.target()));
+                }
+            }
+            Event::ThoughtDelta(t) => {
+                if let Some(turn) = &mut self.turn {
+                    if turn.thought_started.is_none() {
+                        turn.thought_started = Some(Instant::now());
+                    }
+                    turn.streamed_chars += t.chars().count();
+                    turn.thought.push_str(&t);
+                    let est = (turn.streamed_chars as u64).div_ceil(4);
+                    turn.tokens.set(est.max(turn.tokens.target()));
+                }
+            }
+            Event::Tool(call) => self.on_tool(call),
+            Event::Todos(t) => {
+                if t != self.todos {
+                    if let Some(turn) = &mut self.turn {
+                        turn.todos_changed = true;
+                    }
+                }
+                self.todos = t;
+                if self.turn.is_some() && self.pending.is_none() {
+                    self.set_progress(self.todo_progress());
+                }
+            }
+            Event::Usage(u) => self.on_usage(u),
+            Event::TurnEnd(stop) => self.end_turn(stop),
+            Event::Notice { level, text } => self.on_notice(level, text),
+            Event::Fatal(e) => {
+                self.flush_text(true);
+                self.gap(Block::Notice);
+                self.commit(transcript::notice(
+                    NoticeLevel::Error,
+                    &format!("wizard stopped: {e}"),
+                    self.cols,
+                ));
+                self.fatal = Some(e);
+                self.turn = None;
+                self.set_progress(Progress::Error);
+            }
+            Event::Permission(req) => {
+                self.flush_text(true);
+                let picked = questions(&req)
+                    .iter()
+                    .map(|q| vec![false; q.options.len()])
+                    .collect();
+                let what = transcript::target_of_request(&req);
+                self.pending = Some(Pending {
+                    req,
+                    since: Instant::now(),
+                    picked,
+                    question: 0,
+                    answers: Vec::new(),
+                });
+                self.set_progress(Progress::Paused(self.todo_percent()));
+                if !self.focused {
+                    self.notify("wizard needs an answer", &what);
+                }
+            }
+            Event::RewindPreview(_) => {}
+        }
+    }
+
+    fn set_config(&mut self, c: Config) {
+        if !c.backend.is_empty() {
+            self.version = c.version().to_string();
+        }
+        self.cfg = c;
+    }
+
+    fn on_usage(&mut self, u: Usage) {
+        if let Some(p) = &mut self.payout {
+            if p.usage_wait {
+                if let Some(turn_before) = &self.turn_usage_before {
+                    let out = u.output_tokens.saturating_sub(turn_before.output_tokens);
+                    if out > 0 {
+                        p.tokens = out;
+                        p.tokens_exact = true;
+                    }
+                    if let (Some(now), before) = (u.cost_usd, turn_before.cost_usd) {
+                        p.cost = Some(now - before.unwrap_or(0.0));
+                    }
+                }
+                p.usage_wait = false;
+            }
+        }
+        self.usage = u;
+    }
+
+    fn on_notice(&mut self, level: NoticeLevel, text: String) {
+        // a retry is a passing state of the turn, not a record: it shows on the reel line, and
+        // only goes into the scrollback if the turn fails on it
+        if self.turn.is_some() && is_retry(&text) {
+            if let Some(turn) = &mut self.turn {
+                turn.retry = Some(retry_summary(&text));
+                turn.retry_text = text;
+            }
+            return;
+        }
+        if let Some(look) = agent_core::switched_look(&text) {
+            if look != "rune" {
+                self.switch_to = Some(look.to_string());
+                self.quit = true;
+                return;
+            }
+        }
+        if let Some(on) = agent_core::plan_mode(&text) {
+            self.plan = on;
+        }
+        self.flush_text(true);
+        if text.trim().is_empty() {
+            return;
+        }
+        let rows = transcript::notice(level, &text, self.cols);
+        self.gap(Block::Notice);
+        self.commit(rows);
+    }
+
+    fn on_tool(&mut self, call: ToolCall) {
+        let id = call.id.clone();
+        let known = self.calls.contains_key(&id);
+        let finished = matches!(call.status, ToolStatus::Completed | ToolStatus::Failed);
+        if let Some(parent) = call.parent_id.clone() {
+            // a subagent's step: counted under its parent, never a row of its own
+            if let Some(turn) = &mut self.turn {
+                let e = turn.children.entry(parent).or_insert((0, String::new()));
+                if !known {
+                    e.0 += 1;
+                }
+                e.1 = format!("{} {}", transcript::label(&call), transcript::target(&call));
+            }
+            self.calls.insert(id, call);
+            return;
+        }
+        if is_todo_call(&call) {
+            self.calls.insert(id, call);
+            return;
+        }
+        if !known {
+            self.flush_text(true);
+            self.end_thought();
+            if let Some(turn) = &mut self.turn {
+                turn.tool_started.insert(id.clone(), Instant::now());
+                if !finished {
+                    turn.running.push(id.clone());
+                }
+            }
+        }
+        let was_running = self.turn.as_ref().is_some_and(|t| t.running.contains(&id));
+        self.calls.insert(id.clone(), call.clone());
+        if finished && (was_running || !known) {
+            self.finish_call(&call);
+        }
+        if !finished && self.turn.is_some() && self.pending.is_none() {
+            self.set_progress(self.todo_progress());
+        }
+    }
+
+    fn finish_call(&mut self, call: &ToolCall) {
+        let id = call.id.clone();
+        let (elapsed, children) = match &mut self.turn {
+            Some(turn) => {
+                turn.running.retain(|r| r != &id);
+                turn.tools += 1;
+                match call.kind {
+                    ToolKind::Execute => {
+                        turn.runs += 1;
+                        if call.status == ToolStatus::Failed {
+                            turn.failed_runs += 1;
+                        }
+                    }
+                    ToolKind::Edit if call.status == ToolStatus::Completed => {
+                        turn.edits += 1;
+                        if let Some(d) = &call.diff {
+                            let (a, r) = transcript::diff_counts(d);
+                            turn.added += a;
+                            turn.removed += r;
+                        }
+                    }
+                    _ => {}
+                }
+                (
+                    turn.tool_started.get(&id).map(Instant::elapsed),
+                    turn.children.get(&id).map_or(0, |c| c.0),
+                )
+            }
+            None => (None, 0),
+        };
+        let mut rows = vec![transcript::tool_header(
+            call, "●", elapsed, children, self.cols, &self.caps, &self.cwd,
+        )];
+        rows.extend(transcript::tool_body(call, self.cols, false));
+        self.gap(Block::Tool);
+        self.commit(rows);
+        self.last_call = Some(call.clone());
+    }
+
+    /// The thinking ended: one dim row says how long it took. The thought itself is in the
+    /// pop-out, not the scrollback.
+    fn end_thought(&mut self) {
+        let Some(turn) = &mut self.turn else { return };
+        let Some(start) = turn.thought_started.take() else {
+            return;
+        };
+        let took = start.elapsed();
+        let words = turn.thought.split_whitespace().count();
+        let row = Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("∴ ", style::dim()),
+            span(
+                format!("thought for {} · {} words", short_secs(took), words),
+                style::italic_dim(),
+            ),
+        ]);
+        self.gap(Block::Tool);
+        self.commits.push(row);
+    }
+
+    /// Rows of kind `b` are about to go into the scrollback: a blank row goes first when the
+    /// kind changes. Tool rows in a run stay together; everything else is set apart.
+    pub fn gap(&mut self, b: Block) {
+        if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
+            self.commits.push(Line::blank());
+        }
+        self.last_block = b;
+    }
+
+    /// Put finished markdown blocks of the streaming text into the scrollback. With `all`, the
+    /// block still being written goes too, and the segment ends (a tool call, a notice or the
+    /// end of the turn comes next).
+    pub fn flush_text(&mut self, all: bool) {
+        let cols = self.cols;
+        loop {
+            let Some(turn) = &mut self.turn else { return };
+            let rest = &turn.text[turn.text_done..];
+            let cut = if all {
+                (!rest.trim().is_empty()).then_some(rest.len())
+            } else {
+                tuikit::markdown::stable_boundary(rest).filter(|&b| b > 0)
+            };
+            let Some(cut) = cut else { break };
+            let rows = transcript::markdown(&rest[..cut], cols);
+            let skip = turn.tail_done.min(rows.len());
+            turn.text_done += cut;
+            turn.tail_done = 0;
+            if skip == 0 && !rows.is_empty() {
+                // the start of a block: its rows have not been seen yet
+                self.gap(Block::Text);
+            }
+            self.commits.extend(rows.into_iter().skip(skip));
+            if all {
+                break;
+            }
+        }
+        if all {
+            if let Some(turn) = &mut self.turn {
+                if !turn.text.trim().is_empty() {
+                    self.last_reply = turn.text.clone();
+                }
+                turn.text.clear();
+                turn.text_done = 0;
+                turn.tail_done = 0;
+            }
+        }
+    }
+
+    /// The rows of the block still being written, minus what already overflowed into the
+    /// scrollback. Rows past `room` go to the scrollback now.
+    pub fn tail_rows(&mut self, room: usize) -> Vec<Line> {
+        self.flush_text(false);
+        let cols = self.cols;
+        let lead = self.last_block != Block::None;
+        let Some(turn) = &mut self.turn else {
+            return Vec::new();
+        };
+        let rest = &turn.text[turn.text_done..];
+        if rest.trim().is_empty() {
+            return Vec::new();
+        }
+        let first = turn.tail_done == 0;
+        let mut rows: Vec<Line> = transcript::markdown(rest, cols)
+            .into_iter()
+            .skip(turn.tail_done)
+            .collect();
+        let room = room.saturating_sub(usize::from(first && lead)).max(2);
+        if rows.len() > room {
+            // keep the last rows live, the rest are final enough: a paragraph only ever
+            // changes in its last row
+            let over = rows.len() - room;
+            let gone: Vec<Line> = rows.drain(..over).collect();
+            turn.tail_done += over;
+            if first {
+                self.gap(Block::Text);
+            }
+            self.commits.extend(gone);
+            return rows;
+        }
+        if first && lead {
+            rows.insert(0, Line::blank());
+        }
+        rows
+    }
+
+    fn end_turn(&mut self, stop: StopReason) {
+        self.flush_text(true);
+        self.end_thought();
+        let Some(mut turn) = self.turn.take() else {
+            self.after_turn();
+            return;
+        };
+        // calls that never reported an end
+        for id in std::mem::take(&mut turn.running) {
+            if let Some(mut c) = self.calls.get(&id).cloned() {
+                c.status = ToolStatus::Failed;
+                if c.output.as_deref().unwrap_or("").is_empty() {
+                    c.output = Some(agent_core::INTERRUPTED_OUTPUT.into());
+                }
+                self.turn = Some(turn);
+                self.finish_call(&c);
+                turn = self.turn.take().expect("put back above");
+            }
+        }
+        if turn.todos_changed && !self.todos.is_empty() {
+            let rows = todo_rows(&self.todos, self.cols, false);
+            self.gap(Block::Plan);
+            self.commit(rows);
+        }
+        let ok = stop == StopReason::EndTurn;
+        if !ok && !turn.retry_text.is_empty() {
+            let rows = transcript::notice(NoticeLevel::Warn, &turn.retry_text, self.cols);
+            self.gap(Block::Notice);
+            self.commit(rows);
+        }
+        if turn.command {
+            if self.caps.semantic_prompts() {
+                self.commits.push(Line::mark(&termcap::mark_done(ok)));
+            }
+        } else {
+            let (_, past, _) = feel::verb(turn.seed, u64::MAX, true);
+            let finished = matches!(stop, StopReason::EndTurn);
+            turn.tokens.step(true);
+            self.turn_usage_before = Some(turn.usage_before.clone());
+            self.payout = Some(Payout {
+                ended: Instant::now(),
+                seed: turn.seed,
+                reels: feel::reels(turn.edits, turn.runs, turn.failed_runs, finished),
+                past,
+                took: turn.started.elapsed(),
+                edits: turn.edits,
+                added: turn.added,
+                removed: turn.removed,
+                runs: turn.runs,
+                failed_runs: turn.failed_runs,
+                tokens: turn.tokens.target(),
+                tokens_exact: false,
+                cost: None,
+                ok,
+                stop,
+                usage_wait: true,
+            });
+        }
+        if !self.focused && !turn.command {
+            let body = match stop {
+                StopReason::EndTurn => "done",
+                StopReason::Cancelled => "stopped",
+                StopReason::MaxTurns => "hit the turn limit",
+                StopReason::Error => "failed",
+            };
+            let title = Line::new(vec![plain(turn.prompt.clone())])
+                .truncate(60)
+                .text();
+            self.notify(&format!("wizard {body}"), &title);
+        }
+        self.set_progress(if ok || stop == StopReason::Cancelled {
+            Progress::Off
+        } else {
+            Progress::Error
+        });
+        if stop == StopReason::Cancelled {
+            self.flash = None;
+        }
+        self.pending = None;
+        self.branch = git_branch(&self.cwd);
+        self.after_turn();
+    }
+
+    /// The payout has landed: into the scrollback with it.
+    pub fn land_payout(&mut self) {
+        if let Some(p) = self.payout.take() {
+            let row = crate::live::payout_row(&p, u64::MAX, true, self.cols);
+            self.gap(Block::Payout);
+            self.commits.push(row);
+            if self.caps.semantic_prompts() {
+                self.commits.push(Line::mark(&termcap::mark_done(p.ok)));
+            }
+        }
+    }
+
+    fn after_turn(&mut self) {
+        if !self.queue.is_empty() && self.fatal.is_none() {
+            let next = self.queue.remove(0);
+            self.start_prompt(next);
+        }
+    }
+
+    pub fn notify(&self, title: &str, body: &str) {
+        if self.caps.notifications() {
+            termcap::emit(&termcap::notify_seq(&self.caps, title, body));
+        }
+    }
+
+    pub fn set_progress(&mut self, p: Progress) {
+        if self.progress == p {
+            return;
+        }
+        self.progress = p;
+        if self.caps.progress() {
+            termcap::emit(&termcap::progress_seq(p));
+        }
+    }
+
+    pub fn todo_percent(&self) -> u8 {
+        let total = self.todos.len();
+        if total == 0 {
+            return 0;
+        }
+        let done = self
+            .todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        (done * 100 / total) as u8
+    }
+
+    fn todo_progress(&self) -> Progress {
+        if self.todos.is_empty() || self.todos.iter().all(|t| t.status == TodoStatus::Completed) {
+            Progress::Busy
+        } else {
+            Progress::Percent(self.todo_percent().max(1))
+        }
+    }
+
+    /// A resumed session: everything it said, straight into the scrollback.
+    fn replay(&mut self, items: Vec<HistoryItem>) {
+        let marks = self.caps.semantic_prompts();
+        for item in items {
+            match item {
+                HistoryItem::User(t) => {
+                    self.commits.push(Line::blank());
+                    let rows = transcript::user(&t, self.cols, marks);
+                    self.commit(rows);
+                    self.commits.push(Line::blank());
+                    self.last_block = Block::None;
+                }
+                HistoryItem::Assistant(t) => {
+                    let rows = transcript::markdown(&t, self.cols);
+                    self.gap(Block::Text);
+                    self.commit(rows);
+                    self.last_reply = t;
+                }
+                HistoryItem::Thought(_) => {}
+                HistoryItem::Tool(c) => {
+                    if c.parent_id.is_some() || is_todo_call(&c) {
+                        continue;
+                    }
+                    let mut rows = vec![transcript::tool_header(
+                        &c, "●", None, 0, self.cols, &self.caps, &self.cwd,
+                    )];
+                    rows.extend(transcript::tool_body(&c, self.cols, false));
+                    self.gap(Block::Tool);
+                    self.commit(rows);
+                }
+            }
+        }
+        self.spoken = true;
+    }
+
+    // -----------------------------------------------------------------------------------
+    // sending
+    // -----------------------------------------------------------------------------------
+
+    /// A prompt from the composer: sent now, or queued behind the running turn.
+    pub fn submit(&mut self, text: String) {
+        let text = text.trim_end().to_string();
+        if text.trim().is_empty() {
+            // an empty Enter while something is queued sends it now, cutting in
+            if self.turn.is_some() && !self.queue.is_empty() {
+                let next = self.queue.remove(0);
+                self.steer(next);
+            }
+            return;
+        }
+        self.remember(&text);
+        if let Some(rest) = text.strip_prefix('!') {
+            let cmd = rest.trim().to_string();
+            if !cmd.is_empty() {
+                self.effects.push(Effect::Shell(cmd));
+            }
+            return;
+        }
+        if text.starts_with('/') && self.local_command(&text) {
+            return;
+        }
+        if self.turn.is_some() || self.pending.is_some() {
+            self.queue.push(text);
+            return;
+        }
+        self.start_prompt(text);
+    }
+
+    pub fn steer(&mut self, text: String) {
+        self.echo_user(&text);
+        let seed = self.next_seed();
+        let mut t = Turn::new(&text, false, &self.usage, seed);
+        if let Some(old) = self.turn.take() {
+            t.started = old.started;
+        }
+        self.flush_text(true);
+        self.turn = Some(t);
+        self.send(Request::Steer(text));
+    }
+
+    pub fn echo_user(&mut self, text: &str) {
+        self.flush_text(true);
+        self.commits.push(Line::blank());
+        let rows = transcript::user(text, self.cols, self.caps.semantic_prompts());
+        self.commit(rows);
+        let mut gap = Line::blank();
+        if self.caps.semantic_prompts() {
+            gap.raw.push_str(termcap::mark_output());
+        }
+        self.commits.push(gap);
+        self.last_block = Block::None;
+        self.spoken = true;
+    }
+
+    pub fn start_prompt(&mut self, text: String) {
+        self.land_payout();
+        self.echo_user(&text);
+        let command = text.starts_with('/');
+        let seed = self.next_seed();
+        self.turn = Some(Turn::new(&text, command, &self.usage, seed));
+        self.set_progress(Progress::Busy);
+        let full = if self.shell_context.is_empty() || command {
+            text
+        } else {
+            let ctx = std::mem::take(&mut self.shell_context).join("\n\n");
+            format!("{ctx}\n\n{text}")
+        };
+        self.send(Request::Prompt(full));
+    }
+
+    /// Commands rune answers itself. Returns false for one wizard should get.
+    fn local_command(&mut self, text: &str) -> bool {
+        let mut it = text[1..].splitn(2, char::is_whitespace);
+        let name = it.next().unwrap_or("");
+        let arg = it.next().unwrap_or("").trim();
+        match name {
+            "quit" | "exit" | "q" => {
+                self.quit = true;
+                true
+            }
+            "clear" | "new" => {
+                if self.turn.is_some() {
+                    self.flash("finish or stop the turn first (esc)");
+                    return true;
+                }
+                self.land_payout();
+                let rule = Line::new(vec![span("─".repeat(self.cols.min(40)), style::dim())]);
+                self.gap(Block::Notice);
+                self.commits
+                    .push(rule.with(span(" new session", style::dim())));
+                self.todos.clear();
+                self.send(Request::NewSession);
+                true
+            }
+            "resume" | "sessions" => {
+                self.send(Request::ListSessions);
+                self.menu = Some(Menu::sessions(&self.sessions, &self.cwd));
+                true
+            }
+            "model" if arg.is_empty() => {
+                self.menu = Some(Menu::models(&self.cfg));
+                true
+            }
+            "copy" => {
+                self.copy_reply();
+                true
+            }
+            "keys" => {
+                self.help = true;
+                true
+            }
+            "view" | "last" => {
+                self.pop_out();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn copy_reply(&mut self) {
+        if self.last_reply.trim().is_empty() {
+            self.flash("nothing to copy yet");
+            return;
+        }
+        termcap::emit(&termcap::copy_seq(&self.caps, &self.last_reply));
+        let n = self.last_reply.chars().count();
+        self.flash(format!(
+            "copied the last reply · {} chars",
+            feel::compact(n as u64)
+        ));
+    }
+
+    /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a
+    /// pager.
+    pub fn pop_out(&mut self) {
+        let Some(call) = self.last_call.clone() else {
+            self.flash("no tool output yet");
+            return;
+        };
+        let wide = 200;
+        let mut text = format!(
+            "{} {}\n\n",
+            transcript::label(&call),
+            transcript::target(&call)
+        );
+        let body = transcript::tool_body(&call, wide, true);
+        if body.is_empty() {
+            text.push_str(call.output.as_deref().unwrap_or("(no output)"));
+        } else {
+            for r in body {
+                text.push_str(&crate::text::encode(
+                    &r,
+                    crate::text::Encoding {
+                        color: !self.caps.no_color,
+                        links: false,
+                    },
+                ));
+                text.push('\n');
+            }
+        }
+        self.effects.push(Effect::Pager {
+            title: format!("{} {}", transcript::label(&call), transcript::target(&call)),
+            text,
+        });
+    }
+
+    pub fn interrupt(&mut self) {
+        if self.turn.is_some() {
+            self.queue.clear();
+            self.send(Request::Cancel);
+            self.flash("stopping…");
+        }
+    }
+
+    fn remember(&mut self, text: &str) {
+        self.editor.history_push(text);
+        let Some(file) = &self.history_file else {
+            return;
+        };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let line = serde_json::json!({"text": text, "cwd": self.cwd.display().to_string()});
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    pub fn load_history(&mut self, file: PathBuf) {
+        if let Ok(bytes) = std::fs::read(&file) {
+            let entries: Vec<String> = bytes
+                .split(|b| *b == b'\n')
+                .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
+                .filter_map(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+                .collect();
+            let skip = entries.len().saturating_sub(500);
+            self.editor.set_history(entries.into_iter().skip(skip));
+        }
+        self.history_file = Some(file);
+    }
+}
+
+/// Wizard's retry chatter: a dropped stream, a provider that is down for a moment.
+pub fn is_retry(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    t.contains("retrying (attempt") || t.contains("stream dropped") || t.contains("then retrying")
+}
+
+/// `retrying · attempt 2` and the reason in a few words, when the message has one.
+pub fn retry_summary(text: &str) -> String {
+    let t = crate::text::clean(text);
+    let attempt = t
+        .rsplit_once("(attempt ")
+        .and_then(|(_, r)| r.split(')').next())
+        .map(|n| format!(" · attempt {n}"))
+        .unwrap_or_default();
+    let why = if t.to_ascii_lowercase().contains("authentication") || t.contains("login") {
+        " · the provider wants a login"
+    } else if t.contains("429") || t.to_ascii_lowercase().contains("rate limit") {
+        " · rate limited"
+    } else {
+        ""
+    };
+    format!("retrying{attempt}{why}")
+}
+
+/// `0.4s` under ten seconds, `14s`, `1m 04s` above.
+pub fn short_secs(d: Duration) -> String {
+    if d < Duration::from_secs(10) {
+        format!("{:.1}s", d.as_secs_f64())
+    } else {
+        feel::duration(d)
+    }
+}
+
+/// A todo-list call. Its list is drawn from `Event::Todos`, so the call itself is not a row.
+pub fn is_todo_call(c: &ToolCall) -> bool {
+    matches!(
+        c.name.as_str(),
+        "todo_write" | "TodoWrite" | "update_plan" | "todo"
+    )
+}
+
+/// The todo list: `◆` is the one in progress, `●` done, `○` waiting.
+pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
+    let mut rows = Vec::new();
+    let done = todos
+        .iter()
+        .filter(|t| t.status == TodoStatus::Completed)
+        .count();
+    rows.push(Line::new(vec![
+        plain(" ".repeat(INDENT)),
+        span("plan", style::accent()),
+        span(format!("  {done}/{}", todos.len()), style::dim()),
+    ]));
+    let limit = if live { 6 } else { usize::MAX };
+    for t in todos.iter().take(limit) {
+        let (glyph, st, text) = match t.status {
+            TodoStatus::Completed => ("●", style::dim(), t.text.clone()),
+            TodoStatus::InProgress => (
+                "◆",
+                style::bold(),
+                t.active
+                    .clone()
+                    .filter(|a| !a.is_empty())
+                    .unwrap_or_else(|| t.text.clone()),
+            ),
+            TodoStatus::Pending => ("○", Default::default(), t.text.clone()),
+        };
+        let gs = if t.status == TodoStatus::InProgress {
+            style::accent()
+        } else {
+            style::dim()
+        };
+        rows.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 1)),
+                span(glyph, gs),
+                plain(" "),
+                span(crate::text::clean(&text), st),
+            ])
+            .truncate(cols),
+        );
+    }
+    if todos.len() > limit {
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT + 3)),
+            span(format!("… +{} more", todos.len() - limit), style::dim()),
+        ]));
+    }
+    rows
+}
+
+/// The questions of an `AskUserQuestion` request.
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub multi: bool,
+    pub options: Vec<(String, String)>,
+}
+
+pub fn questions(req: &PermissionRequest) -> Vec<Question> {
+    if req.tool != "AskUserQuestion" {
+        return Vec::new();
+    }
+    let Some(qs) = req.input.get("questions").and_then(|q| q.as_array()) else {
+        return Vec::new();
+    };
+    qs.iter()
+        .map(|q| {
+            let s = |k: &str| q.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            Question {
+                question: s("question"),
+                header: s("header"),
+                multi: q
+                    .get("multiSelect")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                options: q
+                    .get("options")
+                    .and_then(|o| o.as_array())
+                    .into_iter()
+                    .flatten()
+                    .map(|o| {
+                        let s =
+                            |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        (s("label"), s("description"))
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+pub fn git_branch(cwd: &std::path::Path) -> String {
+    let mut dir = Some(cwd);
+    while let Some(d) = dir {
+        let git = d.join(".git");
+        let head = if git.is_dir() {
+            std::fs::read_to_string(git.join("HEAD")).ok()
+        } else if git.is_file() {
+            // a worktree: `gitdir: <path>`
+            std::fs::read_to_string(&git)
+                .ok()
+                .and_then(|s| s.trim().strip_prefix("gitdir: ").map(PathBuf::from))
+                .and_then(|p| std::fs::read_to_string(d.join(p).join("HEAD")).ok())
+        } else {
+            None
+        };
+        if let Some(h) = head {
+            let h = h.trim();
+            return match h.strip_prefix("ref: refs/heads/") {
+                Some(b) => b.to_string(),
+                None => h.chars().take(7).collect(),
+            };
+        }
+        dir = d.parent();
+    }
+    String::new()
+}

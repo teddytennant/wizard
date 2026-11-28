@@ -1,0 +1,527 @@
+//! Styled text and its ANSI encoding.
+//!
+//! Lines are built as spans and written straight to the terminal: there is no cell buffer,
+//! because most of what rune draws goes into the terminal's own scrollback and never comes back.
+//! Colors are palette indices or `Reset`, so the user's terminal theme decides how they look.
+
+use std::sync::Arc;
+
+use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub style: Style,
+    /// An OSC 8 target, for paths and URLs.
+    pub link: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub spans: Vec<Span>,
+    /// Escape sequences written before the row's text, such as an OSC 133 mark. They take no
+    /// cells.
+    pub raw: String,
+    /// Only `raw` is written: no row, no newline.
+    pub rowless: bool,
+}
+
+pub fn span(text: impl Into<String>, style: Style) -> Span {
+    Span {
+        text: text.into(),
+        style,
+        link: None,
+    }
+}
+
+pub fn plain(text: impl Into<String>) -> Span {
+    span(text, Style::default())
+}
+
+impl Span {
+    pub fn link(mut self, url: impl Into<Arc<str>>) -> Span {
+        self.link = Some(url.into());
+        self
+    }
+
+    pub fn width(&self) -> usize {
+        width(&self.text)
+    }
+}
+
+impl Line {
+    pub fn new(spans: Vec<Span>) -> Line {
+        Line {
+            spans,
+            raw: String::new(),
+            rowless: false,
+        }
+    }
+
+    /// A mark for the terminal that takes no row.
+    pub fn mark(raw: &str) -> Line {
+        Line {
+            spans: Vec::new(),
+            raw: raw.to_string(),
+            rowless: true,
+        }
+    }
+
+    pub fn blank() -> Line {
+        Line::default()
+    }
+
+    pub fn from_str(text: &str, style: Style) -> Line {
+        Line::new(vec![span(text, style)])
+    }
+
+    pub fn push(&mut self, s: Span) -> &mut Self {
+        if !s.text.is_empty() {
+            self.spans.push(s);
+        }
+        self
+    }
+
+    pub fn with(mut self, s: Span) -> Line {
+        self.push(s);
+        self
+    }
+
+    pub fn with_raw(mut self, raw: &str) -> Line {
+        self.raw.push_str(raw);
+        self
+    }
+
+    pub fn width(&self) -> usize {
+        self.spans.iter().map(Span::width).sum()
+    }
+
+    pub fn text(&self) -> String {
+        self.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// Cut to `cols` columns, ending in `…` when anything was dropped.
+    pub fn truncate(mut self, cols: usize) -> Line {
+        if self.width() <= cols {
+            return self;
+        }
+        if cols == 0 {
+            self.spans.clear();
+            return self;
+        }
+        let mut left = cols - 1;
+        let mut out = Vec::new();
+        for mut s in std::mem::take(&mut self.spans) {
+            let w = s.width();
+            if w <= left {
+                left -= w;
+                out.push(s);
+                continue;
+            }
+            s.text = take_cols(&s.text, left);
+            let style = s.style;
+            if !s.text.is_empty() {
+                out.push(s);
+            }
+            out.push(span("…", style));
+            break;
+        }
+        self.spans = out;
+        self
+    }
+
+    /// Pad with spaces (unstyled) to `cols`.
+    pub fn pad_to(mut self, cols: usize) -> Line {
+        let w = self.width();
+        if w < cols {
+            self.spans.push(plain(" ".repeat(cols - w)));
+        }
+        self
+    }
+
+    /// Prefix every span with `indent` columns of plain space.
+    pub fn indent(mut self, n: usize) -> Line {
+        if n > 0 {
+            self.spans.insert(0, plain(" ".repeat(n)));
+        }
+        self
+    }
+}
+
+/// Display columns of `s`. Control characters count as nothing; they are stripped before
+/// anything is written.
+pub fn width(s: &str) -> usize {
+    s.graphemes(true).map(grapheme_width).sum()
+}
+
+fn grapheme_width(g: &str) -> usize {
+    if g.chars().all(char::is_control) {
+        return 0;
+    }
+    UnicodeWidthStr::width(g)
+}
+
+/// The longest prefix of `s` that fits in `cols`.
+pub fn take_cols(s: &str, cols: usize) -> String {
+    let mut used = 0;
+    let mut out = String::new();
+    for g in s.graphemes(true) {
+        let w = grapheme_width(g);
+        if used + w > cols {
+            break;
+        }
+        used += w;
+        out.push_str(g);
+    }
+    out
+}
+
+/// Text with every control character and escape sequence removed, tabs as spaces. What a tool
+/// printed must never be able to move the cursor or change a mode.
+pub fn clean(s: &str) -> String {
+    let stripped = tuikit::ansi::strip(s);
+    let mut out = String::with_capacity(stripped.len());
+    for c in stripped.chars() {
+        match c {
+            '\t' => out.push_str("    "),
+            '\n' => out.push('\n'),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Greedy word wrap of a styled line into rows of at most `cols`. A word wider than a row is
+/// broken. `hang` columns of space lead every row after the first.
+pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
+    let cols = cols.max(1);
+    if line.width() <= cols {
+        return vec![line.clone()];
+    }
+    // tokens: runs of non-space or runs of space, each with its style
+    let mut tokens: Vec<(String, Style, Option<Arc<str>>, bool)> = Vec::new();
+    for s in &line.spans {
+        let mut cur = String::new();
+        let mut cur_space = None;
+        for g in s.text.graphemes(true) {
+            let sp = g == " ";
+            if cur_space.is_some_and(|c| c != sp) {
+                tokens.push((
+                    std::mem::take(&mut cur),
+                    s.style,
+                    s.link.clone(),
+                    cur_space == Some(true),
+                ));
+            }
+            cur_space = Some(sp);
+            cur.push_str(g);
+        }
+        if !cur.is_empty() {
+            tokens.push((cur, s.style, s.link.clone(), cur_space == Some(true)));
+        }
+    }
+    let mut rows: Vec<Line> = Vec::new();
+    let mut row = Line {
+        spans: Vec::new(),
+        raw: line.raw.clone(),
+        rowless: false,
+    };
+    let mut used = 0;
+    let room = |rows: &Vec<Line>| {
+        if rows.is_empty() {
+            cols
+        } else {
+            cols.saturating_sub(hang).max(1)
+        }
+    };
+    for (text, style, link, is_space) in tokens {
+        let w = width(&text);
+        if is_space {
+            if used + w <= room(&rows) && used > 0 {
+                row.spans.push(Span { text, style, link });
+                used += w;
+            } else if used > 0 {
+                // the space that would end the row is dropped
+            }
+            continue;
+        }
+        if used + w <= room(&rows) {
+            row.spans.push(Span { text, style, link });
+            used += w;
+            continue;
+        }
+        if used > 0 {
+            trim_trailing_space(&mut row);
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+        }
+        // break a word that does not fit on an empty row
+        let mut rest = text.as_str();
+        loop {
+            let fit = room(&rows);
+            let piece = take_cols(rest, fit.max(1));
+            let piece = if piece.is_empty() {
+                rest.graphemes(true).next().unwrap_or("").to_string()
+            } else {
+                piece
+            };
+            rest = &rest[piece.len()..];
+            let pw = width(&piece);
+            row.spans.push(Span {
+                text: piece,
+                style,
+                link: link.clone(),
+            });
+            used += pw;
+            if rest.is_empty() {
+                break;
+            }
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+        }
+    }
+    trim_trailing_space(&mut row);
+    rows.push(row);
+    for r in rows.iter_mut().skip(1) {
+        if hang > 0 {
+            r.spans.insert(0, plain(" ".repeat(hang)));
+        }
+    }
+    rows
+}
+
+fn trim_trailing_space(row: &mut Line) {
+    while let Some(last) = row.spans.last_mut() {
+        let t = last.text.trim_end_matches(' ');
+        if t.is_empty() {
+            row.spans.pop();
+            continue;
+        }
+        let n = t.len();
+        last.text.truncate(n);
+        break;
+    }
+}
+
+/// A ratatui line from tuikit's renderers, as ours.
+pub fn from_ratatui(line: &ratatui::text::Line<'_>) -> Line {
+    let base = line.style;
+    Line::new(
+        line.spans
+            .iter()
+            .map(|s| span(s.content.to_string(), base.patch(s.style)))
+            .collect(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// encoding
+// ---------------------------------------------------------------------------
+
+fn color_code(c: Color, bg: bool) -> Option<String> {
+    let base = if bg { 40 } else { 30 };
+    let named = |n: u8| Some(format!("{}", base + n));
+    let bright = |n: u8| Some(format!("{}", base + 60 + n));
+    match c {
+        Color::Reset => None,
+        Color::Black => named(0),
+        Color::Red => named(1),
+        Color::Green => named(2),
+        Color::Yellow => named(3),
+        Color::Blue => named(4),
+        Color::Magenta => named(5),
+        Color::Cyan => named(6),
+        Color::Gray => named(7),
+        Color::DarkGray => bright(0),
+        Color::LightRed => bright(1),
+        Color::LightGreen => bright(2),
+        Color::LightYellow => bright(3),
+        Color::LightBlue => bright(4),
+        Color::LightMagenta => bright(5),
+        Color::LightCyan => bright(6),
+        Color::White => bright(7),
+        Color::Indexed(n) if n < 8 => named(n),
+        Color::Indexed(n) if n < 16 => bright(n - 8),
+        Color::Indexed(n) => Some(format!("{};5;{n}", base + 8)),
+        Color::Rgb(r, g, b) => Some(format!("{};2;{r};{g};{b}", base + 8)),
+    }
+}
+
+/// The SGR that sets `style` from a reset state; empty for the default style.
+pub fn sgr(style: Style, color: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let m = style.add_modifier;
+    for (flag, code) in [
+        (Modifier::BOLD, "1"),
+        (Modifier::DIM, "2"),
+        (Modifier::ITALIC, "3"),
+        (Modifier::UNDERLINED, "4"),
+        (Modifier::REVERSED, "7"),
+        (Modifier::CROSSED_OUT, "9"),
+    ] {
+        if m.contains(flag) {
+            parts.push(code.into());
+        }
+    }
+    if color {
+        if let Some(fg) = style.fg.and_then(|c| color_code(c, false)) {
+            parts.push(fg);
+        }
+        if let Some(bg) = style.bg.and_then(|c| color_code(c, true)) {
+            parts.push(bg);
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\x1b[{}m", parts.join(";"))
+    }
+}
+
+/// How rows are encoded: whether color goes out at all (`NO_COLOR`) and whether hyperlinks do.
+#[derive(Clone, Copy, Debug)]
+pub struct Encoding {
+    pub color: bool,
+    pub links: bool,
+}
+
+impl Default for Encoding {
+    fn default() -> Self {
+        Encoding {
+            color: true,
+            links: true,
+        }
+    }
+}
+
+/// One row as bytes. Ends with every attribute and link closed, so nothing leaks into the next
+/// row or into the shell after rune exits.
+pub fn encode(line: &Line, enc: Encoding) -> String {
+    let mut out = String::new();
+    out.push_str(&line.raw);
+    let mut cur_style = Style::default();
+    let mut cur_link: Option<&Arc<str>> = None;
+    for s in &line.spans {
+        if s.text.is_empty() {
+            continue;
+        }
+        if enc.links && s.link.as_ref() != cur_link {
+            match &s.link {
+                Some(url) => {
+                    out.push_str("\x1b]8;;");
+                    out.push_str(&sanitize_url(url));
+                    out.push_str("\x1b\\");
+                }
+                None => out.push_str("\x1b]8;;\x1b\\"),
+            }
+            cur_link = s.link.as_ref();
+        }
+        if s.style != cur_style {
+            if cur_style != Style::default() {
+                out.push_str("\x1b[0m");
+            }
+            out.push_str(&sgr(s.style, enc.color));
+            cur_style = s.style;
+        }
+        for c in s.text.chars() {
+            if !c.is_control() {
+                out.push(c);
+            }
+        }
+    }
+    if cur_style != Style::default() {
+        out.push_str("\x1b[0m");
+    }
+    if enc.links && cur_link.is_some() {
+        out.push_str("\x1b]8;;\x1b\\");
+    }
+    out
+}
+
+/// A URL that cannot end the OSC 8 sequence it sits in.
+fn sanitize_url(url: &str) -> String {
+    url.chars()
+        .filter(|c| !c.is_control() && *c != '\x1b')
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(rows: &[Line]) -> Vec<String> {
+        rows.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_hangs() {
+        let l = Line::from_str("the quick brown fox jumps", Style::default());
+        assert_eq!(
+            texts(&wrap(&l, 10, 2)),
+            ["the quick", "  brown", "  fox", "  jumps"]
+        );
+    }
+
+    #[test]
+    fn wrap_breaks_a_word_too_long_for_a_row() {
+        let l = Line::from_str("abcdefghijkl", Style::default());
+        assert_eq!(texts(&wrap(&l, 5, 0)), ["abcde", "fghij", "kl"]);
+    }
+
+    #[test]
+    fn wide_characters_count_two_columns() {
+        assert_eq!(width("日本"), 4);
+        let l = Line::from_str("日本語です", Style::default());
+        assert!(wrap(&l, 4, 0).iter().all(|r| r.width() <= 4));
+    }
+
+    #[test]
+    fn truncate_ends_in_an_ellipsis() {
+        let l = Line::from_str("abcdefgh", Style::default());
+        assert_eq!(l.truncate(5).text(), "abcd…");
+    }
+
+    #[test]
+    fn encode_closes_what_it_opens() {
+        let l = Line::new(vec![
+            span(
+                "a",
+                Style::default()
+                    .fg(Color::Indexed(5))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            plain("b").link("file:///x"),
+        ]);
+        let e = encode(&l, Encoding::default());
+        assert_eq!(
+            e,
+            "\x1b[1;35ma\x1b]8;;file:///x\x1b\\\x1b[0mb\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
+    fn no_color_keeps_bold_and_drops_hue() {
+        let l = Line::new(vec![span(
+            "a",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )]);
+        let e = encode(
+            &l,
+            Encoding {
+                color: false,
+                links: true,
+            },
+        );
+        assert_eq!(e, "\x1b[1ma\x1b[0m");
+    }
+
+    #[test]
+    fn control_bytes_never_reach_the_terminal() {
+        let l = Line::new(vec![plain("a\x1b[2Jb\x07")]);
+        assert_eq!(encode(&l, Encoding::default()), "a[2Jb");
+        assert_eq!(clean("x\x1b[31mred\x1b[0m\ty"), "xred    y");
+    }
+}

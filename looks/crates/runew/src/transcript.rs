@@ -1,0 +1,571 @@
+//! How each finished thing reads in the scrollback: the user's message, a tool call, an edit's
+//! diff, a notice, the payout line. Pure functions from data to rows.
+
+use std::path::Path;
+
+use agent_core::{FileDiff, PermissionRequest, ToolCall, ToolKind, ToolStatus};
+use ratatui::style::Style;
+
+use crate::style;
+use crate::termcap::Caps;
+use crate::text::{self, plain, span, wrap, Line};
+
+/// The column everything the agent says starts in.
+pub const INDENT: usize = 2;
+
+/// Rows of a command's output shown under it once it has finished.
+const OUTPUT_ROWS: usize = 3;
+/// Rows of a failed command's output: the end of it, where the error is.
+const FAILED_ROWS: usize = 6;
+/// Rows of an edit's diff shown in the scrollback.
+const DIFF_ROWS: usize = 14;
+
+/// The user's message: the accent prompt glyph, then the text, wrapped under itself.
+pub fn user(text: &str, cols: usize, marks: bool) -> Vec<Line> {
+    let mut rows = Vec::new();
+    for (i, para) in text::clean(text).lines().enumerate() {
+        let lead = if i == 0 {
+            span("› ", style::accent_bright())
+        } else {
+            plain("  ")
+        };
+        let line = Line::new(vec![lead, span(para.to_string(), style::bold())]);
+        rows.extend(wrap(&line, cols, 2));
+    }
+    if rows.is_empty() {
+        rows.push(Line::new(vec![span("› ", style::accent_bright())]));
+    }
+    if marks {
+        // the message is a prompt for the terminal's jump-to-prompt, its answer the output
+        let first = std::mem::take(&mut rows[0].raw);
+        rows[0].raw = format!("{}{first}", crate::termcap::mark_prompt());
+    }
+    rows
+}
+
+/// What a tool is called on screen: a short verb, not the backend's function name.
+pub fn label(call: &ToolCall) -> String {
+    if is_agent(call) {
+        return "agent".into();
+    }
+    if is_listing(call) {
+        return "list".into();
+    }
+    match call.kind {
+        ToolKind::Execute => "run".into(),
+        ToolKind::Read => "read".into(),
+        ToolKind::Edit if call.diff.as_ref().is_some_and(|d| d.old.is_none()) => "write".into(),
+        ToolKind::Edit => "edit".into(),
+        ToolKind::Search => "search".into(),
+        ToolKind::Fetch => "fetch".into(),
+        ToolKind::Think => "think".into(),
+        ToolKind::Other => {
+            let n = call.name.trim();
+            let n = n.strip_prefix("mcp__").unwrap_or(n);
+            match n {
+                "todo_write" | "TodoWrite" | "update_plan" => "plan".into(),
+                "" => "tool".into(),
+                n => n.replace('_', " "),
+            }
+        }
+    }
+}
+
+/// A directory listing or a glob, which reads names rather than a file.
+pub fn is_listing(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "list_files" | "list_dir" | "list_directory" | "glob" | "Glob" | "LS" | "ls"
+    )
+}
+
+/// `1 line`, `3 lines`.
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// A subagent run, whose own calls carry its id as their parent.
+pub fn is_agent(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "task" | "Task" | "agent" | "Agent" | "subagent" | "spawn_agent" | "delegate"
+    )
+}
+
+/// What the tool acted on, in one line.
+pub fn target(call: &ToolCall) -> String {
+    let from_input = |k: &str| {
+        call.input
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    let t = if is_agent(call) {
+        from_input("description").unwrap_or_else(|| call.title.clone())
+    } else if !call.title.is_empty() {
+        call.title.clone()
+    } else {
+        [
+            "command",
+            "file_path",
+            "path",
+            "pattern",
+            "glob",
+            "url",
+            "query",
+        ]
+        .iter()
+        .find_map(|k| from_input(k))
+        .unwrap_or_default()
+    };
+    let t = text::clean(&t);
+    t.lines().next().unwrap_or("").trim().to_string()
+}
+
+/// The target is a file path that can be a link.
+fn path_target(call: &ToolCall) -> Option<String> {
+    if let Some(d) = &call.diff {
+        return Some(d.path.clone());
+    }
+    match call.kind {
+        ToolKind::Read | ToolKind::Edit
+            if !is_listing(call) || call.input.get("path").is_some() =>
+        {
+            let t = target(call);
+            (!t.is_empty() && !t.contains(' ')).then_some(t)
+        }
+        _ => None,
+    }
+}
+
+/// `+12 −3` for an edit.
+pub fn diff_counts(d: &FileDiff) -> (usize, usize) {
+    let old = d.old.as_deref().unwrap_or("");
+    let diff = similar::TextDiff::from_lines(old, &d.new);
+    let mut add = 0;
+    let mut del = 0;
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => add += 1,
+            similar::ChangeTag::Delete => del += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (add, del)
+}
+
+/// The facts that go after a finished call's target: line counts, match counts, exit codes.
+fn facts(call: &ToolCall) -> Vec<text::Span> {
+    let mut out = Vec::new();
+    if let Some(d) = &call.diff {
+        let (a, r) = diff_counts(d);
+        out.push(span(format!("+{a}"), style::ok()));
+        if r > 0 {
+            out.push(plain(" "));
+            out.push(span(format!("−{r}"), style::err()));
+        }
+        return out;
+    }
+    let output = call.output.as_deref().unwrap_or("");
+    let n = output.lines().count();
+    match call.kind {
+        _ if is_listing(call) && call.status == ToolStatus::Completed => {
+            let names = output
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('('))
+                .count();
+            out.push(span(
+                if names == 0 {
+                    "empty".into()
+                } else {
+                    count(names, "entry", "entries")
+                },
+                style::dim(),
+            ))
+        }
+        ToolKind::Read if call.status == ToolStatus::Completed && n > 0 => {
+            out.push(span(count(n, "line", "lines"), style::dim()))
+        }
+        ToolKind::Search if call.status == ToolStatus::Completed => {
+            let m = output.lines().filter(|l| !l.trim().is_empty()).count();
+            out.push(span(
+                if m == 1 {
+                    "1 match".into()
+                } else {
+                    format!("{m} matches")
+                },
+                style::dim(),
+            ))
+        }
+        _ => {}
+    }
+    if call.status == ToolStatus::Failed {
+        if let Some(code) = exit_code(output) {
+            out.push(span(format!("exit {code}"), style::err()));
+        }
+    }
+    out
+}
+
+/// An exit status the output states, `exit code: 2` or `exit status 2`.
+pub fn exit_code(output: &str) -> Option<i32> {
+    let lower = output.to_ascii_lowercase();
+    for key in [
+        "exit code: ",
+        "exit code ",
+        "exit status: ",
+        "exit status ",
+        "exited with ",
+    ] {
+        if let Some(i) = lower.rfind(key) {
+            let rest = &lower[i + key.len()..];
+            let digits: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            if let Ok(n) = digits.parse() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// The glyph that says where a call is.
+pub fn state_glyph(status: ToolStatus, spin: &'static str) -> text::Span {
+    match status {
+        ToolStatus::Pending | ToolStatus::Running => span(spin, style::accent()),
+        ToolStatus::Completed => span("●", style::ok()),
+        ToolStatus::Failed => span("✕", style::err()),
+    }
+}
+
+/// The one header row of a call: glyph, label, target, facts, time.
+pub fn tool_header(
+    call: &ToolCall,
+    spin: &'static str,
+    elapsed: Option<std::time::Duration>,
+    children: usize,
+    cols: usize,
+    caps: &Caps,
+    cwd: &Path,
+) -> Line {
+    let mut l = Line::new(vec![
+        plain(" ".repeat(INDENT)),
+        state_glyph(call.status, spin),
+        plain(" "),
+    ]);
+    l.push(span(label(call), style::accent()));
+    l.push(plain("  "));
+    let t = target(call);
+    let mut tail: Vec<text::Span> = Vec::new();
+    for f in facts(call) {
+        tail.push(f);
+    }
+    if children > 0 {
+        if !tail.is_empty() {
+            tail.push(plain(" "));
+        }
+        tail.push(span(
+            if children == 1 {
+                "1 step".into()
+            } else {
+                format!("{children} steps")
+            },
+            style::dim(),
+        ));
+    }
+    if let Some(e) = elapsed.filter(|e| e.as_millis() >= 100) {
+        if !tail.is_empty() {
+            tail.push(plain(" "));
+        }
+        let s = if e.as_secs() < 10 {
+            format!("{:.1}s", e.as_secs_f64())
+        } else {
+            crate::feel::duration(e)
+        };
+        tail.push(span(s, style::dim()));
+    }
+    let tail_w: usize =
+        tail.iter().map(text::Span::width).sum::<usize>() + if tail.is_empty() { 0 } else { 2 };
+    let room = cols.saturating_sub(l.width() + tail_w).max(8);
+    let shown = Line::new(vec![plain(t.clone())]).truncate(room).text();
+    let mut target_span = span(shown, Style::default());
+    if let Some(p) = path_target(call) {
+        target_span = target_span.link(caps.file_url(cwd, &p));
+    }
+    l.push(target_span);
+    if !tail.is_empty() {
+        l.push(plain("  "));
+        for s in tail {
+            l.push(s);
+        }
+    }
+    l
+}
+
+/// The rows that hang under a finished call in the scrollback: a few lines of output, or the
+/// diff. `full` shows everything (for the pop-out).
+pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
+    if let Some(d) = &call.diff {
+        return diff_rows(d, cols, if full { usize::MAX } else { DIFF_ROWS });
+    }
+    let show_output = matches!(
+        call.kind,
+        ToolKind::Execute | ToolKind::Fetch | ToolKind::Other
+    ) || call.status == ToolStatus::Failed;
+    if !show_output || is_agent(call) && call.status == ToolStatus::Completed && !full {
+        return Vec::new();
+    }
+    let out = text::clean(call.output.as_deref().unwrap_or(""));
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty() || full)
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let failed = call.status == ToolStatus::Failed;
+    let keep = if full {
+        lines.len()
+    } else if failed {
+        FAILED_ROWS
+    } else {
+        OUTPUT_ROWS
+    };
+    let (shown, hidden_before, hidden_after): (Vec<&str>, usize, usize) = if lines.len() <= keep {
+        (lines.clone(), 0, 0)
+    } else if failed {
+        (lines[lines.len() - keep..].to_vec(), lines.len() - keep, 0)
+    } else {
+        (lines[..keep].to_vec(), 0, lines.len() - keep)
+    };
+    // the column the output's text starts in, under `╰ `
+    let pad = INDENT + 3;
+    let mut rows = Vec::new();
+    let more = |n: usize| {
+        Line::new(vec![
+            plain(" ".repeat(pad)),
+            span(format!("… +{n} lines"), style::dim()),
+        ])
+    };
+    if hidden_before > 0 {
+        rows.push(more(hidden_before));
+    }
+    for (i, l) in shown.iter().enumerate() {
+        let lead = if i == 0 && hidden_before == 0 {
+            "╰ "
+        } else {
+            "  "
+        };
+        let line = Line::new(vec![
+            plain(" ".repeat(INDENT + 1)),
+            span(lead, style::dim()),
+            span(l.to_string(), style::dim()),
+        ]);
+        if full {
+            rows.extend(wrap(&line, cols, pad));
+        } else {
+            rows.push(line.truncate(cols));
+        }
+    }
+    if hidden_after > 0 {
+        rows.push(more(hidden_after));
+    }
+    rows
+}
+
+/// A line diff: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim
+/// as context, long unchanged runs folded.
+pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
+    let old = d.old.as_deref().unwrap_or("");
+    let diff = similar::TextDiff::from_lines(old, &d.new);
+    let mut rows = Vec::new();
+    let mut hidden = 0usize;
+    let numw = (d.new.lines().count().max(old.lines().count()) + 1)
+        .to_string()
+        .len()
+        .max(2);
+    let syntax = tuikit::syntax::find_syntax_for_path(&d.path);
+    for group in diff.grouped_ops(2) {
+        if !rows.is_empty() {
+            rows.push(Line::new(vec![
+                plain(" ".repeat(INDENT + 1 + numw)),
+                span(" ┄", style::dim()),
+            ]));
+        }
+        for op in group {
+            for change in diff.iter_changes(&op) {
+                let (sign, num, st) = match change.tag() {
+                    similar::ChangeTag::Delete => ("-", change.old_index(), style::err()),
+                    similar::ChangeTag::Insert => ("+", change.new_index(), style::ok()),
+                    similar::ChangeTag::Equal => (" ", change.new_index(), style::dim()),
+                };
+                if rows.len() >= max {
+                    hidden += 1;
+                    continue;
+                }
+                let num = num.map(|n| (n + 1).to_string()).unwrap_or_default();
+                let body = text::clean(change.value().trim_end_matches('\n'));
+                let mut l = Line::new(vec![
+                    plain(" ".repeat(INDENT + 1)),
+                    span(format!("{num:>numw$} "), style::dim()),
+                    span(sign, st),
+                    plain(" "),
+                ]);
+                if change.tag() == similar::ChangeTag::Equal {
+                    l.push(span(body, style::dim()));
+                } else if let Some(sy) = syntax {
+                    let mut h = tuikit::syntax::LineHighlighter::new(Some(sy));
+                    for s in h.line(&body, style::theme()) {
+                        // a removed line stays one plain color: it is gone, not code to read
+                        let st2 = if change.tag() == similar::ChangeTag::Delete {
+                            st
+                        } else {
+                            style::to_palette(s.style)
+                        };
+                        l.push(span(s.content.to_string(), st2));
+                    }
+                } else {
+                    l.push(span(body, st));
+                }
+                rows.push(l.truncate(cols));
+            }
+        }
+    }
+    if hidden > 0 {
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT + 2)),
+            span(format!("… +{hidden} lines"), style::dim()),
+        ]));
+    }
+    rows
+}
+
+/// What a permission request is about, in one line, for a notification.
+pub fn target_of_request(req: &PermissionRequest) -> String {
+    let call = ToolCall {
+        name: req.tool.clone(),
+        kind: req.kind,
+        title: req.title.clone(),
+        input: req.input.clone(),
+        diff: req.diff.clone(),
+        ..ToolCall::default()
+    };
+    format!("{} {}", label(&call), target(&call))
+}
+
+/// A notice from the backend or from rune itself.
+pub fn notice(level: agent_core::NoticeLevel, msg: &str, cols: usize) -> Vec<Line> {
+    use agent_core::NoticeLevel::*;
+    let (glyph, st) = match level {
+        Info => ("", style::dim()),
+        Warn => ("! ", style::warn()),
+        Error => ("✕ ", style::err()),
+    };
+    let mut rows = Vec::new();
+    let msg = text::clean(msg);
+    for (i, l) in msg.trim().lines().map(str::trim_end).enumerate() {
+        let lead = if i == 0 { glyph } else { "  " };
+        let lead = if level == Info { "" } else { lead };
+        let line = Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(lead, st),
+            span(l.to_string(), if level == Info { style::dim() } else { st }),
+        ]);
+        rows.extend(wrap(&line, cols, INDENT + 2));
+    }
+    rows
+}
+
+/// Markdown at `cols`, indented, in the palette.
+pub fn markdown(src: &str, cols: usize) -> Vec<Line> {
+    let w = cols.saturating_sub(INDENT).max(10) as u16;
+    tuikit::markdown::render(src, w, style::theme(), &style::markdown_opts())
+        .iter()
+        .map(|l| {
+            let mut ours = text::from_ratatui(l);
+            for s in &mut ours.spans {
+                s.style = style::to_palette(s.style);
+            }
+            ours.indent(INDENT)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(kind: ToolKind, name: &str, title: &str) -> ToolCall {
+        ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            kind,
+            title: title.into(),
+            status: ToolStatus::Completed,
+            ..ToolCall::default()
+        }
+    }
+
+    #[test]
+    fn labels_are_short_verbs() {
+        assert_eq!(label(&call(ToolKind::Execute, "execute", "ls")), "run");
+        assert_eq!(label(&call(ToolKind::Other, "task", "x")), "agent");
+        assert_eq!(
+            label(&call(ToolKind::Other, "mcp__github_search", "x")),
+            "github search"
+        );
+    }
+
+    #[test]
+    fn a_finished_command_shows_its_head_and_a_failed_one_its_tail() {
+        let mut c = call(ToolKind::Execute, "execute", "make");
+        c.output = Some((1..=10).map(|i| format!("line {i}\n")).collect());
+        let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].contains("line 1") && rows[3].contains("+7 lines"));
+        c.status = ToolStatus::Failed;
+        let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
+        assert!(rows[0].contains("+4 lines") && rows.last().unwrap().contains("line 10"));
+    }
+
+    #[test]
+    fn diffs_count_and_fold() {
+        let d = FileDiff {
+            path: "a.txt".into(),
+            old: Some((1..=40).map(|i| format!("{i}\n")).collect()),
+            new: (1..=40)
+                .map(|i| {
+                    if i == 20 {
+                        "twenty\n".into()
+                    } else {
+                        format!("{i}\n")
+                    }
+                })
+                .collect(),
+        };
+        assert_eq!(diff_counts(&d), (1, 1));
+        let rows: Vec<String> = diff_rows(&d, 80, 50).iter().map(Line::text).collect();
+        assert!(rows.iter().any(|r| r.contains("- 20")));
+        assert!(rows.iter().any(|r| r.contains("+ twenty")));
+        assert!(rows.len() < 10, "unchanged lines folded: {rows:?}");
+    }
+
+    #[test]
+    fn exit_codes_are_read_from_the_output() {
+        assert_eq!(exit_code("boom\nexit code: 2"), Some(2));
+        assert_eq!(exit_code("all good"), None);
+    }
+
+    #[test]
+    fn the_user_row_carries_the_prompt_mark() {
+        let rows = user("hello", 40, true);
+        assert!(rows[0].raw.starts_with("\x1b]133;A"));
+        assert_eq!(rows[0].text(), "› hello");
+    }
+}

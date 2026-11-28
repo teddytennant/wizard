@@ -1,0 +1,363 @@
+//! The loop: terminal in, frames out, and the few things that take the terminal away for a
+//! moment (a pager, `$EDITOR`, ctrl+z).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use agent_core::{Event, Request};
+use anyhow::{Context, Result};
+use futures_util::FutureExt;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tuikit::term::{Event as TermEvent, EventPump, TermGuard, TermOptions};
+
+use crate::app::{App, Effect};
+use crate::screen::Screen;
+use crate::termcap::{self, Progress};
+use crate::text::{span, Encoding, Line};
+use crate::{feel, keys, live, style, transcript};
+
+pub enum Msg {
+    Backend(Box<Event>),
+    Files(Vec<String>),
+    ShellDone {
+        cmd: String,
+        output: String,
+        code: Option<i32>,
+    },
+}
+
+pub fn options() -> TermOptions {
+    TermOptions {
+        // never the alternate screen: the conversation is the terminal's own scrollback
+        alt_screen: false,
+        // and never the mouse: selection, scrolling and links stay the terminal's
+        mouse: false,
+        bracketed_paste: true,
+        focus_events: true,
+        keyboard_enhancement: true,
+        hide_cursor: false,
+    }
+}
+
+pub async fn run(
+    app: &mut App,
+    msg_tx: UnboundedSender<Msg>,
+    msg_rx: UnboundedReceiver<Msg>,
+) -> Result<()> {
+    let mut guard = TermGuard::enter(options()).context("could not set up the terminal")?;
+    guard.note_synchronized_output();
+    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let enc = Encoding {
+        color: !app.caps.no_color,
+        links: true,
+    };
+    let mut screen = Screen::new(cols, rows, enc);
+    app.cols = screen.row_cols();
+    app.rows = rows as usize;
+    let input = tuikit::input::Input::spawn()?;
+    let input_ctl = input.control();
+    let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
+    let mut dirty = true;
+    loop {
+        if dirty {
+            dirty = false;
+            // the size the terminal has now, not the one the last resize event said: a frame
+            // drawn at the old width after the terminal has reflowed lands on the wrong rows
+            if let Ok((c, r)) = crossterm::terminal::size() {
+                if (c, r) != (screen.cols(), screen.rows()) {
+                    screen.resize(c, r);
+                    app.cols = screen.row_cols();
+                    app.rows = r as usize;
+                }
+            }
+            app.expire();
+            let (live, cursor) = live::build(app);
+            let commits = std::mem::take(&mut app.commits);
+            let bytes = screen.frame(&commits, &live, cursor);
+            termcap::emit(&bytes);
+        }
+        if app.quit {
+            break;
+        }
+        for effect in std::mem::take(&mut app.effects) {
+            match effect {
+                Effect::Redraw => {
+                    termcap::emit(&screen.clear());
+                }
+                Effect::Pager { title, text } => {
+                    if app.caps.in_rex() {
+                        match rex_split(app, &title, &text) {
+                            Ok(()) => app.flash("opened beside this pane"),
+                            Err(e) => app.flash(format!("rex split failed: {e}")),
+                        }
+                    } else {
+                        termcap::emit(&screen.clear());
+                        input_ctl.pause();
+                        guard.suspend();
+                        let _ = page(&text);
+                        let _ = guard.resume();
+                        input_ctl.resume();
+                        screen.forget();
+                    }
+                }
+                Effect::EditDraft => {
+                    termcap::emit(&screen.clear());
+                    let draft = app.editor.text().to_string();
+                    let cwd = app.cwd.clone();
+                    match tuikit::input::external_editor(
+                        &mut guard,
+                        &input_ctl,
+                        &cwd,
+                        "rune",
+                        &draft,
+                        Some("vi"),
+                    ) {
+                        tuikit::input::EditorOutcome::Edited(t) => {
+                            app.editor.set_text(t.trim_end_matches('\n'));
+                        }
+                        tuikit::input::EditorOutcome::NoEditor => {
+                            app.flash("set $EDITOR to write the draft in it")
+                        }
+                        tuikit::input::EditorOutcome::Failed(e) => app.flash(e),
+                    }
+                    screen.forget();
+                }
+                Effect::Shell(cmd) => {
+                    shell_start(app, &cmd);
+                    let tx = msg_tx.clone();
+                    let cwd = app.cwd.clone();
+                    tokio::spawn(async move {
+                        let (output, code) = shell(&cmd, &cwd).await;
+                        let _ = tx.send(Msg::ShellDone { cmd, output, code });
+                    });
+                }
+                Effect::Suspend => {
+                    termcap::emit(&screen.clear());
+                    guard.suspend();
+                    // SAFETY: raising a signal on our own process.
+                    unsafe {
+                        libc::raise(libc::SIGTSTP);
+                    }
+                    let _ = guard.resume();
+                    screen.forget();
+                }
+            }
+            dirty = true;
+        }
+        if dirty {
+            continue;
+        }
+        let wait = if app.animating() {
+            Some(feel::TICK)
+        } else {
+            None
+        };
+        let first = match wait {
+            Some(d) => tokio::select! {
+                e = pump.next() => e,
+                _ = tokio::time::sleep(d) => Some(TermEvent::Tick),
+            },
+            None => pump.next().await,
+        };
+        let Some(first) = first else { break };
+        handle(app, &mut screen, first);
+        // take everything that is already waiting before drawing: a burst of deltas is one
+        // frame, not one frame each
+        while !app.quit {
+            match pump.next().now_or_never() {
+                Some(Some(e)) => handle(app, &mut screen, e),
+                Some(None) => {
+                    app.quit = true;
+                }
+                None => break,
+            }
+        }
+        dirty = true;
+    }
+    // leave the scrollback as the record: finished rows stay, the live region goes
+    app.flush_text(true);
+    app.land_payout();
+    let commits = std::mem::take(&mut app.commits);
+    if !commits.is_empty() {
+        termcap::emit(&screen.frame(&commits, &[], None));
+    }
+    termcap::emit(&screen.clear());
+    if app.caps.progress() && app.progress != Progress::Off {
+        termcap::emit(&termcap::progress_seq(Progress::Off));
+    }
+    let _ = app.tx.send(Request::Shutdown);
+    drop(pump);
+    guard.restore();
+    Ok(())
+}
+
+fn handle(app: &mut App, screen: &mut Screen, ev: TermEvent<Msg>) {
+    match ev {
+        TermEvent::Key(k) => {
+            use crossterm::event::{KeyCode, KeyModifiers};
+            if k.code == KeyCode::Char('z') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                app.effects.push(Effect::Suspend);
+                return;
+            }
+            keys::on_key(app, k);
+        }
+        TermEvent::Paste(t) => keys::on_paste(app, &t),
+        TermEvent::Resize(c, r) => {
+            screen.resize(c, r);
+            app.cols = screen.row_cols();
+            app.rows = r as usize;
+        }
+        TermEvent::FocusGained => app.focused = true,
+        TermEvent::FocusLost => app.focused = false,
+        TermEvent::Msg(Msg::Backend(e)) => app.on_event(*e),
+        TermEvent::Msg(Msg::Files(f)) => app.files = f,
+        TermEvent::Msg(Msg::ShellDone { cmd, output, code }) => {
+            shell_done(app, &cmd, &output, code)
+        }
+        TermEvent::Mouse(_) | TermEvent::ColorScheme(_) | TermEvent::Tick => {}
+    }
+}
+
+fn shell_start(app: &mut App, cmd: &str) {
+    app.land_payout();
+    app.echo_user(&format!("!{cmd}"));
+    app.flash(format!("running {cmd}"));
+    app.spoken = true;
+}
+
+fn shell_done(app: &mut App, cmd: &str, output: &str, code: Option<i32>) {
+    let ok = code == Some(0);
+    let mut head = Line::new(vec![
+        span(" ".repeat(transcript::INDENT), Default::default()),
+        span(
+            if ok { "●" } else { "✕" },
+            if ok { style::ok() } else { style::err() },
+        ),
+        span(" ", Default::default()),
+        span("shell", style::accent()),
+        span(format!("  {cmd}"), Default::default()),
+    ]);
+    if !ok {
+        head.push(span(
+            match code {
+                Some(c) => format!("  exit {c}"),
+                None => "  killed".to_string(),
+            },
+            style::err(),
+        ));
+    }
+    app.gap(crate::app::Block::Tool);
+    app.commits.push(head.truncate(app.cols));
+    let clean = crate::text::clean(output);
+    for l in clean.lines() {
+        let row = Line::new(vec![
+            span(" ".repeat(transcript::INDENT + 2), Default::default()),
+            span(l.to_string(), style::dim()),
+        ]);
+        app.commits
+            .extend(crate::text::wrap(&row, app.cols, transcript::INDENT + 2));
+    }
+    // the model sees it with the next message, the way it would have if it had run it
+    let mut kept: String = clean.chars().take(8000).collect();
+    if kept.len() < clean.len() {
+        kept.push_str("\n[output cut]");
+    }
+    app.shell_context.push(format!(
+        "I ran this in my shell:\n$ {cmd}\n```\n{kept}\n```\nexit {}",
+        code.map_or("killed".to_string(), |c| c.to_string())
+    ));
+    app.flash("output goes to the model with your next message");
+}
+
+async fn shell(cmd: &str, cwd: &std::path::Path) -> (String, Option<i32>) {
+    let child = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(600), child).await {
+        Ok(Ok(out)) => {
+            let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+            let e = String::from_utf8_lossy(&out.stderr);
+            if !e.trim().is_empty() {
+                if !s.is_empty() && !s.ends_with('\n') {
+                    s.push('\n');
+                }
+                s.push_str(&e);
+            }
+            (s, out.status.code())
+        }
+        Ok(Err(e)) => (format!("could not start sh: {e}"), None),
+        Err(_) => ("timed out after 10 minutes".into(), None),
+    }
+}
+
+fn scratch_file(stem: &str, text: &str) -> Result<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rune");
+    std::fs::create_dir_all(&dir)?;
+    let safe: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(40)
+        .collect();
+    let path = dir.join(format!("{}-{safe}.txt", std::process::id()));
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// The text in a Rex split to the right of this pane. `q` closes it.
+fn rex_split(app: &App, title: &str, text: &str) -> Result<()> {
+    let path = scratch_file(title, text)?;
+    let mut cmd = std::process::Command::new("rex");
+    cmd.arg("split");
+    if let Some(s) = &app.caps.rex_session {
+        cmd.args(["-s", s]);
+    }
+    if let Some(b) = &app.caps.rex_block {
+        cmd.args(["-b", b]);
+    }
+    let label: String = title.chars().take(40).collect();
+    cmd.args(["--split=right", "--ratio", "45", "--label", &label, "-c"])
+        .arg(&app.cwd)
+        .args(["--", "less", "-R", "-+F"])
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let out = cmd.output().context("running rex")?;
+    if !out.status.success() {
+        let e = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("{}", e.lines().next().unwrap_or("failed"));
+    }
+    Ok(())
+}
+
+/// The text in `$PAGER` (or `less -R`), taking the terminal until it quits.
+fn page(text: &str) -> Result<()> {
+    let path = scratch_file("view", text)?;
+    let pager = std::env::var("PAGER")
+        .ok()
+        .filter(|p| !p.trim().is_empty() && !p.contains("cat"));
+    let status = match pager {
+        Some(p) => std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{p} \"$1\""))
+            .arg("sh")
+            .arg(&path)
+            .status(),
+        None => std::process::Command::new("less")
+            .args(["-R", "-+F", "-+X"])
+            .arg(&path)
+            .status(),
+    };
+    let _ = std::fs::remove_file(&path);
+    status.context("running the pager")?;
+    Ok(())
+}

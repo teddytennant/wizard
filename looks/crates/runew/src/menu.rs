@@ -1,0 +1,370 @@
+//! The lists that open under the composer: `/` commands, `@` files, models, sessions, and
+//! ctrl+r history search. One filterable list, opened and read the same way for each.
+
+use agent_core::{Config, SessionInfo, SlashCommand};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: String,
+    pub detail: String,
+    /// What choosing it means: a command name, a path, a model id, a session id, a prompt.
+    pub value: String,
+    /// The command wants an argument after it.
+    pub takes_arg: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Slash,
+    Files,
+    Models,
+    Sessions,
+    History,
+}
+
+#[derive(Clone, Debug)]
+pub struct List {
+    pub kind: Kind,
+    pub all: Vec<Item>,
+    pub shown: Vec<(Item, Vec<usize>)>,
+    pub sel: usize,
+    pub query: String,
+    /// For `@`: byte offset of the `@` in the draft.
+    pub anchor: usize,
+    pub title: &'static str,
+}
+
+/// Rows of the list on screen at once.
+pub const ROWS: usize = 6;
+
+pub type Menu = List;
+
+impl List {
+    fn new(kind: Kind, title: &'static str, all: Vec<Item>) -> List {
+        let mut l = List {
+            kind,
+            all,
+            shown: Vec::new(),
+            sel: 0,
+            query: String::new(),
+            anchor: 0,
+            title,
+        };
+        l.filter("");
+        l
+    }
+
+    pub fn slash(cmds: &[SlashCommand], local: &[(&str, &str)]) -> List {
+        let mut all: Vec<Item> = local
+            .iter()
+            .map(|(n, d)| Item {
+                label: format!("/{n}"),
+                detail: d.to_string(),
+                value: n.to_string(),
+                takes_arg: false,
+            })
+            .collect();
+        for c in cmds {
+            if all.iter().any(|i| i.value == c.name) {
+                continue;
+            }
+            all.push(Item {
+                label: format!("/{}", c.name),
+                detail: c.description.clone(),
+                value: c.name.clone(),
+                takes_arg: !c.input_hint.is_empty(),
+            });
+        }
+        List::new(Kind::Slash, "commands", all)
+    }
+
+    pub fn files(files: &[String], anchor: usize) -> List {
+        let all = files
+            .iter()
+            .map(|f| Item {
+                label: f.clone(),
+                detail: String::new(),
+                value: f.clone(),
+                takes_arg: false,
+            })
+            .collect();
+        let mut l = List::new(Kind::Files, "files", all);
+        l.anchor = anchor;
+        l
+    }
+
+    pub fn models(cfg: &Config) -> List {
+        let all = cfg
+            .models
+            .iter()
+            .map(|m| Item {
+                label: if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                },
+                detail: if m.id == cfg.model {
+                    format!("{} · current", m.provider)
+                } else {
+                    m.provider.clone()
+                },
+                value: m.id.clone(),
+                takes_arg: false,
+            })
+            .collect();
+        let mut l = List::new(Kind::Models, "models", all);
+        if let Some(i) = l.shown.iter().position(|(it, _)| it.value == cfg.model) {
+            l.sel = i;
+        }
+        l
+    }
+
+    pub fn sessions(sessions: &[SessionInfo], cwd: &std::path::Path) -> List {
+        let here = cwd.display().to_string();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut s: Vec<&SessionInfo> = sessions.iter().collect();
+        // this directory's sessions first, newest first within each group
+        s.sort_by_key(|x| (x.cwd != here, -x.updated));
+        let all = s
+            .iter()
+            .map(|x| Item {
+                label: if x.title.is_empty() {
+                    x.id.clone()
+                } else {
+                    crate::text::clean(&x.title)
+                },
+                detail: {
+                    let ago = ago(now - x.updated);
+                    if x.cwd == here || x.cwd.is_empty() {
+                        ago
+                    } else {
+                        format!("{ago} · {}", short_dir(&x.cwd))
+                    }
+                },
+                value: x.id.clone(),
+                takes_arg: false,
+            })
+            .collect();
+        List::new(Kind::Sessions, "sessions", all)
+    }
+
+    pub fn history<'a>(entries: impl Iterator<Item = &'a str>) -> List {
+        let mut seen = std::collections::HashSet::new();
+        let mut all: Vec<Item> = Vec::new();
+        let list: Vec<&str> = entries.collect();
+        for e in list.into_iter().rev() {
+            if seen.insert(e.to_string()) {
+                all.push(Item {
+                    label: e.lines().next().unwrap_or("").to_string(),
+                    detail: if e.lines().count() > 1 {
+                        format!("+{} lines", e.lines().count() - 1)
+                    } else {
+                        String::new()
+                    },
+                    value: e.to_string(),
+                    takes_arg: false,
+                });
+            }
+        }
+        List::new(Kind::History, "history", all)
+    }
+
+    /// Show what matches `q`, best first. An empty query keeps the original order.
+    pub fn filter(&mut self, q: &str) {
+        self.query = q.to_string();
+        if q.is_empty() {
+            self.shown = self
+                .all
+                .iter()
+                .take(200)
+                .map(|i| (i.clone(), Vec::new()))
+                .collect();
+        } else {
+            let mut scored: Vec<(i32, usize, Item, Vec<usize>)> = self
+                .all
+                .iter()
+                .enumerate()
+                .filter_map(|(n, i)| {
+                    let hay = match self.kind {
+                        Kind::Slash => &i.label[1..],
+                        _ => &i.label,
+                    };
+                    tuikit::fuzzy::score(q, hay).map(|m| {
+                        let idx = if self.kind == Kind::Slash {
+                            m.indices.iter().map(|x| x + 1).collect()
+                        } else {
+                            m.indices
+                        };
+                        (m.score, n, i.clone(), idx)
+                    })
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            self.shown = scored
+                .into_iter()
+                .take(200)
+                .map(|(_, _, i, x)| (i, x))
+                .collect();
+        }
+        self.sel = self.sel.min(self.shown.len().saturating_sub(1));
+        if !q.is_empty() {
+            self.sel = 0;
+        }
+    }
+
+    pub fn up(&mut self) {
+        if !self.shown.is_empty() {
+            self.sel = (self.sel + self.shown.len() - 1) % self.shown.len();
+        }
+    }
+
+    pub fn down(&mut self) {
+        if !self.shown.is_empty() {
+            self.sel = (self.sel + 1) % self.shown.len();
+        }
+    }
+
+    pub fn selected(&self) -> Option<&Item> {
+        self.shown.get(self.sel).map(|(i, _)| i)
+    }
+
+    /// The window of rows to draw, keeping the selection in view.
+    pub fn window(&self) -> std::ops::Range<usize> {
+        let n = self.shown.len();
+        if n <= ROWS {
+            return 0..n;
+        }
+        let start = self.sel.saturating_sub(ROWS - 1).min(n - ROWS);
+        start..start + ROWS
+    }
+}
+
+fn ago(secs: i64) -> String {
+    let s = secs.max(0);
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", s / 60),
+        3600..=86_399 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86_400),
+    }
+}
+
+fn short_dir(d: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match d.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => d.to_string(),
+    }
+}
+
+/// The `@word` the cursor is in, as (byte offset of `@`, the word after it).
+pub fn at_token(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let before = &text[..cursor.min(text.len())];
+    let start = before
+        .rfind(|c: char| c.is_whitespace())
+        .map_or(0, |i| i + 1);
+    let word = &before[start..];
+    let rest = word.strip_prefix('@')?;
+    Some((start, rest))
+}
+
+/// Every file under `cwd` for the `@` list: git's own list when it is a repository, so
+/// ignored files stay out, else a bounded walk.
+pub fn list_files(cwd: &std::path::Path) -> Vec<String> {
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+        .current_dir(cwd)
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .take(20_000)
+                .map(str::to_string)
+                .collect();
+            v.sort_by_key(|p| (p.matches('/').count(), p.clone()));
+            return v;
+        }
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![cwd.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let p = e.path();
+            let Ok(rel) = p.strip_prefix(cwd) else {
+                continue;
+            };
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(p.clone());
+            } else {
+                out.push(rel.display().to_string());
+            }
+            if out.len() >= 5000 {
+                return out;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_filters_by_name() {
+        let cmds = vec![
+            SlashCommand {
+                name: "model".into(),
+                description: "switch".into(),
+                input_hint: "<m>".into(),
+            },
+            SlashCommand {
+                name: "compact".into(),
+                description: "summarize".into(),
+                input_hint: String::new(),
+            },
+        ];
+        let mut l = List::slash(&cmds, &[("quit", "leave")]);
+        l.filter("comp");
+        assert_eq!(l.selected().unwrap().value, "compact");
+        l.filter("mod");
+        assert!(l.selected().unwrap().takes_arg);
+    }
+
+    #[test]
+    fn the_at_token_is_found_under_the_cursor() {
+        assert_eq!(at_token("read @src/ma", 12), Some((5, "src/ma")));
+        assert_eq!(at_token("email a@b", 9), None);
+        assert_eq!(at_token("@", 1), Some((0, "")));
+    }
+
+    #[test]
+    fn history_is_newest_first_without_repeats() {
+        let l = List::history(["a", "b", "a"].into_iter());
+        let v: Vec<&str> = l.shown.iter().map(|(i, _)| i.value.as_str()).collect();
+        assert_eq!(v, ["a", "b"]);
+    }
+
+    #[test]
+    fn the_window_follows_the_selection() {
+        let mut l =
+            List::history((0..20).map(|i| Box::leak(i.to_string().into_boxed_str()) as &str));
+        for _ in 0..10 {
+            l.down();
+        }
+        let w = l.window();
+        assert!(w.contains(&10) && w.len() == ROWS);
+    }
+}
