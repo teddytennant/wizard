@@ -13,15 +13,18 @@ use tuikit::term::{Event as TermEvent, EventPump, TermGuard, TermOptions};
 use crate::app::{App, Effect};
 use crate::screen::Screen;
 use crate::termcap::{self, Progress};
-use crate::text::{span, Encoding, Line};
-use crate::{feel, keys, live, style, transcript};
+use crate::text::{Encoding, Line};
+use crate::{feel, keys, live};
 
 pub enum Msg {
     Backend(Box<Event>),
     Files(Vec<String>),
+    ShellOutput {
+        id: usize,
+        text: String,
+    },
     ShellDone {
-        cmd: String,
-        output: String,
+        id: usize,
         code: Option<i32>,
     },
     /// Stopped from outside (SIGTSTP from a script, the shell's `suspend`).
@@ -298,13 +301,11 @@ pub async fn run(
                     screen.forget();
                 }
                 Effect::Shell(cmd) => {
-                    shell_start(app, &cmd);
-                    let tx = msg_tx.clone();
-                    let cwd = app.cwd.clone();
-                    tokio::spawn(async move {
-                        let (output, code) = shell(&cmd, &cwd).await;
-                        let _ = tx.send(Msg::ShellDone { cmd, output, code });
-                    });
+                    let id = app.shell_started(&cmd);
+                    let group = crate::shell::start(id, &cmd, &app.cwd, msg_tx.clone());
+                    if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
+                        s.group = group;
+                    }
                 }
                 Effect::Suspend => {
                     app.question_drawn(false);
@@ -502,9 +503,12 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::Files(f)) => app.files = f,
         TermEvent::Msg(Msg::Stop) => app.effects.push(Effect::Suspend),
         TermEvent::Msg(Msg::Cont) => app.effects.push(Effect::Continue),
-        TermEvent::Msg(Msg::ShellDone { cmd, output, code }) => {
-            shell_done(app, &cmd, &output, code)
+        TermEvent::Msg(Msg::ShellOutput { id, text }) => {
+            if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
+                s.push(&text);
+            }
         }
+        TermEvent::Msg(Msg::ShellDone { id, code }) => app.shell_done(id, code),
         TermEvent::Mouse(m) => mouse(app, screen, m),
         TermEvent::Tick => match (&mut app.view, screen) {
             (Some(v), _) => v.edge_scroll(),
@@ -561,87 +565,6 @@ fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
             app.copy_selected(&text);
         }
         _ => {}
-    }
-}
-
-fn shell_start(app: &mut App, cmd: &str) {
-    app.land_payout();
-    app.echo_user(&format!("!{cmd}"));
-    app.flash(format!("running {cmd}"));
-    app.spoken = true;
-}
-
-fn shell_done(app: &mut App, cmd: &str, output: &str, code: Option<i32>) {
-    let ok = code == Some(0);
-    let mut head = Line::new(vec![
-        span(" ".repeat(transcript::INDENT), Default::default()),
-        span(
-            if ok { "●" } else { "✕" },
-            if ok { style::ok() } else { style::err() },
-        ),
-        span(" ", Default::default()),
-        span("shell", style::accent()),
-        span(format!("  {cmd}"), Default::default()),
-    ]);
-    if !ok {
-        head.push(span(
-            match code {
-                Some(c) => format!("  exit {c}"),
-                None => "  killed".to_string(),
-            },
-            style::err(),
-        ));
-    }
-    app.gap(crate::app::Block::Tool);
-    app.commits.push(crate::piece::Piece::Rows(vec![head]));
-    let clean = crate::text::clean(output);
-    let rows: Vec<Line> = clean
-        .lines()
-        .map(|l| {
-            Line::new(vec![
-                span(" ".repeat(transcript::INDENT + 2), Default::default()),
-                span(l.to_string(), style::dim()),
-            ])
-        })
-        .collect();
-    app.commits
-        .push(crate::piece::Piece::Wrapped(rows, transcript::INDENT + 2));
-    // the model sees it with the next message, the way it would have if it had run it
-    let mut kept: String = clean.chars().take(8000).collect();
-    if kept.len() < clean.len() {
-        kept.push_str("\n[output cut]");
-    }
-    app.shell_context.push(format!(
-        "I ran this in my shell:\n$ {cmd}\n```\n{kept}\n```\nexit {}",
-        code.map_or("killed".to_string(), |c| c.to_string())
-    ));
-    app.flash("output goes to the model with your next message");
-}
-
-async fn shell(cmd: &str, cwd: &std::path::Path) -> (String, Option<i32>) {
-    let child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(Duration::from_secs(600), child).await {
-        Ok(Ok(out)) => {
-            let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-            let e = String::from_utf8_lossy(&out.stderr);
-            if !e.trim().is_empty() {
-                if !s.is_empty() && !s.ends_with('\n') {
-                    s.push('\n');
-                }
-                s.push_str(&e);
-            }
-            (s, out.status.code())
-        }
-        Ok(Err(e)) => (format!("could not start sh: {e}"), None),
-        Err(_) => ("timed out after 10 minutes".into(), None),
     }
 }
 

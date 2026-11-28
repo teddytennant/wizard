@@ -24,8 +24,8 @@ pub struct View {
     pub query: String,
     /// Rows of the last render, kept for search.
     rows: Vec<String>,
-    /// The render is from this many log entries at this width.
-    key: (usize, usize),
+    /// What the render is of, and its width.
+    key: ((usize, usize, usize), usize),
     lines: Vec<Line>,
     pub note: String,
     pub select: Selector,
@@ -39,13 +39,19 @@ pub const LEAVE: &str = "\x1b[2J\x1b[?1007l\x1b[?1049l";
 
 impl View {
     fn refresh(&mut self, app: &App) {
-        let waiting = app.pending.is_some() as usize;
-        let key = (app.log.len() + app.calls.len() + waiting, app.cols);
+        let key = (app.transcript_stamp(), app.cols);
         if key != self.key || self.lines.is_empty() {
+            let (before, wide) = (self.lines.len(), self.key.1);
             self.lines = app.transcript_rows(app.cols);
             self.rows = self.lines.iter().map(|l| l.text().to_lowercase()).collect();
             self.key = key;
-            self.select.clear();
+            if wide != app.cols {
+                // its rows are not these rows any more
+                self.select.clear();
+            } else if self.up > 0 {
+                // it grew below a reader who scrolled up: they stay where they are
+                self.up = (self.up + self.lines.len()).saturating_sub(before);
+            }
         }
     }
 

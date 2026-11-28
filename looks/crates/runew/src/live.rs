@@ -130,6 +130,8 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     }
     let mut calls: Vec<Line> = Vec::new();
     let spin = feel::spinner(ms, reduced);
+    // what one running command can take: the screen, less the rows around it
+    let room = app.rows.saturating_sub(bottom.len() + 6).max(3);
     if let Some(turn) = &app.turn {
         let ctx = crate::piece::Ctx {
             caps: &app.caps,
@@ -154,6 +156,12 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 continue;
             }
             let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
+            // a command is read while it can still be stopped: all of it, and it only joins the
+            // row of routine calls once it has ended
+            if call.kind == agent_core::ToolKind::Execute {
+                calls.extend(running_command(app, call, elapsed, spin, room));
+                continue;
+            }
             if transcript::may_be_routine(call, &app.cwd) {
                 going.push((call.clone(), elapsed.unwrap_or_default()));
                 continue;
@@ -183,6 +191,20 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         } else {
             calls.splice(0..0, transcript::fold_row(&app.fold, cols, &app.cwd));
         }
+    }
+    for s in &app.shells {
+        let mut rows = transcript::command_rows(span(spin, style::accent()), "shell", &s.cmd, cols);
+        cut_rows(&mut rows, room, cols);
+        let said = match s.stopping {
+            true => "  stopping".to_string(),
+            false => format!("  {} · esc stops it", feel::duration(s.started.elapsed())),
+        };
+        if let Some(last) = rows.last_mut() {
+            last.push(span(said, style::dim()));
+        }
+        let left = room.saturating_sub(rows.len()).clamp(1, 8);
+        rows.extend(transcript::tail_rows(&s.output, cols, left));
+        calls.extend(rows);
     }
     if !calls.is_empty() {
         if !matches!(above, Block::Tool | Block::None) {
@@ -216,6 +238,57 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     rows.extend(bottom);
     let cursor = cursor.map(|(r, c)| (r + top, c));
     (rows, cursor, top)
+}
+
+/// At most `max` rows, the last of them saying how many more there are.
+fn cut_rows(rows: &mut Vec<Line>, max: usize, cols: usize) {
+    if rows.len() > max {
+        let keep = max.saturating_sub(1);
+        let more = format!("… +{} more rows · ctrl+o", rows.len() - keep);
+        rows.truncate(keep);
+        rows.push(
+            Line::new(vec![
+                plain(" ".repeat(INDENT + 2)),
+                span(more, style::warn()),
+            ])
+            .truncate(cols),
+        );
+    }
+}
+
+/// A command that is running, whole, with its clock and what it has printed so far in a few
+/// words. `max` rows at most, and it says when that is not all of it.
+fn running_command(
+    app: &App,
+    call: &agent_core::ToolCall,
+    elapsed: Option<Duration>,
+    spin: &'static str,
+    max: usize,
+) -> Vec<Line> {
+    let cols = app.cols;
+    let cmd = transcript::command(call);
+    let mut rows = transcript::command_rows(span(spin, style::accent()), "run", &cmd, cols);
+    cut_rows(&mut rows, max, cols);
+    let mut facts = Vec::new();
+    if let Some(e) = elapsed.filter(|e| e.as_secs() >= 1) {
+        facts.push(feel::duration(e));
+    }
+    let out = text::clean(call.output.as_deref().unwrap_or(""));
+    let lines = out.lines().filter(|l| !l.trim().is_empty());
+    if let Some(newest) = lines.clone().last() {
+        facts.push(transcript::count(lines.count(), "line", "lines"));
+        facts.push(newest.trim().to_string());
+    }
+    // after the command where there is room, and never in place of any of it
+    if let Some(last) = rows.last_mut().filter(|_| !facts.is_empty()) {
+        let said = format!("  {}", facts.join(" · "));
+        let left = cols.saturating_sub(last.width());
+        if left >= 8 {
+            let said = Line::new(vec![span(said, style::dim())]).truncate(left);
+            last.spans.extend(said.spans);
+        }
+    }
+    rows
 }
 
 /// The row of a running call, and at its end, where there is room, the newest thing it is
@@ -735,7 +808,14 @@ fn footer(app: &App) -> Line {
     if !app.cfg.effort.is_empty() && app.cfg.effort != "default" {
         parts.push(plain(app.cfg.effort.clone()));
     }
-    if app.plan {
+    if let Some(on) = app.plan_next() {
+        let what = if on {
+            "plan after this turn"
+        } else {
+            "plan until this turn ends"
+        };
+        parts.push(span(what, style::dim()));
+    } else if app.plan {
         parts.push(span("plan", style::warn()));
     } else if !app.cfg.mode.is_empty() && app.cfg.mode != "genie" && app.cfg.mode != "default" {
         parts.push(plain(app.cfg.mode.clone()));

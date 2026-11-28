@@ -351,6 +351,9 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// `!` commands that are running, oldest first.
+    pub shells: Vec<crate::shell::Shell>,
+    shell_id: usize,
     /// Long pastes, which stand in the draft as markers.
     pub pastes: crate::paste::Pastes,
     /// When the terminal was last told the progress.
@@ -476,7 +479,7 @@ impl App {
             history_file: None,
             shell_context: Vec::new(),
             spoken: false,
-            plan: agent_core::handed_plan().is_some(),
+            plan: false,
             switch_to: None,
             seq: 0,
             turn_usage_before: None,
@@ -503,6 +506,8 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            shells: Vec::new(),
+            shell_id: 0,
             pastes: Default::default(),
             progress_at: Instant::now(),
             fold: Vec::new(),
@@ -539,6 +544,8 @@ impl App {
                 .map(|c| format!("{} {}", transcript::label(c), transcript::target(c)))
                 .unwrap_or_default();
             (State::Working, doing)
+        } else if let Some(s) = self.shells.last() {
+            (State::Working, format!("run {}", s.cmd))
         } else if self.user_turns.is_empty() {
             (State::Idle, String::new())
         } else {
@@ -626,6 +633,7 @@ impl App {
         // a question waiting on the person has nothing moving: the status row is hidden
         (self.turn.is_some() && self.pending.is_none())
             || self.payout.is_some()
+            || !self.shells.is_empty()
             || self.flash.is_some()
             || self.quit_armed.is_some()
     }
@@ -1336,6 +1344,9 @@ impl App {
         if stop == StopReason::Cancelled {
             self.flash = None;
         }
+        if !self.shells.is_empty() {
+            self.set_progress(Progress::Busy);
+        }
         self.branch = git_branch(&self.cwd);
         self.after_turn();
     }
@@ -1750,50 +1761,19 @@ impl App {
                     rows.push(crate::view::divider(t, cols));
                     rows.push(Line::blank());
                 }
-                LogEntry::Call(c) => {
-                    let mut head =
-                        transcript::tool_header(c, "●", None, 0, cols, &self.caps, &self.cwd);
-                    if let Some(v) = self.quiet_calls.get(&c.id) {
-                        transcript::mark_quiet(&mut head, v);
-                    }
-                    rows.push(head);
-                    let mut body = transcript::tool_body(c, cols, true);
-                    if body.is_empty() && transcript::is_agent(c) {
-                        body = transcript::notice(
-                            NoticeLevel::Info,
-                            c.output.as_deref().unwrap_or(""),
-                            cols,
-                        );
-                    }
-                    rows.extend(body);
-                    // a subagent's own steps, in full, under it
-                    let mut kids: Vec<&ToolCall> = self
-                        .calls
-                        .values()
-                        .filter(|k| k.parent_id.as_deref() == Some(c.id.as_str()))
-                        .collect();
-                    kids.sort_by(|a, b| a.id.cmp(&b.id));
-                    for k in kids {
-                        rows.push(
-                            transcript::tool_header(
-                                k,
-                                "●",
-                                None,
-                                0,
-                                cols.saturating_sub(4),
-                                &self.caps,
-                                &self.cwd,
-                            )
-                            .indent(4),
-                        );
-                        rows.extend(
-                            transcript::tool_body(k, cols.saturating_sub(4), true)
-                                .into_iter()
-                                .map(|r| r.indent(4)),
-                        );
-                    }
-                }
+                LogEntry::Call(c) => rows.extend(self.call_rows(c, cols)),
             }
+        }
+        // what is running goes last, with what it has printed and done so far
+        if let Some(turn) = &self.turn {
+            for c in turn.running.iter().filter_map(|id| self.calls.get(id)) {
+                rows.extend(self.call_rows(c, cols));
+            }
+        }
+        for s in &self.shells {
+            let glyph = span("◐", style::accent());
+            rows.extend(transcript::command_rows(glyph, "shell", &s.cmd, cols));
+            rows.extend(transcript::tail_rows(&s.output, cols, usize::MAX));
         }
         // what waits for an answer, whole: the prompt may have had to cut it
         if let Some(p) = self
@@ -1810,6 +1790,62 @@ impl App {
         rows
     }
 
+    /// Changes whenever `transcript_rows` does.
+    pub fn transcript_stamp(&self) -> (usize, usize, usize) {
+        let size = |c: &ToolCall| {
+            let input = c.title.len() + c.diff.as_ref().map_or(0, |d| d.new.len());
+            input + c.output.as_ref().map_or(0, String::len) + c.status as usize
+        };
+        let running = self.turn.as_ref().map_or(0, |t| t.running.len());
+        let shells: usize = self.shells.iter().map(|s| 1 + s.output.len()).sum();
+        (
+            self.log.len() + usize::from(self.pending.is_some()),
+            self.calls.values().map(size).sum::<usize>() + shells,
+            self.calls.len() * 64 + running,
+        )
+    }
+
+    /// A call with nothing cut: its whole command, output or diff, and under a subagent its
+    /// own steps.
+    fn call_rows(&self, c: &ToolCall, cols: usize) -> Vec<Line> {
+        let one = |c: &ToolCall, cols: usize| {
+            let running = matches!(c.status, ToolStatus::Running | ToolStatus::Pending);
+            let glyph = if running { "◐" } else { "●" };
+            let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.caps, &self.cwd);
+            if let Some(v) = self.quiet_calls.get(&c.id) {
+                transcript::mark_quiet(&mut head, v);
+            }
+            let mut rows = Vec::new();
+            let cmd = crate::text::clean(&transcript::command(c));
+            if c.kind == ToolKind::Execute && !head.text().contains(cmd.trim()) {
+                for l in cmd.trim_end().lines() {
+                    let row = Line::new(vec![plain(" ".repeat(INDENT + 2)), plain(l.to_string())]);
+                    rows.extend(crate::text::wrap(&row, cols, INDENT + 2));
+                }
+            }
+            rows.insert(0, head);
+            rows.extend(transcript::tool_body(c, cols, true));
+            rows
+        };
+        let mut rows = one(c, cols);
+        if rows.len() == 1 && transcript::is_agent(c) {
+            let out = c.output.as_deref().unwrap_or("");
+            rows.extend(transcript::notice(NoticeLevel::Info, out, cols));
+        }
+        // a subagent's own steps, in full, under it
+        let mut kids: Vec<&ToolCall> = self
+            .calls
+            .values()
+            .filter(|k| k.parent_id.as_deref() == Some(c.id.as_str()))
+            .collect();
+        kids.sort_by(|a, b| a.id.cmp(&b.id));
+        for k in kids {
+            let steps = one(k, cols.saturating_sub(4));
+            rows.extend(steps.into_iter().map(|r| r.indent(4)));
+        }
+        rows
+    }
+
     /// Run a `/command` for a key, without echoing it as a message. It gets a turn of its
     /// own, with no payout: mid-turn it waits for the end, and goes before queued messages,
     /// so its end is never taken for theirs.
@@ -1822,6 +1858,137 @@ impl App {
         let seed = self.next_seed();
         self.turn = Some(Turn::new(text, true, &self.usage, seed, 0));
         self.send(Request::Prompt(text.to_string()));
+    }
+
+    /// A `!` command starts. Its id is what its output comes with.
+    pub fn shell_started(&mut self, cmd: &str) -> usize {
+        self.land_payout();
+        self.echo_user(&format!("!{cmd}"));
+        self.shell_id += 1;
+        self.shells.push(crate::shell::Shell {
+            id: self.shell_id,
+            cmd: cmd.to_string(),
+            started: Instant::now(),
+            output: String::new(),
+            cut: 0,
+            group: None,
+            stopping: false,
+        });
+        if self.turn.is_none() {
+            self.set_progress(Progress::Busy);
+        }
+        self.shell_id
+    }
+
+    /// It ended. The model sees its output with the next message, the way it would have if it
+    /// had run it.
+    pub fn shell_done(&mut self, id: usize, code: Option<i32>) {
+        let Some(at) = self.shells.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let s = self.shells.remove(at);
+        let mut output = crate::text::clean(&s.output);
+        if s.cut > 0 {
+            output.push_str(&format!("\n[{} more bytes, not kept]", s.cut));
+        }
+        let call = ToolCall {
+            id: format!("shell-{id}"),
+            name: "shell".into(),
+            kind: ToolKind::Execute,
+            title: s.cmd.clone(),
+            input: serde_json::json!({ "command": s.cmd }),
+            status: match code {
+                Some(0) => ToolStatus::Completed,
+                _ => ToolStatus::Failed,
+            },
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        if s.stopping {
+            self.quiet_calls.insert(call.id.clone(), "stopped");
+        }
+        self.flush_text(true);
+        self.gap(Block::Tool);
+        self.commits.push(Piece::Shell(
+            Box::new(crate::piece::CallPiece {
+                call: call.clone(),
+                elapsed: Some(s.started.elapsed()),
+                children: 0,
+                quiet: s.stopping.then_some("stopped"),
+            }),
+            code,
+        ));
+        self.log.push(LogEntry::Call(Box::new(call)));
+        let mut kept: String = output.chars().take(8000).collect();
+        if kept.len() < output.len() {
+            kept.push_str("\n[output cut]");
+        }
+        let ended = match (s.stopping, code) {
+            (true, _) => "stopped by the user".to_string(),
+            (_, Some(c)) => format!("exit {c}"),
+            (_, None) => "killed".to_string(),
+        };
+        self.shell_context
+            .push(format!("I ran `{}` ({ended}):\n```\n{kept}\n```", s.cmd));
+        if self.turn.is_none() && self.shells.is_empty() {
+            self.set_progress(Progress::Off);
+        }
+        if !s.stopping {
+            self.flash("output goes to the model with your next message");
+        }
+    }
+
+    /// Esc and ctrl+c stop what started last: a `!` command that did after the turn, or while
+    /// there is none. The command comes back to an empty composer. False when there is none.
+    pub fn stop_shell(&mut self) -> bool {
+        let turn = self
+            .turn
+            .as_ref()
+            .filter(|t| !t.stopping)
+            .map(|t| t.started);
+        let Some(s) = self
+            .shells
+            .iter_mut()
+            .rev()
+            .find(|s| !s.stopping && turn.is_none_or(|t| s.started > t))
+        else {
+            return false;
+        };
+        s.stopping = true;
+        if let Some(g) = s.group {
+            crate::shell::stop(g);
+        }
+        if self.editor.is_empty() {
+            let cmd = format!("!{}", s.cmd);
+            self.editor.set_text(&cmd);
+        }
+        self.flash("stopping the command");
+        true
+    }
+
+    /// Plan mode after the turn that is running, when shift+tab asked to change it. Wizard
+    /// cannot change it while a turn runs.
+    pub fn plan_next(&self) -> Option<bool> {
+        self.quiet_queue
+            .iter()
+            .any(|c| c == "/plan")
+            .then_some(!self.plan)
+    }
+
+    /// shift+tab. What the footer says is what wizard last said, never what was asked for.
+    pub fn toggle_plan(&mut self) {
+        if let Some(i) = self.quiet_queue.iter().position(|c| c == "/plan") {
+            self.quiet_queue.remove(i);
+            self.flash("plan mode stays as it is");
+            return;
+        }
+        self.quiet_command("/plan");
+        if let Some(on) = self.plan_next() {
+            self.flash(match on {
+                true => "not until this turn ends · it can still edit · esc stops it",
+                false => "plan mode goes off after this turn",
+            });
+        }
     }
 
     pub fn interrupt(&mut self) {

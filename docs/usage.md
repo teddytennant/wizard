@@ -226,8 +226,9 @@ a drag held at the top or bottom edge keeps scrolling. Double-click copies a wor
 line, and a click in the composer moves the cursor. Esc with text selected only drops the
 selection. Shift-drag is still the terminal's own selection.
 
-Reads, searches, plain commands and other calls that worked share one dim row (`read 3 files, ran
-git status`). Edits, checks, subagents and anything that failed keep rows of their own, and
+A running command is shown whole, and says so when it is taller than the screen. Once they have
+worked, reads, searches, plain commands and other calls share one dim row (`read 3 files, ran git
+status`). Edits, checks, subagents and anything that failed keep rows of their own, and
 `ctrl+o` has the output of every call.
 
 A question is pinned above the composer, so scrolling never hides it. Keys answer it only once
@@ -277,13 +278,17 @@ it cannot tell which of wizard's turns the message is, and the message comes bac
 long paste stands in the composer as one marker (`[pasted #1 · 60 lines]`), which goes out as the
 text and is deleted as one; pasting the same again right after it puts the text in its place. rune
 can't attach images yet: a pasted image path is sent as the path. `!cmd` runs a
-command and hands its output to the model with your next message. `ctrl+r` searches what you
-have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
+command, shows its output as it comes, and hands it to the model with your next message. Esc or
+ctrl+c stops whatever started last, that command or the turn; a stopped command comes back to the
+composer, and one still running ends when rune does. `ctrl+r` searches what you
+have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `shift+tab` toggles plan mode (wizard cannot change it while a turn runs: the footer says
+`plan after this turn` until then, and `plan` once wizard says it is on), `ctrl+g` writes the draft in
 `$EDITOR`.
 
 `ctrl+o` outside Rex opens the transcript view over the screen: the whole session with every call's output,
 diff and subagent steps uncut, the thinking, and dividers where a rewind cut the conversation.
-It stays live,
+It stays live, with
+running calls and subagents and what they have printed so far,
 says on its last row when wizard is waiting for an answer, scrolls with `j k space b g G` (or
 the wheel), searches with `/`, `n` and `N`, and `q` puts the terminal back as it was.
 

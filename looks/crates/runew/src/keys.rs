@@ -52,7 +52,8 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('c') if ctrl => {
             // while a turn runs, ctrl+c stops it, first and whatever else is on screen
-            if app.turn.is_some() {
+            if app.stop_shell() {
+            } else if app.turn.is_some() {
                 app.hard_stop();
             } else if !app.editor.is_empty() {
                 app.editor.clear();
@@ -69,7 +70,8 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
         KeyCode::Esc => {
-            if app.turn.is_some() {
+            if app.stop_shell() {
+            } else if app.turn.is_some() {
                 app.interrupt();
             } else if app
                 .esc_at
@@ -112,13 +114,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
         KeyCode::BackTab => {
-            app.quiet_command("/plan");
-            app.plan = !app.plan;
-            app.flash(if app.plan {
-                "plan mode on"
-            } else {
-                "plan mode off"
-            });
+            app.toggle_plan();
             return;
         }
         KeyCode::Char('?') if app.editor.is_empty() && !ctrl && !alt => {
@@ -345,7 +341,7 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         }
         Kind::Models => {
             app.send(Request::SetModel(item.value.clone()));
-            app.flash(format!("model · {}", item.label));
+            app.flash(format!("switching to {}", item.label));
         }
         Kind::Sessions => {
             if app.turn.is_some() || app.hold.is_some() {

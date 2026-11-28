@@ -485,6 +485,81 @@ pub fn command(call: &ToolCall) -> String {
     cmd.map_or_else(|| target(call), str::to_string)
 }
 
+/// How many rows of a `!` command's output the conversation shows.
+const SHELL_ROWS: usize = 24;
+
+/// `cmd`, whole, after a glyph and a word.
+pub fn command_rows(glyph: text::Span, word: &str, cmd: &str, cols: usize) -> Vec<Line> {
+    let lead = Line::new(vec![
+        plain(" ".repeat(INDENT)),
+        glyph,
+        plain(" "),
+        span(word.to_string(), style::accent()),
+        plain("  "),
+    ]);
+    let hang = lead.width();
+    let cmd = text::clean(cmd);
+    let mut rows = Vec::new();
+    for (i, l) in cmd.trim_end().lines().enumerate() {
+        let row = match i {
+            0 => lead.clone().with(plain(l.to_string())),
+            _ => Line::new(vec![plain(" ".repeat(hang)), plain(l.to_string())]),
+        };
+        rows.extend(wrap(&row, cols, hang));
+    }
+    if rows.is_empty() {
+        rows.push(lead);
+    }
+    rows
+}
+
+/// The last of `output`, in at most `max` rows, with how many lines are above them.
+pub fn tail_rows(output: &str, cols: usize, max: usize) -> Vec<Line> {
+    let pad = " ".repeat(INDENT + 2);
+    let out = text::clean(output);
+    let lines: Vec<&str> = out.trim_end().lines().collect();
+    let skip = match lines.len() > max {
+        true => lines.len() + 1 - max.max(1),
+        false => 0,
+    };
+    let mut rows = Vec::new();
+    if skip > 0 {
+        let more = format!("… +{} above · ctrl+o", count(skip, "line", "lines"));
+        rows.push(Line::new(vec![
+            plain(pad.clone()),
+            span(more, style::dim()),
+        ]));
+    }
+    rows.extend(lines[skip..].iter().map(|l| {
+        Line::new(vec![plain(pad.clone()), span(l.to_string(), style::dim())]).truncate(cols)
+    }));
+    rows
+}
+
+pub fn shell_rows(c: &crate::piece::CallPiece, code: Option<i32>, cols: usize) -> Vec<Line> {
+    let (glyph, how) = match (c.quiet, code) {
+        (Some(q), _) => (span("◼", style::dim()), format!("  {q}")),
+        (_, Some(0)) => (span("●", style::ok()), String::new()),
+        (_, Some(n)) => (span("✕", style::err()), format!("  exit {n}")),
+        (_, None) => (span("✕", style::err()), "  killed".to_string()),
+    };
+    let mut rows = command_rows(glyph, "shell", &command(&c.call), cols);
+    if let Some(last) = rows.last_mut() {
+        let st = if c.quiet.is_some() {
+            style::dim()
+        } else {
+            style::err()
+        };
+        last.push(span(how, st));
+    }
+    rows.extend(tail_rows(
+        c.call.output.as_deref().unwrap_or(""),
+        cols,
+        SHELL_ROWS,
+    ));
+    rows
+}
+
 /// How much of one name a fold shows, so that the rest of it fits too.
 const FOLD_NAME: usize = 40;
 
@@ -548,9 +623,14 @@ pub fn fold_text(calls: &[ToolCall], now: bool, cwd: &Path) -> String {
                 "read" => g.names.len(),
                 _ => g.calls,
             };
+            // alone on its row, a name has all of it
+            let room = match groups.len() {
+                1 => usize::MAX,
+                _ => FOLD_NAME,
+            };
             match &g.names[..] {
                 [name] if !name.is_empty() && (g.calls == 1 || g.verbs.0 != "ran") => {
-                    let name = Line::new(vec![plain(name.clone())]).truncate(FOLD_NAME);
+                    let name = Line::new(vec![plain(name.clone())]).truncate(room);
                     format!("{verb} {}", name.text())
                 }
                 _ => format!("{verb} {}", count(n, g.nouns.0, g.nouns.1)),

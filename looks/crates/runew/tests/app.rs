@@ -1343,3 +1343,179 @@ fn a_path_is_not_a_command() {
     typed(&mut app, "/mod");
     assert!(app.menu.is_some());
 }
+
+#[test]
+fn the_footer_says_plan_only_once_wizard_does() {
+    let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+    let footer = |app: &mut App| {
+        let (rows, ..) = runew::live::build(app);
+        rows.last().unwrap().text()
+    };
+    let says = |app: &mut App, text: &str| {
+        app.on_event(Event::Notice {
+            level: agent_core::NoticeLevel::Info,
+            text: text.into(),
+        });
+    };
+    let (mut app, mut rx) = app();
+    typed(&mut app, "edit things");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    keys::on_key(&mut app, back_tab);
+    assert!(
+        !app.plan && sent(&mut rx).is_empty(),
+        "this turn can still edit"
+    );
+    app.flash = None;
+    assert!(
+        footer(&mut app).contains("plan after this turn"),
+        "{}",
+        footer(&mut app)
+    );
+    // again takes it back
+    keys::on_key(&mut app, back_tab);
+    app.flash = None;
+    assert!(!footer(&mut app).contains("plan"));
+    keys::on_key(&mut app, back_tab);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert_eq!(sent(&mut rx), [Request::Prompt("/plan".into())]);
+    app.flash = None;
+    assert!(
+        !app.plan && !footer(&mut app).contains("plan"),
+        "asked for, not on"
+    );
+    says(&mut app, "plan mode on — the agent investigates read-only");
+    assert!(app.plan && footer(&mut app).contains("plan"));
+}
+
+#[test]
+fn a_shell_command_is_shown_and_can_be_stopped() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _in = rt.enter();
+    let (mut app, mut rx) = app();
+    let id = app.shell_started("sleep 5; echo done");
+    app.shells[0].push("one\ntwo\n");
+    assert!(app.animating());
+    assert_eq!(app.tab_status().state, agent_core::status::State::Working);
+    let rows = shown(&mut app, &mut Vec::new());
+    let at = row_of(&rows, "sleep 5; echo done");
+    assert!(row_of(&rows[at..], "two") > 0, "{rows:#?}");
+    let all: String = app
+        .transcript_rows(80)
+        .iter()
+        .map(|l| l.text() + "\n")
+        .collect();
+    assert!(all.contains("sleep 5") && all.contains("two"), "{all}");
+    // it comes back to the composer, and what it printed is kept
+    key(&mut app, KeyCode::Esc);
+    assert!(app.shells[0].stopping && app.editor.text() == "!sleep 5; echo done");
+    assert!(app.quit_armed.is_none());
+    app.shell_done(id, None);
+    assert!(app.shells.is_empty() && !app.animating() || app.flash.is_some());
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("stopped") && sb.contains("one"), "{sb}");
+    // with a turn running, the one that started last goes first
+    app.editor.clear();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    app.shell_started("later");
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert!(sent(&mut rx).is_empty() && app.shells[0].stopping);
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+}
+
+#[test]
+fn a_running_command_can_be_read_whole_on_screen_and_in_the_transcript() {
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    let long = format!(
+        "for i in 1 2 3; do {}; done && rm -rf build",
+        "echo step; ".repeat(12)
+    );
+    for cmd in [long.as_str(), "mkdir -p x &&\ncargo test &&\nrm -rf build"] {
+        let (mut app, _rx) = app();
+        (app.cols, app.rows) = (80, 30);
+        typed(&mut app, "go");
+        key(&mut app, KeyCode::Enter);
+        let mut call = running("1", agent_core::ToolKind::Execute, "execute", cmd);
+        call.input = serde_json::json!({ "command": cmd });
+        call.output = Some("step 1\nstep 2\n".into());
+        app.on_event(Event::Tool(call.clone()));
+        let rows = shown(&mut app, &mut Vec::new()).concat();
+        assert!(squash(&rows).contains(&squash(cmd)), "{rows}");
+        let all = |app: &App| {
+            app.transcript_rows(80)
+                .iter()
+                .map(|l| l.text() + "\n")
+                .collect::<String>()
+        };
+        let text = all(&app);
+        assert!(
+            squash(&text).contains(&squash(cmd)) && text.contains("step 1"),
+            "{text}"
+        );
+        // and whole there once it has ended
+        app.on_event(Event::Tool(finished(call)));
+        assert!(squash(&all(&app)).contains(&squash(cmd)), "{}", all(&app));
+    }
+    // one taller than the screen says how much is missing, and the composer stays
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (80, 20);
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let cmd: String = (0..60).map(|i| format!("echo {i}\n")).collect();
+    let mut call = running("1", agent_core::ToolKind::Execute, "execute", "echo");
+    call.input = serde_json::json!({ "command": cmd });
+    app.on_event(Event::Tool(call));
+    let rows = shown(&mut app, &mut Vec::new());
+    assert!(
+        rows.len() < 30 && rows.iter().any(|r| r.contains("more rows · ctrl+o")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn the_transcript_has_running_subagents_and_their_steps_and_holds_still() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (80, 12);
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let agent = running(
+        "a",
+        agent_core::ToolKind::Other,
+        "task",
+        "survey the callers",
+    );
+    app.on_event(Event::Tool(agent));
+    let mut step = running(
+        "s",
+        agent_core::ToolKind::Read,
+        "read_file",
+        "deep/inside.rs",
+    );
+    step.parent_id = Some("a".into());
+    app.on_event(Event::Tool(step.clone()));
+    let mut v = runew::view::View::default();
+    let first = v.frame(&app, 12);
+    assert!(first.contains("survey the callers") && first.contains("deep/inside.rs"));
+    // it grows as output comes, and a reader who scrolled up stays where they are
+    step.output = Some((0..40).map(|i| format!("out {i}\n")).collect());
+    step.status = agent_core::ToolStatus::Completed;
+    app.on_event(Event::Tool(step.clone()));
+    assert!(v.frame(&app, 12).contains("out 39"));
+    v.up = 20;
+    let reading = v.frame(&app, 12).lines().nth(3).map(str::to_string);
+    step.id = "t".into();
+    app.on_event(Event::Tool(step));
+    assert_eq!(
+        v.frame(&app, 12).lines().nth(3).map(str::to_string),
+        reading
+    );
+}

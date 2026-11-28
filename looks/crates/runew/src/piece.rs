@@ -24,6 +24,8 @@ pub enum Piece {
     User(String),
     Markdown(String),
     Call(Box<CallPiece>),
+    /// A `!` command, with its output, and how it ended.
+    Shell(Box<CallPiece>, Option<i32>),
     /// Calls that only looked around, as one row.
     Fold(Vec<ToolCall>),
     Notice(NoticeLevel, String),
@@ -78,6 +80,7 @@ impl Piece {
                 }
                 rows
             }
+            Piece::Shell(c, code) => transcript::shell_rows(c, *code, cols),
             Piece::Fold(calls) => transcript::fold_row(calls, cols, ctx.cwd)
                 .into_iter()
                 .collect(),
