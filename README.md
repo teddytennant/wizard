@@ -39,9 +39,9 @@ Wall time is what you feel. Wizard was 1.8x faster on average and up to 3x on a 
 
 Ten pty starts per agent in its own ubuntu:24.04 container, page cache dropped before the first. [How it was measured](bench/startup/results.md).
 
-## Seven looks
+## Eight looks
 
-`/ui` puts the TUI in another agent's chrome: Wizard's own, `codex`, `grok`, `opencode`, `pi`, `jcode` or `claude`. The conversation, the commands and the model stay Wizard's, so switching mid-task carries the session over. Each full look is its own small binary the installer puts next to `wizard`. [The interface](docs/usage.md#the-interface)
+`/ui` puts the TUI in another agent's chrome: Wizard's own, `codex`, `grok`, `opencode`, `pi`, `jcode` or `claude`, or in `rune`, which leaves the whole conversation in your terminal's own scrollback. The conversation, the commands and the model stay Wizard's, so switching mid-task carries the session over. Each full look is its own small binary the installer puts next to `wizard`. [The interface](docs/usage.md#the-interface)
 
 ## Coming from Claude Code
 

@@ -1,9 +1,10 @@
 # UI skins
 
-Wizard's TUI can wear another coding agent's terminal chrome. Seven ship:
-`wizard` (the house look), `codex`, `grok`, `opencode`, `pi`, `jcode` and
-`claude`. `wizard`, `codex` and `grok` draw inside this process; `codex` and
-`grok` also have a full look, and the other four exist only as one. A full look
+Wizard's TUI can wear another coding agent's terminal chrome. Eight ship:
+`wizard` (the house look), `codex`, `grok`, `opencode`, `pi`, `jcode`,
+`claude` and `rune`, Wizard's own inline look. `wizard`, `codex` and `grok` draw
+inside this process; `codex` and `grok` also have a full look, and the other
+five exist only as one. A full look
 is its own binary (`wizard-ui-<name>`, built from the cargo workspace in
 `looks/`) that `/ui` restarts into, talking to `wizard acp`. Pick one at
 onboarding, change it live with `/ui`, or cycle the **Interface** row in
@@ -60,6 +61,7 @@ or takes input:
 | `pi` | `/scoped-models`, `/copy` |
 | `jcode` | `/cls` (clear the view, keep the conversation) |
 | `claude` | `/vim` (editor mode, kept in `~/.claude/settings.json`) |
+| `rune` | `/copy`, `/view` (the last call in full), `/rewind`, `/keys` |
 
 `/copy` copies the last response in every look that has it. A test in
 `src/commands/mod.rs` fails when a look's text names a `/name` that is none of

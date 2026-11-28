@@ -49,7 +49,7 @@ then commands whose description has a word starting with what you typed. See
 | `/publish [branch]` | Fork Wizard to your GitHub and get a one-line installer ([market.md](market.md)) |
 | `/settings` | Open the in-app settings menu |
 | `/setup` | The same menu under the name the first-run card prints (`/setup changes it`) |
-| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` ([The interface](#the-interface)) |
+| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, `rune` ([The interface](#the-interface)) |
 | `/view [compact\|full]` | Show the conversation only, or everything; no argument flips it ([Compact view](#compact-view)) |
 | `/vim` | Toggle modal (vim-style) editing of the input composer |
 | `/quit` | Exit Wizard |
@@ -137,11 +137,12 @@ The TUI can wear another coding agent's chrome. `/ui` lists the looks and
 | `pi` | Pi's layout, as its own UI (`wizard-ui-pi`) |
 | `jcode` | jcode's layout, as its own UI (`wizard-ui-jcode`): numbered prompts, a header that scrolls away with the transcript, the composer right under the last line until the screen fills |
 | `claude` | Claude Code's layout, as its own UI (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and coloured diffs |
+| `rune` | Wizard's inline UI (`wizard-ui-rune`). It never takes the alternate screen or the mouse: finished output goes into the terminal's own scrollback, so the terminal's search, selection and reflow work on it and it stays after you quit. Only the running part at the bottom is redrawn. See [rune](#rune) |
 
-**Full looks.** `opencode`, `pi`, `jcode` and `claude` are separate programs installed
+**Full looks.** `opencode`, `pi`, `jcode`, `claude` and `rune` are separate programs installed
 next to `wizard`, and so are `codex` and `grok` when `wizard-ui-codex` or
 `wizard-ui-grok` is there; without one, those two are drawn in the TUI as
-above. The installer puts all six next to `wizard` from the release tarball.
+above. The installer puts all seven next to `wizard` from the release tarball.
 A source install, or a release from before that, builds them when `cargo` is
 available. Switching to a full look quits the TUI and starts it. Inside the
 look, `/ui wizard` saves the choice, and quitting the look brings the TUI back.
@@ -213,6 +214,40 @@ credited at each site. [ui-skins.md](ui-skins.md) has the file-by-file table,
 and `NOTICE` carries the licence attribution. Trademarks belong to their
 owners. A skin reproduces the chrome and nothing else: the name on the screen,
 the commands, the model and every fact reported on it are Wizard's.
+
+
+### rune
+
+`/ui rune` (or `wizard-ui-rune` on its own) is the look that lives in the terminal instead of on
+top of it. Each finished thing (your message, a tool call, a block of the answer) is written into
+the scrollback once and never redrawn. Below the last of them sit the running calls, one status
+row, the composer and a line of model, mode and branch.
+
+While a turn runs, the status row rolls a word for the turn and shows the clock, the tokens so
+far and what is in flight (`running cargo test`). When the turn ends, three reels land left to
+right: did it change files, did its commands pass, did it finish. Three `◆` is the jackpot.
+After that comes the time, the edits as `+n −m`, the commands, and the tokens, with `~` when the
+count is an estimate. `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
+
+What it asks of the terminal, where the terminal is known to read it:
+
+| | |
+|-|-|
+| OSC 133 | each of your messages is a prompt mark, so Ghostty's `jump_to_prompt` moves between turns |
+| OSC 9;4 | progress on the tab: busy, the todo list's percent, paused on a question, red on an error (Ghostty, Rex, Windows Terminal) |
+| OSC 7501 | working, blocked and done on the Rex tab |
+| OSC 8 | file paths and the working directory are links |
+| OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
+| OSC 52 | `ctrl+y` copies the last reply |
+| Rex | `ctrl+o` opens the last call's full output in a split beside the pane; the next one replaces it |
+
+Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an
+empty composer sends the next queued message at once, and `↑` takes it back to edit. Esc stops
+the turn, and the queue goes next. Esc Esc picks an earlier message to rewind the code, the
+conversation or both to before it, and gives the message back to the composer. `!cmd` runs a
+command and hands its output to the model with your next message. `ctrl+r` searches what you
+have sent, `alt+p` switches model, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
+`$EDITOR`.
 
 ## Copying text out
 
