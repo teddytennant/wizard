@@ -784,3 +784,84 @@ fn the_question_is_pinned_and_shows_the_whole_command() {
         .iter()
         .any(|l| l.text().contains("step-59")));
 }
+
+fn stuck_turn(app: &mut App) {
+    typed(app, "run it");
+    key(app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "t1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "sleep 31".into(),
+        status: agent_core::ToolStatus::Running,
+        ..Default::default()
+    }));
+}
+
+fn restarted(app: &mut App) {
+    app.on_event(Event::History {
+        session_id: "s1".into(),
+        items: vec![agent_core::HistoryItem::User("run it".into())],
+    });
+    app.on_event(Event::Ready {
+        session_id: "s1".into(),
+        config: Default::default(),
+    });
+}
+
+#[test]
+fn a_restart_after_a_stop_ends_the_turn() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Ready {
+        session_id: "s1".into(),
+        config: Default::default(),
+    });
+    stuck_turn(&mut app);
+    keys::on_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    sent(&mut rx);
+    let before = app.log.len();
+    restarted(&mut app);
+    assert!(app.turn.is_none(), "the turn is over");
+    assert_eq!(app.calls["t1"].status, agent_core::ToolStatus::Failed);
+    assert_eq!(app.quiet_calls.get("t1").copied(), Some("stopped"));
+    // the conversation is on screen already, so it is not drawn a second time
+    let again = app.log[before..]
+        .iter()
+        .filter(|e| matches!(e, runew::app::LogEntry::User(_)));
+    assert_eq!(again.count(), 0);
+    // and the next message goes out
+    typed(&mut app, "still there?");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("still there?".into())]);
+}
+
+#[test]
+fn a_message_queued_behind_a_stuck_turn_goes_once_wizard_is_back() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::Ready {
+        session_id: "s1".into(),
+        config: Default::default(),
+    });
+    stuck_turn(&mut app);
+    typed(&mut app, "next");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Esc);
+    sent(&mut rx);
+    restarted(&mut app);
+    let prompts = sent(&mut rx)
+        .into_iter()
+        .filter(|r| matches!(r, Request::Prompt(_)));
+    assert_eq!(
+        prompts.collect::<Vec<_>>(),
+        [Request::Prompt("next".into())],
+        "once, not twice"
+    );
+    assert!(app
+        .turn
+        .as_ref()
+        .is_some_and(|t| t.prompt == "next" && !t.stopping));
+}

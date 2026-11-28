@@ -657,7 +657,9 @@ fn footer(app: &App) -> Line {
         vec![span(format!("↓ {} more · End", app.below), style::accent())]
     } else if app.turn.is_some() && app.pending.is_none() {
         // the one key a running turn needs
-        let hint = if app.queue.is_empty() {
+        let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
+            "ctrl+c again to force it"
+        } else if app.queue.is_empty() {
             "esc to interrupt"
         } else {
             "↵ send queued now · esc to interrupt"

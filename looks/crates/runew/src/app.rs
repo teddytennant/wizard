@@ -577,6 +577,11 @@ impl App {
             Event::Ready { session_id, config } => {
                 self.session_id = session_id;
                 self.set_config(config);
+                // a session that starts while a turn is stopping is a wizard that was killed
+                // and started again: the old one can no longer say that the turn ended
+                if self.turn.as_ref().is_some_and(|t| t.stopping) {
+                    self.end_turn(StopReason::Cancelled);
+                }
                 // the session list can take seconds; ask once now so /resume is instant
                 if !self.sessions_asked {
                     self.sessions_asked = true;
@@ -613,8 +618,11 @@ impl App {
                     self.menu = Some(fresh);
                 }
             }
-            Event::History { items, .. } => {
-                if std::mem::take(&mut self.skip_history) {
+            Event::History { session_id, items } => {
+                // the same session read back after a restart is on screen already
+                let restarted =
+                    self.session_id == session_id && self.turn.as_ref().is_some_and(|t| t.stopping);
+                if std::mem::take(&mut self.skip_history) || restarted {
                     // the conversation before the cut is already above; only the count changes
                     self.user_turns = items
                         .iter()
@@ -1074,6 +1082,8 @@ impl App {
     fn end_turn(&mut self, stop: StopReason) {
         self.flush_text(true);
         self.end_thought();
+        // nothing of this turn is left to answer, whoever ended it
+        self.pending = None;
         let Some(mut turn) = self.turn.take() else {
             self.after_turn();
             return;
@@ -1085,11 +1095,14 @@ impl App {
                 if c.output.as_deref().unwrap_or("").is_empty() {
                     c.output = Some(agent_core::INTERRUPTED_OUTPUT.into());
                 }
+                self.calls.insert(id, c.clone());
                 self.turn = Some(turn);
                 self.finish_call(&c);
                 turn = self.turn.take().expect("put back above");
             }
         }
+        // a refusal whose call never came back is not the next turn's
+        self.denials = 0;
         let ok = stop == StopReason::EndTurn;
         if !ok && !turn.retry_text.is_empty() {
             self.gap(Block::Notice);
@@ -1164,7 +1177,6 @@ impl App {
         if stop == StopReason::Cancelled {
             self.flash = None;
         }
-        self.pending = None;
         self.branch = git_branch(&self.cwd);
         self.after_turn();
     }
