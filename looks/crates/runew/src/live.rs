@@ -26,17 +26,17 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     let mut bottom: Vec<Line> = Vec::new();
     let mut cursor = None;
 
-    if let Some(row) = status_row(app, ms).filter(|_| app.pending.is_none()) {
+    // the status is where the line it lands as will be, right under the conversation, unless
+    // that is scrolled out of sight
+    let mut status = status_row(app, ms).filter(|_| app.pending.is_none());
+    if status.is_none() {
+        status = app.payout.as_ref().map(|p| {
+            let since = p.ended.elapsed().as_millis() as u64;
+            payout_row(p, since, reduced, cols)
+        });
+    } else if app.below > 0 {
         bottom.push(Line::blank());
-        bottom.push(row);
-    } else if let Some(p) = &app.payout {
-        bottom.push(Line::blank());
-        bottom.push(payout_row(
-            p,
-            p.ended.elapsed().as_millis() as u64,
-            reduced,
-            cols,
-        ));
+        bottom.extend(status.take());
     }
     if let Some(hold) = app.hold {
         bottom.push(Line::blank());
@@ -118,18 +118,31 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         }
     }
 
-    // what is running, and the question waiting on the user
+    // what is running, where it will stay, with the blank rows it will have
     let mut middle: Vec<Line> = Vec::new();
-    if let Some(row) = transcript::fold_row(&app.fold, cols, &app.cwd) {
-        if app.last_block != Block::Tool && app.last_block != Block::None {
-            middle.push(Line::blank());
-        }
-        middle.push(row);
+    let mut above = app.last_block;
+    if app
+        .turn
+        .as_ref()
+        .is_some_and(|t| !t.text[t.text_done..].trim().is_empty())
+    {
+        above = Block::Text;
     }
+    let mut calls: Vec<Line> = Vec::new();
+    let spin = feel::spinner(ms, reduced);
     if let Some(turn) = &app.turn {
-        let spin = feel::spinner(ms, reduced);
-        for id in &turn.running {
-            let Some(call) = app.calls.get(id) else {
+        let ctx = crate::piece::Ctx {
+            caps: &app.caps,
+            cwd: &app.cwd,
+        };
+        let mut going = Vec::new();
+        for id in &turn.order {
+            if let Some(piece) = turn.ended.get(id) {
+                let piece = crate::piece::Piece::Call(Box::new(piece.clone()));
+                calls.extend(piece.render(cols, &ctx));
+                continue;
+            }
+            let Some(call) = app.calls.get(id).filter(|_| turn.running.contains(id)) else {
                 continue;
             };
             // the call waiting on the user is the question below, not a row of its own
@@ -141,43 +154,55 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 continue;
             }
             let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
-            let kids = turn.children.get(id);
-            middle.push(transcript::tool_header(
-                call,
-                spin,
-                elapsed,
-                kids.map_or(0, |k| k.0),
-                cols,
-                &app.caps,
-                &app.cwd,
-            ));
-            // the newest thing it is doing: a subagent's last step, a command's last line
-            let under = match kids {
-                Some((_, last)) if !last.is_empty() => Some(last.clone()),
-                _ => call.output.as_deref().and_then(|o| {
-                    text::clean(o)
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .map(str::to_string)
-                }),
-            };
-            if let Some(u) = under.filter(|_| call.status == ToolStatus::Running || kids.is_some())
-            {
-                middle.push(
-                    Line::new(vec![
-                        plain(" ".repeat(INDENT + 1)),
-                        span("╰ ", style::dim()),
-                        span(u, style::dim()),
-                    ])
-                    .truncate(cols),
-                );
+            if transcript::may_be_routine(call, &app.cwd) {
+                going.push((call.clone(), elapsed.unwrap_or_default()));
+                continue;
             }
+            calls.push(running_row(app, call, elapsed, spin));
         }
-        if !app.todos.is_empty() && app.todos.iter().any(|t| t.status != TodoStatus::Completed) {
+        // routine calls, ended and running, are one row
+        let last = going.iter().map(|g| g.1).max().unwrap_or_default();
+        let going: Vec<_> = going.into_iter().map(|g| g.0).collect();
+        let now = transcript::fold_text(&going, true, &app.cwd);
+        let mut done = transcript::fold_text(&app.fold, false, &app.cwd);
+        if !now.is_empty() {
+            if !done.is_empty() {
+                done.push_str(", ");
+            }
+            let mut row = Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span(spin, style::accent()),
+                plain(" "),
+                span(done, style::dim()),
+                plain(now),
+            ]);
+            if last.as_secs() >= 1 {
+                row.push(span(format!("  {}", feel::duration(last)), style::dim()));
+            }
+            calls.insert(0, row.truncate(cols));
+        } else {
+            calls.splice(0..0, transcript::fold_row(&app.fold, cols, &app.cwd));
+        }
+    }
+    if !calls.is_empty() {
+        if !matches!(above, Block::Tool | Block::None) {
             middle.push(Line::blank());
-            middle.extend(todo_rows(&app.todos, cols, true));
         }
+        above = Block::Tool;
+        middle.extend(calls);
+    }
+    if let Some(row) = status {
+        if above != Block::None {
+            middle.push(Line::blank());
+        }
+        middle.push(row);
+    }
+    if app.turn.is_some()
+        && !app.todos.is_empty()
+        && app.todos.iter().any(|t| t.status != TodoStatus::Completed)
+    {
+        middle.push(Line::blank());
+        middle.extend(todo_rows(&app.todos, cols, true));
     }
     if app.rewind.is_some() {
         middle.push(Line::blank());
@@ -192,6 +217,39 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     let cursor = cursor.map(|(r, c)| (r + top, c));
     (rows, cursor, top)
 }
+
+/// The row of a running call, and at its end, where there is room, the newest thing it is
+/// doing: a subagent's last step, a command's last line. Always one row, so that what is below
+/// it stays where it is.
+fn running_row(
+    app: &App,
+    call: &agent_core::ToolCall,
+    elapsed: Option<Duration>,
+    spin: &'static str,
+) -> Line {
+    let kids = app.turn.as_ref().and_then(|t| t.children.get(&call.id));
+    let steps = kids.map_or(0, |k| k.0);
+    let row = transcript::tool_header(call, spin, elapsed, steps, app.cols, &app.caps, &app.cwd);
+    let newest = match kids {
+        Some((_, last)) if !last.is_empty() => Some(last.clone()),
+        _ => call.output.as_deref().and_then(|o| {
+            text::clean(o)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_string())
+        }),
+    };
+    match newest {
+        Some(n) if row.width() + 12 <= app.cols => row
+            .with(span(format!(" · {n}"), style::dim()))
+            .truncate(app.cols),
+        _ => row,
+    }
+}
+
+/// How long the model can be silent before the status says so.
+const QUIET: Duration = Duration::from_secs(2);
 
 /// The reel line of a running turn: the glyph, the verb it rolled, the clock, the tokens, and
 /// what is in flight right now.
@@ -230,7 +288,9 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     l.push(span(glyph, style::accent_bright()));
     l.push(plain(" "));
     let word = format!("{now}…");
-    let band = if held && !pending {
+    // the word only shines while something is happening
+    let busy = !turn.running.is_empty() || turn.heard.elapsed() < QUIET;
+    let band = if held && !pending && busy {
         feel::shimmer(since.as_millis() as u64, word.chars().count(), reduced)
     } else {
         None
@@ -249,7 +309,8 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     let mut facts = vec![feel::duration(Duration::from_secs(since.as_secs()))];
     let shown = turn.tokens.shown();
     if shown > 0 {
-        facts.push(format!("↓ {}", feel::compact(shown)));
+        // counted from the text until wizard says what it was, at the end
+        facts.push(format!("↓ ~{}", feel::compact(shown)));
     }
     for f in facts {
         l.push(span(" · ", style::dim()));
@@ -275,6 +336,10 @@ fn doing(app: &App) -> String {
         return r.clone();
     }
     if let Some(id) = turn.running.last() {
+        // the rows right above say what is running, when they are on screen
+        if app.below == 0 {
+            return String::new();
+        }
         if let Some(c) = app.calls.get(id) {
             let what = match c.kind {
                 agent_core::ToolKind::Execute => {
@@ -294,10 +359,22 @@ fn doing(app: &App) -> String {
             };
         }
     }
-    if turn.thought_started.is_some() {
+    // wizard sends nothing while the model writes a call, which can take a while: whether it
+    // is doing that, thinking out of sight or stuck cannot be told from here
+    let quiet = turn.heard.elapsed();
+    if quiet >= QUIET {
+        return match quiet.as_secs() {
+            0..=4 => "waiting for the model".into(),
+            s => format!(
+                "waiting for the model {}",
+                feel::duration(Duration::from_secs(s))
+            ),
+        };
+    }
+    if turn.thinking {
         return "thinking".into();
     }
-    if !turn.text[turn.text_done..].trim().is_empty() {
+    if turn.streamed_chars > 0 && !turn.text.is_empty() {
         return "writing".into();
     }
     String::new()

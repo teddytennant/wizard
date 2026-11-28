@@ -219,8 +219,7 @@ the commands, the model and every fact reported on it are Wizard's.
 ### rune
 
 `/ui rune` (or `wizard-ui-rune` on its own) draws on the whole screen: the conversation fills it
-from the top, and the composer, one status row while a turn runs, and a line of model, mode and
-branch are pinned to the bottom. The wheel and PgUp/PgDn scroll the conversation; End, with an
+from the top, and the composer and a line of model, mode and branch are pinned to the bottom. The wheel and PgUp/PgDn scroll the conversation; End, with an
 empty composer, goes back to the bottom. Drag
 across the conversation to select and copy it: wrapped lines are copied as they were written, and
 a drag held at the top or bottom edge keeps scrolling. Double-click copies a word, triple-click a
@@ -239,9 +238,13 @@ goes back to it and answers nothing.
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
 selection, reflow and jump-to-prompt work on it and it stays after you quit.
 
-While a turn runs, the status row turns a moon (`◐◓◑◒`), rolls a word for the turn, and shows
-the clock, the tokens so far and what is in flight (`running cargo test`). When the turn ends,
-the moon lands on one glyph and the line says what happened: `✦ Tempered for 12s · 2 edits +12
+While a turn runs, a status row under the conversation turns a moon (`◐◓◑◒`), rolls a word for
+the turn, and shows the clock, an estimate of the tokens so far (`~`) and whether the model is
+thinking or writing. Wizard sends nothing while the model writes a tool call, so after two quiet
+seconds the row says `waiting for the model` and the word stops shining; the call's size is
+counted when it arrives. Scrolled back, the row is pinned above the composer and names what is
+running. When the turn ends, the moon lands on one glyph, on the same row, and the line says what
+happened: `✦ Tempered for 12s · 2 edits +12
 −3 · 3 runs`. `✦` is a turn that finished, `✕` one that left a check failing or failed itself, `◼`
 one you stopped. A turn that changed the code and left every check it ran passing gets a bright
 band run along the line. A check that failed reads `1 red → green` only once the same check

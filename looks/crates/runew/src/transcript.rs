@@ -446,7 +446,12 @@ fn near_target(call: &ToolCall, cwd: &Path) -> String {
 /// A call that worked and changed no file rune knows of: a read, a search, a plain command. A
 /// check keeps its row, since it is why the end of the turn says what it says.
 pub fn is_routine(call: &ToolCall, cwd: &Path) -> bool {
-    if call.status != ToolStatus::Completed || call.diff.is_some() || is_agent(call) {
+    call.status == ToolStatus::Completed && may_be_routine(call, cwd)
+}
+
+/// `is_routine`, of a call that has not ended, if it works.
+pub fn may_be_routine(call: &ToolCall, cwd: &Path) -> bool {
+    if call.diff.is_some() || is_agent(call) {
         return false;
     }
     match call.kind {
@@ -465,56 +470,76 @@ pub fn command(call: &ToolCall) -> String {
 /// How much of one name a fold shows, so that the rest of it fits too.
 const FOLD_NAME: usize = 40;
 
-/// Routine calls as one row: the only one of its kind by name, several as a count. `None` when
-/// there is nothing to say.
+/// Routine calls as one row. `None` when there is nothing to say.
 pub fn fold_row(calls: &[ToolCall], cols: usize, cwd: &Path) -> Option<Line> {
-    // verb, what one of them is called, what several are, and the distinct names
-    type Group = (&'static str, &'static str, &'static str, usize, Vec<String>);
+    let said = fold_text(calls, false, cwd);
+    (!said.is_empty()).then(|| {
+        Line::new(vec![
+            plain(" ".repeat(INDENT + 2)),
+            span(said, style::dim()),
+        ])
+        .truncate(cols)
+    })
+}
+
+/// Routine calls in words: the only one of its kind by name, several as a count. `now` for
+/// calls that are still running.
+pub fn fold_text(calls: &[ToolCall], now: bool, cwd: &Path) -> String {
+    struct Group {
+        verbs: (&'static str, &'static str),
+        nouns: (&'static str, &'static str),
+        calls: usize,
+        names: Vec<String>,
+    }
     let mut groups: Vec<Group> = Vec::new();
     for c in calls {
-        let (verb, one, many) = match c.kind {
-            _ if is_listing(c) => ("listed", "folder", "folders"),
-            ToolKind::Read => ("read", "file", "files"),
-            ToolKind::Search => ("searched", "time", "times"),
-            ToolKind::Execute => ("ran", "command", "commands"),
-            ToolKind::Fetch => ("fetched", "page", "pages"),
+        let (verbs, nouns) = match c.kind {
+            _ if is_listing(c) => (("listed", "listing"), ("folder", "folders")),
+            ToolKind::Read => (("read", "reading"), ("file", "files")),
+            ToolKind::Search => (("searched", "searching"), ("time", "times")),
+            ToolKind::Execute => (("ran", "running"), ("command", "commands")),
+            ToolKind::Fetch => (("fetched", "fetching"), ("page", "pages")),
             ToolKind::Think => continue,
-            ToolKind::Edit | ToolKind::Other => ("used", "tool", "tools"),
+            ToolKind::Edit | ToolKind::Other => (("used", "using"), ("tool", "tools")),
         };
-        let name = match verb {
+        let name = match verbs.0 {
             "used" => label(c),
             _ => near_target(c, cwd),
         };
-        let at = groups.iter().position(|g| g.0 == verb);
+        let at = groups.iter().position(|g| g.verbs == verbs);
         let at = at.unwrap_or_else(|| {
-            groups.push((verb, one, many, 0, Vec::new()));
+            groups.push(Group {
+                verbs,
+                nouns,
+                calls: 0,
+                names: Vec::new(),
+            });
             groups.len() - 1
         });
-        let (.., calls, names) = &mut groups[at];
-        *calls += 1;
-        if !names.contains(&name) {
-            names.push(name);
+        groups[at].calls += 1;
+        if !groups[at].names.contains(&name) {
+            groups[at].names.push(name);
         }
     }
     let said: Vec<String> = groups
         .iter()
-        .map(|(verb, one, many, calls, names)| match &names[..] {
-            [name] if !name.is_empty() && (*calls == 1 || *verb != "ran") => {
-                let name = Line::new(vec![plain(name.clone())]).truncate(FOLD_NAME);
-                format!("{verb} {}", name.text())
-            }
+        .map(|g| {
+            let verb = if now { g.verbs.1 } else { g.verbs.0 };
             // a file read twice is one file; a command run twice is two
-            _ if *verb == "read" => format!("{verb} {}", count(names.len(), one, many)),
-            _ => format!("{verb} {}", count(*calls, one, many)),
+            let n = match g.verbs.0 {
+                "read" => g.names.len(),
+                _ => g.calls,
+            };
+            match &g.names[..] {
+                [name] if !name.is_empty() && (g.calls == 1 || g.verbs.0 != "ran") => {
+                    let name = Line::new(vec![plain(name.clone())]).truncate(FOLD_NAME);
+                    format!("{verb} {}", name.text())
+                }
+                _ => format!("{verb} {}", count(n, g.nouns.0, g.nouns.1)),
+            }
         })
         .collect();
-    (!said.is_empty()).then(|| {
-        Line::new(vec![
-            plain(" ".repeat(INDENT + 2)),
-            span(said.join(", "), style::dim()),
-        ])
-        .truncate(cols)
-    })
+    said.join(", ")
 }
 
 /// The rows that hang under a finished call in the scrollback: a few lines of output, or the

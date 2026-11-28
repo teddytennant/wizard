@@ -63,6 +63,14 @@ pub struct Turn {
     pub thought_started: Option<Instant>,
     /// Calls at the top level, in the order they started, until they finish.
     pub running: Vec<String>,
+    /// Every call at the top level that is not in the conversation yet, in the order they
+    /// started, and those of them that have ended: each keeps its row until the ones above
+    /// it have ended too.
+    pub order: Vec<String>,
+    pub ended: HashMap<String, crate::piece::CallPiece>,
+    /// When the model was last heard from, and whether that was thinking.
+    pub heard: Instant,
+    pub thinking: bool,
     pub tool_started: HashMap<String, Instant>,
     /// Steps a subagent has taken, by its call id, and the last one.
     pub children: HashMap<String, (usize, String)>,
@@ -101,6 +109,10 @@ impl Turn {
             thought_logged: 0,
             thought_started: None,
             running: Vec::new(),
+            order: Vec::new(),
+            ended: HashMap::new(),
+            heard: Instant::now(),
+            thinking: false,
             tool_started: HashMap::new(),
             children: HashMap::new(),
             streamed_chars: 0,
@@ -689,7 +701,11 @@ impl App {
             Event::TextDelta(t) => {
                 self.end_thought();
                 if !t.trim().is_empty() {
+                    self.commit_ended(true);
                     self.close_fold();
+                }
+                if let Some(turn) = &mut self.turn {
+                    (turn.heard, turn.thinking) = (Instant::now(), false);
                 }
                 if let Some(turn) = &mut self.turn {
                     turn.retry = None;
@@ -701,6 +717,7 @@ impl App {
             }
             Event::ThoughtDelta(t) => {
                 if let Some(turn) = &mut self.turn {
+                    (turn.heard, turn.thinking) = (Instant::now(), true);
                     if turn.thought_started.is_none() {
                         turn.thought_started = Some(Instant::now());
                     }
@@ -923,10 +940,24 @@ impl App {
             self.end_thought();
             if let Some(turn) = &mut self.turn {
                 turn.tool_started.insert(id.clone(), Instant::now());
+                turn.order.push(id.clone());
+                // wizard says nothing while the model writes a call, so what that took is
+                // counted once it is here
+                let input = match &call.input {
+                    serde_json::Value::Null => 0,
+                    v => v.to_string().len(),
+                };
+                let diff = call.diff.as_ref().map_or(0, |d| d.new.len());
+                turn.streamed_chars += input.max(diff);
+                let est = (turn.streamed_chars as u64).div_ceil(4);
+                turn.tokens.set(est.max(turn.tokens.target()));
                 if !finished {
                     turn.running.push(id.clone());
                 }
             }
+        }
+        if let Some(turn) = &mut self.turn {
+            turn.heard = Instant::now();
         }
         let was_running = self.turn.as_ref().is_some_and(|t| t.running.contains(&id));
         self.calls.insert(id.clone(), call.clone());
@@ -1045,18 +1076,50 @@ impl App {
         }
     }
 
-    /// A finished call goes into the conversation: one that only looked around joins the calls
-    /// before it in a single quiet row, anything else is a row of its own.
+    /// A call ended. One that only looked around joins the calls before it in a single quiet
+    /// row; anything else has a row of its own, where it ran.
     fn commit_call(&mut self, piece: crate::piece::CallPiece) {
+        let id = piece.call.id.clone();
         if piece.quiet.is_none() && transcript::is_routine(&piece.call, &self.cwd) {
             let mut call = piece.call;
             // the row only names it, and the log has its output
             call.output = None;
             self.fold.push(call);
+            if let Some(turn) = &mut self.turn {
+                turn.order.retain(|o| *o != id);
+            }
+        } else if let Some(turn) = self.turn.as_mut().filter(|t| t.order.contains(&id)) {
+            turn.ended.insert(id, piece);
+        } else {
+            self.gap(Block::Tool);
+            self.commits.push(Piece::Call(Box::new(piece)));
             return;
         }
-        self.gap(Block::Tool);
-        self.commits.push(Piece::Call(Box::new(piece)));
+        self.commit_ended(false);
+    }
+
+    /// Calls that ended go into the conversation, up to the first that is still running;
+    /// with `all`, past it, because something else comes after them.
+    fn commit_ended(&mut self, all: bool) {
+        let mut i = 0;
+        while let Some(turn) = &mut self.turn {
+            let Some(id) = turn.order.get(i) else { break };
+            if let Some(piece) = turn.ended.remove(id) {
+                turn.order.remove(i);
+                self.gap(Block::Tool);
+                self.commits.push(Piece::Call(Box::new(piece)));
+                continue;
+            }
+            // one that may fold has no row of its own to keep
+            let folds = self
+                .calls
+                .get(id)
+                .is_some_and(|c| transcript::may_be_routine(c, &self.cwd));
+            if !all && !folds {
+                break;
+            }
+            i += 1;
+        }
     }
 
     /// The row of routine calls is done growing: something else comes next.
@@ -1190,7 +1253,10 @@ impl App {
                 turn = self.turn.take().expect("put back above");
             }
         }
+        self.turn = Some(turn);
+        self.commit_ended(true);
         self.close_fold();
+        turn = self.turn.take().expect("put back above");
         // a refusal whose call never came back is not the next turn's
         self.denials = 0;
         let ok = stop == StopReason::EndTurn;

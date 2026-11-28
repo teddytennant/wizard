@@ -1076,3 +1076,202 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
         .collect();
     assert_eq!(all.matches("Process, not slogans").count(), n, "{all}");
 }
+
+/// The conversation as full screen shows it: what is committed, then what is still moving.
+fn shown(app: &mut App, past: &mut Vec<runew::piece::Piece>) -> Vec<String> {
+    let (live, _, flow) = runew::live::build(app);
+    past.append(&mut app.commits);
+    let ctx = runew::piece::Ctx {
+        caps: &app.caps,
+        cwd: &app.cwd,
+    };
+    let past = past.iter().flat_map(|p| p.render(app.cols, &ctx));
+    let rows = past.filter(|l| !l.rowless).chain(live[..flow].to_vec());
+    rows.map(|l| l.text()).collect()
+}
+
+fn row_of(rows: &[String], what: &str) -> usize {
+    let at = rows.iter().position(|r| r.contains(what));
+    at.unwrap_or_else(|| panic!("no {what:?} in {rows:#?}"))
+}
+
+fn running(id: &str, kind: agent_core::ToolKind, name: &str, title: &str) -> agent_core::ToolCall {
+    agent_core::ToolCall {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        title: title.into(),
+        status: agent_core::ToolStatus::Running,
+        ..Default::default()
+    }
+}
+
+fn finished(mut call: agent_core::ToolCall) -> agent_core::ToolCall {
+    call.status = agent_core::ToolStatus::Completed;
+    call
+}
+
+#[test]
+fn a_call_ends_on_the_row_it_ran_on() {
+    use agent_core::ToolKind::*;
+    for (kind, name, title, after) in [
+        (Execute, "execute", "sleep 3", "ran sleep 3"),
+        (Execute, "execute", "cargo test", "cargo test"),
+        (Read, "read_file", "a.rs", "read a.rs"),
+    ] {
+        let (mut app, _rx) = app();
+        let mut past = Vec::new();
+        typed(&mut app, "go");
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::TextDelta("I will wait.".into()));
+        shown(&mut app, &mut past);
+        let call = running("1", kind, name, title);
+        app.on_event(Event::Tool(call.clone()));
+        let rows = shown(&mut app, &mut past);
+        let at = row_of(&rows, title);
+        assert!(
+            rows[at - 1].trim().is_empty(),
+            "a blank row above: {rows:#?}"
+        );
+        let status = row_of(&rows, "…");
+        app.on_event(Event::Tool(finished(call)));
+        let rows = shown(&mut app, &mut past);
+        assert_eq!(row_of(&rows, after), at, "{rows:#?}");
+        assert_eq!(row_of(&rows, "…"), status, "nor does the status: {rows:#?}");
+    }
+}
+
+#[test]
+fn parallel_calls_keep_their_rows_whichever_ends_first() {
+    let (mut app, _rx) = app();
+    let mut past = Vec::new();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let agent = |id: &str, what: &str| running(id, agent_core::ToolKind::Other, "task", what);
+    let calls = [
+        agent("1", "first"),
+        agent("2", "second"),
+        agent("3", "third"),
+    ];
+    for c in &calls {
+        app.on_event(Event::Tool(c.clone()));
+    }
+    let names = ["first", "second", "third"];
+    let before = shown(&mut app, &mut past);
+    let at = names.map(|n| row_of(&before, n));
+    for i in [1, 2, 0] {
+        app.on_event(Event::Tool(finished(calls[i].clone())));
+        let rows = shown(&mut app, &mut past);
+        assert_eq!(
+            names.map(|n| row_of(&rows, n)),
+            at,
+            "after {}: {rows:#?}",
+            names[i]
+        );
+    }
+    // text does not wait for a call that is still running
+    app.on_event(Event::Tool(agent("4", "fourth")));
+    app.on_event(Event::Tool(agent("5", "fifth")));
+    app.on_event(Event::Tool(finished(agent("5", "fifth"))));
+    app.on_event(Event::TextDelta("Meanwhile.".into()));
+    let rows = shown(&mut app, &mut past);
+    assert!(
+        row_of(&rows, "fifth") < row_of(&rows, "Meanwhile."),
+        "{rows:#?}"
+    );
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let rows = shown(&mut app, &mut past);
+    for n in ["first", "second", "third", "fourth", "fifth"] {
+        assert_eq!(
+            rows.iter().filter(|r| r.contains(n)).count(),
+            1,
+            "{n}: {rows:#?}"
+        );
+    }
+}
+
+#[test]
+fn running_and_finished_routine_calls_share_one_row() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let read = |id: &str, f: &str| running(id, agent_core::ToolKind::Read, "read_file", f);
+    app.on_event(Event::Tool(finished(read("1", "a.rs"))));
+    app.on_event(Event::Tool(read("2", "b.rs")));
+    app.on_event(Event::Tool(read("3", "c.rs")));
+    let rows = shown(&mut app, &mut Vec::new());
+    let calls: Vec<_> = rows.iter().filter(|r| r.contains("read")).collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "said once, not by the status too: {rows:#?}"
+    );
+    assert!(calls[0].contains("read a.rs, reading 2 files"), "{calls:?}");
+}
+
+#[test]
+fn the_summary_lands_on_the_row_of_the_status() {
+    for text in ["", "All done."] {
+        let (mut app, _rx) = app();
+        let mut past = Vec::new();
+        typed(&mut app, "go");
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::TextDelta(text.into()));
+        let rows = shown(&mut app, &mut past);
+        let at = row_of(&rows, "…");
+        app.on_event(Event::TurnEnd(StopReason::EndTurn));
+        let rows = shown(&mut app, &mut past);
+        assert_eq!(row_of(&rows, " for "), at, "as it lands: {rows:#?}");
+        app.land_payout();
+        let rows = shown(&mut app, &mut past);
+        assert_eq!(row_of(&rows, " for "), at, "and for good: {rows:#?}");
+    }
+    // scrolled back, where the end is out of sight, the status is pinned
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.below = 9;
+    let (rows, _, flow) = runew::live::build(&mut app);
+    assert!(rows[flow..].iter().any(|l| l.text().contains('…')));
+}
+
+#[test]
+fn the_status_says_what_came_last_and_when_nothing_does() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "write a file");
+    key(&mut app, KeyCode::Enter);
+    let status = |app: &mut App| {
+        let rows = shown(app, &mut Vec::new());
+        rows[row_of(&rows, "…")].clone()
+    };
+    app.on_event(Event::ThoughtDelta("hmm".into()));
+    assert!(status(&mut app).contains("thinking"));
+    app.on_event(Event::TextDelta("I will write it now.".into()));
+    let row = status(&mut app);
+    assert!(
+        row.contains("writing") && !row.contains("↓ 5"),
+        "an estimate says so: {row}"
+    );
+    // the model is making the call, and nothing says how far it is
+    let quiet = |app: &mut App, s| {
+        app.turn.as_mut().unwrap().heard -= std::time::Duration::from_secs(s);
+        status(app)
+    };
+    let row = quiet(&mut app, 3);
+    assert!(
+        row.contains("waiting for the model") && !row.contains("writing"),
+        "{row}"
+    );
+    assert!(quiet(&mut app, 9).contains("waiting for the model 12s"));
+    // the call arrives whole, and what it took to write it counts
+    let before = app.turn.as_ref().unwrap().tokens.target();
+    let mut call = running("1", agent_core::ToolKind::Edit, "write_file", "big.rs");
+    call.input = serde_json::json!({ "content": "x".repeat(4000) });
+    app.on_event(Event::Tool(call.clone()));
+    let after = app.turn.as_ref().unwrap().tokens.target();
+    assert!(after >= before + 1000, "{before} {after}");
+    assert!(!status(&mut app).contains("waiting"));
+    app.on_event(Event::Tool(finished(call)));
+    assert_eq!(app.turn.as_ref().unwrap().tokens.target(), after, "once");
+    assert!(status(&mut app).contains("↓ ~"));
+}
