@@ -394,39 +394,18 @@ impl Reel {
     }
 }
 
-/// The three reels of a turn: did it change files, did its commands pass, and did it finish
-/// quicker than your turns usually take (a miss when it did not finish at all). The third one
-/// is what moves on a turn that only talks.
-pub fn reels(
-    edits: usize,
-    runs: usize,
-    failed_runs: usize,
-    finished: bool,
-    quick: bool,
-) -> [Reel; 3] {
+/// The three reels of a turn: did it change files, did its commands end green (each judged by
+/// its last run, so a test that failed and then passed is a hit), and did it finish. Three
+/// hits, the jackpot, is the turn that changed the code and left the checks passing.
+pub fn reels(edits: usize, runs: usize, still_red: usize, finished: bool) -> [Reel; 3] {
     let changed = if edits > 0 { Reel::Hit } else { Reel::Blank };
-    let ran = match (runs, failed_runs) {
+    let ran = match (runs, still_red) {
         (0, _) => Reel::Blank,
         (_, 0) => Reel::Hit,
         _ => Reel::Miss,
     };
-    let done = match (finished, quick) {
-        (false, _) => Reel::Miss,
-        (true, true) => Reel::Hit,
-        (true, false) => Reel::Blank,
-    };
+    let done = if finished { Reel::Hit } else { Reel::Miss };
     [changed, ran, done]
-}
-
-/// Whether a turn that took `secs` was quicker than usual: under the median of the recent
-/// turns once there are a few, under twenty seconds before that.
-pub fn quick(secs: f64, recent: &[f64]) -> bool {
-    if recent.len() < 5 {
-        return secs < 20.0;
-    }
-    let mut v = recent.to_vec();
-    v.sort_by(f64::total_cmp);
-    secs <= v[v.len() / 2]
 }
 
 pub fn jackpot(r: &[Reel; 3]) -> bool {
@@ -537,15 +516,10 @@ mod tests {
 
     #[test]
     fn reels_encode_the_outcome() {
-        assert!(jackpot(&reels(2, 3, 0, true, true)));
-        assert_eq!(
-            reels(0, 1, 1, true, true),
-            [Reel::Blank, Reel::Miss, Reel::Hit]
-        );
-        assert_eq!(reels(0, 0, 0, true, false)[2], Reel::Blank);
-        assert_eq!(reels(0, 0, 0, false, true)[2], Reel::Miss);
-        assert!(quick(3.0, &[]) && !quick(30.0, &[]));
-        assert!(quick(4.0, &[1.0, 5.0, 6.0, 7.0, 8.0]) && !quick(7.5, &[1.0, 5.0, 6.0, 7.0, 8.0]));
+        assert!(jackpot(&reels(2, 3, 0, true)));
+        assert_eq!(reels(0, 1, 1, true), [Reel::Blank, Reel::Miss, Reel::Hit]);
+        assert_eq!(reels(0, 0, 0, true), [Reel::Blank, Reel::Blank, Reel::Hit]);
+        assert_eq!(reels(0, 0, 0, false)[2], Reel::Miss);
     }
 
     #[test]

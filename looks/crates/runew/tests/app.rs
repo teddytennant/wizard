@@ -357,3 +357,60 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_test_that_fails_then_passes_is_the_jackpot() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "fix the failing test");
+    key(&mut app, KeyCode::Enter);
+    let run = |id: &str, status| agent_core::ToolCall {
+        id: id.into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "cargo test".into(),
+        status,
+        output: Some("test result".into()),
+        ..Default::default()
+    };
+    app.on_event(Event::Tool(run("1", agent_core::ToolStatus::Failed)));
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "2".into(),
+        name: "edit_file".into(),
+        kind: agent_core::ToolKind::Edit,
+        title: "src/lib.rs".into(),
+        status: agent_core::ToolStatus::Completed,
+        diff: Some(agent_core::FileDiff {
+            path: "nowhere/lib.rs".into(),
+            old: Some("a - b".into()),
+            new: "a + b".into(),
+        }),
+        ..Default::default()
+    }));
+    app.on_event(Event::Tool(run("3", agent_core::ToolStatus::Completed)));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let p = app.payout.as_ref().expect("a payout");
+    assert!(runew::feel::jackpot(&p.reels), "{:?}", p.reels);
+    let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
+    assert!(
+        line.contains("2 runs 1 red → green") && !line.contains("failing"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_stopped_command_is_not_a_failure() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "run it");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "sleep 100".into(),
+        status: agent_core::ToolStatus::Running,
+        ..Default::default()
+    }));
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let p = app.payout.as_ref().unwrap();
+    assert_eq!(p.reels[1], runew::feel::Reel::Blank, "{:?}", p.reels);
+}

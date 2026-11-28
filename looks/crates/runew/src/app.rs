@@ -70,6 +70,11 @@ pub struct Turn {
     pub removed: usize,
     pub runs: usize,
     pub failed_runs: usize,
+    /// Each command's outcome the last time it ran, by its text: a check that failed and
+    /// then passed ends green.
+    pub last_run: HashMap<String, bool>,
+    /// Commands that failed at some point in the turn.
+    pub ever_failed: std::collections::HashSet<String>,
     pub tools: usize,
     pub usage_before: Usage,
     pub todos_changed: bool,
@@ -102,6 +107,8 @@ impl Turn {
             removed: 0,
             runs: 0,
             failed_runs: 0,
+            last_run: HashMap::new(),
+            ever_failed: std::collections::HashSet::new(),
             tools: 0,
             usage_before: usage.clone(),
             todos_changed: false,
@@ -134,7 +141,10 @@ pub struct Payout {
     pub added: usize,
     pub removed: usize,
     pub runs: usize,
+    /// Commands whose last run failed.
     pub failed_runs: usize,
+    /// Commands that failed and then passed.
+    pub went_green: usize,
     /// Output tokens, and whether that is the backend's count or an estimate from the text.
     pub tokens: u64,
     pub tokens_exact: bool,
@@ -272,57 +282,47 @@ pub struct App {
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
-/// does not come back soon, and how long turns take, so "quick" means quick for you.
+/// does not come back soon.
 #[derive(Clone, Debug, Default)]
 pub struct FeelState {
     pub recent_verbs: Vec<usize>,
-    pub durations: Vec<f64>,
     pub file: Option<PathBuf>,
 }
 
 impl FeelState {
     const VERBS_KEPT: usize = 120;
-    const DURATIONS_KEPT: usize = 50;
 
     pub fn load(file: PathBuf) -> FeelState {
         let v: serde_json::Value = std::fs::read(&file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let nums = |k: &str| -> Vec<serde_json::Value> {
-            v.get(k)
-                .and_then(|x| x.as_array())
-                .cloned()
-                .unwrap_or_default()
-        };
+        let words = v
+            .get("verbs")
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
         FeelState {
-            recent_verbs: nums("verbs")
+            recent_verbs: words
                 .iter()
                 .filter_map(|x| x.as_str())
                 .filter_map(|w| feel::VERBS.iter().position(|v| v.0 == w))
-                .collect(),
-            durations: nums("durations")
-                .iter()
-                .filter_map(|x| x.as_f64())
                 .collect(),
             file: Some(file),
         }
     }
 
-    pub fn record(&mut self, verb: usize, secs: f64) {
+    pub fn record(&mut self, verb: usize) {
         self.recent_verbs.push(verb);
         let over = self.recent_verbs.len().saturating_sub(Self::VERBS_KEPT);
         self.recent_verbs.drain(..over);
-        self.durations.push(secs);
-        let over = self.durations.len().saturating_sub(Self::DURATIONS_KEPT);
-        self.durations.drain(..over);
         let Some(file) = &self.file else { return };
         let words: Vec<&str> = self
             .recent_verbs
             .iter()
             .map(|&i| feel::VERBS[i % feel::VERBS.len()].0)
             .collect();
-        let body = serde_json::json!({"verbs": words, "durations": self.durations});
+        let body = serde_json::json!({ "verbs": words });
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -742,12 +742,18 @@ impl App {
             Some(turn) => {
                 turn.running.retain(|r| r != &id);
                 turn.tools += 1;
+                let interrupted = call.output.as_deref() == Some(agent_core::INTERRUPTED_OUTPUT);
                 match call.kind {
-                    ToolKind::Execute => {
+                    // a command the user stopped did not fail; it is not counted at all
+                    ToolKind::Execute if !interrupted => {
                         turn.runs += 1;
-                        if call.status == ToolStatus::Failed {
+                        let key = transcript::target(call);
+                        let ok = call.status != ToolStatus::Failed;
+                        if !ok {
                             turn.failed_runs += 1;
+                            turn.ever_failed.insert(key.clone());
                         }
+                        turn.last_run.insert(key, ok);
                     }
                     ToolKind::Edit if call.status == ToolStatus::Completed => {
                         turn.edits += 1;
@@ -925,24 +931,30 @@ impl App {
         } else {
             let past = feel::past(turn.verb);
             let finished = matches!(stop, StopReason::EndTurn);
-            let secs = turn.started.elapsed().as_secs_f64();
-            let quick = feel::quick(secs, &self.feel.durations);
             if finished {
-                self.feel.record(turn.verb, secs);
+                self.feel.record(turn.verb);
             }
+            // judged by how each command ended: red then green is green
+            let still_red = turn.last_run.values().filter(|ok| !**ok).count();
+            let went_green = turn
+                .ever_failed
+                .iter()
+                .filter(|k| turn.last_run.get(*k) == Some(&true))
+                .count();
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
             self.payout = Some(Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
-                reels: feel::reels(turn.edits, turn.runs, turn.failed_runs, finished, quick),
+                reels: feel::reels(turn.edits, turn.runs, still_red, finished),
                 past,
                 took: turn.started.elapsed(),
                 edits: turn.edits,
                 added: turn.added,
                 removed: turn.removed,
                 runs: turn.runs,
-                failed_runs: turn.failed_runs,
+                failed_runs: still_red,
+                went_green,
                 tokens: turn.tokens.target(),
                 tokens_exact: false,
                 cost: None,

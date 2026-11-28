@@ -349,10 +349,17 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
             },
             5,
         ))];
+        if p.went_green > 0 {
+            f.push(plain(" "));
+            f.push(span(
+                roll(format!("{} red → green", p.went_green), 6),
+                style::ok(),
+            ));
+        }
         if p.failed_runs > 0 {
             f.push(plain(" "));
             f.push(span(
-                roll(format!("{} failed", p.failed_runs), 6),
+                roll(format!("{} still failing", p.failed_runs), 6),
                 style::err(),
             ));
         }
@@ -1001,6 +1008,7 @@ mod tests {
             removed: 3,
             runs: 3,
             failed_runs: 0,
+            went_green: 0,
             tokens: 4100,
             tokens_exact: true,
             cost: None,
