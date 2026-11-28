@@ -63,6 +63,37 @@ pub fn options(full: bool) -> TermOptions {
     }
 }
 
+/// The process groups of everything below this process, other than our own: wizard starts
+/// each shell command in a group of its own. Read from /proc, so it is empty off Linux.
+fn descendant_groups() -> Vec<i32> {
+    // SAFETY: getpgrp has no preconditions.
+    let ours = unsafe { libc::getpgrp() };
+    let mut todo = vec![std::process::id() as i32];
+    let mut groups = Vec::new();
+    while let Some(pid) = todo.pop() {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for t in tasks.flatten() {
+            let Ok(kids) = std::fs::read_to_string(t.path().join("children")) else {
+                continue;
+            };
+            for k in kids
+                .split_whitespace()
+                .filter_map(|k| k.parse::<i32>().ok())
+            {
+                todo.push(k);
+                // SAFETY: getpgid only reads.
+                let g = unsafe { libc::getpgid(k) };
+                if g > 0 && g != ours && !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+    }
+    groups
+}
+
 /// The terminal's size from the tty itself, with no file opened. crossterm's size opens
 /// /dev/tty, which the loop would do on every frame.
 fn term_size() -> Option<(u16, u16)> {
@@ -294,12 +325,23 @@ pub async fn run(
                 Effect::Suspend => {
                     termcap::emit(&screen.clear());
                     guard.suspend();
-                    // SIGTSTP is ours now (see watch_job_signals), so the stop is SIGSTOP. When
-                    // raise returns we have been continued: take the terminal back before
-                    // anything is drawn, and let the SIGCONT that woke us pass
-                    // SAFETY: raising a signal on our own process.
+                    termcap::emit("rune is suspended · fg to bring it back\r\n");
+                    // the whole job stops, not just this process: wizard, and the commands it
+                    // runs in process groups of their own, would otherwise go on editing the
+                    // tree while the shell says the job is stopped
+                    let others = descendant_groups();
+                    // SAFETY: signals to process groups we started (and our own).
                     unsafe {
-                        libc::raise(libc::SIGSTOP);
+                        for g in &others {
+                            libc::kill(-g, libc::SIGSTOP);
+                        }
+                        // SIGTSTP is ours (see watch_job_signals), so the stop is SIGSTOP. When
+                        // it returns, the shell has continued our group: take the terminal back
+                        // before anything is drawn, and let the SIGCONT that woke us pass
+                        libc::kill(0, libc::SIGSTOP);
+                        for g in &others {
+                            libc::kill(-g, libc::SIGCONT);
+                        }
                     }
                     let _ = guard.resume();
                     screen.forget();
