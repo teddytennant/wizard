@@ -17,6 +17,7 @@ use tuikit::editor::Editor;
 
 use crate::feel::{self, Odometer};
 use crate::menu::Menu;
+use crate::piece::Piece;
 use crate::style;
 use crate::termcap::{self, Caps, Progress};
 use crate::text::{plain, span, Line};
@@ -133,11 +134,11 @@ pub enum Block {
     Payout,
 }
 
-/// The line a finished turn leaves, while its reels are still landing.
+/// The line a finished turn leaves, while its glyph is still landing.
 pub struct Payout {
     pub ended: Instant,
     pub seed: u64,
-    pub reels: [feel::Reel; 3],
+    pub landing: feel::Landing,
     pub past: &'static str,
     pub took: Duration,
     pub edits: usize,
@@ -218,8 +219,8 @@ pub struct App {
     pub commands: Vec<SlashCommand>,
     pub sessions: Vec<SessionInfo>,
     pub tx: UnboundedSender<Request>,
-    /// Rows ready for the scrollback, written on the next frame.
-    pub commits: Vec<Line>,
+    /// Finished pieces for the transcript, laid out on the next frame.
+    pub commits: Vec<Piece>,
     pub turn: Option<Turn>,
     pub payout: Option<Payout>,
     pub calls: HashMap<String, ToolCall>,
@@ -438,7 +439,7 @@ impl App {
         if !self.header_done {
             self.header_done = true;
             let row = self.header();
-            self.commits.push(row);
+            self.commits.push(Piece::Rows(vec![row]));
         }
     }
 
@@ -485,8 +486,22 @@ impl App {
         self.flash = Some((msg.into(), Instant::now()));
     }
 
+    /// Rows that are laid out already.
     pub fn commit(&mut self, rows: Vec<Line>) {
-        self.commits.extend(rows);
+        self.commits.push(Piece::Rows(rows));
+    }
+
+    /// The finished pieces as rows at this width, taking them. What the inline view writes
+    /// into the scrollback, and what a test reads.
+    pub fn take_rows(&mut self) -> Vec<Line> {
+        let ctx = crate::piece::Ctx {
+            caps: &self.caps,
+            cwd: &self.cwd,
+        };
+        std::mem::take(&mut self.commits)
+            .iter()
+            .flat_map(|p| p.render(self.cols, &ctx))
+            .collect()
     }
 
     pub fn reduced(&self) -> bool {
@@ -598,10 +613,9 @@ impl App {
             Event::Fatal(e) => {
                 self.flush_text(true);
                 self.gap(Block::Notice);
-                self.commit(transcript::notice(
+                self.commits.push(Piece::Notice(
                     NoticeLevel::Error,
-                    &format!("wizard stopped: {e}"),
-                    self.cols,
+                    format!("wizard stopped: {e}"),
                 ));
                 self.fatal = Some(e);
                 self.turn = None;
@@ -620,12 +634,11 @@ impl App {
                     let plan = plan_text(&req);
                     if !plan.is_empty() {
                         self.gap(Block::Plan);
-                        self.commits.push(Line::new(vec![
+                        self.commits.push(Piece::Rows(vec![Line::new(vec![
                             plain(" ".repeat(INDENT)),
                             span("plan", style::accent()),
-                        ]));
-                        let rows = transcript::markdown(&plan, self.cols);
-                        self.commit(rows);
+                        ])]));
+                        self.commits.push(Piece::Markdown(plan.clone()));
                         self.log.push(LogEntry::Text(format!("**plan**\n\n{plan}")));
                     }
                 }
@@ -708,10 +721,9 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        let rows = transcript::notice(level, &text, self.cols);
         self.log.push(LogEntry::Notice(level, text.clone()));
         self.gap(Block::Notice);
-        self.commit(rows);
+        self.commits.push(Piece::Notice(level, text));
     }
 
     fn on_tool(&mut self, call: ToolCall) {
@@ -784,6 +796,12 @@ impl App {
                 } else if self.denials > 0 {
                     self.denials -= 1;
                     Some("denied")
+                } else if call
+                    .output
+                    .as_deref()
+                    .is_some_and(|o| o.to_ascii_lowercase().contains("user denied"))
+                {
+                    Some("denied")
                 } else {
                     None
                 };
@@ -818,16 +836,14 @@ impl App {
             }
             None => (None, 0),
         };
-        let mut head = transcript::tool_header(
-            call, "●", elapsed, children, self.cols, &self.caps, &self.cwd,
-        );
-        if let Some(v) = self.quiet_calls.get(&id) {
-            transcript::mark_quiet(&mut head, v);
-        }
-        let mut rows = vec![head];
-        rows.extend(transcript::tool_body(call, self.cols, false));
         self.gap(Block::Tool);
-        self.commit(rows);
+        self.commits
+            .push(Piece::Call(Box::new(crate::piece::CallPiece {
+                call: call.clone(),
+                elapsed,
+                children,
+                quiet: self.quiet_calls.get(&id).copied(),
+            })));
         self.last_call = Some(call.clone());
         self.log.push(LogEntry::Call(Box::new(call.clone())));
     }
@@ -854,14 +870,14 @@ impl App {
             ),
         ]);
         self.gap(Block::Tool);
-        self.commits.push(row);
+        self.commits.push(Piece::Rows(vec![row]));
     }
 
     /// Rows of kind `b` are about to go into the scrollback: a blank row goes first when the
     /// kind changes. Tool rows in a run stay together; everything else is set apart.
     pub fn gap(&mut self, b: Block) {
         if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
-            self.commits.push(Line::blank());
+            self.commits.push(Piece::Blank);
         }
         self.last_block = b;
     }
@@ -880,15 +896,20 @@ impl App {
                 tuikit::markdown::stable_boundary(rest).filter(|&b| b > 0)
             };
             let Some(cut) = cut else { break };
-            let rows = transcript::markdown(&rest[..cut], cols);
+            let chunk = rest[..cut].to_string();
+            let rows = transcript::markdown(&chunk, cols);
             let skip = turn.tail_done.min(rows.len());
             turn.text_done += cut;
             turn.tail_done = 0;
             if skip == 0 && !rows.is_empty() {
                 // the start of a block: its rows have not been seen yet
                 self.gap(Block::Text);
+                self.commits.push(Piece::Markdown(chunk));
+            } else if skip < rows.len() {
+                // the rest of a block whose top already went (inline only)
+                self.commits
+                    .push(Piece::Rows(rows.into_iter().skip(skip).collect()));
             }
-            self.commits.extend(rows.into_iter().skip(skip));
             if all {
                 break;
             }
@@ -924,6 +945,14 @@ impl App {
             .into_iter()
             .skip(turn.tail_done)
             .collect();
+        // full screen scrolls the whole conversation, so the block being written is all of
+        // it, never cut early
+        if self.fullscreen {
+            if first && lead {
+                rows.insert(0, Line::blank());
+            }
+            return rows;
+        }
         let room = room.saturating_sub(usize::from(first && lead)).max(2);
         if rows.len() > room {
             // keep the last rows live, the rest are final enough: a paragraph only ever
@@ -934,7 +963,7 @@ impl App {
             if first {
                 self.gap(Block::Text);
             }
-            self.commits.extend(gone);
+            self.commits.push(Piece::Rows(gone));
             return rows;
         }
         if first && lead {
@@ -964,13 +993,13 @@ impl App {
         }
         let ok = stop == StopReason::EndTurn;
         if !ok && !turn.retry_text.is_empty() {
-            let rows = transcript::notice(NoticeLevel::Warn, &turn.retry_text, self.cols);
             self.gap(Block::Notice);
-            self.commit(rows);
+            self.commits
+                .push(Piece::Notice(NoticeLevel::Warn, turn.retry_text.clone()));
         }
         if turn.command {
             if self.caps.semantic_prompts() {
-                self.commits.push(Line::mark(&termcap::mark_done(ok)));
+                self.commits.push(Piece::Mark(termcap::mark_done(ok)));
             }
         } else {
             let past = feel::past(turn.verb);
@@ -990,7 +1019,7 @@ impl App {
             self.payout = Some(Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
-                reels: feel::reels(
+                landing: feel::landing(
                     turn.edits,
                     turn.runs,
                     still_red,
@@ -1046,9 +1075,9 @@ impl App {
         if let Some(p) = self.payout.take() {
             let row = crate::live::payout_row(&p, u64::MAX, true, self.cols);
             self.gap(Block::Payout);
-            self.commits.push(row);
+            self.commits.push(Piece::Rows(vec![row]));
             if self.caps.semantic_prompts() {
-                self.commits.push(Line::mark(&termcap::mark_done(p.ok)));
+                self.commits.push(Piece::Mark(termcap::mark_done(p.ok)));
             }
         }
     }
@@ -1105,22 +1134,19 @@ impl App {
             self.log.push(LogEntry::Mark("resumed session".into()));
         }
         self.session_log_start = self.log.len();
-        let marks = self.caps.semantic_prompts();
         for item in items {
             match item {
                 HistoryItem::User(t) => {
                     self.user_turns.push(t.clone());
                     self.log.push(LogEntry::User(t.clone()));
-                    self.commits.push(Line::blank());
-                    let rows = transcript::user(&t, self.cols, marks);
-                    self.commit(rows);
-                    self.commits.push(Line::blank());
+                    self.commits.push(Piece::Blank);
+                    self.commits.push(Piece::User(t.clone()));
+                    self.commits.push(Piece::Blank);
                     self.last_block = Block::None;
                 }
                 HistoryItem::Assistant(t) => {
-                    let rows = transcript::markdown(&t, self.cols);
                     self.gap(Block::Text);
-                    self.commit(rows);
+                    self.commits.push(Piece::Markdown(t.clone()));
                     self.log.push(LogEntry::Text(t.clone()));
                     self.last_reply = t;
                 }
@@ -1138,12 +1164,14 @@ impl App {
                     {
                         c.diff = Some(d);
                     }
-                    let mut rows = vec![transcript::tool_header(
-                        &c, "●", None, 0, self.cols, &self.caps, &self.cwd,
-                    )];
-                    rows.extend(transcript::tool_body(&c, self.cols, false));
                     self.gap(Block::Tool);
-                    self.commit(rows);
+                    self.commits
+                        .push(Piece::Call(Box::new(crate::piece::CallPiece {
+                            call: c.clone(),
+                            elapsed: None,
+                            children: 0,
+                            quiet: None,
+                        })));
                     self.log.push(LogEntry::Call(Box::new(c)));
                 }
             }
@@ -1201,14 +1229,13 @@ impl App {
     pub fn echo_user(&mut self, text: &str) {
         self.log.push(LogEntry::User(text.to_string()));
         self.flush_text(true);
-        self.commits.push(Line::blank());
-        let rows = transcript::user(text, self.cols, self.caps.semantic_prompts());
-        self.commit(rows);
+        self.commits.push(Piece::Blank);
+        self.commits.push(Piece::User(text.to_string()));
         let mut gap = Line::blank();
         if self.caps.semantic_prompts() {
             gap.raw.push_str(termcap::mark_output());
         }
-        self.commits.push(gap);
+        self.commits.push(Piece::Rows(vec![gap]));
         self.last_block = Block::None;
         self.spoken = true;
     }
@@ -1251,8 +1278,9 @@ impl App {
                 self.land_payout();
                 let rule = Line::new(vec![span("─".repeat(self.cols.min(40)), style::dim())]);
                 self.gap(Block::Notice);
-                self.commits
-                    .push(rule.with(span(" new session", style::dim())));
+                self.commits.push(Piece::Rows(vec![
+                    rule.with(span(" new session", style::dim()))
+                ]));
                 self.todos.clear();
                 self.user_turns.clear();
                 self.log.push(LogEntry::Mark("new session".into()));
@@ -1499,7 +1527,7 @@ impl App {
             }
         }
         self.gap(Block::Notice);
-        self.commits.push(row.truncate(self.cols));
+        self.commits.push(Piece::Rows(vec![row]));
         if conversation {
             self.user_turns.truncate(r.turn);
             self.editor.set_text(&r.text);
@@ -1612,7 +1640,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
         let (glyph, st, text) = match t.status {
             TodoStatus::Completed => ("●", style::dim(), t.text.clone()),
             TodoStatus::InProgress => (
-                "◆",
+                "◐",
                 style::bold(),
                 t.active
                     .clone()

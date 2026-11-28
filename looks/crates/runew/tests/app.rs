@@ -33,10 +33,7 @@ fn sent(rx: &mut UnboundedReceiver<Request>) -> Vec<Request> {
 }
 
 fn scrollback(app: &mut App) -> String {
-    std::mem::take(&mut app.commits)
-        .iter()
-        .map(|l| l.text() + "\n")
-        .collect()
+    app.take_rows().iter().map(|l| l.text() + "\n").collect()
 }
 
 #[test]
@@ -386,7 +383,7 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
     app.on_event(Event::Tool(run("3", agent_core::ToolStatus::Completed)));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_ref().expect("a payout");
-    assert!(runew::feel::jackpot(&p.reels), "{:?}", p.reels);
+    assert_eq!(p.landing, runew::feel::Landing::Jackpot);
     let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
         line.contains("2 runs, 1 red → green") && !line.contains("failing"),
@@ -420,10 +417,10 @@ fn a_stopped_command_is_not_a_failure() {
         "{sb}"
     );
     let p = app.payout.as_ref().unwrap();
-    assert_eq!(p.reels, [runew::feel::Reel::Blank; 3], "{:?}", p.reels);
+    assert_eq!(p.landing, runew::feel::Landing::Stopped);
     let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
-        line.starts_with("  ···  Stopped after") && !line.contains("failing"),
+        line.starts_with("  ◼ Stopped after") && !line.contains("failing"),
         "{line}"
     );
 }
@@ -455,8 +452,8 @@ fn a_denied_call_is_not_a_failure() {
     let sb = scrollback(&mut app);
     assert!(sb.contains("denied") && !sb.contains("✕ run"), "{sb}");
     assert_eq!(
-        app.payout.as_ref().unwrap().reels[1],
-        runew::feel::Reel::Blank
+        app.payout.as_ref().unwrap().landing,
+        runew::feel::Landing::Clean
     );
 }
 

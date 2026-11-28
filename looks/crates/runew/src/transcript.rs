@@ -61,11 +61,17 @@ pub fn label(call: &ToolCall) -> String {
         ToolKind::Think => "think".into(),
         ToolKind::Other => {
             let n = call.name.trim();
+            // an MCP tool is `mcp__server__tool`: say the server and the tool, once each
             let n = n.strip_prefix("mcp__").unwrap_or(n);
             match n {
                 "todo_write" | "TodoWrite" | "update_plan" => "plan".into(),
                 "" => "tool".into(),
-                n => n.replace('_', " "),
+                n => n
+                    .split("__")
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('_', " "),
             }
         }
     }
@@ -123,6 +129,19 @@ pub fn target(call: &ToolCall) -> String {
         .unwrap_or_default()
     };
     let t = text::clean(&t);
+    // a title that only names the tool again (`brave:browser_click`) says nothing new
+    let squash = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    if !t.is_empty()
+        && (squash(&t) == squash(&label(call))
+            || squash(&t) == squash(&call.name.replace("mcp__", "")))
+    {
+        return String::new();
+    }
     let first = t.lines().next().unwrap_or("").trim();
     // a command of several lines says that it goes on
     if t.trim().lines().count() > 1 {
@@ -259,6 +278,21 @@ fn facts(call: &ToolCall) -> Vec<text::Span> {
     out
 }
 
+/// Output that is not text: replacement characters from a lossy decode, or many control bytes.
+pub fn looks_binary(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let sample: Vec<char> = s.chars().take(2048).collect();
+    let bad = sample
+        .iter()
+        .filter(|c| {
+            **c == '\u{FFFD}' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x1b'))
+        })
+        .count();
+    bad * 20 > sample.len()
+}
+
 /// An exit status the output states, `exit code: 2` or `exit status 2`.
 pub fn exit_code(output: &str) -> Option<i32> {
     let lower = output.to_ascii_lowercase();
@@ -386,7 +420,28 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     if !show_output || is_agent(call) && call.status == ToolStatus::Completed && !full {
         return Vec::new();
     }
-    let out = text::clean(call.output.as_deref().unwrap_or(""));
+    let raw = call.output.as_deref().unwrap_or("");
+    // bytes that are not text are not shown as if they were
+    if looks_binary(raw) {
+        return vec![Line::new(vec![
+            plain(" ".repeat(INDENT + 1)),
+            span("╰ ", style::dim()),
+            span(format!("binary output, {} bytes", raw.len()), style::dim()),
+        ])];
+    }
+    let out = text::clean(raw);
+    // the exit code is on the header already
+    let out = if call.status == ToolStatus::Failed {
+        let mut it = out.splitn(2, '\n');
+        let first = it.next().unwrap_or("");
+        if exit_code(first).is_some() && first.trim().len() < 24 {
+            it.next().unwrap_or("").to_string()
+        } else {
+            out.clone()
+        }
+    } else {
+        out
+    };
     let lines: Vec<&str> = out
         .lines()
         .filter(|l| !l.trim().is_empty() || full)
@@ -415,7 +470,7 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     let more = |n: usize| {
         Line::new(vec![
             plain(" ".repeat(pad)),
-            span(format!("… +{n} lines"), style::dim()),
+            span(format!("… +{}", count(n, "line", "lines")), style::dim()),
         ])
     };
     if hidden_before > 0 {
@@ -599,6 +654,8 @@ mod tests {
         let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
         assert_eq!(rows.len(), 4);
         assert!(rows[0].contains("line 1") && rows[3].contains("+7 lines"));
+        assert!(looks_binary("\u{FFFD}PNG\u{1}\u{2}IHDR\u{FFFD}\u{FFFD}"));
+        assert!(!looks_binary("plain text\nwith lines"));
         c.status = ToolStatus::Failed;
         let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
         assert!(rows[0].contains("+4 lines") && rows.last().unwrap().contains("line 10"));

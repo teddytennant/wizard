@@ -566,7 +566,7 @@ impl App {
         }
         if let Some(p) = &self.payout {
             let ms = p.ended.elapsed().as_millis() as u64;
-            let landed = ms >= crate::feel::payout_ms(crate::feel::jackpot(&p.reels))
+            let landed = ms >= crate::feel::payout_ms(p.landing == crate::feel::Landing::Jackpot)
                 || self.caps.reduced_motion;
             // usage comes in just after the turn ends; wait a moment for the real count
             let waited = !p.usage_wait || p.ended.elapsed() > Duration::from_millis(1500);

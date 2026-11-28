@@ -6,6 +6,7 @@ pub mod full;
 pub mod keys;
 pub mod live;
 pub mod menu;
+pub mod piece;
 pub mod run;
 pub mod screen;
 pub mod style;

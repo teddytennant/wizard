@@ -228,14 +228,16 @@ with shift held (Ghostty and most terminals pass a shift-drag through).
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
 selection, reflow and jump-to-prompt work on it and it stays after you quit.
 
-While a turn runs, the status row rolls a word for the turn and shows the clock, the tokens so
-far and what is in flight (`running cargo test`). When the turn ends, three reels land left to
-right: did it change files, did its commands end green, and did it finish (`·` when you stopped it, `✕` when it failed). Each command counts
-by its last run, so a test that failed and then passed is a hit (the line says `1 red → green`),
-and a call you stopped or refused is neither: its row says `stopped` or `denied`. Three `◆` is the jackpot, the turn that changed the code
-and left the checks passing, and a bright band runs along the line. The facts beside the reels
-are true from the first frame. The word comes from a couple of hundred, and one used lately does
-not come back soon (`~/.local/state/rune/feel.json` keeps those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
+While a turn runs, the status row turns a moon (`◐◓◑◒`), rolls a word for the turn, and shows
+the clock, the tokens so far and what is in flight (`running cargo test`). When the turn ends,
+the moon lands on one glyph and the line says what happened: `✦ Tempered for 12s · 2 edits +12
+−3 · 3 runs`. `✦` is a turn that finished, `✕` one that left a check failing or failed itself, `◼`
+one you stopped. A turn that changed the code and left every check it ran passing gets a bright
+band run along the line. Each command counts by its last run, so a test that failed and then
+passed reads `1 red → green`, and a call you stopped or refused says `stopped` or `denied` on its
+row and counts for nothing. The facts are true from the first frame. The word comes from a couple
+of hundred, and one used lately does not come back soon (`~/.local/state/rune/feel.json` keeps
+those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
 What it asks of the terminal, where the terminal is known to read it:
 

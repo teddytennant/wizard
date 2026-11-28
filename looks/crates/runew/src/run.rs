@@ -26,12 +26,13 @@ pub enum Msg {
     },
 }
 
-/// Full screen takes the alternate screen and the wheel; inline takes neither, so the
-/// conversation is the terminal's own scrollback.
+/// Full screen takes the alternate screen (and, separately, only the wheel and buttons:
+/// see [`MOUSE_ON`]); inline takes neither, so the conversation is the terminal's own
+/// scrollback.
 pub fn options(full: bool) -> TermOptions {
     TermOptions {
         alt_screen: full,
-        mouse: full,
+        mouse: false,
         bracketed_paste: true,
         focus_events: true,
         keyboard_enhancement: true,
@@ -86,17 +87,25 @@ impl Render {
             }
         }
     }
+    /// One frame. `live[..flow]` is what is still moving in the conversation (the block
+    /// being written, running calls, a question); the rest is pinned to the bottom.
     fn frame(
         &mut self,
-        commits: Vec<Line>,
+        commits: Vec<crate::piece::Piece>,
+        ctx: &crate::piece::Ctx,
         live: &[Line],
+        flow: usize,
         cursor: Option<(usize, usize)>,
     ) -> String {
         match self {
-            Render::Inline(s) => s.frame(&commits, live, cursor),
+            Render::Inline(s) => {
+                let w = s.row_cols();
+                let rows: Vec<Line> = commits.iter().flat_map(|p| p.render(w, ctx)).collect();
+                s.frame(&rows, live, cursor)
+            }
             Render::Full(f) => {
-                f.push(commits);
-                f.frame(live, cursor)
+                f.push(commits, ctx);
+                f.frame(ctx, live, flow, cursor)
             }
         }
     }
@@ -104,6 +113,11 @@ impl Render {
         matches!(self, Render::Full(_))
     }
 }
+
+/// Button and wheel reports in SGR form, and nothing for plain motion (mode 1003 would wake
+/// the loop on every movement of the pointer).
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
 pub async fn run(
     app: &mut App,
@@ -113,6 +127,15 @@ pub async fn run(
     let mut guard =
         TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
+    if app.fullscreen {
+        termcap::emit(MOUSE_ON);
+        // a panic still gives the mouse back
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            termcap::emit(MOUSE_OFF);
+            prev(info);
+        }));
+    }
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let enc = Encoding {
         color: !app.caps.no_color,
@@ -172,9 +195,13 @@ pub async fn run(
                 if let Render::Full(f) = &screen {
                     app.below = f.below();
                 }
-                let (live, cursor) = live::build(app);
+                let (live, cursor, flow) = live::build(app);
                 let commits = std::mem::take(&mut app.commits);
-                let bytes = screen.frame(commits, &live, cursor);
+                let ctx = crate::piece::Ctx {
+                    caps: &app.caps,
+                    cwd: &app.cwd,
+                };
+                let bytes = screen.frame(commits, &ctx, &live, flow, cursor);
                 termcap::emit(&bytes);
             }
         }
@@ -238,12 +265,18 @@ pub async fn run(
                 }
                 Effect::Suspend => {
                     termcap::emit(&screen.clear());
+                    if screen.is_full() {
+                        termcap::emit(MOUSE_OFF);
+                    }
                     guard.suspend();
                     // SAFETY: raising a signal on our own process.
                     unsafe {
                         libc::raise(libc::SIGTSTP);
                     }
                     let _ = guard.resume();
+                    if screen.is_full() {
+                        termcap::emit(MOUSE_ON);
+                    }
                     screen.forget();
                 }
             }
@@ -288,7 +321,11 @@ pub async fn run(
         app.land_payout();
         let commits = std::mem::take(&mut app.commits);
         if !commits.is_empty() {
-            termcap::emit(&screen.frame(commits, &[], None));
+            let ctx = crate::piece::Ctx {
+                caps: &app.caps,
+                cwd: &app.cwd,
+            };
+            termcap::emit(&screen.frame(commits, &ctx, &[], 0, None));
         }
         termcap::emit(&screen.clear());
     }
@@ -297,6 +334,9 @@ pub async fn run(
     }
     let _ = app.tx.send(Request::Shutdown);
     drop(pump);
+    if screen.is_full() {
+        termcap::emit(MOUSE_OFF);
+    }
     guard.restore();
     Ok(())
 }
@@ -395,16 +435,19 @@ fn shell_done(app: &mut App, cmd: &str, output: &str, code: Option<i32>) {
         ));
     }
     app.gap(crate::app::Block::Tool);
-    app.commits.push(head.truncate(app.cols));
+    app.commits.push(crate::piece::Piece::Rows(vec![head]));
     let clean = crate::text::clean(output);
-    for l in clean.lines() {
-        let row = Line::new(vec![
-            span(" ".repeat(transcript::INDENT + 2), Default::default()),
-            span(l.to_string(), style::dim()),
-        ]);
-        app.commits
-            .extend(crate::text::wrap(&row, app.cols, transcript::INDENT + 2));
-    }
+    let rows: Vec<Line> = clean
+        .lines()
+        .map(|l| {
+            Line::new(vec![
+                span(" ".repeat(transcript::INDENT + 2), Default::default()),
+                span(l.to_string(), style::dim()),
+            ])
+        })
+        .collect();
+    app.commits
+        .push(crate::piece::Piece::Wrapped(rows, transcript::INDENT + 2));
     // the model sees it with the next message, the way it would have if it had run it
     let mut kept: String = clean.chars().take(8000).collect();
     if kept.len() < clean.len() {

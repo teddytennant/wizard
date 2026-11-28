@@ -202,12 +202,13 @@ pub const VERBS: &[(&str, &str)] = &[
 ];
 
 /// The symbols on a reel. `◆` is a hit, `✕` a miss, `·` nothing to report.
-pub const REEL: &[&str] = &["◇", "◈", "◆", "✧", "◊", "✦"];
+/// The busy glyph: a moon turning through its phases. Nothing else on screen uses these.
+pub const REEL: &[&str] = &["◐", "◓", "◑", "◒"];
 
 /// The running glyph: one reel cell turning over.
 pub fn spinner(ms: u64, reduced: bool) -> &'static str {
     if reduced {
-        return "◆";
+        return "◐";
     }
     REEL[((ms / TICK.as_millis() as u64) % REEL.len() as u64) as usize]
 }
@@ -341,26 +342,31 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
-/// How a turn came out, one reel each. The three land left to right; three hits is the
-/// jackpot. Each reel is a fact, so the line still says what happened with color off.
+/// How a turn came out, said by the one glyph the payout lands on. The words beside it carry
+/// the facts; the glyph only says which kind of ending it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reel {
-    Hit,
-    Miss,
-    Blank,
+pub enum Landing {
+    /// It changed the code and every check it ran ends green.
+    Jackpot,
+    /// It finished, nothing left red.
+    Clean,
+    /// A check is still failing, or the turn failed.
+    Red,
+    /// You stopped it.
+    Stopped,
 }
 
-impl Reel {
+impl Landing {
     pub fn glyph(self) -> &'static str {
         match self {
-            Reel::Hit => "◆",
-            Reel::Miss => "✕",
-            Reel::Blank => "·",
+            Landing::Jackpot | Landing::Clean => "✦",
+            Landing::Red => "✕",
+            Landing::Stopped => "◼",
         }
     }
 }
 
-/// How a turn ended, for its last reel.
+/// How a turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finish {
     Done,
@@ -368,36 +374,20 @@ pub enum Finish {
     Failed,
 }
 
-/// The three reels of a turn: did it change files, did its commands end green (each judged by
-/// its last run, so a test that failed and then passed is a hit), and did it finish. Three
-/// hits, the jackpot, is the turn that changed the code and left the checks passing.
-pub fn reels(edits: usize, runs: usize, still_red: usize, finished: Finish) -> [Reel; 3] {
-    let changed = if edits > 0 { Reel::Hit } else { Reel::Blank };
-    let ran = match (runs, still_red) {
-        (0, _) => Reel::Blank,
-        (_, 0) => Reel::Hit,
-        _ => Reel::Miss,
-    };
-    let done = match finished {
-        Finish::Done => Reel::Hit,
-        // the user stopped it: nothing went wrong, nothing landed
-        Finish::Stopped => Reel::Blank,
-        Finish::Failed => Reel::Miss,
-    };
-    [changed, ran, done]
+/// Where a turn lands. Each command counts by its last run, so a test that failed and then
+/// passed is green.
+pub fn landing(edits: usize, runs: usize, still_red: usize, finished: Finish) -> Landing {
+    match finished {
+        Finish::Stopped => Landing::Stopped,
+        Finish::Failed => Landing::Red,
+        Finish::Done if still_red > 0 => Landing::Red,
+        Finish::Done if edits > 0 && runs > 0 => Landing::Jackpot,
+        Finish::Done => Landing::Clean,
+    }
 }
 
-pub fn jackpot(r: &[Reel; 3]) -> bool {
-    r.iter().all(|x| *x == Reel::Hit)
-}
-
-/// When reel `i` of the payout stops, in ms after the turn ended.
-pub fn reel_stop(i: usize) -> u64 {
-    140 + 110 * i as u64
-}
-
-/// The payout has finished moving and can go into scrollback.
-pub const PAYOUT_MS: u64 = 140 + 110 * 3 + 120;
+/// How long the glyph turns before it lands, in ms after the turn ended.
+pub const LAND_MS: u64 = 320;
 
 /// How long a jackpot's sweep takes to run along the line.
 pub const SWEEP_MS: u64 = 420;
@@ -405,35 +395,27 @@ pub const SWEEP_MS: u64 = 420;
 /// When a payout is done moving: a jackpot also waits for its sweep.
 pub fn payout_ms(jackpot: bool) -> u64 {
     if jackpot {
-        reel_stop(2) + SWEEP_MS + 60
+        LAND_MS + SWEEP_MS + 60
     } else {
-        PAYOUT_MS
+        LAND_MS + 200
     }
 }
 
 /// The column, from the start of the facts, a jackpot's sweep is at `ms` after the turn
 /// ended, or `None` when there is no sweep or it is over.
 pub fn sweep(ms: u64, width: usize, on: bool) -> Option<usize> {
-    let start = reel_stop(2);
-    if !on || ms < start || ms >= start + SWEEP_MS || width == 0 {
+    if !on || ms < LAND_MS || ms >= LAND_MS + SWEEP_MS || width == 0 {
         return None;
     }
-    Some(((ms - start) * width as u64 / SWEEP_MS) as usize)
+    Some(((ms - LAND_MS) * width as u64 / SWEEP_MS) as usize)
 }
 
-/// What reel `i` shows `ms` after the turn ended: a blur of symbols, then where it stopped.
-pub fn reel_face(
-    i: usize,
-    landed: Reel,
-    ms: u64,
-    seed: u64,
-    reduced: bool,
-) -> (&'static str, bool) {
-    if reduced || ms >= reel_stop(i) {
-        return (landed.glyph(), true);
+/// The payout's glyph `ms` after the turn ended: still turning, then where it landed.
+pub fn landing_face(l: Landing, ms: u64, reduced: bool) -> (&'static str, bool) {
+    if reduced || ms >= LAND_MS {
+        return (l.glyph(), true);
     }
-    let k = mix(seed ^ (i as u64 * 7919) ^ (ms / 40)) % REEL.len() as u64;
-    (REEL[k as usize], false)
+    (spinner(ms, false), false)
 }
 
 #[cfg(test)]
@@ -494,26 +476,22 @@ mod tests {
     }
 
     #[test]
-    fn reels_encode_the_outcome() {
-        assert!(jackpot(&reels(2, 3, 0, Finish::Done)));
-        assert_eq!(
-            reels(0, 1, 1, Finish::Done),
-            [Reel::Blank, Reel::Miss, Reel::Hit]
-        );
-        assert_eq!(
-            reels(0, 0, 0, Finish::Done),
-            [Reel::Blank, Reel::Blank, Reel::Hit]
-        );
-        assert_eq!(reels(0, 0, 0, Finish::Failed)[2], Reel::Miss);
+    fn the_landing_says_how_the_turn_ended() {
+        assert_eq!(landing(2, 3, 0, Finish::Done), Landing::Jackpot);
+        assert_eq!(landing(0, 1, 1, Finish::Done), Landing::Red);
+        assert_eq!(landing(0, 0, 0, Finish::Done), Landing::Clean);
+        assert_eq!(landing(1, 0, 0, Finish::Done), Landing::Clean);
+        assert_eq!(landing(2, 3, 0, Finish::Stopped), Landing::Stopped);
+        assert_eq!(landing(0, 0, 0, Finish::Failed), Landing::Red);
     }
 
     #[test]
     fn a_sweep_runs_once_after_the_last_reel() {
-        assert_eq!(sweep(reel_stop(2) - 1, 40, true), None);
-        assert_eq!(sweep(reel_stop(2), 40, true), Some(0));
-        assert!(sweep(reel_stop(2) + SWEEP_MS - 1, 40, true).unwrap() < 40);
-        assert_eq!(sweep(reel_stop(2) + SWEEP_MS, 40, true), None);
-        assert_eq!(sweep(reel_stop(2) + 10, 40, false), None);
+        assert_eq!(sweep(LAND_MS - 1, 40, true), None);
+        assert_eq!(sweep(LAND_MS, 40, true), Some(0));
+        assert!(sweep(LAND_MS + SWEEP_MS - 1, 40, true).unwrap() < 40);
+        assert_eq!(sweep(LAND_MS + SWEEP_MS, 40, true), None);
+        assert_eq!(sweep(LAND_MS + 10, 40, false), None);
     }
 
     #[test]

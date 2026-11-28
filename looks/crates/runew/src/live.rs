@@ -7,14 +7,17 @@ use agent_core::{StopReason, TodoStatus, ToolStatus};
 use ratatui::style::{Modifier, Style};
 
 use crate::app::{questions, todo_rows, App, Payout};
-use crate::feel::{self, Reel};
+use crate::feel;
 use crate::menu::{self, Kind};
 use crate::style;
 use crate::text::{self, plain, span, Line};
 use crate::transcript::{self, INDENT};
 
 /// The rows, and where the cursor goes among them.
-pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
+/// The live rows, where the cursor goes among them, and how many of the first rows belong to
+/// the conversation (the block being written, running calls, a question) rather than to the
+/// pinned bottom (the status row, the composer, the footer).
+pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     let cols = app.cols;
     let ms = app.ms();
     let reduced = app.reduced();
@@ -146,7 +149,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>) {
     rows.extend(middle);
     rows.extend(bottom);
     let cursor = cursor.map(|(r, c)| (r + top, c));
-    (rows, cursor)
+    (rows, cursor, top)
 }
 
 /// The reel line of a running turn: the glyph, the verb it rolled, the clock, the tokens, and
@@ -168,7 +171,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     let (now, held) = feel::verb_at(turn.verb, turn.seed, since.as_millis() as u64, reduced);
     let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
     let glyph = if pending {
-        "◇"
+        "◌"
     } else {
         feel::spinner(ms, reduced)
     };
@@ -266,23 +269,21 @@ fn first_word(cmd: &str) -> String {
 /// landed.
 pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
-    let jackpot = feel::jackpot(&p.reels);
-    let all_landed = reduced || ms >= feel::reel_stop(2);
-    for (i, r) in p.reels.iter().enumerate() {
-        let (face, landed) = feel::reel_face(i, *r, ms, p.seed, reduced);
-        let st = if !landed {
-            style::dim().patch(style::accent())
-        } else {
-            match r {
-                Reel::Hit if jackpot => style::accent_bright(),
-                Reel::Hit => style::accent(),
-                Reel::Miss => style::err(),
-                Reel::Blank => style::dim(),
-            }
-        };
-        l.push(span(face, st));
-    }
-    l.push(plain("  "));
+    let jackpot = p.landing == feel::Landing::Jackpot;
+    let all_landed = reduced || ms >= feel::LAND_MS;
+    let (face, landed) = feel::landing_face(p.landing, ms, reduced);
+    let st = if !landed {
+        style::accent()
+    } else {
+        match p.landing {
+            feel::Landing::Jackpot => style::accent_bright(),
+            feel::Landing::Clean => style::accent(),
+            feel::Landing::Red => style::err(),
+            feel::Landing::Stopped => style::dim(),
+        }
+    };
+    l.push(span(face, st));
+    l.push(plain(" "));
     let lead = match p.stop {
         StopReason::EndTurn => format!("{} for", p.past),
         StopReason::Cancelled => "Stopped after".into(),
@@ -295,7 +296,7 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
         Style::default()
     };
     l.push(span(format!("{lead} "), lead_st));
-    // the facts are true from the first frame: only the reels move
+    // the facts are true from the first frame: only the glyph moves
     let roll = |s: String, _salt: u64| s;
     let took = if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
@@ -368,7 +369,7 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     let l = l.truncate(cols);
     // a jackpot: once the last reel lands, one bright band runs along the line
     match feel::sweep(ms, l.width(), jackpot && !reduced) {
-        Some(at) => sweep(l, INDENT + 3, at),
+        Some(at) => sweep(l, INDENT + 2, at),
         None => l,
     }
 }
@@ -520,7 +521,7 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     for idx in win.clone() {
         let (item, hits) = &m.shown[idx];
         let sel = idx == m.sel;
-        let mut l = Line::new(vec![span(if sel { "› " } else { "  " }, style::accent())]);
+        let mut l = Line::new(vec![span(if sel { "▸ " } else { "  " }, style::accent())]);
         let base = if sel { style::bold() } else { Style::default() };
         for (ci, ch) in item.label.chars().enumerate() {
             let st = if hits.contains(&ci) {
@@ -712,7 +713,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             let here = i == p.sel && !p.note;
             let mut l = Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
-                span(if here { "› " } else { "  " }, style::accent()),
+                span(if here { "▸ " } else { "  " }, style::accent()),
                 span(format!("{} ", i + 1), style::accent()),
                 span(mark, style::accent()),
                 span(
@@ -829,7 +830,7 @@ fn option_rows(p: &crate::app::Pending, cols: usize) -> Vec<Line> {
             };
             Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
-                span(if here { "› " } else { "  " }, style::accent()),
+                span(if here { "▸ " } else { "  " }, style::accent()),
                 span(format!("{} ", i + 1), style::accent()),
                 span(
                     label.clone(),
@@ -1001,11 +1002,11 @@ mod tests {
         assert_eq!(first_word("ls -la"), "ls");
     }
 
-    fn payout(reels: [Reel; 3]) -> Payout {
+    fn payout(landing: feel::Landing) -> Payout {
         Payout {
             ended: std::time::Instant::now(),
             seed: 1,
-            reels,
+            landing,
             past: "Scried",
             took: Duration::from_secs(14),
             edits: 2,
@@ -1025,30 +1026,27 @@ mod tests {
 
     #[test]
     fn the_payout_lands_on_the_facts() {
-        let p = payout([Reel::Hit; 3]);
+        let p = payout(feel::Landing::Jackpot);
         let l = payout_row(&p, u64::MAX, false, 100).text();
-        assert_eq!(
-            l,
-            "  ◆◆◆  Scried for 14s · 2 edits +12 −3 · 3 runs · ↓ 4.1k"
-        );
-        // the facts are true in the first frame; only the three reels move
+        assert_eq!(l, "  ✦ Scried for 14s · 2 edits +12 −3 · 3 runs · ↓ 4.1k");
+        // the facts are true in the first frame; only the glyph moves
         let first = payout_row(&p, 0, false, 100).text();
         let landed = payout_row(&p, u64::MAX, false, 100).text();
         assert_eq!(
-            first.chars().skip(5).collect::<String>(),
-            landed.chars().skip(5).collect::<String>()
+            first.chars().skip(3).collect::<String>(),
+            landed.chars().skip(3).collect::<String>()
         );
     }
 
     #[test]
     fn an_estimate_says_it_is_one() {
-        let mut p = payout([Reel::Blank, Reel::Blank, Reel::Hit]);
+        let mut p = payout(feel::Landing::Clean);
         p.tokens_exact = false;
         p.edits = 0;
         p.runs = 0;
         assert_eq!(
             payout_row(&p, u64::MAX, true, 100).text(),
-            "  ··◆  Scried for 14s · ↓ ~4.1k"
+            "  ✦ Scried for 14s · ↓ ~4.1k"
         );
     }
 }
