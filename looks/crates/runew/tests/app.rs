@@ -314,3 +314,46 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
         "q closes it"
     );
 }
+
+#[test]
+fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("rune-placed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = (1..=40).map(|i| format!("    line {i}\n")).collect();
+    // after the edit: line 37 changed
+    std::fs::write(
+        dir.join("f.py"),
+        body.replace("    line 37\n", "    line thirty-seven\n"),
+    )
+    .unwrap();
+    let d = agent_core::FileDiff {
+        path: "f.py".into(),
+        old: Some("line 37".into()),
+        new: "line thirty-seven".into(),
+    };
+    let placed = runew::transcript::placed_diff(&d, &dir, true).expect("found in the file");
+    let rows: Vec<String> = runew::transcript::diff_rows(&placed, 80, 20)
+        .iter()
+        .map(|l| l.text())
+        .collect();
+    assert!(
+        rows.iter().any(|r| r.contains("37 -     line 37")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("37 +     line thirty-seven")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("36       line 36")),
+        "context around it: {rows:?}"
+    );
+    // before the edit, for a permission prompt
+    std::fs::write(dir.join("f.py"), &body).unwrap();
+    let placed = runew::transcript::placed_diff(&d, &dir, false).expect("found");
+    assert!(
+        placed.new.contains("line thirty-seven") && placed.old.unwrap().contains("    line 37\n")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -577,8 +577,15 @@ impl App {
                 self.turn = None;
                 self.set_progress(Progress::Error);
             }
-            Event::Permission(req) => {
+            Event::Permission(mut req) => {
                 self.flush_text(true);
+                if let Some(d) = req
+                    .diff
+                    .as_ref()
+                    .and_then(|d| transcript::placed_diff(d, &self.cwd, false))
+                {
+                    req.diff = Some(d);
+                }
                 if is_plan_request(&req) {
                     let plan = plan_text(&req);
                     if !plan.is_empty() {
@@ -718,6 +725,18 @@ impl App {
     }
 
     fn finish_call(&mut self, call: &ToolCall) {
+        // place a snippet edit in its file while the file is as the edit left it
+        let mut placed = call.clone();
+        if call.status == ToolStatus::Completed {
+            if let Some(d) = call
+                .diff
+                .as_ref()
+                .and_then(|d| transcript::placed_diff(d, &self.cwd, true))
+            {
+                placed.diff = Some(d);
+            }
+        }
+        let call = &placed;
         let id = call.id.clone();
         let (elapsed, children) = match &mut self.turn {
             Some(turn) => {

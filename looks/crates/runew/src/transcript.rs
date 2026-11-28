@@ -142,6 +142,48 @@ fn path_target(call: &ToolCall) -> Option<String> {
     }
 }
 
+/// An edit's diff placed in its file. Wizard's edit tool sends only the replaced snippet
+/// (`old_string` to `new_string`), which numbers its lines from 1 and shows nothing around it;
+/// with the file on disk, the snippet is swapped back (`applied`, the edit has happened) or
+/// in (it has not yet) to get both whole files, so the lines carry the file's own numbers and
+/// the rows around the change are real. `None` when the file cannot be read or the snippet is
+/// not in it, and the snippet diff is all there is.
+pub fn placed_diff(d: &FileDiff, cwd: &Path, applied: bool) -> Option<FileDiff> {
+    let old = d.old.as_deref()?;
+    let p = Path::new(&d.path);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    };
+    let meta = std::fs::metadata(&abs).ok()?;
+    if meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let file = std::fs::read_to_string(&abs).ok()?;
+    let (before, after) = if applied {
+        if d.new.is_empty() || !file.contains(&d.new) {
+            return None;
+        }
+        (file.replacen(&d.new, old, 1), file)
+    } else {
+        if old.is_empty() || !file.contains(old) {
+            return None;
+        }
+        let after = file.replacen(old, &d.new, 1);
+        (file, after)
+    };
+    // a snippet that is the whole file already has the right numbers
+    if before == old && after == d.new {
+        return None;
+    }
+    Some(FileDiff {
+        path: d.path.clone(),
+        old: Some(before),
+        new: after,
+    })
+}
+
 /// `+12 −3` for an edit.
 pub fn diff_counts(d: &FileDiff) -> (usize, usize) {
     let old = d.old.as_deref().unwrap_or("");
@@ -261,7 +303,13 @@ pub fn tool_header(
     ]);
     l.push(span(label(call), style::accent()));
     l.push(plain("  "));
+    // a path inside the project reads relative to it, like everything else on screen
     let t = target(call);
+    let here = format!("{}/", cwd.display());
+    let t = match t.strip_prefix(&here) {
+        Some(rel) if !rel.is_empty() => rel.to_string(),
+        _ => t,
+    };
     let mut tail: Vec<text::Span> = Vec::new();
     for f in facts(call) {
         tail.push(f);
