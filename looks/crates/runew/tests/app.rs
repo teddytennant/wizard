@@ -1519,3 +1519,94 @@ fn the_transcript_has_running_subagents_and_their_steps_and_holds_still() {
         reading
     );
 }
+
+/// The screen of a full-screen frame, as the terminal has it.
+struct Screen(runew::full::Full, vt100::Parser);
+
+impl Screen {
+    fn new(app: &mut App, cols: u16, rows: u16) -> Screen {
+        let enc = runew::text::Encoding {
+            color: false,
+            links: false,
+        };
+        let full = runew::full::Full::new(cols, rows, enc);
+        (app.fullscreen, app.cols, app.rows) = (true, full.row_cols(), rows as usize);
+        Screen(full, vt100::Parser::new(rows, cols, 0))
+    }
+
+    fn rows(&mut self, app: &mut App) -> Vec<String> {
+        let (live, cursor, flow) = runew::live::build(app);
+        let commits = std::mem::take(&mut app.commits);
+        let ctx = runew::piece::Ctx {
+            caps: &app.caps,
+            cwd: &app.cwd,
+        };
+        self.0.push(commits, &ctx);
+        self.0.overlay = std::mem::take(&mut app.overlay);
+        let bytes = self.0.frame(&ctx, &live, flow, cursor);
+        self.1.process(bytes.as_bytes());
+        let cols = self.1.screen().size().1;
+        self.1.screen().rows(0, cols).collect()
+    }
+}
+
+#[test]
+fn the_composer_and_the_conversation_stay_put_under_every_menu() {
+    use runew::menu::List;
+    for long in [false, true] {
+        for (cols, height) in [(100, 30), (80, 24), (60, 14)] {
+            let (mut app, _rx) = app();
+            app.commands = vec![agent_core::SlashCommand {
+                name: "compact".into(),
+                ..Default::default()
+            }];
+            app.files = vec!["src/main.rs".into(), "README.md".into()];
+            let mut screen = Screen::new(&mut app, cols, height);
+            if long {
+                let text: String = (0..60).map(|i| format!("row {i}\n\n")).collect();
+                app.on_event(Event::History {
+                    session_id: "s".into(),
+                    items: vec![agent_core::HistoryItem::Assistant(text)],
+                });
+            }
+            let idle = screen.rows(&mut app);
+            let n = idle.len();
+            let check = |now: Vec<String>, what: &str| {
+                let at = format!("{what}, long {long}, {cols}x{height}: {now:#?}");
+                assert!(now[n - 2].starts_with('›'), "the composer, {at}");
+                assert_eq!(now[n - 1], idle[n - 1], "the footer, {at}");
+                assert_eq!(now[n - 3], idle[n - 3], "the rule, {at}");
+                // what is above the menu has not moved
+                let first = (0..n).find(|&i| now[i] != idle[i]).unwrap_or(n);
+                assert!(first > 0 && n - first <= 16, "{first}, {at}");
+            };
+            for draft in ["/", "/c", "/comp", "/zzz", "/", ""] {
+                app.editor.set_text(draft);
+                keys::refresh_menu(&mut app);
+                check(screen.rows(&mut app), draft);
+            }
+            for list in [
+                List::models(&app.cfg),
+                List::sessions(&[], &app.cwd),
+                List::providers_loading(),
+                List::history(
+                    ["one".to_string(), "two".to_string()]
+                        .iter()
+                        .map(|s| s.as_str()),
+                ),
+                List::rewind(&["first".to_string(), "second".to_string()]),
+                List::files(&["a.rs".to_string()], 0),
+            ] {
+                let what = format!("{:?}", list.kind);
+                app.menu = Some(list);
+                check(screen.rows(&mut app), &what);
+            }
+            app.menu = None;
+            app.help = true;
+            let help = screen.rows(&mut app);
+            assert_eq!(help[n - 3..], idle[n - 3..], "help, {cols}x{height}");
+            app.help = false;
+            assert_eq!(screen.rows(&mut app), idle, "and all of it comes back");
+        }
+    }
+}

@@ -432,6 +432,9 @@ fn draw(app: &mut App, screen: &mut Render) {
             caps: &app.caps,
             cwd: &app.cwd,
         };
+        if let Render::Full(f) = &mut *screen {
+            f.overlay = std::mem::take(&mut app.overlay);
+        }
         let bytes = screen.frame(commits, &ctx, &live, flow, cursor);
         termcap::emit(&bytes);
         let below = match &*screen {

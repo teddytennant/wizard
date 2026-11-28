@@ -71,9 +71,23 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             ),
         ]));
     }
+    // a menu or the keys open over the end of the conversation, so that neither it nor the
+    // composer moves; inline has nothing to draw over, and they go above the composer
+    let mut over = Vec::new();
     if app.help {
-        bottom.push(Line::blank());
-        bottom.extend(help_rows(cols));
+        over.extend(help_rows(cols));
+    }
+    if let Some(m) = &app.menu {
+        over.extend(menu_rows(m, cols));
+    }
+    if !over.is_empty() {
+        over.insert(0, Line::blank());
+    }
+    app.overlay.clear();
+    if app.fullscreen {
+        app.overlay = over;
+    } else {
+        bottom.extend(over);
     }
     // the question is pinned with the composer, where scrolling back cannot hide it
     let question_at = bottom.len();
@@ -89,9 +103,6 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     }
     if !hide {
         cursor = Some((base + cr, cc));
-    }
-    if let Some(m) = &app.menu {
-        bottom.extend(menu_rows(m, cols));
     }
     bottom.push(footer(app));
     if app.pending.is_some() {

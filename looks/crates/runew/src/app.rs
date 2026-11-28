@@ -351,6 +351,8 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// Rows drawn over the end of the conversation in full screen: a menu, or the keys.
+    pub overlay: Vec<Line>,
     /// `!` commands that are running, oldest first.
     pub shells: Vec<crate::shell::Shell>,
     shell_id: usize,
@@ -506,6 +508,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            overlay: Vec::new(),
             shells: Vec::new(),
             shell_id: 0,
             pastes: Default::default(),

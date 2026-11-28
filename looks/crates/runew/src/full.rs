@@ -33,6 +33,8 @@ pub struct Full {
     /// What was still moving at the last frame, which can be selected like the rest.
     moving: Vec<Line>,
     pub select: Selector,
+    /// Rows drawn over the last ones of the conversation, which stays as it is under them.
+    pub overlay: Vec<Line>,
     /// Rows below the window at the last frame.
     below: usize,
     /// Where the cursor was left, `None` when hidden.
@@ -55,6 +57,7 @@ impl Full {
             top: 0,
             moving: Vec::new(),
             select: Selector::default(),
+            overlay: Vec::new(),
             below: 0,
             cursor_at: None,
         }
@@ -240,6 +243,10 @@ impl Full {
                 }
                 None => screen.push(String::new()),
             }
+        }
+        let over = self.overlay.len().min(view);
+        for (i, l) in self.overlay[self.overlay.len() - over..].iter().enumerate() {
+            screen[view - over + i] = encode(&l.clone().truncate(w), self.enc);
         }
         for l in &pinned {
             screen.push(encode(&(*l).clone().truncate(w), self.enc));
