@@ -26,7 +26,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     let mut bottom: Vec<Line> = Vec::new();
     let mut cursor = None;
 
-    if let Some(row) = status_row(app, ms) {
+    if let Some(row) = status_row(app, ms).filter(|_| app.pending.is_none()) {
         bottom.push(Line::blank());
         bottom.push(row);
     } else if let Some(p) = &app.payout {
@@ -65,8 +65,12 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     bottom.push(Line::new(vec![span("─".repeat(cols), style::dim())]));
     let (composer, (cr, cc)) = composer_rows(app);
     let base = bottom.len();
-    bottom.extend(composer);
-    if app.pending.as_ref().is_none_or(|p| p.note) || !app.editor.is_empty() {
+    // while a question waits, the question is where to answer: no second, empty place to type
+    let hide = app.pending.as_ref().is_some_and(|p| !p.note) && app.editor.is_empty();
+    if !hide {
+        bottom.extend(composer);
+    }
+    if !hide {
         cursor = Some((base + cr, cc));
     }
     if let Some(m) = &app.menu {
@@ -340,7 +344,14 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
         if p.failed_runs > 0 {
             f.push(plain(", "));
             f.push(span(
-                roll(format!("{} still failing", p.failed_runs), 6),
+                roll(
+                    if p.failed_runs == 1 {
+                        "1 check failing".to_string()
+                    } else {
+                        format!("{} checks failing", p.failed_runs)
+                    },
+                    6,
+                ),
                 style::err(),
             ));
         }
@@ -703,13 +714,19 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 .unwrap_or(false);
             let mark = if q.multi {
                 if on {
-                    "◆ "
+                    "● "
                 } else {
-                    "◇ "
+                    "○ "
                 }
             } else {
                 ""
             };
+            let lw = q
+                .options
+                .iter()
+                .map(|o| text::width(&text::clean(&o.0)))
+                .max()
+                .unwrap_or(0);
             let here = i == p.sel && !p.note;
             let mut l = Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
@@ -726,16 +743,21 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 ),
             ]);
             if !desc.is_empty() {
-                l.push(span(format!("  {}", text::clean(desc)), style::dim()));
+                // the descriptions in one column
+                let pad = lw.saturating_sub(text::width(&text::clean(label)));
+                l.push(span(
+                    format!("{}  {}", " ".repeat(pad), text::clean(desc)),
+                    style::dim(),
+                ));
             }
             rows.push(l.truncate(cols));
         }
         let keys = if p.note {
-            "↵ send · esc back"
+            "↵ to send · esc to go back"
         } else if q.multi {
-            "space toggle · ↵ done · tab type · esc skip"
+            "space to pick · ↵ when done · tab to type an answer"
         } else {
-            "tab type · esc skip"
+            "tab to type an answer"
         };
         rows.push(hint_row(keys, cols));
         return rows;
@@ -746,12 +768,12 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.push(Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("? ", style::warn()),
-            span("plan ready", style::accent()),
+            span("build this plan?", Style::default()),
             span(
                 if has {
-                    "  above, in full"
+                    ""
                 } else {
-                    "  wizard sent no plan text"
+                    "  (wizard sent no plan text)"
                 },
                 style::dim(),
             ),
@@ -759,9 +781,9 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.extend(option_rows(p, cols));
         rows.push(hint_row(
             if p.note {
-                "↵ send · esc back"
+                "↵ to send · esc to go back"
             } else {
-                "tab change · esc keep planning"
+                "tab to say what to change"
             },
             cols,
         ));
@@ -807,9 +829,9 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     rows.extend(option_rows(p, cols));
     rows.push(hint_row(
         &if p.note {
-            "↵ deny with this · esc back".to_string()
+            "↵ to deny with this reason · esc to go back".to_string()
         } else {
-            "tab reason · esc deny".to_string()
+            "tab to add a reason".to_string()
         },
         cols,
     ));

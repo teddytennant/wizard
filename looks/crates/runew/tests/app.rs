@@ -392,6 +392,46 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
 }
 
 #[test]
+fn only_checks_color_the_landing() {
+    use runew::app::check_family;
+    assert_eq!(
+        check_family("cargo test --lib 2>&1 | tail -20").as_deref(),
+        Some("cargo test")
+    );
+    assert_eq!(
+        check_family("cd x && RUST_LOG=1 pytest -q tests/").as_deref(),
+        Some("pytest")
+    );
+    assert_eq!(
+        check_family("python3 -m pytest -k add").as_deref(),
+        Some("pytest")
+    );
+    assert_eq!(check_family("npm run lint").as_deref(), Some("npm lint"));
+    assert_eq!(check_family("grep -n div calc.py"), None);
+    assert_eq!(check_family("ls -la && head calc.py"), None);
+    assert_eq!(check_family("python3 -c 'import t; t.test_add()'"), None);
+    // a probe that exits 1 leaves a correct turn green
+    let (mut app, _rx) = app();
+    typed(&mut app, "where is div");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Tool(agent_core::ToolCall {
+        id: "1".into(),
+        name: "execute".into(),
+        kind: agent_core::ToolKind::Execute,
+        title: "grep -n div calc.py".into(),
+        input: serde_json::json!({"command": "grep -n div calc.py"}),
+        status: agent_core::ToolStatus::Failed,
+        ..Default::default()
+    }));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let p = app.payout.as_ref().unwrap();
+    assert_eq!(p.landing, runew::feel::Landing::Clean);
+    assert!(!runew::live::payout_row(p, u64::MAX, true, 120)
+        .text()
+        .contains("failing"));
+}
+
+#[test]
 fn a_stopped_command_is_not_a_failure() {
     // real wizard finishes the killed call itself, failed, before the turn ends
     let (mut app, _rx) = app();

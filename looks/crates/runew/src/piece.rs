@@ -59,7 +59,21 @@ impl Piece {
                     transcript::mark_quiet(&mut head, q);
                 }
                 let mut rows = vec![head];
-                rows.extend(transcript::tool_body(&c.call, cols, false));
+                // a refused call's output only says so again, and so does a stopped one's
+                // when all it holds is the word for it; what a stopped run printed is kept
+                let out = c
+                    .call
+                    .output
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let only_says_so = out.is_empty()
+                    || out == "terminated by signal"
+                    || out == agent_core::INTERRUPTED_OUTPUT;
+                if c.quiet.is_none() || (c.quiet == Some("stopped") && !only_says_so) {
+                    rows.extend(transcript::tool_body(&c.call, cols, false));
+                }
                 rows
             }
             Piece::Notice(level, text) => transcript::notice(*level, text, cols),

@@ -507,7 +507,8 @@ fn answer_question(app: &mut App, text: String) {
         return;
     }
     let q = &qs[p.question.min(qs.len() - 1)];
-    p.answers.push((q.question.clone(), text));
+    p.answers.push((q.question.clone(), text.clone()));
+    let asked = crate::text::clean(&q.question);
     p.question += 1;
     p.sel = 0;
     p.note = false;
@@ -515,9 +516,24 @@ fn answer_question(app: &mut App, text: String) {
         let id = p.req.id.clone();
         let answers = std::mem::take(&mut p.answers);
         app.send(Request::Answer { id, answers });
+        app.note_answer(answer_row("?", &asked, &text));
         app.pending = None;
         app.after_answer();
+    } else {
+        app.note_answer(answer_row("?", &asked, &text));
     }
+}
+
+/// `? Which language… → Rust`, in the transcript after a question is answered.
+fn answer_row(glyph: &str, what: &str, answer: &str) -> crate::text::Line {
+    use crate::text::{plain, span};
+    crate::text::Line::new(vec![
+        plain(" ".repeat(crate::transcript::INDENT)),
+        span(format!("{glyph} "), crate::style::dim()),
+        span(what.to_string(), crate::style::dim()),
+        span("  → ", crate::style::dim()),
+        span(answer.to_string(), crate::style::bold()),
+    ])
 }
 
 fn answer(app: &mut App, a: Answer, note: String) {
@@ -530,8 +546,19 @@ fn answer(app: &mut App, a: Answer, note: String) {
         Answer::Always => (true, DecideScope::Always),
         Answer::Deny => (false, DecideScope::Once),
     };
-    if !allow && !crate::app::is_plan_request(&p.req) {
+    let plan = crate::app::is_plan_request(&p.req);
+    if !allow && !plan {
         app.denials += 1;
+    }
+    if plan {
+        let said = if allow {
+            "build it".to_string()
+        } else if note.is_empty() {
+            "keep planning".into()
+        } else {
+            format!("keep planning: {note}")
+        };
+        app.note_answer(answer_row("?", "build this plan?", &said));
     }
     app.send(Request::Decide {
         id,
@@ -544,6 +571,19 @@ fn answer(app: &mut App, a: Answer, note: String) {
 }
 
 impl App {
+    /// What the user answered, as one quiet row in the transcript: the prompt was theirs.
+    pub fn note_answer(&mut self, row: crate::text::Line) {
+        // the time spent deciding is not the calls' time
+        if let (Some(p), Some(turn)) = (&self.pending, &mut self.turn) {
+            let waited = p.since.elapsed();
+            for t in turn.tool_started.values_mut() {
+                *t += waited;
+            }
+        }
+        self.gap(crate::app::Block::Notice);
+        self.commits.push(crate::piece::Piece::Rows(vec![row]));
+    }
+
     /// The question was answered: the turn goes on.
     pub fn after_answer(&mut self) {
         self.set_progress(crate::termcap::Progress::Busy);

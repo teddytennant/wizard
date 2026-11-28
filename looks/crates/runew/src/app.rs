@@ -78,6 +78,8 @@ pub struct Turn {
     pub ever_failed: std::collections::HashSet<String>,
     /// Esc was pressed: whatever ends from here on was stopped, not failed.
     pub stopping: bool,
+    /// Runs that were checks: tests, builds, linters.
+    pub checks: usize,
     pub tools: usize,
     pub usage_before: Usage,
     pub todos_changed: bool,
@@ -113,6 +115,7 @@ impl Turn {
             last_run: HashMap::new(),
             ever_failed: std::collections::HashSet::new(),
             stopping: false,
+            checks: 0,
             tools: 0,
             usage_before: usage.clone(),
             todos_changed: false,
@@ -742,7 +745,9 @@ impl App {
             self.calls.insert(id, call);
             return;
         }
-        if is_todo_call(&call) {
+        // a task list is drawn from Event::Todos, and a question or a plan is the prompt that
+        // asked it: neither is a row of its own
+        if is_todo_call(&call) || is_prompt_call(&call) {
             self.calls.insert(id, call);
             return;
         }
@@ -811,13 +816,23 @@ impl App {
                 match call.kind {
                     ToolKind::Execute if verdict.is_none() => {
                         turn.runs += 1;
-                        let key = transcript::target(call);
-                        let ok = call.status != ToolStatus::Failed;
-                        if !ok {
-                            turn.failed_runs += 1;
-                            turn.ever_failed.insert(key.clone());
+                        // only checks (tests, builds, linters) say whether the turn left
+                        // things green; a grep that found nothing is not a failure
+                        let cmd = call
+                            .input
+                            .get("command")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let cmd = cmd.unwrap_or_else(|| transcript::target(call));
+                        if let Some(family) = check_family(&cmd) {
+                            turn.checks += 1;
+                            let ok = call.status != ToolStatus::Failed;
+                            if !ok {
+                                turn.failed_runs += 1;
+                                turn.ever_failed.insert(family.clone());
+                            }
+                            turn.last_run.insert(family, ok);
                         }
-                        turn.last_run.insert(key, ok);
                     }
                     ToolKind::Edit if call.status == ToolStatus::Completed => {
                         turn.edits += 1;
@@ -1021,7 +1036,7 @@ impl App {
                 seed: turn.seed,
                 landing: feel::landing(
                     turn.edits,
-                    turn.runs,
+                    turn.checks,
                     still_red,
                     match stop {
                         StopReason::EndTurn => feel::Finish::Done,
@@ -1152,7 +1167,7 @@ impl App {
                 }
                 HistoryItem::Thought(t) => self.log.push(LogEntry::Thought(t)),
                 HistoryItem::Tool(c) => {
-                    if c.parent_id.is_some() || is_todo_call(&c) {
+                    if c.parent_id.is_some() || is_todo_call(&c) || is_prompt_call(&c) {
                         self.calls.insert(c.id.clone(), c);
                         continue;
                     }
@@ -1582,6 +1597,64 @@ impl App {
     }
 }
 
+/// The kind of check a command is, when it is one: `cargo test`, `pytest`, `npm run lint`.
+/// Each kind counts by its last run, whatever flags or pipes it had. Anything else (a grep, a
+/// listing, a one-off script) is not a check and says nothing about whether the turn worked.
+pub fn check_family(cmd: &str) -> Option<String> {
+    for seg in cmd.split(['&', ';', '|', '\n']) {
+        let words: Vec<&str> = seg
+            .split_whitespace()
+            .filter(|w| !w.contains('=') || w.starts_with('-'))
+            .skip_while(|w| matches!(*w, "time" | "env" | "sudo" | "nice" | "command" | "exec"))
+            .collect();
+        let Some(&first) = words.first() else {
+            continue;
+        };
+        let tool = first.rsplit('/').next().unwrap_or(first);
+        let sub = |i: usize| words.get(i).copied().unwrap_or("");
+        let fam = match tool {
+            "cargo"
+                if matches!(
+                    sub(1),
+                    "test" | "check" | "clippy" | "build" | "nextest" | "fmt" | "t" | "c" | "b"
+                ) =>
+            {
+                Some(format!("cargo {}", sub(1)))
+            }
+            "cargo" if sub(1) == "blaze" => Some(format!("cargo {}", sub(2))),
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                let s = if sub(1) == "run" { sub(2) } else { sub(1) };
+                ["test", "lint", "build", "typecheck", "check", "tsc"]
+                    .contains(&s)
+                    .then(|| format!("{tool} {s}"))
+            }
+            "pytest" | "tox" | "nox" | "tsc" | "eslint" | "ruff" | "mypy" | "pyright" | "jest"
+            | "vitest" | "rspec" | "ctest" | "phpunit" | "shellcheck" | "clippy-driver" => {
+                Some(tool.to_string())
+            }
+            "python" | "python3" | "uv" | "poetry"
+                if words.iter().any(|w| *w == "pytest" || *w == "unittest") =>
+            {
+                Some("pytest".into())
+            }
+            "go" if matches!(sub(1), "test" | "vet" | "build") => Some(format!("go {}", sub(1))),
+            "make" | "just" | "ninja" => Some(format!("{tool} {}", sub(1)).trim().to_string()),
+            "zig" if matches!(sub(1), "build" | "test") => Some(format!("zig {}", sub(1))),
+            "deno" | "mix" | "swift" | "dotnet" | "gradle" | "mvn" | "./gradlew"
+                if sub(1) == "test" =>
+            {
+                Some(format!("{tool} test"))
+            }
+            "gradlew" if sub(1) == "test" => Some("gradle test".into()),
+            _ => None,
+        };
+        if fam.is_some() {
+            return fam;
+        }
+    }
+    None
+}
+
 /// Wizard's retry chatter: a dropped stream, a provider that is down for a moment.
 pub fn is_retry(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -1616,6 +1689,14 @@ pub fn short_secs(d: Duration) -> String {
 }
 
 /// A todo-list call. Its list is drawn from `Event::Todos`, so the call itself is not a row.
+/// A call that is a question to the user or a plan for approval.
+pub fn is_prompt_call(c: &ToolCall) -> bool {
+    matches!(
+        c.name.as_str(),
+        "AskUserQuestion" | "interview" | "ExitPlanMode" | "exit_plan" | "exit_plan_mode"
+    )
+}
+
 pub fn is_todo_call(c: &ToolCall) -> bool {
     matches!(
         c.name.as_str(),
@@ -1623,7 +1704,7 @@ pub fn is_todo_call(c: &ToolCall) -> bool {
     )
 }
 
-/// The todo list: `◆` is the one in progress, `●` done, `○` waiting.
+/// The task list: `◉` is the one in progress, `●` done, `○` waiting.
 pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
     let mut rows = Vec::new();
     let done = todos
@@ -1632,7 +1713,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
         .count();
     rows.push(Line::new(vec![
         plain(" ".repeat(INDENT)),
-        span("plan", style::accent()),
+        span("tasks", style::accent()),
         span(format!("  {done}/{}", todos.len()), style::dim()),
     ]));
     let limit = if live { 6 } else { usize::MAX };
@@ -1640,7 +1721,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
         let (glyph, st, text) = match t.status {
             TodoStatus::Completed => ("●", style::dim(), t.text.clone()),
             TodoStatus::InProgress => (
-                "◐",
+                "◉",
                 style::bold(),
                 t.active
                     .clone()

@@ -26,13 +26,14 @@ pub enum Msg {
     },
 }
 
-/// Full screen takes the alternate screen (and, separately, only the wheel and buttons:
-/// see [`MOUSE_ON`]); inline takes neither, so the conversation is the terminal's own
-/// scrollback.
+/// Full screen takes the alternate screen and the wheel (button and wheel reports only, not
+/// every movement); inline takes neither, so the conversation is the terminal's own
+/// scrollback. tuikit undoes both on every way out, a signal or a panic included.
 pub fn options(full: bool) -> TermOptions {
     TermOptions {
         alt_screen: full,
         mouse: false,
+        wheel: full,
         bracketed_paste: true,
         focus_events: true,
         keyboard_enhancement: true,
@@ -114,11 +115,6 @@ impl Render {
     }
 }
 
-/// Button and wheel reports in SGR form, and nothing for plain motion (mode 1003 would wake
-/// the loop on every movement of the pointer).
-pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
-
 pub async fn run(
     app: &mut App,
     msg_tx: UnboundedSender<Msg>,
@@ -127,15 +123,7 @@ pub async fn run(
     let mut guard =
         TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
-    if app.fullscreen {
-        termcap::emit(MOUSE_ON);
-        // a panic still gives the mouse back
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            termcap::emit(MOUSE_OFF);
-            prev(info);
-        }));
-    }
+
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let enc = Encoding {
         color: !app.caps.no_color,
@@ -265,18 +253,12 @@ pub async fn run(
                 }
                 Effect::Suspend => {
                     termcap::emit(&screen.clear());
-                    if screen.is_full() {
-                        termcap::emit(MOUSE_OFF);
-                    }
                     guard.suspend();
                     // SAFETY: raising a signal on our own process.
                     unsafe {
                         libc::raise(libc::SIGTSTP);
                     }
                     let _ = guard.resume();
-                    if screen.is_full() {
-                        termcap::emit(MOUSE_ON);
-                    }
                     screen.forget();
                 }
             }
@@ -334,9 +316,6 @@ pub async fn run(
     }
     let _ = app.tx.send(Request::Shutdown);
     drop(pump);
-    if screen.is_full() {
-        termcap::emit(MOUSE_OFF);
-    }
     guard.restore();
     Ok(())
 }
