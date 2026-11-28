@@ -47,9 +47,10 @@
 //!   injects into the message stream) become `Notice(Warn)`.
 
 pub mod core;
+pub mod tools;
 pub mod wire;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -208,121 +209,16 @@ const TOOL_KILL_DELAY: Duration = Duration::from_millis(300);
 /// A second interrupt this long after the first one forces the restart.
 const FORCE_AFTER: Duration = Duration::from_secs(3);
 
-/// What `ps` says about one process.
-#[derive(Debug, PartialEq)]
-pub struct ProcRow {
-    pub pid: u32,
-    pub ppid: u32,
-    pub pgid: u32,
-    pub args: String,
-}
-
-/// Parse `ps -A -o pid=,ppid=,pgid=,args=`. A multi-line argument continues the previous row.
-pub fn parse_ps(text: &str) -> Vec<ProcRow> {
-    let mut rows: Vec<ProcRow> = Vec::new();
-    for line in text.lines() {
-        let mut it = line.split_whitespace();
-        let nums = (|| {
-            Some((
-                it.next()?.parse::<u32>().ok()?,
-                it.next()?.parse::<u32>().ok()?,
-                it.next()?.parse::<u32>().ok()?,
-            ))
-        })();
-        match nums {
-            Some((pid, ppid, pgid)) => {
-                let mut rest = line.trim_start();
-                for _ in 0..3 {
-                    rest = rest
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim_start();
-                }
-                let args = rest.to_string();
-                rows.push(ProcRow {
-                    pid,
-                    ppid,
-                    pgid,
-                    args,
-                });
-            }
-            None => {
-                if let Some(last) = rows.last_mut() {
-                    last.args.push('\n');
-                    last.args.push_str(line);
-                }
-            }
-        }
-    }
-    rows
-}
-
-/// Process groups of the tools wizard is running right now. wizard starts each `execute` tool
-/// as `sh -c <command>` in a group of its own, a direct child of the `acp` process, while its
-/// MCP servers stay in wizard's group. So the tools to stop are the direct children that lead
-/// their own group and whose command line carries the command of a running tool call; nothing
-/// else (MCP servers, a background task from an earlier turn) is touched.
-pub fn tool_groups(rows: &[ProcRow], wizard: u32, commands: &[String]) -> Vec<u32> {
-    let own = rows.iter().find(|r| r.pid == wizard).map(|r| r.pgid);
-    let mut out: Vec<u32> = rows
-        .iter()
-        .filter(|r| r.ppid == wizard && r.pgid == r.pid && Some(r.pgid) != own)
-        .filter(|r| commands.iter().any(|c| r.args.contains(c.as_str())))
-        .map(|r| r.pgid)
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-/// First line of an execute tool's command, the part that shows up in `ps`.
-fn command_key(call: &agent_core::ToolCall) -> Option<String> {
-    if call.kind != agent_core::ToolKind::Execute {
-        return None;
-    }
-    let c = call.input.get("command")?.as_str()?;
-    let first = c.lines().map(str::trim).find(|l| !l.is_empty())?;
-    (first.len() >= 3).then(|| first.to_string())
-}
-
-fn signal_group(pgid: u32, sig: i32) -> bool {
-    // SAFETY: plain kill(2); a negative pid addresses the process group.
-    unsafe { libc::kill(-(pgid as i32), sig) == 0 }
-}
-
-/// SIGTERM the groups, SIGKILL whatever is left after a moment.
-async fn kill_groups(groups: Vec<u32>) {
-    for g in &groups {
-        signal_group(*g, libc::SIGTERM);
-    }
-    if groups.is_empty() {
-        return;
-    }
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    for g in groups {
-        signal_group(g, libc::SIGKILL);
-    }
-}
-
-async fn running_tool_groups(wizard: Option<u32>, commands: &HashMap<String, String>) -> Vec<u32> {
-    let Some(wizard) = wizard else {
-        return Vec::new();
-    };
-    if commands.is_empty() {
-        return Vec::new();
-    }
-    let ps = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,pgid=,args="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), ps).await else {
-        return Vec::new();
-    };
-    let rows = parse_ps(&String::from_utf8_lossy(&out.stdout));
-    let cmds: Vec<String> = commands.values().cloned().collect();
-    tool_groups(&rows, wizard, &cmds)
-}
+/// Between looks at what wizard runs while no tool does (see [`tools::Background`]). Off Linux
+/// a look is a `ps` of everything.
+const LOOK_EVERY: Duration = if cfg!(target_os = "linux") {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5)
+};
+/// Between looks for something new to stop, until a turn that was cancelled ends: the agent
+/// may start its command again before it sees the cancel.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// The child process and the tasks that feed it.
 struct Proc {
@@ -449,8 +345,10 @@ impl WizardBackend {
 /// an interrupt needs to know about the tools that are running.
 struct Link {
     ev_tx: UnboundedSender<Event>,
-    /// Command of every execute tool that has started and not finished, by call id.
-    running: HashMap<String, String>,
+    /// Every tool call that has started and not finished, by id.
+    running: HashSet<String>,
+    /// What wizard runs that is no tool's.
+    background: tools::Background,
     /// A `TurnEnd` went out since this was last cleared.
     turn_ended: bool,
     /// Sent right after the next `Ready`, once the transcript replay has replaced the screen.
@@ -487,12 +385,11 @@ impl Link {
                 }
                 Action::Emit(e) => {
                     match &e {
-                        Event::Tool(call) => match (call.status, command_key(call)) {
-                            (
-                                agent_core::ToolStatus::Pending | agent_core::ToolStatus::Running,
-                                Some(c),
-                            ) => {
-                                self.running.insert(call.id.clone(), c);
+                        Event::Tool(call) => match call.status {
+                            agent_core::ToolStatus::Pending | agent_core::ToolStatus::Running => {
+                                if self.running.insert(call.id.clone()) {
+                                    self.background.tool_started();
+                                }
                             }
                             _ => {
                                 self.running.remove(&call.id);
@@ -542,6 +439,69 @@ enum End {
 struct Interrupt {
     at: Instant,
     killed: bool,
+    /// When to look for more to stop.
+    sweep: Instant,
+    /// The tools' processes, found when the cancel was sent: later their parent may be gone,
+    /// and nothing would lead to them.
+    found: Vec<tools::Proc>,
+    /// Those that are being ended.
+    ending: Vec<tools::Proc>,
+}
+
+impl Interrupt {
+    /// Look again, and end everything found that is not being ended yet. What will not end is
+    /// said: the turn shows as stopped.
+    async fn stop(&mut self, wizard: Option<u32>, link: &Link) {
+        self.found.extend(running_tools(wizard, link).await);
+        let mut new: Vec<tools::Proc> = Vec::new();
+        for p in std::mem::take(&mut self.found) {
+            if !self.ending.contains(&p) && !new.contains(&p) {
+                new.push(p);
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        self.ending.extend(new.iter().cloned());
+        let group = wizard.map_or(0, |w| tools::group_of(w as i32));
+        let tx = link.ev_tx.clone();
+        tokio::spawn(async move {
+            let left = tools::end(new, group).await;
+            if !left.is_empty() {
+                let _ = tx.send(not_ended(&left));
+            }
+        });
+    }
+}
+
+fn not_ended(left: &[tools::Proc]) -> Event {
+    let pids: Vec<String> = left.iter().map(|p| p.pid.to_string()).collect();
+    Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: format!(
+            "could not stop everything: still running, pid {}",
+            pids.join(", ")
+        ),
+    }
+}
+
+/// Everything wizard runs in groups of its own, and wizard's group.
+async fn all_tools(wizard: Option<u32>) -> (Vec<tools::Proc>, i32) {
+    let Some(w) = wizard.map(|w| w as i32) else {
+        return (Vec::new(), 0);
+    };
+    let all = tools::of_tools(&tools::tree(w).await, w, &HashSet::new());
+    (all, tools::group_of(w))
+}
+
+/// The processes of the tools that are running now.
+async fn running_tools(wizard: Option<u32>, link: &Link) -> Vec<tools::Proc> {
+    match wizard.map(|w| w as i32) {
+        Some(w) if !link.running.is_empty() => {
+            tools::of_tools(&tools::tree(w).await, w, link.background.known())
+        }
+        _ => Vec::new(),
+    }
 }
 
 async fn sleep_until_opt(t: Option<Instant>) {
@@ -563,10 +523,11 @@ async fn serve(
         return End::Dead;
     }
     let mut cancel: Option<Interrupt> = None;
+    let mut look: Option<Instant> = None;
     loop {
         let wake = cancel.as_ref().map(|c| {
             if c.killed {
-                c.at + grace
+                (c.at + grace).min(c.sweep)
             } else {
                 c.at + TOOL_KILL_DELAY
             }
@@ -576,13 +537,23 @@ async fn serve(
                 Some(Request::Shutdown) | None => return End::Shutdown,
                 Some(Request::Cancel) => {
                     let active = core.turn_active();
+                    let found = match &cancel {
+                        None if active => running_tools(p.child.id(), link).await,
+                        _ => Vec::new(),
+                    };
                     let acts = core.on_request(Request::Cancel);
                     if !link.dispatch(p, acts) {
                         return End::Dead;
                     }
                     match &cancel {
                         None if active => {
-                            cancel = Some(Interrupt { at: Instant::now(), killed: false });
+                            cancel = Some(Interrupt {
+                                at: Instant::now(),
+                                killed: false,
+                                sweep: Instant::now() + SWEEP_EVERY,
+                                found,
+                                ending: Vec::new(),
+                            });
                         }
                         Some(c) if c.killed && c.at.elapsed() >= FORCE_AFTER => {
                             return End::Restart;
@@ -621,16 +592,35 @@ async fn serve(
             _ = sleep_until_opt(wake) => match cancel.as_mut() {
                 Some(c) if !c.killed => {
                     c.killed = true;
-                    let groups = running_tool_groups(p.child.id(), &link.running).await;
-                    tokio::spawn(kill_groups(groups));
+                    c.stop(p.child.id(), link).await;
+                }
+                Some(c) if c.at.elapsed() < grace => {
+                    c.sweep = Instant::now() + SWEEP_EVERY;
+                    c.stop(p.child.id(), link).await;
                 }
                 Some(_) => return End::Restart,
                 None => {}
             },
+            _ = sleep_until_opt(look) => {
+                look = None;
+                if let Some(w) = p.child.id().filter(|_| link.running.is_empty()) {
+                    link.background.look(&tools::tree(w as i32).await, w as i32);
+                    if !link.background.settled() {
+                        look = Some(Instant::now() + LOOK_EVERY);
+                    }
+                }
+                continue;
+            }
         }
         if link.turn_ended {
             link.turn_ended = false;
-            cancel = None;
+            // wizard can end the turn first and leave behind what its command started
+            if let Some(mut c) = cancel.take() {
+                c.stop(p.child.id(), link).await;
+            }
+        }
+        if look.is_none() && link.running.is_empty() {
+            look = Some(Instant::now() + LOOK_EVERY);
         }
     }
 }
@@ -648,7 +638,8 @@ async fn run(
     let grace = cancel_grace();
     let mut link = Link {
         ev_tx,
-        running: HashMap::new(),
+        running: HashSet::new(),
+        background: tools::Background::default(),
         turn_ended: false,
         after_ready: None,
         status: Default::default(),
@@ -662,9 +653,14 @@ async fn run(
             End::Shutdown => break true,
             End::Dead => break false,
             End::Restart => {
-                let groups = running_tool_groups(p.child.id(), &link.running).await;
-                kill_groups(groups).await;
+                // all it runs goes with it, its background tasks too: nothing would own them
+                let (all, group) = all_tools(p.child.id()).await;
                 let _ = p.child.kill().await;
+                let left = tools::end(all, group).await;
+                if !left.is_empty() {
+                    let _ = link.ev_tx.send(not_ended(&left));
+                }
+                link.background = tools::Background::default();
                 let session = core.session_id().map(str::to_string);
                 match launch(&bin, &cwd) {
                     Ok(np) => {
@@ -692,6 +688,7 @@ async fn run(
 
     // Close stdin, give wizard time to remove its empty sessions, then kill. A wizard that was
     // never ready has no session to clean up.
+    let (all, group) = all_tools(p.child.id()).await;
     p.w_tx = None;
     let _ = tokio::time::timeout(Duration::from_secs(1), &mut p.writer).await;
     let wait = if !graceful {
@@ -704,38 +701,13 @@ async fn run(
     if tokio::time::timeout(wait, p.child.wait()).await.is_err() {
         let _ = p.child.kill().await;
     }
+    // what wizard did not end on its way out
+    tools::end(all, group).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const PS: &str = "    1     0     1 /sbin/init\n 100     1   100 wizard acp\n 110   100   100 npm exec @playwright/mcp@latest\n 120   100   120 sh -c set -o pipefail; sleep 55; echo finished\n 121   120   120 sleep 55\n 130   100   130 sh -c set -o pipefail; cargo build\n 140     1   140 sh -c set -o pipefail; sleep 55; echo finished\n";
-
-    fn cmds(c: &[&str]) -> Vec<String> {
-        c.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn only_the_running_tools_group_is_picked() {
-        let rows = parse_ps(PS);
-        assert_eq!(rows.len(), 7);
-        assert_eq!(
-            rows[3].args,
-            "sh -c set -o pipefail; sleep 55; echo finished"
-        );
-        // the tool of the running call, not the MCP server, not a stranger's identical command
-        assert_eq!(
-            tool_groups(&rows, 100, &cmds(&["sleep 55; echo finished"])),
-            vec![120]
-        );
-        // a command that is not running matches nothing
-        assert!(tool_groups(&rows, 100, &cmds(&["sleep 99"])).is_empty());
-        // nothing known to be running, nothing killed
-        assert!(tool_groups(&rows, 100, &[]).is_empty());
-        // the MCP server shares wizard's group and is never a candidate
-        assert!(tool_groups(&rows, 100, &cmds(&["npm exec"])).is_empty());
-    }
 
     #[test]
     fn a_handoff_names_the_session_to_resume() {
@@ -751,25 +723,6 @@ mod tests {
         );
         assert_eq!(handoff_session(Some("not json")), None);
         assert_eq!(handoff_session(None), None);
-    }
-
-    #[test]
-    fn multi_line_arguments_stay_on_their_row() {
-        let rows = parse_ps(" 7 1 7 sh -c echo a\necho b\n 8 1 8 true\n");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].args, "sh -c echo a\necho b");
-    }
-
-    #[test]
-    fn command_key_is_the_first_nonblank_line_of_an_execute_call() {
-        let mut c = agent_core::ToolCall {
-            kind: agent_core::ToolKind::Execute,
-            input: serde_json::json!({"command": "\n  cargo test\nsleep 3"}),
-            ..Default::default()
-        };
-        assert_eq!(command_key(&c).as_deref(), Some("cargo test"));
-        c.kind = agent_core::ToolKind::Read;
-        assert_eq!(command_key(&c), None);
     }
 }
 
