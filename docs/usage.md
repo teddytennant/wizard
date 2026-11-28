@@ -221,8 +221,19 @@ the commands, the model and every fact reported on it are Wizard's.
 `/ui rune` (or `wizard-ui-rune` on its own) draws on the whole screen: the conversation fills it
 from the top, and the composer, one status row while a turn runs, and a line of model, mode and
 branch are pinned to the bottom. The wheel and PgUp/PgDn scroll the conversation; End, with an
-empty composer, goes back to the bottom. Because rune takes the mouse for the wheel, select text
-with shift held (Ghostty and most terminals pass a shift-drag through).
+empty composer, goes back to the bottom. Drag
+across the conversation to select and copy it: wrapped lines are copied as they were written, and
+a drag held at the top or bottom edge keeps scrolling. Double-click copies a word, triple-click a
+line, and a click in the composer moves the cursor. Esc with text selected only drops the
+selection. Shift-drag is still the terminal's own selection.
+
+Reads, searches, plain commands and other calls that worked share one dim row (`read 3 files, ran
+git status`). Edits, checks, subagents and anything that failed keep rows of their own, and
+`ctrl+o` has the output of every call.
+
+A question is pinned above the composer, so scrolling never hides it. Keys answer it only once
+all of it has been on screen for a moment. While a plan is scrolled out of view, the first key
+goes back to it and answers nothing.
 
 `--inline` (or `RUNEW_INLINE=1`) draws it the other way: never the alternate screen or the mouse,
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
@@ -249,7 +260,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 7501 | working, blocked and done on the Rex tab |
 | OSC 8 | file paths and the working directory are links |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
-| OSC 52 | `ctrl+y` copies the last reply |
+| OSC 52 | copies what you select, and `ctrl+y` copies the last reply |
 | Rex | `ctrl+o` opens the whole session, every call's output uncut, in a split beside the pane, wrapped to the split; the next one replaces it |
 
 Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an

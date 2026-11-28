@@ -6,6 +6,7 @@
 //! from the last one, by absolute position, inside synchronized output.
 
 use crate::piece::{Ctx, Piece};
+use crate::select::{Selector, Window};
 use crate::text::{encode, Encoding, Line};
 
 pub const ENTER: &str = "\x1b[?1049h\x1b[H\x1b[2J";
@@ -27,6 +28,11 @@ pub struct Full {
     /// Rows of the conversation and the window's height at the last frame, for scrolling.
     total: usize,
     view: usize,
+    /// The window's first row at the last frame.
+    top: usize,
+    /// What was still moving at the last frame, which can be selected like the rest.
+    moving: Vec<Line>,
+    pub select: Selector,
     /// Rows below the window at the last frame.
     below: usize,
     /// Where the cursor was left, `None` when hidden.
@@ -46,6 +52,9 @@ impl Full {
             anchor: None,
             total: 0,
             view: 1,
+            top: 0,
+            moving: Vec::new(),
+            select: Selector::default(),
             below: 0,
             cursor_at: None,
         }
@@ -115,6 +124,46 @@ impl Full {
             // the same place, about, in the conversation laid out again
             self.anchor = self.anchor.map(|a| a * self.lines.len() / before);
             self.laid_at = w;
+            // its rows are not these rows any more
+            self.select.clear();
+        }
+    }
+
+    /// The part of the conversation on screen, for the mouse.
+    pub fn window(&self) -> Window {
+        Window {
+            top: self.top,
+            rows: self.view,
+            total: self.total,
+        }
+    }
+
+    /// The text that is selected.
+    pub fn selected(&self) -> String {
+        let n = self.lines.len();
+        self.select.text(|i| {
+            self.lines
+                .get(i)
+                .or_else(|| self.moving.get(i.wrapping_sub(n)))
+        })
+    }
+
+    /// The pointer moved with the button down. The window stays where it is meanwhile.
+    pub fn drag(&mut self, row: usize, col: usize) {
+        if self.select.held() && self.anchor.is_none() {
+            self.anchor = Some(self.top);
+        }
+        self.select.drag(self.window(), row, col);
+    }
+
+    /// A drag held on an edge goes on scrolling.
+    pub fn edge_scroll(&mut self) {
+        if self.select.edge != 0 {
+            self.scroll(2 * self.select.edge, self.view);
+            self.top = self
+                .anchor
+                .unwrap_or_else(|| self.total.saturating_sub(self.view));
+            self.select.scrolled(self.window());
         }
     }
 
@@ -169,7 +218,7 @@ impl Full {
         let content: Vec<&Line> = self.lines.iter().chain(moving.iter()).collect();
         let last_top = content.len().saturating_sub(view);
         let start = match self.anchor {
-            Some(a) if a < last_top => a,
+            Some(a) if a < last_top || (self.select.held() && a == last_top) => a,
             _ => {
                 self.anchor = None;
                 last_top
@@ -178,19 +227,24 @@ impl Full {
         let end = (start + view).min(content.len());
         self.total = content.len();
         self.view = view;
+        self.top = start;
         self.below = content.len() - end;
         let mut screen: Vec<String> = Vec::with_capacity(rows);
         for i in 0..view {
             // a short conversation starts at the top, like a page, with what is running
             // right under it
             match content.get(start + i).filter(|_| start + i < end) {
-                Some(l) => screen.push(encode(&(*l).clone().truncate(w), self.enc)),
+                Some(l) => {
+                    let l = self.select.paint(start + i, (*l).clone());
+                    screen.push(encode(&l.truncate(w), self.enc))
+                }
                 None => screen.push(String::new()),
             }
         }
         for l in &pinned {
             screen.push(encode(&(*l).clone().truncate(w), self.enc));
         }
+        self.moving = moving.to_vec();
         let place = cursor
             .and_then(|(r, c)| r.checked_sub(flow).map(|r| (r, c)))
             .map(|(r, c)| (view + r.min(pinned.len().saturating_sub(1)), c));

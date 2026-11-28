@@ -65,10 +65,12 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     // the question is pinned with the composer, where scrolling back cannot hide it
     let question_at = bottom.len();
     bottom.push(Line::new(vec![span("─".repeat(cols), style::dim())]));
-    let (composer, (cr, cc)) = composer_rows(app);
+    let (composer, (cr, cc), first) = composer_rows(app);
     let base = bottom.len();
+    let composer_len = composer.len();
     // while a question waits, the question is where to answer: no second, empty place to type
     let hide = app.pending.as_ref().is_some_and(|p| !p.note) && app.editor.is_empty();
+    app.composer_at = (!hide).then_some((base, first, composer_len));
     if !hide {
         bottom.extend(composer);
     }
@@ -87,6 +89,9 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             question.insert(0, Line::blank());
         }
         cursor = cursor.map(|(r, c)| (r + question.len(), c));
+        if let Some(at) = &mut app.composer_at {
+            at.0 += question.len();
+        }
         bottom.splice(question_at..question_at, question);
         // keys do not answer a question that is cut off, and it says why
         if bottom.len() > app.rows {
@@ -421,6 +426,7 @@ fn sweep(l: Line, from: usize, at: usize) -> Line {
         spans: Vec::new(),
         raw: l.raw,
         rowless: l.rowless,
+        join: None,
     };
     let mut col = 0;
     for s in l.spans {
@@ -439,7 +445,24 @@ fn sweep(l: Line, from: usize, at: usize) -> Line {
     out
 }
 
-fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
+/// A click at a row of the pinned rows and a column: in the composer, it moves the cursor.
+pub fn click(app: &mut App, row: usize, col: usize) {
+    let Some((at, first, len)) = app.composer_at else {
+        return;
+    };
+    if !(at..at + len).contains(&row) || app.editor.is_empty() {
+        return;
+    }
+    let rows = app.editor.layout(app.cols.saturating_sub(2).max(1));
+    if let Some(r) = rows.get(first + row - at) {
+        let text = &app.editor.text()[r.start..r.end];
+        let to = r.start + text::take_cols(text, col.saturating_sub(2)).len();
+        app.editor.set_cursor(to);
+    }
+}
+
+/// Its rows, where the cursor goes among them, and which row of the draft is the first.
+fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     let cols = app.cols;
     let inner = cols.saturating_sub(2).max(1);
     app.editor.set_wrap_width(inner as u16);
@@ -461,7 +484,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
             ""
         };
         let l = Line::new(vec![span("› ", glyph_st), span(hint, style::dim())]).truncate(cols);
-        return (vec![l], (0, 2));
+        return (vec![l], (0, 2), 0);
     }
     let layout = app.editor.layout(inner);
     let cursor = app.editor.cursor();
@@ -506,7 +529,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
             }
         }
     }
-    (rows, (crow - start, ccol + 2))
+    (rows, (crow - start, ccol + 2), start)
 }
 
 fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {

@@ -10,6 +10,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
+use crate::select::{Selector, Window};
 use crate::style;
 use crate::text::{encode, plain, span, Encoding, Line};
 
@@ -27,6 +28,8 @@ pub struct View {
     key: (usize, usize),
     lines: Vec<Line>,
     pub note: String,
+    pub select: Selector,
+    window: Window,
 }
 
 /// Enter the alternate screen, with wheel scrolling sent as arrow keys (mode 1007) since rune
@@ -42,6 +45,7 @@ impl View {
             self.lines = app.transcript_rows(app.cols);
             self.rows = self.lines.iter().map(|l| l.text().to_lowercase()).collect();
             self.key = key;
+            self.select.clear();
         }
     }
 
@@ -54,6 +58,11 @@ impl View {
         self.up = self.up.min(max_up);
         let end = total - self.up;
         let start = end.saturating_sub(body);
+        self.window = Window {
+            top: start,
+            rows: body,
+            total,
+        };
         let enc = Encoding {
             color: !app.caps.no_color,
             links: true,
@@ -63,6 +72,7 @@ impl View {
             out.push_str("\x1b[K");
             if let Some(l) = self.lines.get(start + i) {
                 let l = self.highlight(l.clone(), start + i);
+                let l = self.select.paint(start + i, l);
                 out.push_str(&encode(&l.truncate(app.cols), enc));
             }
             out.push_str("\r\n");
@@ -74,6 +84,27 @@ impl View {
         ));
         out.push_str("\x1b[?2026l");
         out
+    }
+
+    pub fn window(&self) -> Window {
+        self.window
+    }
+
+    /// The text that is selected.
+    pub fn selected(&self) -> String {
+        self.select.text(|i| self.lines.get(i))
+    }
+
+    /// A drag held on an edge goes on scrolling.
+    pub fn edge_scroll(&mut self) {
+        if self.select.edge != 0 {
+            let w = self.window;
+            let most = w.total.saturating_sub(w.rows);
+            let up = self.up as isize + 2 * self.select.edge;
+            self.up = up.clamp(0, most as isize) as usize;
+            self.window.top = most - self.up;
+            self.select.scrolled(self.window);
+        }
     }
 
     fn highlight(&self, l: Line, idx: usize) -> Line {

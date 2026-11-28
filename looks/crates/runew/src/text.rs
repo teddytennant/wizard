@@ -26,6 +26,17 @@ pub struct Line {
     pub raw: String,
     /// Only `raw` is written: no row, no newline.
     pub rowless: bool,
+    /// This row goes on with the line of the row above it, which was too long for one.
+    pub join: Option<Join>,
+}
+
+/// How a wrapped row goes back on the row above it when both are copied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Join {
+    /// What the wrap dropped between them.
+    pub glue: String,
+    /// Cells before the row's own text.
+    pub skip: usize,
 }
 
 pub fn span(text: impl Into<String>, style: Style) -> Span {
@@ -57,6 +68,7 @@ impl Line {
             spans,
             raw: String::new(),
             rowless: false,
+            join: None,
         }
     }
 
@@ -66,6 +78,7 @@ impl Line {
             spans: Vec::new(),
             raw: raw.to_string(),
             rowless: true,
+            join: None,
         }
     }
 
@@ -145,6 +158,9 @@ impl Line {
     pub fn indent(mut self, n: usize) -> Line {
         if n > 0 {
             self.spans.insert(0, plain(" ".repeat(n)));
+            if let Some(j) = &mut self.join {
+                j.skip += n;
+            }
         }
         self
     }
@@ -228,6 +244,7 @@ pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
         spans: Vec::new(),
         raw: line.raw.clone(),
         rowless: false,
+        join: None,
     };
     let mut used = 0;
     let room = |rows: &Vec<Line>| {
@@ -293,7 +310,10 @@ pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
     }
     trim_trailing_space(&mut row);
     rows.push(row);
-    for r in rows.iter_mut().skip(1) {
+    let texts: Vec<String> = rows.iter().map(Line::text).collect();
+    let glue = tuikit::markdown::wrap_glue(&line.text(), &texts);
+    for (r, glue) in rows.iter_mut().zip(glue).skip(1) {
+        r.join = Some(Join { glue, skip: hang });
         if hang > 0 {
             r.spans.insert(0, plain(" ".repeat(hang)));
         }

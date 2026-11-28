@@ -86,10 +86,13 @@ enum Op {
     Seq,
 }
 
+/// The words of one command, and the operator after it.
+type Segment = (Vec<String>, Option<Op>);
+
 /// Split a command at its operators, minding quotes and redirections. The flag is set for
 /// anything past a plain list of commands (a subshell, a substitution, a here-document, `&`).
-fn split(cmd: &str) -> (Vec<(Vec<String>, Option<Op>)>, bool) {
-    let mut segs: Vec<(Vec<String>, Option<Op>)> = Vec::new();
+fn split(cmd: &str) -> (Vec<Segment>, bool) {
+    let mut segs: Vec<Segment> = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     let mut odd = false;

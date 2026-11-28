@@ -693,10 +693,17 @@ pub fn notice(level: agent_core::NoticeLevel, msg: &str, cols: usize) -> Vec<Lin
 /// Markdown at `cols`, indented, in the palette.
 pub fn markdown(src: &str, cols: usize) -> Vec<Line> {
     let w = cols.saturating_sub(INDENT).max(10) as u16;
-    tuikit::markdown::render(src, w, style::theme(), &style::markdown_opts())
-        .iter()
-        .map(|l| {
+    let (rows, joins) =
+        tuikit::markdown::render_joins(src, w, style::theme(), &style::markdown_opts());
+    let mut joins = joins.into_iter().peekable();
+    rows.iter()
+        .enumerate()
+        .map(|(i, l)| {
             let mut ours = text::from_ratatui(l);
+            ours.join = joins.next_if(|j| j.row == i).map(|j| text::Join {
+                glue: j.glue,
+                skip: j.skip,
+            });
             for s in &mut ours.spans {
                 s.style = style::to_palette(s.style);
             }

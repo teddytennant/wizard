@@ -320,6 +320,9 @@ pub struct App {
     /// Finished calls that only looked around, for the one row that says so, until something
     /// else goes into the conversation.
     pub fold: Vec<ToolCall>,
+    /// Where the composer was drawn: its first row counted from the top of the pinned rows,
+    /// the first row of the draft shown there, and how many are. `None` while it is hidden.
+    pub composer_at: Option<(usize, usize, usize)>,
     /// Scroll back to the end before the next frame.
     pub to_end: bool,
 }
@@ -461,6 +464,7 @@ impl App {
             fullscreen: true,
             below: 0,
             fold: Vec::new(),
+            composer_at: None,
             to_end: false,
         }
     }
@@ -1489,6 +1493,21 @@ impl App {
             "copied the last reply · {} chars",
             feel::compact(n as u64)
         ));
+    }
+
+    /// Text selected with the mouse goes to the clipboard when the button comes up.
+    pub fn copy_selected(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        termcap::emit(&termcap::copy_seq(&self.caps, text));
+        self.flash(match text.lines().count() {
+            1 => format!(
+                "copied {}",
+                transcript::count(text.chars().count(), "char", "chars")
+            ),
+            n => format!("copied {n} lines"),
+        });
     }
 
     /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a

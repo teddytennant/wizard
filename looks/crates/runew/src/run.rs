@@ -48,8 +48,8 @@ pub fn watch_job_signals(tx: UnboundedSender<Msg>) {
     });
 }
 
-/// Full screen takes the alternate screen and the wheel (button and wheel reports only, not
-/// every movement); inline takes neither, so the conversation is the terminal's own
+/// Full screen takes the alternate screen and the mouse's buttons, drags and wheel (not every
+/// movement), and does the selecting itself; inline takes neither, so the conversation is the terminal's own
 /// scrollback. tuikit undoes both on every way out, a signal or a panic included.
 pub fn options(full: bool) -> TermOptions {
     TermOptions {
@@ -346,7 +346,12 @@ pub async fn run(
         if dirty {
             continue;
         }
-        let wait = if app.animating() {
+        let edge = match (&app.view, &screen) {
+            (Some(v), _) => v.select.edge,
+            (None, Render::Full(f)) => f.select.edge,
+            _ => 0,
+        };
+        let wait = if app.animating() || edge != 0 {
             Some(feel::TICK)
         } else {
             None
@@ -435,6 +440,16 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => {
             use crossterm::event::{KeyCode, KeyModifiers};
+            // a key drops the selection, and Esc only does that: it must not also stop the turn
+            let dropped = k.kind != crossterm::event::KeyEventKind::Release
+                && match (&mut app.view, &mut *screen) {
+                    (Some(v), _) => v.select.clear(),
+                    (None, Render::Full(f)) => f.select.clear(),
+                    _ => false,
+                };
+            if dropped && k.code == KeyCode::Esc {
+                return;
+            }
             if let Some(mut v) = app.view.take() {
                 // closing it leaves `view` empty, and the next frame leaves the alternate screen
                 if k.kind == crossterm::event::KeyEventKind::Release
@@ -480,21 +495,62 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::ShellDone { cmd, output, code }) => {
             shell_done(app, &cmd, &output, code)
         }
-        TermEvent::Mouse(m) => {
-            use crossterm::event::MouseEventKind;
-            let by = match m.kind {
-                MouseEventKind::ScrollUp => 3,
-                MouseEventKind::ScrollDown => -3,
-                _ => return,
-            };
-            if let Some(v) = app.view.as_mut() {
-                v.up = (v.up as isize + by).max(0) as usize;
-            } else if let Render::Full(f) = screen {
-                let view = f.view_rows(12);
-                f.scroll(by, view);
+        TermEvent::Mouse(m) => mouse(app, screen, m),
+        TermEvent::Tick => match (&mut app.view, screen) {
+            (Some(v), _) => v.edge_scroll(),
+            (None, Render::Full(f)) => f.edge_scroll(),
+            _ => {}
+        },
+        TermEvent::ColorScheme(_) => {}
+    }
+}
+
+fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
+    use crossterm::event::{MouseButton::Left, MouseEventKind as Kind};
+    let Render::Full(f) = screen else { return };
+    let (row, col) = (m.row as usize, m.column as usize);
+    let mut copied = None;
+    if let Some(v) = app.view.as_mut() {
+        match m.kind {
+            Kind::ScrollUp => v.up += 3,
+            Kind::ScrollDown => v.up = v.up.saturating_sub(3),
+            Kind::Down(Left) if row < v.window().rows => v.select.down(v.window(), row, col),
+            Kind::Drag(Left) => v.select.drag(v.window(), row, col),
+            Kind::Up(Left) if v.select.up() => {
+                let text = v.selected();
+                if text.trim().is_empty() {
+                    v.select.clear();
+                }
+                copied = Some(text);
+            }
+            _ => {}
+        }
+        if let Some(text) = copied.filter(|t: &String| !t.trim().is_empty()) {
+            app.copy_selected(&text);
+            if let (Some(v), Some((said, _))) = (app.view.as_mut(), &app.flash) {
+                v.note = said.clone();
             }
         }
-        TermEvent::ColorScheme(_) | TermEvent::Tick => {}
+        return;
+    }
+    match m.kind {
+        Kind::ScrollUp => f.scroll(3, 0),
+        Kind::ScrollDown => f.scroll(-3, 0),
+        Kind::Down(Left) if row < f.window().rows => f.select.down(f.window(), row, col),
+        Kind::Down(Left) => {
+            f.select.clear();
+            live::click(app, row - f.window().rows, col);
+        }
+        Kind::Drag(Left) => f.drag(row, col),
+        Kind::Up(Left) if f.select.up() => {
+            let text = f.selected();
+            if text.trim().is_empty() {
+                // nothing shows as selected, so Esc must not go to dropping it
+                f.select.clear();
+            }
+            app.copy_selected(&text);
+        }
+        _ => {}
     }
 }
 

@@ -10,6 +10,7 @@ pub mod menu;
 pub mod piece;
 pub mod run;
 pub mod screen;
+pub mod select;
 pub mod style;
 pub mod termcap;
 pub mod text;
