@@ -245,6 +245,7 @@ impl MockBackend {
                                 String::new()
                             },
                             together: false,
+                            message: String::new(),
                         }));
                     }
                     Request::Rewind {

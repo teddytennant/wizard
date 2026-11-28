@@ -38,6 +38,19 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             cols,
         ));
     }
+    if let Some(hold) = app.hold {
+        bottom.push(Line::blank());
+        bottom.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(
+                match hold {
+                    crate::app::Hold::Rewind => "rewinding…",
+                    _ => "loading the session…",
+                },
+                style::dim(),
+            ),
+        ]));
+    }
     for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
         let lead = if i == 0 { "↳ " } else { "  " };
         bottom.push(
@@ -994,42 +1007,31 @@ fn rewind_rows(app: &App) -> Vec<Line> {
         ]));
         return rows;
     };
-    let code = if p.can_rewind_files && !p.files.is_empty() {
-        let names: Vec<&str> = p.files.iter().map(String::as_str).take(4).collect();
-        let more = if p.files.len() > 4 {
-            format!(" +{}", p.files.len() - 4)
-        } else {
-            String::new()
-        };
-        let mut v = vec![
-            span("code  ", style::accent()),
-            plain(transcript::count(p.files.len(), "file", "files")),
-        ];
+    // every file by name: this undoes their edits, and there is no going forward again
+    let mut code = Line::new(vec![pad(), span("code  ", style::accent())]);
+    if !p.can_rewind_files {
+        code.push(span("can't be put back", style::dim()));
+    } else if p.files.is_empty() {
+        code.push(span("no edits to undo", style::dim()));
+    } else {
+        code.push(plain(transcript::count(p.files.len(), "file", "files")));
         // a backend that does not count lines says nothing rather than +0 −0
         if p.insertions + p.deletions > 0 {
-            v.push(span(format!("  +{}", p.insertions), style::ok()));
-            v.push(span(format!(" −{}", p.deletions), style::err()));
+            code.push(span(format!("  +{}", p.insertions), style::ok()));
+            code.push(span(format!(" −{}", p.deletions), style::err()));
         }
-        v.push(span(format!("  {}{more}", names.join(", ")), style::dim()));
-        v
-    } else if p.can_rewind_files {
-        vec![
-            span("code  ", style::accent()),
-            span("nothing changed since", style::dim()),
-        ]
-    } else {
-        vec![
-            span("code  ", style::dim()),
-            span("can't be put back", style::dim()),
-        ]
-    };
-    let mut l = Line::new(vec![pad()]);
-    for s in code {
-        l.push(s);
+        code.push(plain(format!("  {}", text::clean(&p.files.join(", ")))));
     }
-    rows.push(l.truncate(cols));
+    rows.extend(text::wrap(&code, cols, INDENT + 8));
+    if p.can_rewind_files && !p.files.is_empty() {
+        let warning =
+            "edits since then are undone, new files are deleted, and this can't be undone";
+        let row = Line::new(vec![pad(), span(warning, style::warn())]);
+        rows.extend(text::wrap(&row, cols, INDENT + 2));
+    }
     if !p.note.is_empty() {
-        rows.push(Line::new(vec![pad(), span(text::clean(&p.note), style::dim())]).truncate(cols));
+        let row = Line::new(vec![pad(), span(text::clean(&p.note), style::dim())]);
+        rows.extend(text::wrap(&row, cols, INDENT + 2));
     }
     let mut keys = Line::new(vec![pad()]);
     let both = p.can_rewind_conversation && p.can_rewind_files && !p.together;

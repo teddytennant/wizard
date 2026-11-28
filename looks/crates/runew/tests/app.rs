@@ -112,6 +112,7 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
         can_rewind_conversation: true,
         note: String::new(),
         together: false,
+        message: String::new(),
     }));
     scrollback(&mut app);
     key(&mut app, KeyCode::Enter);
@@ -123,18 +124,125 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
             files: true
         }]
     );
+    assert!(
+        !scrollback(&mut app).contains("rewound"),
+        "not before it is done"
+    );
+    // the cut conversation says that it is, and is not drawn again
+    app.on_event(Event::History {
+        session_id: "s2".into(),
+        items: vec![],
+    });
     assert_eq!(app.editor.text(), "do the thing");
     let sb = scrollback(&mut app);
     assert!(
         sb.contains("rewound the code and conversation to before “do the thing”"),
         "{sb}"
     );
-    // the replay of the cut conversation is not drawn again under it
-    app.on_event(Event::History {
-        session_id: "s2".into(),
-        items: vec![],
+}
+
+/// The panel for a rewind of the first message, as wizard answers it.
+fn rewind_panel(app: &mut App, files: &[&str], message: &str) -> String {
+    typed(app, "just say ok");
+    key(app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.preview_rewind(0);
+    app.on_event(Event::RewindPreview(RewindPreview {
+        can_rewind_files: true,
+        can_rewind_conversation: true,
+        together: true,
+        files: files.iter().map(|f| f.to_string()).collect(),
+        message: message.into(),
+        ..Default::default()
+    }));
+    let (rows, ..) = runew::live::build(app);
+    rows.iter().map(|l| l.text() + "\n").collect()
+}
+
+#[test]
+fn the_rewind_panel_says_what_it_does_to_files() {
+    let (mut app, _rx) = app();
+    let many = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "three.txt"];
+    let panel = rewind_panel(&mut app, &many, "just say ok");
+    assert!(
+        many.iter().all(|f| panel.contains(f)),
+        "every file: {panel}"
+    );
+    assert!(panel.contains("new files are deleted"), "{panel}");
+    let (mut app, _rx) = self::app();
+    let panel = rewind_panel(&mut app, &[], "just say ok");
+    assert!(
+        panel.contains("no edits to undo") && !panel.contains("deleted"),
+        "{panel}"
+    );
+}
+
+#[test]
+fn a_rewind_of_another_message_than_the_one_named_is_refused() {
+    let (mut app, mut rx) = app();
+    let panel = rewind_panel(&mut app, &["two.txt"], "reply pineapple");
+    assert!(panel.contains("nothing was changed"), "{panel}");
+    sent(&mut rx);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty());
+    // what a shell command printed goes out in front of the message
+    let (mut app, _rx) = self::app();
+    let panel = rewind_panel(&mut app, &[], "$ ls\na.rs\n\njust say ok");
+    assert!(!panel.contains("nothing was changed"), "{panel}");
+}
+
+#[test]
+fn a_rewind_that_fails_is_not_said_to_have_happened() {
+    let (mut app, mut rx) = app();
+    rewind_panel(&mut app, &["a.rs"], "just say ok");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: "rewind failed: a snapshot is missing".into(),
     });
-    assert!(app.commits.is_empty());
+    let sb = scrollback(&mut app);
+    assert!(!sb.contains("rewound") && app.user_turns.len() == 1, "{sb}");
+    assert!(app.editor.is_empty());
+    // and the next message goes out
+    typed(&mut app, "go on");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("go on".into())]);
+}
+
+#[test]
+fn a_message_sent_while_a_session_loads_waits_for_it() {
+    let (mut app, mut rx) = app();
+    app.hold = Some(runew::app::Hold::Start);
+    typed(&mut app, "reply pineapple");
+    key(&mut app, KeyCode::Enter);
+    // neither Enter nor a warning on the way lets it go early
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Warn,
+        text: "an MCP server is slow".into(),
+    });
+    assert!(sent(&mut rx).is_empty() && app.turn.is_none());
+    let (rows, ..) = runew::live::build(&mut app);
+    assert!(rows
+        .iter()
+        .any(|l| l.text().contains("loading the session")));
+    app.on_event(Event::History {
+        session_id: "s1".into(),
+        items: vec![agent_core::HistoryItem::User("earlier".into())],
+    });
+    app.on_event(Event::Ready {
+        session_id: "s1".into(),
+        config: Default::default(),
+    });
+    let got = sent(&mut rx);
+    assert!(
+        got.contains(&Request::Prompt("reply pineapple".into())),
+        "{got:?}"
+    );
+    assert_eq!(app.user_turns, ["earlier", "reply pineapple"]);
+    let sb = scrollback(&mut app);
+    assert!(sb.find("earlier") < sb.find("reply pineapple"), "{sb}");
 }
 
 /// The question has been on screen, whole, for long enough to be answered.

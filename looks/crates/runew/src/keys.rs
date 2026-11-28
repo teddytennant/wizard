@@ -321,11 +321,15 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
             app.flash(format!("model · {}", item.label));
         }
         Kind::Sessions => {
-            if app.turn.is_some() {
-                app.flash("finish or stop the turn first (esc)");
+            if app.turn.is_some() || app.hold.is_some() {
+                app.flash(match app.hold {
+                    Some(_) => "the session is still loading",
+                    None => "finish or stop the turn first (esc)",
+                });
                 return;
             }
             app.land_payout();
+            app.hold = Some(crate::app::Hold::Switch);
             app.send(Request::LoadSession(item.value.clone()));
         }
         Kind::History => {

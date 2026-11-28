@@ -490,6 +490,39 @@ pub struct RewindCandidate {
     /// The first line of the prompt that started it, as wizard shortened it.
     pub prompt: String,
     pub files: Vec<String>,
+    /// The row after its turn number, as it came.
+    detail: String,
+}
+
+impl RewindCandidate {
+    /// Wizard keeps the first line of a message, cut to this many characters.
+    const PROMPT_CHARS: usize = 120;
+
+    fn snippet(prompt: &str) -> String {
+        let first = prompt.lines().next().unwrap_or("");
+        let cut: String = first.chars().take(Self::PROMPT_CHARS).collect();
+        cut.trim().to_string()
+    }
+
+    /// What follows `prompt` on the row, when the row is that message's.
+    fn after(&self, prompt: &str) -> Option<&str> {
+        let rest = self.detail.strip_prefix(&Self::snippet(prompt))?;
+        (rest.is_empty() || rest.starts_with(" · ")).then_some(rest)
+    }
+
+    /// The files of this turn. Knowing the message tells a ` · ` in it from the one before
+    /// the files.
+    fn files_of(&self, prompt: Option<&String>) -> Vec<String> {
+        match prompt.and_then(|p| self.after(p)) {
+            Some("") => Vec::new(),
+            Some(rest) => split_files(rest.trim_start_matches(" · ")),
+            None => self.files.clone(),
+        }
+    }
+}
+
+fn split_files(s: &str) -> Vec<String> {
+    s.split(", ").map(str::to_string).collect()
 }
 
 /// Wizard's `/rewind` list (`rewind to before turn:` then `  12 — prompt · a.rs, b.rs` rows),
@@ -498,20 +531,19 @@ pub fn parse_rewind_list(text: &str) -> Vec<RewindCandidate> {
     let mut v: Vec<RewindCandidate> = text
         .lines()
         .filter_map(|l| {
-            let (n, rest) = l.trim().split_once(" — ").or_else(|| {
-                // a candidate with neither prompt nor files is a bare number
-                let t = l.trim();
-                t.parse::<u64>().ok().map(|_| (t, ""))
-            })?;
+            // a candidate with neither prompt nor files has nothing after the dash
+            let (n, rest) = l.trim().split_once('—')?;
             let turn = n.trim().parse().ok()?;
-            let (prompt, files) = match rest.rsplit_once(" · ") {
-                Some((p, f)) => (p.to_string(), f.split(", ").map(str::to_string).collect()),
-                None => (rest.to_string(), Vec::new()),
+            let detail = rest.trim().to_string();
+            let (prompt, files) = match detail.rsplit_once(" · ") {
+                Some((p, f)) => (p.to_string(), split_files(f)),
+                None => (detail.clone(), Vec::new()),
             };
             Some(RewindCandidate {
                 turn,
                 prompt,
                 files,
+                detail,
             })
         })
         .collect();
@@ -519,31 +551,79 @@ pub fn parse_rewind_list(text: &str) -> Vec<RewindCandidate> {
     v
 }
 
-/// The candidate for the `turn`th user message of `prompts`. Wizard lists its most recent
-/// turns, so they are lined up from the newest end, and a prompt that does not start the way
-/// the candidate's does is looked for by its text instead.
+/// The candidate for the `turn`th user message of `prompts`, or `None` unless it is certain:
+/// going back to another one deletes work nobody agreed to lose.
+///
+/// Wizard lists its most recent turns, so they are lined up from the newest end, and this
+/// message and every one after it has to be its row's. Otherwise a turn is missing on one
+/// side, and only a message that is there exactly once on both is still known.
 pub fn rewind_target<'a>(
     turn: usize,
     prompts: &[String],
     cands: &'a [RewindCandidate],
 ) -> Option<&'a RewindCandidate> {
     let want = prompts.get(turn)?;
-    let first = want.lines().next().unwrap_or("").trim();
-    let fits = |c: &RewindCandidate| {
-        let p = c.prompt.trim().trim_end_matches(['…', '.']).trim();
-        p.is_empty() || first.starts_with(p) || p.starts_with(first)
-    };
     let from_end = prompts.len() - turn;
-    if let Some(c) = cands.len().checked_sub(from_end).and_then(|i| cands.get(i)) {
-        if fits(c) {
-            return Some(c);
+    if let Some(rows) = cands.len().checked_sub(from_end).map(|i| &cands[i..]) {
+        let mut pairs = prompts[turn..].iter().zip(rows);
+        // a command of the user's own is expanded before it is a turn, so its row differs
+        let same = |(p, c): (&String, &RewindCandidate)| c.after(p).is_some() || p.starts_with('/');
+        if rows[0].after(want).is_some() && pairs.all(same) {
+            return Some(&rows[0]);
         }
     }
-    // the same text may have been sent twice; take the one nearest the end's alignment
-    cands
+    let mut rows = cands.iter().filter(|c| c.after(want).is_some());
+    let only = rows.next().filter(|_| rows.next().is_none())?;
+    let said = RewindCandidate::snippet(want);
+    let times = prompts
         .iter()
-        .rev()
-        .find(|c| !c.prompt.trim().is_empty() && fits(c))
+        .filter(|p| RewindCandidate::snippet(p) == said)
+        .count();
+    (times == 1 && !said.is_empty()).then_some(only)
+}
+
+/// Every file going back to before `target` changes: wizard undoes that turn's edits and
+/// those of all the turns after it.
+pub fn rewind_files(
+    target: &RewindCandidate,
+    prompts: &[String],
+    cands: &[RewindCandidate],
+) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    let offset = prompts.len() as isize - cands.len() as isize;
+    for (i, c) in cands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.turn >= target.turn)
+    {
+        let prompt = usize::try_from(i as isize + offset)
+            .ok()
+            .and_then(|i| prompts.get(i));
+        for f in c.files_of(prompt) {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+    }
+    files
+}
+
+/// What wizard's answer to `/rewind <n>` says it did to files, in plain words. It lists files
+/// it deleted as restored too; `exists` tells them apart.
+pub fn rewind_report(said: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let (_, rest) = said.split_once(": restored ")?;
+    let names = rest.rsplit_once("; conversation").map_or(rest, |(n, _)| n);
+    let (back, gone): (Vec<String>, Vec<String>) = split_files(names.trim())
+        .into_iter()
+        .partition(|f| exists(f));
+    let mut parts = Vec::new();
+    if !back.is_empty() {
+        parts.push(format!("put back {}", back.join(", ")));
+    }
+    if !gone.is_empty() {
+        parts.push(format!("deleted {}", gone.join(", ")));
+    }
+    Some(format!("rewind {}", parts.join(" and ")))
 }
 
 pub fn parse_usage(text: &str) -> Option<Usage> {
@@ -642,16 +722,48 @@ mod rewind_tests {
         assert!(parse_rewind_list("nothing to rewind yet").is_empty());
     }
 
+    fn turn(turn: usize, prompts: &[&str], list: &str) -> Option<u64> {
+        let prompts: Vec<String> = prompts.iter().map(|p| p.to_string()).collect();
+        rewind_target(turn, &prompts, &parse_rewind_list(list)).map(|c| c.turn)
+    }
+
     #[test]
     fn a_message_lines_up_from_the_newest_end() {
-        let cands = parse_rewind_list("  5 — second\n  4 — first");
-        let prompts = vec![
-            "old, before the window".to_string(),
-            "first".into(),
-            "second".into(),
-        ];
-        assert_eq!(rewind_target(2, &prompts, &cands).map(|c| c.turn), Some(5));
-        assert_eq!(rewind_target(1, &prompts, &cands).map(|c| c.turn), Some(4));
-        assert_eq!(rewind_target(0, &prompts, &cands), None);
+        let prompts = ["old, before the window", "first", "second"];
+        let list = "  5 — second\n  4 — first";
+        assert_eq!(turn(2, &prompts, list), Some(5));
+        assert_eq!(turn(1, &prompts, list), Some(4));
+        assert_eq!(turn(0, &prompts, list), None);
+        // the same words twice are told apart by where they are
+        let list = "  3 — ok\n  2 — ok · a.rs\n  1 — go";
+        assert_eq!(turn(1, &["go", "ok", "ok"], list), Some(2));
+        // a command of the user's own is expanded, so its row reads differently
+        assert_eq!(
+            turn(0, &["go", "/mine"], "  2 — Do this\n  1 — go"),
+            Some(1)
+        );
+        // wizard keeps the first line, cut to 120 characters
+        let long = "x".repeat(200);
+        let list = format!("  2 — {}\n  1 — one", "x".repeat(120));
+        assert_eq!(turn(1, &["one\ntwo", &long], &list), Some(2));
+        assert_eq!(turn(0, &["one\ntwo", &long], &list), Some(1));
+        // a message may look like one with files, and a turn may have neither
+        assert_eq!(turn(0, &["a · b", ""], "  2 — \n  1 — a · b"), Some(1));
+    }
+
+    #[test]
+    fn a_message_that_may_be_another_is_not_rewound() {
+        // the frontend is one message short, or long
+        assert_eq!(
+            turn(0, &["ok", "ok"], "  3 — ok\n  2 — new\n  1 — ok"),
+            None
+        );
+        assert_eq!(turn(1, &["a", "ok", "b"], "  2 — ok\n  1 — ok"), None);
+        // one that only starts the same is another message
+        assert_eq!(turn(0, &["ok"], "  1 — okay, delete it"), None);
+        assert_eq!(turn(0, &["fix it"], "  1 — fix"), None);
+        // a turn nobody typed (wizard's own) shifts the rows, but this text is there once
+        let list = "  3 — b\n  2 — wizard's own\n  1 — a";
+        assert_eq!(turn(0, &["a", "b"], list), Some(1));
     }
 }

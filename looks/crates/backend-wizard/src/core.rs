@@ -145,6 +145,8 @@ pub struct Core {
     rewind: Option<(RewindJob, String)>,
     /// Wizard's own turn number for a user message, from the last preview.
     rewind_turns: HashMap<usize, u64>,
+    /// What a rewind did to files, to say once the cut session is loaded.
+    rewound: Option<String>,
     out: Vec<Action>,
 }
 
@@ -176,6 +178,7 @@ impl Core {
             prompts: Vec::new(),
             rewind: None,
             rewind_turns: HashMap::new(),
+            rewound: None,
             out: Vec::new(),
         }
     }
@@ -531,6 +534,8 @@ impl Core {
         let Some(sid) = self.session.clone() else {
             return;
         };
+        // a preview from before this turn no longer lists all that a rewind would undo
+        self.rewind_turns.clear();
         if self.command_of(&text).is_none() {
             self.prompts.push(text.clone());
         }
@@ -698,7 +703,11 @@ impl Core {
             }
             Pending::LoadSession { id, startup } => {
                 let replay = self.replay.take();
+                let rewound = self.rewound.take();
                 if let Some(e) = err {
+                    if let Some(text) = rewound {
+                        self.notice(NoticeLevel::Info, text);
+                    }
                     let text = wire::rpc_error_text(e);
                     if startup {
                         self.notice(
@@ -736,6 +745,9 @@ impl Core {
                     session_id: id,
                     config,
                 });
+                if let Some(text) = rewound {
+                    self.notice(NoticeLevel::Info, text);
+                }
                 // wizard keeps no usage for a loaded session, but `/status` answers with the
                 // size of the loaded context; without it the sidebar says 0 tokens
                 self.probe_after_load = true;
@@ -830,9 +842,13 @@ impl Core {
                                 self.rewind_turns.insert(turn, c.turn);
                                 p.can_rewind_conversation = true;
                                 p.can_rewind_files = true;
-                                p.files = c.files.clone();
+                                p.files = wire::rewind_files(c, &self.prompts, &cands);
+                                p.message = self.prompts[turn].clone();
                             }
-                            None => p.note = "wizard has no checkpoint for that message".into(),
+                            None => {
+                                p.note = "wizard's list has no turn that is certainly this message"
+                                    .into()
+                            }
                         }
                         self.emit(Event::RewindPreview(p));
                         self.pump();
@@ -842,6 +858,11 @@ impl Core {
                         if said.starts_with("rewound") {
                             self.prompts.truncate(turn);
                             self.rewind_turns.clear();
+                            // said after the reload, which starts the transcript over
+                            let here = format!("{}/", self.cwd);
+                            self.rewound =
+                                wire::rewind_report(said, |f| std::path::Path::new(f).exists())
+                                    .map(|t| t.replace(&here, ""));
                             // the session file was cut: load it again so the frontend gets the
                             // conversation as it now is
                             match self.session.clone() {

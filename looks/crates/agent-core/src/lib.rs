@@ -168,7 +168,12 @@ pub struct RewindPreview {
     pub turn: usize,
     /// Files can be put back to how they were before that message.
     pub can_rewind_files: bool,
-    /// Paths that would change, as the backend reports them.
+    /// The message the backend would go back to before, for a frontend to check against the
+    /// one it shows. Empty when the backend does not say.
+    #[serde(default)]
+    pub message: String,
+    /// Paths that would change, as the backend reports them: every edit since that message,
+    /// by it and by the ones after it.
     pub files: Vec<String>,
     pub insertions: usize,
     pub deletions: usize,

@@ -169,6 +169,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let caps = Caps::from_env();
     let mut app = App::new(caps, o.cwd.clone(), tx.clone());
     app.fullscreen = !o.inline;
+    app.hold = o.resume.as_ref().map(|_| runew::app::Hold::Start);
     if !o.mock || std::env::var_os("RUNEW_STATE_DIR").is_some() {
         if let Some(d) = state_dir() {
             app.load_history(d.join("history.jsonl"));

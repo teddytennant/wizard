@@ -613,6 +613,7 @@ fn preview(turn: usize) -> RewindPreview {
         can_rewind_conversation: true,
         note: String::new(),
         together: false,
+        message: String::new(),
     }
 }
 

@@ -139,6 +139,16 @@ fn in_background(call: &ToolCall) -> bool {
             .is_some_and(|o| o.contains("moved to background task"))
 }
 
+/// What messages wait for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// The session rune was started with. It is there, or a new one in its place, at `Ready`.
+    Start,
+    /// Another session, or this one being cut: a refusal comes as a notice and nothing more.
+    Switch,
+    Rewind,
+}
+
 /// What kind of thing went into the scrollback last, for the spacing between things.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -291,6 +301,12 @@ pub struct App {
     pub rewind: Option<Rewind>,
     /// A rewind cut the conversation: the history that follows is already in the scrollback.
     skip_history: bool,
+    /// The rewind that was asked for, until the cut conversation says that it happened:
+    /// what it is, and whether of the conversation and of the files.
+    rewinding: Option<(Rewind, bool, bool)>,
+    /// The session is loading or being cut, and messages wait for it: one that went out first
+    /// would be out of the list that a rewind counts messages in.
+    pub hold: Option<Hold>,
     /// When Esc was last pressed with nothing to stop, for Esc Esc.
     pub esc_at: Option<Instant>,
     /// The Rex block a pop-out opened, replaced by the next one.
@@ -449,6 +465,8 @@ impl App {
             user_turns: Vec::new(),
             rewind: None,
             skip_history: false,
+            rewinding: None,
+            hold: None,
             esc_at: None,
             popout_block: None,
             log: Vec::new(),
@@ -602,6 +620,7 @@ impl App {
                 if self.turn.as_ref().is_some_and(|t| t.stopping) {
                     self.end_turn(StopReason::Cancelled);
                 }
+                self.release();
                 // the session list can take seconds; ask once now so /resume is instant
                 if !self.sessions_asked {
                     self.sessions_asked = true;
@@ -651,6 +670,7 @@ impl App {
                             _ => None,
                         })
                         .collect();
+                    self.finish_rewind();
                 } else {
                     self.replay(items);
                 }
@@ -755,10 +775,17 @@ impl App {
                 }
             }
             Event::RewindPreview(p) => {
-                if let Some(r) = &mut self.rewind {
-                    if r.turn == p.turn {
-                        r.preview = Some(p);
+                if let Some(r) = self.rewind.as_mut().filter(|r| r.turn == p.turn) {
+                    let mut p = p;
+                    // a shell command's output may have gone out in front of it
+                    if !p.message.is_empty() && !p.message.trim().ends_with(r.text.trim()) {
+                        (p.can_rewind_files, p.can_rewind_conversation) = (false, false);
+                        p.files.clear();
+                        p.note = "wizard counts these messages differently, so it could go back \
+                                  to another one; nothing was changed"
+                            .into();
                     }
+                    r.preview = Some(p);
                 }
             }
         }
@@ -790,7 +817,26 @@ impl App {
         self.usage = u;
     }
 
+    /// What messages were waiting for is over: the next one goes.
+    fn release(&mut self) {
+        // still here, so the cut conversation never came
+        self.rewinding = None;
+        self.skip_history = false;
+        if self.hold.take().is_some() && self.turn.is_none() {
+            self.after_turn();
+        }
+    }
+
     fn on_notice(&mut self, level: NoticeLevel, text: String) {
+        let refused = !matches!(level, NoticeLevel::Info)
+            && matches!(self.hold, Some(Hold::Switch | Hold::Rewind));
+        self.show_notice(level, text);
+        if refused {
+            self.release();
+        }
+    }
+
+    fn show_notice(&mut self, level: NoticeLevel, text: String) {
         if self.provider_wanted {
             if let Some(mut list) = crate::menu::List::providers(&text) {
                 self.provider_wanted = false;
@@ -1353,10 +1399,15 @@ impl App {
             }
             return;
         }
+        if text.starts_with('/') && self.hold.is_some() {
+            self.flash("the session is still loading");
+            self.editor.set_text(&text);
+            return;
+        }
         if text.starts_with('/') && self.local_command(&text) {
             return;
         }
-        if self.turn.is_some() || self.pending.is_some() {
+        if self.turn.is_some() || self.pending.is_some() || self.hold.is_some() {
             self.queue.push(text);
             return;
         }
@@ -1663,7 +1714,7 @@ impl App {
     /// own, with no payout: mid-turn it waits for the end, and goes before queued messages,
     /// so its end is never taken for theirs.
     pub fn quiet_command(&mut self, text: &str) {
-        if self.turn.is_some() || self.pending.is_some() {
+        if self.turn.is_some() || self.pending.is_some() || self.hold.is_some() {
             self.quiet_queue.push_back(text.to_string());
             return;
         }
@@ -1709,6 +1760,10 @@ impl App {
 
     /// Esc Esc: pick an earlier message to go back to.
     pub fn open_rewind(&mut self) {
+        if self.hold.is_some() {
+            self.flash("the session is still loading");
+            return;
+        }
         if self.user_turns.is_empty() {
             self.flash("nothing to rewind yet");
             return;
@@ -1741,7 +1796,28 @@ impl App {
             conversation,
             files,
         });
-        self.skip_history = conversation;
+        self.rewinding = Some((r, conversation, files));
+        if conversation {
+            // it has happened when the cut conversation comes back
+            self.skip_history = true;
+            self.hold = Some(Hold::Rewind);
+        } else {
+            self.finish_rewind();
+        }
+    }
+
+    fn draft_under(&self, text: &str) -> String {
+        match self.editor.text() {
+            "" => text.to_string(),
+            draft => format!("{text}\n\n{draft}"),
+        }
+    }
+
+    /// The rewind happened.
+    fn finish_rewind(&mut self) {
+        let Some((r, conversation, files)) = self.rewinding.take() else {
+            return;
+        };
         let what = match (conversation, files) {
             (true, true) => "code and conversation",
             (true, false) => "conversation",
@@ -1756,22 +1832,20 @@ impl App {
         row.push(span(format!("“{first}”"), style::bold()));
         if let Some(p) = r.preview.as_ref().filter(|_| files) {
             if !p.files.is_empty() {
-                row.push(span(
-                    format!(
-                        "  {} · +{} −{}",
-                        transcript::count(p.files.len(), "file", "files"),
-                        p.insertions,
-                        p.deletions
-                    ),
-                    style::dim(),
-                ));
+                let mut said = transcript::count(p.files.len(), "file", "files");
+                // a backend that does not count lines says nothing rather than +0 −0
+                if p.insertions + p.deletions > 0 {
+                    said.push_str(&format!(" · +{} −{}", p.insertions, p.deletions));
+                }
+                row.push(span(format!("  {said}"), style::dim()));
             }
         }
         self.gap(Block::Notice);
         self.commits.push(Piece::Rows(vec![row]));
         if conversation {
-            self.user_turns.truncate(r.turn);
-            self.editor.set_text(&r.text);
+            // anything typed meanwhile stays, under the message
+            let draft = self.draft_under(&r.text);
+            self.editor.set_text(&draft);
             // in the full transcript, say where the conversation the model still has ends
             let users: Vec<usize> = (self.session_log_start..self.log.len())
                 .filter(|&i| matches!(self.log[i], LogEntry::User(_)))

@@ -591,3 +591,62 @@ fn a_rewind_preview_mid_turn_says_why_it_cannot() {
     let evs = drain(&mut run);
     assert!(evs.iter().any(|e| matches!(e, Event::RewindPreview(p) if !p.can_rewind_conversation && p.note.contains("turn"))));
 }
+
+/// A rewind undoes the edits of the chosen message and of every one after it, so a preview
+/// that names only the chosen one's says nothing will change and then deletes files.
+#[test]
+fn a_rewind_preview_names_the_files_of_every_later_message() {
+    let mut run = ready();
+    run.inbound(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"rewind","description":"d"}]}}}),
+    );
+    for text in ["just say ok", "create three.txt", "and change it"] {
+        run.request(Request::Prompt(text.into()));
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    }
+    drain(&mut run);
+    run.request(Request::RewindPreview { turn: 0 });
+    let id = run.core.rewind_request_id().unwrap();
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "rewind to before turn:\n  3 — and change it · three.txt, b.rs\n  2 — create three.txt · three.txt\n  1 — just say ok\n",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let evs = drain(&mut run);
+    let p = evs
+        .iter()
+        .find_map(|e| match e {
+            Event::RewindPreview(p) => Some(p.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(p.files, ["three.txt", "b.rs"]);
+    assert_eq!(p.message, "just say ok");
+
+    // what it did is said once the cut session is back
+    run.request(Request::Rewind {
+        turn: 0,
+        conversation: true,
+        files: true,
+    });
+    let id = run.core.rewind_request_id().unwrap();
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "rewound to before turn 1: restored /nowhere/three.txt; conversation truncated",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let id = last_id(&run, "session/load");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":[]}}));
+    let evs = drain(&mut run);
+    let at = |f: &dyn Fn(&Event) -> bool| evs.iter().position(f);
+    let ready = at(&|e| matches!(e, Event::Ready { .. })).expect("reloaded");
+    let said = at(
+        &|e| matches!(e, Event::Notice { text, .. } if text == "rewind deleted /nowhere/three.txt"),
+    );
+    assert!(said.is_some_and(|s| s > ready), "{evs:?}");
+}
