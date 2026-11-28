@@ -61,10 +61,50 @@ impl Default for MarkdownOptions {
     }
 }
 
+/// A row that goes on with the source line of the row above it, for putting the line back
+/// together when it is copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Join {
+    /// Index of the row.
+    pub row: usize,
+    /// What the wrap dropped between the two: the spaces it broke at, or nothing in a word.
+    pub glue: String,
+    /// Cells before the row's text: an indent, a quote bar.
+    pub skip: usize,
+}
+
 /// Render `src` into lines no wider than `width` (a zero width renders nothing).
 pub fn render(src: &str, width: u16, theme: &Theme, opts: &MarkdownOptions) -> Vec<Line<'static>> {
+    render_joins(src, width, theme, opts).0
+}
+
+/// What was dropped between each of `rows` and the one before it when `line` was wrapped.
+/// The first has nothing before it.
+pub fn wrap_glue<S: AsRef<str>>(line: &str, rows: &[S]) -> Vec<String> {
+    let mut rest = line;
+    rows.iter()
+        .map(|row| {
+            let row = row.as_ref();
+            let text = rest.trim_start_matches(' ');
+            // the row's own leading spaces are in the row
+            let own = row.len() - row.trim_start_matches(' ').len();
+            let gap = (rest.len() - text.len()).saturating_sub(own);
+            let glue = rest[..gap].to_string();
+            rest = rest[gap..].get(row.len()..).unwrap_or("");
+            glue
+        })
+        .collect()
+}
+
+/// `render`, and which rows go on with the line above them.
+pub fn render_joins(
+    src: &str,
+    width: u16,
+    theme: &Theme,
+    opts: &MarkdownOptions,
+) -> (Vec<Line<'static>>, Vec<Join>) {
     if width == 0 {
-        return Vec::new();
+        return Default::default();
     }
     let src = crate::width::normalize_newlines(src);
     let src = if src.contains('\x1b') {
@@ -113,6 +153,7 @@ struct Renderer<'t> {
     opts: MarkdownOptions,
     width: usize,
     out: Vec<Line<'static>>,
+    joins: Vec<Join>,
     ctx: Vec<Ctx>,
     inline: Vec<Span<'static>>,
     styles: Vec<Style>,
@@ -144,6 +185,7 @@ impl<'t> Renderer<'t> {
             opts,
             width,
             out: Vec::new(),
+            joins: Vec::new(),
             ctx: Vec::new(),
             inline: Vec::new(),
             styles: vec![Style::new().fg(t.markdown_text)],
@@ -264,6 +306,27 @@ impl<'t> Renderer<'t> {
         self.out.push(Line::from(line));
     }
 
+    /// Emit the rows `line` was wrapped into.
+    fn emit_wrapped(&mut self, line: &[Span<'static>], rows: Vec<Vec<Span<'static>>>) {
+        let glue = row_glue(line, &rows);
+        for (row, glue) in rows.into_iter().zip(glue) {
+            let width = spans_width(&row);
+            self.emit(row);
+            self.join(glue, width);
+        }
+    }
+
+    /// The row just emitted, with `width` cells of text at its end, goes on with the row above.
+    fn join(&mut self, glue: Option<String>, width: usize) {
+        if let (Some(glue), Some(line)) = (glue, self.out.last()) {
+            self.joins.push(Join {
+                row: self.out.len() - 1,
+                glue,
+                skip: line.width().saturating_sub(width),
+            });
+        }
+    }
+
     fn blank(&mut self) {
         if self.in_quote() {
             let bar = Style::new().fg(self.t.markdown_block_quote);
@@ -328,9 +391,8 @@ impl<'t> Renderer<'t> {
         self.begin_block();
         let avail = self.avail();
         for logical in split_spans_on_newline(spans) {
-            for row in wrap_spans(&logical, avail, self.word_wrap()) {
-                self.emit(row);
-            }
+            let rows = wrap_spans(&logical, avail, self.word_wrap());
+            self.emit_wrapped(&logical, rows);
         }
     }
 
@@ -755,12 +817,10 @@ impl<'t> Renderer<'t> {
         let mut lines = syntax::highlight(syntax, &text, t);
         let bg = self.opts.code_bg.then_some(t.background_panel);
         let fence_style = Style::new().fg(t.text_muted);
-        let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+        let mut rows: Vec<(Vec<Span<'static>>, Option<String>)> = Vec::new();
         if !self.opts.conceal {
-            rows.push(vec![Span::styled(
-                format!("```{}", block.lang.trim()),
-                fence_style,
-            )]);
+            let fence = format!("```{}", block.lang.trim());
+            rows.push((vec![Span::styled(fence, fence_style)], None));
         }
         let pad = if bg.is_some() { 1 } else { 0 };
         let avail = self.avail().saturating_sub(pad * 2).max(1);
@@ -771,18 +831,19 @@ impl<'t> Renderer<'t> {
                 } else {
                     WrapMode::Char
                 };
-                for r in wrap_spans(&line, avail, mode) {
-                    rows.push(r);
-                }
+                let wrapped = wrap_spans(&line, avail, mode);
+                let glue = row_glue(&line, &wrapped);
+                rows.extend(wrapped.into_iter().zip(glue));
             } else {
-                rows.push(line);
+                rows.push((line, None));
             }
         }
         if !self.opts.conceal {
-            rows.push(vec![Span::styled("```", fence_style)]);
+            rows.push((vec![Span::styled("```", fence_style)], None));
         }
         let full = self.avail();
-        for mut row in rows {
+        for (mut row, glue) in rows {
+            let width = spans_width(&row);
             if let Some(bg) = bg {
                 row.insert(0, Span::raw(" "));
                 let used = spans_width(&row);
@@ -791,7 +852,9 @@ impl<'t> Renderer<'t> {
                     s.style = s.style.bg(bg);
                 }
             }
+            let fill = spans_width(&row).saturating_sub(width + pad);
             self.emit(row);
+            self.join(glue, width + fill);
         }
         self.block_end = self.cur.end;
         self.end_block();
@@ -808,13 +871,9 @@ impl<'t> Renderer<'t> {
         let style = Style::new().fg(self.t.text_muted);
         let avail = self.avail();
         for line in text.split('\n') {
-            for row in wrap_spans(
-                &[Span::styled(line.to_string(), style)],
-                avail,
-                self.word_wrap(),
-            ) {
-                self.emit(row);
-            }
+            let line = [Span::styled(line.to_string(), style)];
+            let rows = wrap_spans(&line, avail, self.word_wrap());
+            self.emit_wrapped(&line, rows);
         }
         self.block_end = self.cur.end;
         self.end_block();
@@ -967,13 +1026,27 @@ impl<'t> Renderer<'t> {
         self.end_block();
     }
 
-    fn finish(mut self) -> Vec<Line<'static>> {
+    fn finish(mut self) -> (Vec<Line<'static>>, Vec<Join>) {
         self.flush_inline();
         while matches!(self.out.last(), Some(l) if l.spans.is_empty()) {
             self.out.pop();
         }
-        self.out
+        (self.out, self.joins)
     }
+}
+
+/// `wrap_glue` of spans, `None` for the first row.
+fn row_glue(line: &[Span], rows: &[Vec<Span>]) -> Vec<Option<String>> {
+    let text = |spans: &[Span]| spans.iter().map(|s| &*s.content).collect::<String>();
+    let rows: Vec<String> = rows.iter().map(|r| text(r)).collect();
+    let mut glue: Vec<_> = wrap_glue(&text(line), &rows)
+        .into_iter()
+        .map(Some)
+        .collect();
+    if let Some(first) = glue.first_mut() {
+        *first = None;
+    }
+    glue
 }
 
 fn spans_text(spans: &[Span<'static>]) -> String {
