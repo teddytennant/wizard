@@ -15,6 +15,7 @@ pub const LOCAL: &[(&str, &str)] = &[
     ("clear", "start a new session"),
     ("resume", "open an earlier session"),
     ("model", "switch model"),
+    ("provider", "switch provider"),
     ("copy", "copy the last reply"),
     ("view", "the whole session, nothing cut"),
     ("rewind", "go back to before an earlier message"),
@@ -173,7 +174,7 @@ pub fn refresh_menu(app: &mut App) {
     let cursor = app.editor.cursor();
     let keep_other = matches!(
         app.menu.as_ref().map(|m| m.kind),
-        Some(Kind::Models | Kind::Sessions | Kind::History | Kind::Rewind)
+        Some(Kind::Models | Kind::Sessions | Kind::History | Kind::Rewind | Kind::Providers)
     );
     if keep_other {
         return;
@@ -264,13 +265,21 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
             true
         }
         KeyCode::Char(c)
-            if matches!(kind, Kind::Models | Kind::Sessions | Kind::Rewind) && !ctrl =>
+            if matches!(
+                kind,
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+            ) && !ctrl =>
         {
             let q = format!("{}{c}", m.query);
             m.filter(&q);
             true
         }
-        KeyCode::Backspace if matches!(kind, Kind::Models | Kind::Sessions | Kind::Rewind) => {
+        KeyCode::Backspace
+            if matches!(
+                kind,
+                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+            ) =>
+        {
             let mut q = m.query.clone();
             q.pop();
             m.filter(&q);
@@ -321,6 +330,10 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         }
         Kind::History => {
             app.editor.set_text(&item.value);
+        }
+        Kind::Providers => {
+            app.quiet_command(&format!("/provider use {}", item.value));
+            app.flash(format!("provider · {}", item.label));
         }
         Kind::Rewind => {
             if let Ok(turn) = item.value.parse() {

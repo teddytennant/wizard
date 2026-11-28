@@ -493,7 +493,11 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
 fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     let mut rows = Vec::new();
     // lists with a filter of their own show it, so what is typed is never invisible
-    if matches!(m.kind, Kind::Models | Kind::Sessions | Kind::Rewind) && !m.query.is_empty() {
+    if matches!(
+        m.kind,
+        Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+    ) && !m.query.is_empty()
+    {
         rows.push(Line::new(vec![
             plain("  "),
             span(format!("{} ", m.title), style::accent()),
@@ -504,7 +508,14 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     if m.loading && m.shown.is_empty() {
         rows.push(Line::new(vec![
             plain("  "),
-            span("loading sessions…", style::dim()),
+            span(
+                if m.kind == Kind::Providers {
+                    "loading providers…"
+                } else {
+                    "loading sessions…"
+                },
+                style::dim(),
+            ),
         ]));
         return rows;
     }

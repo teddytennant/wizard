@@ -22,6 +22,8 @@ pub enum Kind {
     History,
     /// The user's earlier messages, to go back to.
     Rewind,
+    /// wizard's configured providers.
+    Providers,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +176,57 @@ impl List {
             }
         }
         List::new(Kind::History, "history", all)
+    }
+
+    /// A provider list still on its way from wizard.
+    pub fn providers_loading() -> List {
+        let mut l = List::new(Kind::Providers, "providers", Vec::new());
+        l.loading = true;
+        l
+    }
+
+    /// wizard's answer to a bare `/provider` (`  name (kind) model @ url (this session)` rows) as
+    /// a list: Enter uses the one picked. `None` when the text is not that answer.
+    pub fn providers(text: &str) -> Option<List> {
+        let t = text.trim_start();
+        if !t.starts_with("configured providers:") {
+            return None;
+        }
+        let mut items = Vec::new();
+        let mut current = None;
+        for l in t.lines().skip(1) {
+            let l = l.trim();
+            let (l, here) = match l.strip_suffix("(this session)") {
+                Some(rest) => (rest.trim_end(), true),
+                None => (l, false),
+            };
+            let Some((name, rest)) = l.split_once(" (") else {
+                continue;
+            };
+            let Some((kind, rest)) = rest.split_once(") ") else {
+                continue;
+            };
+            // a provider with no URL ends in a bare `@`
+            let model = rest.split(" @").next().unwrap_or("").trim();
+            if here {
+                current = Some(items.len());
+            }
+            items.push(Item {
+                label: name.to_string(),
+                detail: if here {
+                    format!("{kind} · {model} · current")
+                } else {
+                    format!("{kind} · {model}")
+                },
+                value: name.to_string(),
+                takes_arg: false,
+            });
+        }
+        let mut l = List::new(Kind::Providers, "providers", items);
+        if let Some(i) = current {
+            l.sel = i;
+        }
+        Some(l)
     }
 
     /// The user's messages this session, newest first, to rewind to. `value` is the turn.
@@ -395,6 +448,25 @@ mod tests {
         let mut l = List::slash(&cmds, &[]);
         l.filter("mode");
         assert_eq!(l.selected().unwrap().value, "mode");
+    }
+
+    #[test]
+    fn wizards_provider_answer_becomes_a_list() {
+        let text = "configured providers:\n  xai (xaioauth) grok-4.7 @ https://api.x.ai/v1\n  claude-code (claudecode) opus @ \n  claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com (this session)";
+        let l = List::providers(text).expect("parsed");
+        assert_eq!(l.shown.len(), 3);
+        assert_eq!(l.all[1].detail, "claudecode · opus");
+        assert_eq!(
+            l.selected().unwrap().value,
+            "claude",
+            "the current one is picked"
+        );
+        assert!(l
+            .selected()
+            .unwrap()
+            .detail
+            .contains("anthropic · claude-sonnet-5-5"));
+        assert!(List::providers("something else").is_none());
     }
 
     #[test]

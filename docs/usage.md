@@ -257,7 +257,7 @@ the turn, and the queue goes next; ctrl+c stops it and sends nothing after, putt
 queued back in the composer. Esc Esc picks an earlier message to rewind the code, the
 conversation or both to before it, and gives the message back to the composer. `!cmd` runs a
 command and hands its output to the model with your next message. `ctrl+r` searches what you
-have sent, `alt+p` switches model, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
+have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
 `$EDITOR`.
 
 `ctrl+o` outside Rex opens the transcript view over the screen: the whole session with every call's output,

@@ -136,8 +136,7 @@ impl Screen {
             .map(|l| encode(&l.clone().truncate(self.row_cols()), self.enc))
             .collect();
         let full = !commits.is_empty() || self.reflowed.is_some();
-        if !full && rows == self.prev && cursor.unwrap_or((usize::MAX, 0)) == self.cursor_key()
-        {
+        if !full && rows == self.prev && cursor.unwrap_or((usize::MAX, 0)) == self.cursor_key() {
             return String::new();
         }
         let mut out = String::new();

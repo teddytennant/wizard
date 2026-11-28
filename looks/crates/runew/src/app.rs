@@ -284,6 +284,10 @@ pub struct App {
     pub feel: FeelState,
     /// Commands sent without the user typing them, whose turns have not started yet.
     pub quiet_commands: usize,
+    /// A bare /provider went to wizard for its list, which opens as a menu.
+    pub provider_wanted: bool,
+    /// wizard's last provider list, shown while a fresh one comes.
+    pub providers_text: Option<String>,
     /// ctrl+o's view, while it is open.
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
@@ -429,6 +433,8 @@ impl App {
             feel: FeelState::default(),
             quiet_commands: 0,
             view: None,
+            provider_wanted: false,
+            providers_text: None,
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
@@ -753,6 +759,32 @@ impl App {
     }
 
     fn on_notice(&mut self, level: NoticeLevel, text: String) {
+        if self.provider_wanted {
+            if let Some(mut list) = crate::menu::List::providers(&text) {
+                self.provider_wanted = false;
+                self.providers_text = Some(text.clone());
+                // keep what was typed into the list while it was loading
+                if let Some(q) = self
+                    .menu
+                    .as_ref()
+                    .filter(|m| m.kind == crate::menu::Kind::Providers)
+                    .map(|m| m.query.clone())
+                {
+                    if !q.is_empty() {
+                        list.filter(&q);
+                    }
+                }
+                // only if the loading list is still what is open
+                if self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|m| m.kind == crate::menu::Kind::Providers)
+                {
+                    self.menu = Some(list);
+                }
+                return;
+            }
+        }
         // a retry is a passing state of the turn, not a record: it shows on the reel line, and
         // only goes into the scrollback if the turn fails on it
         if self.turn.is_some() && is_retry(&text) {
@@ -1360,6 +1392,18 @@ impl App {
                 let mut m = Menu::sessions(&self.sessions, &self.cwd);
                 m.loading = !self.sessions_loaded;
                 self.menu = Some(m);
+                true
+            }
+            "provider" | "providers" if arg.is_empty() => {
+                // wizard answers a bare /provider with a list; it opens as a menu instead
+                self.provider_wanted = true;
+                // the last list shows at once; wizard's answer takes seconds and replaces it
+                self.menu = Some(match &self.providers_text {
+                    Some(t) => crate::menu::List::providers(t)
+                        .unwrap_or_else(crate::menu::List::providers_loading),
+                    None => crate::menu::List::providers_loading(),
+                });
+                self.quiet_command("/provider");
                 true
             }
             "model" if arg.is_empty() => {
