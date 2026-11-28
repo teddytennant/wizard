@@ -32,8 +32,207 @@ pub const VERBS: &[(&str, &str)] = &[
     ("Sigil-tracing", "Sigil-traced"),
     ("Starreading", "Starread"),
     ("Wandwaving", "Wandwaved"),
-    ("Grimoiring", "Grimoired"),
     ("Mana-gathering", "Mana-gathered"),
+    ("Transfiguring", "Transfigured"),
+    ("Bewitching", "Bewitched"),
+    ("Beguiling", "Beguiled"),
+    ("Ensorcelling", "Ensorcelled"),
+    ("Glamouring", "Glamoured"),
+    ("Mesmerizing", "Mesmerized"),
+    ("Hallowing", "Hallowed"),
+    ("Consecrating", "Consecrated"),
+    ("Anointing", "Anointed"),
+    ("Exorcising", "Exorcised"),
+    ("Banishing", "Banished"),
+    ("Binding", "Bound"),
+    ("Unbinding", "Unbound"),
+    ("Sealing", "Sealed"),
+    ("Unsealing", "Unsealed"),
+    ("Weaving", "Woven"),
+    ("Unweaving", "Unwoven"),
+    ("Stargazing", "Stargazed"),
+    ("Moonwatching", "Moonwatched"),
+    ("Comet-chasing", "Comet-chased"),
+    ("Orb-polishing", "Orb-polished"),
+    ("Tea-leaf-reading", "Tea-leaf-read"),
+    ("Rune-reading", "Rune-read"),
+    ("Bone-casting", "Bone-cast"),
+    ("Tarot-shuffling", "Tarot-shuffled"),
+    ("Palm-reading", "Palm-read"),
+    ("Dowsing", "Dowsed"),
+    ("Geomancing", "Geomanced"),
+    ("Pyromancing", "Pyromanced"),
+    ("Hydromancing", "Hydromanced"),
+    ("Aeromancing", "Aeromanced"),
+    ("Chronomancing", "Chronomanced"),
+    ("Cartomancing", "Cartomanced"),
+    ("Oneiromancing", "Oneiromanced"),
+    ("Cauldron-stirring", "Cauldron-stirred"),
+    ("Potion-mixing", "Potion-mixed"),
+    ("Philter-making", "Philter-made"),
+    ("Tincturing", "Tinctured"),
+    ("Decocting", "Decocted"),
+    ("Macerating", "Macerated"),
+    ("Calcining", "Calcined"),
+    ("Sublimating", "Sublimated"),
+    ("Fermenting", "Fermented"),
+    ("Precipitating", "Precipitated"),
+    ("Crystallizing", "Crystallized"),
+    ("Annealing", "Annealed"),
+    ("Tempering", "Tempered"),
+    ("Smelting", "Smelted"),
+    ("Gilding", "Gilded"),
+    ("Etching", "Etched"),
+    ("Engraving", "Engraved"),
+    ("Illuminating", "Illuminated"),
+    ("Rubricating", "Rubricated"),
+    ("Gold-leafing", "Gold-leafed"),
+    ("Quill-sharpening", "Quill-sharpened"),
+    ("Scroll-unfurling", "Scroll-unfurled"),
+    ("Tome-thumbing", "Tome-thumbed"),
+    ("Codex-consulting", "Codex-consulted"),
+    ("Footnoting", "Footnoted"),
+    ("Annotating", "Annotated"),
+    ("Cross-referencing", "Cross-referenced"),
+    ("Transcribing", "Transcribed"),
+    ("Ciphering", "Ciphered"),
+    ("Hedge-walking", "Hedge-walked"),
+    ("Ley-line-tracing", "Ley-line-traced"),
+    ("Stone-circling", "Stone-circled"),
+    ("Fae-bargaining", "Fae-bargained"),
+    ("Familiar-feeding", "Familiar-fed"),
+    ("Raven-sending", "Raven-sent"),
+    ("Cat-consulting", "Cat-consulted"),
+    ("Toad-kissing", "Toad-kissed"),
+    ("Broom-sweeping", "Broom-swept"),
+    ("Beard-stroking", "Beard-stroked"),
+    ("Robe-swishing", "Robe-swished"),
+    ("Staff-tapping", "Staff-tapped"),
+    ("Wand-polishing", "Wand-polished"),
+    ("Candle-lighting", "Candle-lit"),
+    ("Incense-burning", "Incense-burned"),
+    ("Salt-circling", "Salt-circled"),
+    ("Chalk-drawing", "Chalk-drawn"),
+    ("Mirror-gazing", "Mirror-gazed"),
+    ("Orb-gazing", "Orb-gazed"),
+    ("Spirit-whispering", "Spirit-whispered"),
+    ("Ghost-hushing", "Ghost-hushed"),
+    ("Wisp-following", "Wisp-followed"),
+    ("Lantern-swinging", "Lantern-swung"),
+    ("Star-charting", "Star-charted"),
+    ("Horoscoping", "Horoscoped"),
+    ("Sextant-squinting", "Sextant-squinted"),
+    ("Planet-aligning", "Planet-aligned"),
+    ("Aether-tapping", "Aether-tapped"),
+    ("Void-peering", "Void-peered"),
+    ("Rift-mending", "Rift-mended"),
+    ("Portal-opening", "Portal-opened"),
+    ("Ward-mending", "Ward-mended"),
+    ("Glyph-carving", "Glyph-carved"),
+    ("Spell-checking", "Spell-checked"),
+    ("Cantrip-casting", "Cantrip-cast"),
+    ("Incanting", "Incanted"),
+    ("Chanting", "Chanted"),
+    ("Murmuring", "Murmured"),
+    ("Intoning", "Intoned"),
+    ("Rhyming", "Rhymed"),
+    ("Riddling", "Riddled"),
+    ("Lock-picking", "Lock-picked"),
+    ("Key-forging", "Key-forged"),
+    ("Map-unfolding", "Map-unfolded"),
+    ("Compass-reading", "Compass-read"),
+    ("Trail-blazing", "Trail-blazed"),
+    ("Dragon-taming", "Dragon-tamed"),
+    ("Griffin-saddling", "Griffin-saddled"),
+    ("Phoenix-rekindling", "Phoenix-rekindled"),
+    ("Unicorn-grooming", "Unicorn-groomed"),
+    ("Gnome-negotiating", "Gnome-negotiated"),
+    ("Troll-bribing", "Troll-bribed"),
+    ("Goblin-haggling", "Goblin-haggled"),
+    ("Dwarf-bargaining", "Dwarf-bargained"),
+    ("Elf-consulting", "Elf-consulted"),
+    ("Sprite-herding", "Sprite-herded"),
+    ("Pixie-dusting", "Pixie-dusted"),
+    ("Imp-wrangling", "Imp-wrangled"),
+    ("Golem-animating", "Golem-animated"),
+    ("Gargoyle-waking", "Gargoyle-woken"),
+    ("Sphinx-riddling", "Sphinx-riddled"),
+    ("Oracle-consulting", "Oracle-consulted"),
+    ("Muse-summoning", "Muse-summoned"),
+    ("Genie-bottling", "Genie-bottled"),
+    ("Wish-granting", "Wish-granted"),
+    ("Lamp-rubbing", "Lamp-rubbed"),
+    ("Coin-flipping", "Coin-flipped"),
+    ("Dice-rolling", "Dice-rolled"),
+    ("Fortune-telling", "Fortune-told"),
+    ("Omen-reading", "Omen-read"),
+    ("Portent-weighing", "Portent-weighed"),
+    ("Prophesying", "Prophesied"),
+    ("Foreseeing", "Foreseen"),
+    ("Foretelling", "Foretold"),
+    ("Presaging", "Presaged"),
+    ("Vaticinating", "Vaticinated"),
+    ("Soothsaying", "Soothsaid"),
+    ("Thaumaturging", "Thaumaturged"),
+    ("Prestidigitating", "Prestidigitated"),
+    ("Card-fanning", "Card-fanned"),
+    ("Rabbit-hatting", "Rabbit-hatted"),
+    ("Levitating", "Levitated"),
+    ("Teleporting", "Teleported"),
+    ("Blinking", "Blinked"),
+    ("Shapeshifting", "Shapeshifted"),
+    ("Polymorphing", "Polymorphed"),
+    ("Shrinking", "Shrunk"),
+    ("Enlarging", "Enlarged"),
+    ("Hasting", "Hasted"),
+    ("Time-turning", "Time-turned"),
+    ("Hourglass-flipping", "Hourglass-flipped"),
+    ("Sand-sifting", "Sand-sifted"),
+    ("Stardust-sifting", "Stardust-sifted"),
+    ("Moonbeam-bottling", "Moonbeam-bottled"),
+    ("Lightning-catching", "Lightning-caught"),
+    ("Thunder-taming", "Thunder-tamed"),
+    ("Rain-calling", "Rain-called"),
+    ("Wind-whistling", "Wind-whistled"),
+    ("Frost-weaving", "Frost-woven"),
+    ("Ember-tending", "Ember-tended"),
+    ("Hearth-keeping", "Hearth-kept"),
+    ("Herb-gathering", "Herb-gathered"),
+    ("Mandrake-pulling", "Mandrake-pulled"),
+    ("Moss-reading", "Moss-read"),
+    ("Bark-whispering", "Bark-whispered"),
+    ("Seed-blessing", "Seed-blessed"),
+    ("Bloom-coaxing", "Bloom-coaxed"),
+    ("Honey-charming", "Honey-charmed"),
+    ("Wyrm-soothing", "Wyrm-soothed"),
+    ("Kelpie-calming", "Kelpie-calmed"),
+    ("Basilisk-dodging", "Basilisk-dodged"),
+    ("Hydra-trimming", "Hydra-trimmed"),
+    ("Cockatrice-shooing", "Cockatrice-shooed"),
+    ("Spellbook-dusting", "Spellbook-dusted"),
+    ("Mortar-grinding", "Mortar-ground"),
+    ("Pestle-pounding", "Pestle-pounded"),
+    ("Vial-corking", "Vial-corked"),
+    ("Flask-swirling", "Flask-swirled"),
+    ("Retort-heating", "Retort-heated"),
+    ("Athanor-stoking", "Athanor-stoked"),
+    ("Quicksilver-taming", "Quicksilver-tamed"),
+    ("Lead-gilding", "Lead-gilded"),
+    ("Wax-sealing", "Wax-sealed"),
+    ("Starlight-spinning", "Starlight-spun"),
+    ("Dream-catching", "Dream-caught"),
+    ("Moon-bathing", "Moon-bathed"),
+    ("Twilight-brewing", "Twilight-brewed"),
+    ("Riddle-weaving", "Riddle-woven"),
+    ("Cloak-folding", "Cloak-folded"),
+    ("Familiar-scratching", "Familiar-scratched"),
+    ("Owl-hooting", "Owl-hooted"),
+    ("Bat-whistling", "Bat-whistled"),
+    ("Spider-silking", "Spider-silked"),
+    ("Will-o-wisping", "Will-o-wisped"),
+    ("Fairy-ringing", "Fairy-ringed"),
+    ("Sigil-sketching", "Sigil-sketched"),
+    ("Hex-unknotting", "Hex-unknotted"),
 ];
 
 /// The symbols on a reel. `◆` is a hit, `✕` a miss, `·` nothing to report.
@@ -56,16 +255,43 @@ pub fn mix(mut x: u64) -> u64 {
     x ^ (x >> 33)
 }
 
-/// The verb a turn landed on. Spins through others for the first moments of the turn, the
-/// pull of the lever, then holds.
-pub fn verb(seed: u64, ms: u64, reduced: bool) -> (&'static str, &'static str, bool) {
-    let landed = VERBS[(mix(seed) % VERBS.len() as u64) as usize];
-    const SPIN_MS: u64 = 420;
-    if reduced || ms >= SPIN_MS {
-        return (landed.0, landed.1, true);
+/// A verb for a new turn: random, and not one of the `recent` ones, so the same word does
+/// not come back for a long while.
+pub fn pick_verb(seed: u64, recent: &[usize]) -> usize {
+    let n = VERBS.len();
+    let mut i = (mix(seed) % n as u64) as usize;
+    for _ in 0..n {
+        if !recent.contains(&i) {
+            break;
+        }
+        i = (i + 1) % n;
     }
-    let i = mix(seed ^ (ms / 60 + 1)) % VERBS.len() as u64;
-    (VERBS[i as usize].0, VERBS[i as usize].1, false)
+    i
+}
+
+/// The verb of a turn as it shows `ms` into the turn: for the first moments the reel turns
+/// through others of the same width (so nothing beside it moves), then it lands on `idx`.
+pub fn verb_at(idx: usize, seed: u64, ms: u64, reduced: bool) -> (&'static str, bool) {
+    let landed = VERBS[idx % VERBS.len()].0;
+    const SPIN_MS: u64 = 320;
+    if reduced || ms >= SPIN_MS {
+        return (landed, true);
+    }
+    let width = landed.chars().count();
+    let same: Vec<&'static str> = VERBS
+        .iter()
+        .map(|v| v.0)
+        .filter(|w| w.chars().count() == width && *w != landed)
+        .collect();
+    if same.is_empty() {
+        return (landed, true);
+    }
+    let k = mix(seed ^ (ms / 80 + 1)) % same.len() as u64;
+    (same[k as usize], false)
+}
+
+pub fn past(idx: usize) -> &'static str {
+    VERBS[idx % VERBS.len()].1
 }
 
 /// Which column of `len` the shimmer's bright band is centered on, or `None` between sweeps.
@@ -168,16 +394,39 @@ impl Reel {
     }
 }
 
-/// The three reels of a turn: did it change files, did its commands pass, did it finish.
-pub fn reels(edits: usize, runs: usize, failed_runs: usize, finished: bool) -> [Reel; 3] {
+/// The three reels of a turn: did it change files, did its commands pass, and did it finish
+/// quicker than your turns usually take (a miss when it did not finish at all). The third one
+/// is what moves on a turn that only talks.
+pub fn reels(
+    edits: usize,
+    runs: usize,
+    failed_runs: usize,
+    finished: bool,
+    quick: bool,
+) -> [Reel; 3] {
     let changed = if edits > 0 { Reel::Hit } else { Reel::Blank };
     let ran = match (runs, failed_runs) {
         (0, _) => Reel::Blank,
         (_, 0) => Reel::Hit,
         _ => Reel::Miss,
     };
-    let done = if finished { Reel::Hit } else { Reel::Miss };
+    let done = match (finished, quick) {
+        (false, _) => Reel::Miss,
+        (true, true) => Reel::Hit,
+        (true, false) => Reel::Blank,
+    };
     [changed, ran, done]
+}
+
+/// Whether a turn that took `secs` was quicker than usual: under the median of the recent
+/// turns once there are a few, under twenty seconds before that.
+pub fn quick(secs: f64, recent: &[f64]) -> bool {
+    if recent.len() < 5 {
+        return secs < 20.0;
+    }
+    let mut v = recent.to_vec();
+    v.sort_by(f64::total_cmp);
+    secs <= v[v.len() / 2]
 }
 
 pub fn jackpot(r: &[Reel; 3]) -> bool {
@@ -234,23 +483,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_verb_holds_once_the_lever_settles() {
-        let (a, past, held) = verb(42, 500, false);
+    fn the_verb_holds_once_the_lever_settles_and_spins_at_its_own_width() {
+        let idx = pick_verb(42, &[]);
+        let (landed, held) = verb_at(idx, 42, 500, false);
         assert!(held);
-        assert_eq!(verb(42, 5000, false).0, a);
-        assert!(VERBS.iter().any(|(_, p)| *p == past));
-        // reduced motion lands at once
-        assert!(verb(42, 0, true).2);
+        assert_eq!(landed, VERBS[idx].0);
+        for ms in (0..320).step_by(20) {
+            let (w, _) = verb_at(idx, 42, ms, false);
+            assert_eq!(
+                w.chars().count(),
+                landed.chars().count(),
+                "the spin keeps the width"
+            );
+        }
+        assert!(verb_at(idx, 42, 0, true).1, "reduced motion lands at once");
+    }
+
+    #[test]
+    fn a_verb_does_not_come_back_while_it_is_recent() {
+        let recent: Vec<usize> = (0..VERBS.len() - 1).collect();
+        assert_eq!(pick_verb(7, &recent), VERBS.len() - 1);
     }
 
     #[test]
     fn every_verb_reads_as_a_word() {
+        assert!(VERBS.len() >= 200, "{}", VERBS.len());
+        let mut seen = std::collections::HashSet::new();
         for (now, past) in VERBS {
+            assert!(seen.insert(*now), "{now} twice");
             assert!(now.chars().next().unwrap().is_uppercase(), "{now}");
             assert!(
                 now[1..].chars().all(|c| c.is_lowercase() || c == '-'),
                 "{now}"
             );
+            assert!(now.ends_with("ing") || now.contains("ing-"), "{now}");
             assert!(!past.is_empty());
         }
     }
@@ -271,9 +537,15 @@ mod tests {
 
     #[test]
     fn reels_encode_the_outcome() {
-        assert!(jackpot(&reels(2, 3, 0, true)));
-        assert_eq!(reels(0, 1, 1, true), [Reel::Blank, Reel::Miss, Reel::Hit]);
-        assert_eq!(reels(0, 0, 0, false)[2], Reel::Miss);
+        assert!(jackpot(&reels(2, 3, 0, true, true)));
+        assert_eq!(
+            reels(0, 1, 1, true, true),
+            [Reel::Blank, Reel::Miss, Reel::Hit]
+        );
+        assert_eq!(reels(0, 0, 0, true, false)[2], Reel::Blank);
+        assert_eq!(reels(0, 0, 0, false, true)[2], Reel::Miss);
+        assert!(quick(3.0, &[]) && !quick(30.0, &[]));
+        assert!(quick(4.0, &[1.0, 5.0, 6.0, 7.0, 8.0]) && !quick(7.5, &[1.0, 5.0, 6.0, 7.0, 8.0]));
     }
 
     #[test]

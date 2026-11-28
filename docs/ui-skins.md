@@ -61,7 +61,7 @@ or takes input:
 | `pi` | `/scoped-models`, `/copy` |
 | `jcode` | `/cls` (clear the view, keep the conversation) |
 | `claude` | `/vim` (editor mode, kept in `~/.claude/settings.json`) |
-| `rune` | `/copy`, `/view` (the last call in full), `/rewind`, `/keys` |
+| `rune` | `/copy`, `/view` (the whole session uncut), `/rewind`, `/keys` |
 
 `/copy` copies the last response in every look that has it. A test in
 `src/commands/mod.rs` fails when a look's text names a `/name` that is none of

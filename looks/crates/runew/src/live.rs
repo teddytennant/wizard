@@ -165,7 +165,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     }
     turn.tokens.step(reduced);
     let since = turn.started.elapsed();
-    let (now, _, held) = feel::verb(turn.seed, since.as_millis() as u64, reduced);
+    let (now, held) = feel::verb_at(turn.verb, turn.seed, since.as_millis() as u64, reduced);
     let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
     let glyph = if pending {
         "◇"
@@ -933,7 +933,7 @@ fn help_rows(cols: usize) -> Vec<Line> {
         ("↑ ↓", "earlier messages · ↑ edits the queue"),
         ("ctrl+r", "search what you sent"),
         ("/  @  !", "commands · files · shell"),
-        ("ctrl+o", "last output in full"),
+        ("ctrl+o", "the whole session, nothing cut"),
         ("ctrl+y", "copy the last reply"),
         ("ctrl+g", "write in $EDITOR"),
         ("alt+p", "switch model"),

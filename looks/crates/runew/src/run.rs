@@ -352,7 +352,7 @@ fn rex_split(app: &App, title: &str, text: &str) -> Result<Option<String>> {
         "-c",
     ])
     .arg(&app.cwd)
-    .args(["--", "less", "-R", "-+F"])
+    .args(["--", "less", "-R", "-+F", "+G"])
     .arg(&path)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::piped())
@@ -382,7 +382,7 @@ fn page(text: &str) -> Result<()> {
             .arg(&path)
             .status(),
         None => std::process::Command::new("less")
-            .args(["-R", "-+F", "-+X"])
+            .args(["-R", "-+F", "-+X", "+G"])
             .arg(&path)
             .status(),
     };

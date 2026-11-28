@@ -41,6 +41,8 @@ pub enum Effect {
 pub struct Turn {
     pub started: Instant,
     pub seed: u64,
+    /// The verb this turn landed on, an index into [`feel::VERBS`].
+    pub verb: usize,
     /// The prompt, for the notification and the payout.
     pub prompt: String,
     /// A `/command`: no reel and no payout, its answer is a notice.
@@ -53,6 +55,8 @@ pub struct Turn {
     /// taller than the live region has room for.
     pub tail_done: usize,
     pub thought: String,
+    /// Bytes of `thought` already in the log.
+    pub thought_logged: usize,
     pub thought_started: Option<Instant>,
     /// Calls at the top level, in the order they started, until they finish.
     pub running: Vec<String>,
@@ -75,16 +79,18 @@ pub struct Turn {
 }
 
 impl Turn {
-    fn new(prompt: &str, command: bool, usage: &Usage, seed: u64) -> Turn {
+    fn new(prompt: &str, command: bool, usage: &Usage, seed: u64, verb: usize) -> Turn {
         Turn {
             started: Instant::now(),
             seed,
+            verb,
             prompt: prompt.to_string(),
             command,
             text: String::new(),
             text_done: 0,
             tail_done: 0,
             thought: String::new(),
+            thought_logged: 0,
             thought_started: None,
             running: Vec::new(),
             tool_started: HashMap::new(),
@@ -254,6 +260,82 @@ pub struct App {
     pub esc_at: Option<Instant>,
     /// The Rex block a pop-out opened, replaced by the next one.
     pub popout_block: Option<String>,
+    /// Everything finished this session, whole, for ctrl+o.
+    pub log: Vec<LogEntry>,
+    pub feel: FeelState,
+}
+
+/// What the reels remember between turns and between sessions: the verbs used lately, so one
+/// does not come back soon, and how long turns take, so "quick" means quick for you.
+#[derive(Clone, Debug, Default)]
+pub struct FeelState {
+    pub recent_verbs: Vec<usize>,
+    pub durations: Vec<f64>,
+    pub file: Option<PathBuf>,
+}
+
+impl FeelState {
+    const VERBS_KEPT: usize = 120;
+    const DURATIONS_KEPT: usize = 50;
+
+    pub fn load(file: PathBuf) -> FeelState {
+        let v: serde_json::Value = std::fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let nums = |k: &str| -> Vec<serde_json::Value> {
+            v.get(k)
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default()
+        };
+        FeelState {
+            recent_verbs: nums("verbs")
+                .iter()
+                .filter_map(|x| x.as_str())
+                .filter_map(|w| feel::VERBS.iter().position(|v| v.0 == w))
+                .collect(),
+            durations: nums("durations")
+                .iter()
+                .filter_map(|x| x.as_f64())
+                .collect(),
+            file: Some(file),
+        }
+    }
+
+    pub fn record(&mut self, verb: usize, secs: f64) {
+        self.recent_verbs.push(verb);
+        let over = self.recent_verbs.len().saturating_sub(Self::VERBS_KEPT);
+        self.recent_verbs.drain(..over);
+        self.durations.push(secs);
+        let over = self.durations.len().saturating_sub(Self::DURATIONS_KEPT);
+        self.durations.drain(..over);
+        let Some(file) = &self.file else { return };
+        let words: Vec<&str> = self
+            .recent_verbs
+            .iter()
+            .map(|&i| feel::VERBS[i % feel::VERBS.len()].0)
+            .collect();
+        let body = serde_json::json!({"verbs": words, "durations": self.durations});
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // write and rename, so a kill mid-write leaves the old file
+        let tmp = file.with_extension("json.tmp");
+        if std::fs::write(&tmp, body.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, file);
+        }
+    }
+}
+
+/// One finished thing of the session, kept whole for the full transcript.
+#[derive(Clone, Debug)]
+pub enum LogEntry {
+    User(String),
+    Text(String),
+    Thought(String),
+    Notice(NoticeLevel, String),
+    Call(ToolCall),
 }
 
 pub struct Rewind {
@@ -315,6 +397,8 @@ impl App {
             skip_history: false,
             esc_at: None,
             popout_block: None,
+            log: Vec::new(),
+            feel: FeelState::default(),
         }
     }
 
@@ -425,7 +509,8 @@ impl App {
             Event::TurnStart => {
                 if self.turn.is_none() {
                     let seed = self.next_seed();
-                    self.turn = Some(Turn::new("", false, &self.usage, seed));
+                    let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
+                    self.turn = Some(Turn::new("", false, &self.usage, seed, verb));
                 }
                 self.set_progress(Progress::Busy);
             }
@@ -559,6 +644,7 @@ impl App {
             return;
         }
         let rows = transcript::notice(level, &text, self.cols);
+        self.log.push(LogEntry::Notice(level, text.clone()));
         self.gap(Block::Notice);
         self.commit(rows);
     }
@@ -640,6 +726,7 @@ impl App {
         self.gap(Block::Tool);
         self.commit(rows);
         self.last_call = Some(call.clone());
+        self.log.push(LogEntry::Call(call.clone()));
     }
 
     /// The thinking ended: one dim row says how long it took. The thought itself is in the
@@ -650,7 +737,12 @@ impl App {
             return;
         };
         let took = start.elapsed();
-        let words = turn.thought.split_whitespace().count();
+        let fresh = turn.thought[turn.thought_logged..].to_string();
+        turn.thought_logged = turn.thought.len();
+        let words = fresh.split_whitespace().count();
+        if !fresh.trim().is_empty() {
+            self.log.push(LogEntry::Thought(fresh));
+        }
         let row = Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("∴ ", style::dim()),
@@ -703,6 +795,7 @@ impl App {
             if let Some(turn) = &mut self.turn {
                 if !turn.text.trim().is_empty() {
                     self.last_reply = turn.text.clone();
+                    self.log.push(LogEntry::Text(turn.text.clone()));
                 }
                 turn.text.clear();
                 turn.text_done = 0;
@@ -783,14 +876,19 @@ impl App {
                 self.commits.push(Line::mark(&termcap::mark_done(ok)));
             }
         } else {
-            let (_, past, _) = feel::verb(turn.seed, u64::MAX, true);
+            let past = feel::past(turn.verb);
             let finished = matches!(stop, StopReason::EndTurn);
+            let secs = turn.started.elapsed().as_secs_f64();
+            let quick = feel::quick(secs, &self.feel.durations);
+            if finished {
+                self.feel.record(turn.verb, secs);
+            }
             turn.tokens.step(true);
             self.turn_usage_before = Some(turn.usage_before.clone());
             self.payout = Some(Payout {
                 ended: Instant::now(),
                 seed: turn.seed,
-                reels: feel::reels(turn.edits, turn.runs, turn.failed_runs, finished),
+                reels: feel::reels(turn.edits, turn.runs, turn.failed_runs, finished, quick),
                 past,
                 took: turn.started.elapsed(),
                 edits: turn.edits,
@@ -894,6 +992,7 @@ impl App {
             match item {
                 HistoryItem::User(t) => {
                     self.user_turns.push(t.clone());
+                    self.log.push(LogEntry::User(t.clone()));
                     self.commits.push(Line::blank());
                     let rows = transcript::user(&t, self.cols, marks);
                     self.commit(rows);
@@ -904,11 +1003,13 @@ impl App {
                     let rows = transcript::markdown(&t, self.cols);
                     self.gap(Block::Text);
                     self.commit(rows);
+                    self.log.push(LogEntry::Text(t.clone()));
                     self.last_reply = t;
                 }
-                HistoryItem::Thought(_) => {}
+                HistoryItem::Thought(t) => self.log.push(LogEntry::Thought(t)),
                 HistoryItem::Tool(c) => {
                     if c.parent_id.is_some() || is_todo_call(&c) {
+                        self.calls.insert(c.id.clone(), c);
                         continue;
                     }
                     let mut rows = vec![transcript::tool_header(
@@ -917,6 +1018,7 @@ impl App {
                     rows.extend(transcript::tool_body(&c, self.cols, false));
                     self.gap(Block::Tool);
                     self.commit(rows);
+                    self.log.push(LogEntry::Call(c));
                 }
             }
         }
@@ -960,7 +1062,8 @@ impl App {
         self.user_turns.push(text.clone());
         self.echo_user(&text);
         let seed = self.next_seed();
-        let mut t = Turn::new(&text, false, &self.usage, seed);
+        let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
+        let mut t = Turn::new(&text, false, &self.usage, seed, verb);
         if let Some(old) = self.turn.take() {
             t.started = old.started;
         }
@@ -970,6 +1073,7 @@ impl App {
     }
 
     pub fn echo_user(&mut self, text: &str) {
+        self.log.push(LogEntry::User(text.to_string()));
         self.flush_text(true);
         self.commits.push(Line::blank());
         let rows = transcript::user(text, self.cols, self.caps.semantic_prompts());
@@ -991,7 +1095,8 @@ impl App {
             self.user_turns.push(text.clone());
         }
         let seed = self.next_seed();
-        self.turn = Some(Turn::new(&text, command, &self.usage, seed));
+        let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
+        self.turn = Some(Turn::new(&text, command, &self.usage, seed, verb));
         self.set_progress(Progress::Busy);
         let full = if self.shell_context.is_empty() || command {
             text
@@ -1071,35 +1176,92 @@ impl App {
     /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a
     /// pager.
     pub fn pop_out(&mut self) {
-        let Some(call) = self.last_call.clone() else {
-            self.flash("no tool output yet");
+        if self.log.is_empty() {
+            self.flash("nothing to show yet");
             return;
-        };
-        let wide = 200;
-        let mut text = format!(
-            "{} {}\n\n",
-            transcript::label(&call),
-            transcript::target(&call)
-        );
-        let body = transcript::tool_body(&call, wide, true);
-        if body.is_empty() {
-            text.push_str(call.output.as_deref().unwrap_or("(no output)"));
-        } else {
-            for r in body {
-                text.push_str(&crate::text::encode(
-                    &r,
-                    crate::text::Encoding {
-                        color: !self.caps.no_color,
-                        links: false,
-                    },
-                ));
-                text.push('\n');
-            }
         }
+        let text = self.full_transcript(160);
         self.effects.push(Effect::Pager {
-            title: format!("{} {}", transcript::label(&call), transcript::target(&call)),
+            title: "transcript".into(),
             text,
         });
+    }
+
+    /// The whole session with nothing cut: every call's full output and diff, each
+    /// subagent's steps, the thinking. The scrollback keeps a few lines of each call; this is
+    /// where the rest is.
+    pub fn full_transcript(&self, cols: usize) -> String {
+        let enc = crate::text::Encoding {
+            color: !self.caps.no_color,
+            links: false,
+        };
+        let mut rows: Vec<Line> = Vec::new();
+        for entry in &self.log {
+            match entry {
+                LogEntry::User(t) => {
+                    rows.push(Line::blank());
+                    rows.extend(transcript::user(t, cols, false));
+                    rows.push(Line::blank());
+                }
+                LogEntry::Text(t) => {
+                    rows.extend(transcript::markdown(t, cols));
+                    rows.push(Line::blank());
+                }
+                LogEntry::Thought(t) => {
+                    for l in crate::text::clean(t).lines() {
+                        let row = Line::new(vec![
+                            plain(" ".repeat(INDENT)),
+                            span("∴ ", style::dim()),
+                            span(l.to_string(), style::italic_dim()),
+                        ]);
+                        rows.extend(crate::text::wrap(&row, cols, INDENT + 2));
+                    }
+                    rows.push(Line::blank());
+                }
+                LogEntry::Notice(level, t) => {
+                    rows.extend(transcript::notice(*level, t, cols));
+                    rows.push(Line::blank());
+                }
+                LogEntry::Call(c) => {
+                    rows.push(transcript::tool_header(
+                        c, "●", None, 0, cols, &self.caps, &self.cwd,
+                    ));
+                    let mut body = transcript::tool_body(c, cols, true);
+                    if body.is_empty() && transcript::is_agent(c) {
+                        body = transcript::notice(
+                            NoticeLevel::Info,
+                            c.output.as_deref().unwrap_or(""),
+                            cols,
+                        );
+                    }
+                    rows.extend(body);
+                    // a subagent's own steps, in full, under it
+                    let mut kids: Vec<&ToolCall> = self
+                        .calls
+                        .values()
+                        .filter(|k| k.parent_id.as_deref() == Some(c.id.as_str()))
+                        .collect();
+                    kids.sort_by(|a, b| a.id.cmp(&b.id));
+                    for k in kids {
+                        rows.push(
+                            transcript::tool_header(k, "●", None, 0, cols, &self.caps, &self.cwd)
+                                .indent(4),
+                        );
+                        rows.extend(
+                            transcript::tool_body(k, cols, true)
+                                .into_iter()
+                                .map(|r| r.indent(4)),
+                        );
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        for r in rows {
+            out.push_str(&crate::text::encode(&r, enc));
+            out.push('\n');
+        }
+        out
     }
 
     /// Stop the turn. What was queued behind it goes next, as it would have.

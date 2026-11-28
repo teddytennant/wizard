@@ -225,7 +225,10 @@ row, the composer and a line of model, mode and branch.
 
 While a turn runs, the status row rolls a word for the turn and shows the clock, the tokens so
 far and what is in flight (`running cargo test`). When the turn ends, three reels land left to
-right: did it change files, did its commands pass, did it finish. Three `◆` is the jackpot.
+right: did it change files, did its commands pass, and did it finish quicker than your turns
+usually take (`✕` when it did not finish). Three `◆` is the jackpot, and a bright band runs along
+the line. The word comes from a couple of hundred, and one used lately does not come back soon;
+`~/.local/state/rune/feel.json` keeps those and your recent turn times.
 After that comes the time, the edits as `+n −m`, the commands, and the tokens, with `~` when the
 count is an estimate. `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
@@ -239,7 +242,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 8 | file paths and the working directory are links |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | `ctrl+y` copies the last reply |
-| Rex | `ctrl+o` opens the last call's full output in a split beside the pane; the next one replaces it |
+| Rex | `ctrl+o` opens the whole session, every call's output uncut, in a split beside the pane; the next one replaces it. Outside Rex it opens in `$PAGER` |
 
 Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an
 empty composer sends the next queued message at once, and `↑` takes it back to edit. Esc stops

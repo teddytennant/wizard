@@ -16,7 +16,7 @@ const LOCAL: &[(&str, &str)] = &[
     ("resume", "open an earlier session"),
     ("model", "switch model"),
     ("copy", "copy the last reply"),
-    ("view", "the last tool output in full"),
+    ("view", "the whole session, nothing cut"),
     ("rewind", "go back to before an earlier message"),
     ("keys", "what the keys do"),
     ("quit", "leave"),
