@@ -251,9 +251,9 @@ one you stopped. A turn that changed the code and left every check it ran passin
 band run along the line. A check that failed reads `1 red → green` only once the same check
 passes in the same directory with no edit since. A narrower run never clears it, and when the
 status could belong to something else (`cargo test; echo done`) rune claims nothing. A call you stopped or refused says `stopped` or `denied` on its
-row and counts for nothing. The facts are true from the first frame. The word comes from a couple
-of hundred, and one used lately does not come back soon (`~/.local/state/rune/feel.json` keeps
-those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
+row and counts for nothing. The facts are true from the first frame. The word is
+decoration and never names a coding step or a result. It comes from a couple of hundred, and one
+used lately does not come back soon (`~/.local/state/rune/feel.json` keeps those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
 What it asks of the terminal, where the terminal is known to read it:
 
