@@ -515,7 +515,8 @@ impl App {
 
     /// Something on screen is moving and the loop has to keep drawing.
     pub fn animating(&self) -> bool {
-        self.turn.is_some()
+        // a question waiting on the person has nothing moving: the status row is hidden
+        (self.turn.is_some() && self.pending.is_none())
             || self.payout.is_some()
             || self.flash.is_some()
             || self.quit_armed.is_some()
@@ -536,7 +537,20 @@ impl App {
                     self.send(Request::ListSessions);
                 }
             }
-            Event::Commands(c) => self.commands = c,
+            Event::Commands(c) => {
+                self.commands = c;
+                // a list opened before wizard said what it runs is built again, query kept
+                if let Some(m) = self
+                    .menu
+                    .as_ref()
+                    .filter(|m| m.kind == crate::menu::Kind::Slash)
+                {
+                    let q = m.query.clone();
+                    let mut fresh = crate::menu::List::slash(&self.commands, crate::keys::LOCAL);
+                    fresh.filter(&q);
+                    self.menu = Some(fresh);
+                }
+            }
             Event::ConfigChanged(c) => self.set_config(c),
             Event::Sessions(s) => {
                 self.sessions = s;

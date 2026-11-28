@@ -63,6 +63,23 @@ pub fn options(full: bool) -> TermOptions {
     }
 }
 
+/// The terminal's size from the tty itself, with no file opened. crossterm's size opens
+/// /dev/tty, which the loop would do on every frame.
+fn term_size() -> Option<(u16, u16)> {
+    // SAFETY: TIOCGWINSZ fills a winsize, and the fd is ours for the whole program.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0
+            && ws.ws_col > 0
+            && ws.ws_row > 0
+        {
+            Some((ws.ws_col, ws.ws_row))
+        } else {
+            None
+        }
+    }
+}
+
 /// The two ways rune draws: the whole screen, or inline above the shell's prompt.
 pub enum Render {
     Inline(Screen),
@@ -146,7 +163,7 @@ pub async fn run(
         TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
 
-    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    let (cols, rows) = term_size().unwrap_or((80, 24));
     let enc = Encoding {
         color: !app.caps.no_color,
         links: true,
@@ -162,7 +179,7 @@ pub async fn run(
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
-    let mut suspended = false;
+    let mut own_stop = false;
     let mut last_view = String::new();
     let mut in_view = false;
     loop {
@@ -170,7 +187,7 @@ pub async fn run(
             dirty = false;
             // the size the terminal has now, not the one the last resize event said: a frame
             // drawn at the old width after the terminal has reflowed lands on the wrong rows
-            if let Ok((c, r)) = crossterm::terminal::size() {
+            if let Some((c, r)) = term_size() {
                 if (c, r) != (screen.cols(), screen.rows()) {
                     screen.resize(c, r);
                     app.cols = screen.row_cols();
@@ -277,25 +294,27 @@ pub async fn run(
                 Effect::Suspend => {
                     termcap::emit(&screen.clear());
                     guard.suspend();
-                    // SIGTSTP is ours now (see watch_job_signals), so the stop is SIGSTOP; the
-                    // SIGCONT that wakes us is the one that resumes
+                    // SIGTSTP is ours now (see watch_job_signals), so the stop is SIGSTOP. When
+                    // raise returns we have been continued: take the terminal back before
+                    // anything is drawn, and let the SIGCONT that woke us pass
                     // SAFETY: raising a signal on our own process.
                     unsafe {
                         libc::raise(libc::SIGSTOP);
                     }
-                    suspended = true;
+                    let _ = guard.resume();
+                    screen.forget();
+                    own_stop = true;
                 }
                 Effect::Continue => {
-                    // after our own stop, or one we never saw (a debugger's SIGSTOP): the shell
-                    // may have the tty in cooked mode again, so take it back either way
-                    if suspended {
-                        let _ = guard.resume();
+                    if std::mem::take(&mut own_stop) {
+                        // the continue that ended our own stop, handled above
                     } else {
+                        // a stop we never saw (a debugger's SIGSTOP): the shell may have put
+                        // the tty back in cooked mode, so take it again
                         guard.suspend();
                         let _ = guard.resume();
+                        screen.forget();
                     }
-                    suspended = false;
-                    screen.forget();
                 }
             }
             dirty = true;

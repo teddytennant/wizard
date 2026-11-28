@@ -11,7 +11,7 @@ use tuikit::editor::KeyOutcome;
 use crate::app::{answer_options, questions, Answer, App, Effect};
 use crate::menu::{self, Kind, List};
 
-const LOCAL: &[(&str, &str)] = &[
+pub const LOCAL: &[(&str, &str)] = &[
     ("clear", "start a new session"),
     ("resume", "open an earlier session"),
     ("model", "switch model"),

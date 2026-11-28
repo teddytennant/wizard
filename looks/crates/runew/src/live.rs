@@ -508,6 +508,19 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
         ]));
         return rows;
     }
+    if m.kind == Kind::Slash && m.all.len() <= crate::keys::LOCAL.len() && m.shown.len() < 6 {
+        // wizard's own commands are not here yet: say so rather than that nothing matches
+        let mut rows_out = rows;
+        let filled = !m.shown.is_empty();
+        if !filled {
+            rows_out.push(Line::new(vec![
+                plain("  "),
+                span("loading wizard's commands…", style::dim()),
+            ]));
+            return rows_out;
+        }
+        rows = rows_out;
+    }
     if m.shown.is_empty() {
         let what = match m.kind {
             Kind::Files => "no file matches",

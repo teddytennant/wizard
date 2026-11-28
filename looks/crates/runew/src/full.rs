@@ -23,6 +23,8 @@ pub struct Full {
     laid_at: usize,
     /// Rows scrolled up from the bottom of the transcript.
     pub up: usize,
+    /// Where the cursor was left, `None` when hidden.
+    cursor_at: Option<(usize, usize)>,
 }
 
 impl Full {
@@ -36,6 +38,7 @@ impl Full {
             lines: Vec::new(),
             laid_at: 0,
             up: 0,
+            cursor_at: None,
         }
     }
 
@@ -55,12 +58,13 @@ impl Full {
         self.cols = cols.max(1);
         self.rows = rows.max(1);
         // everything is drawn again at the new size
-        self.prev.clear();
+        self.forget();
     }
 
     /// Draw everything again next frame (after something else drew on the screen).
     pub fn forget(&mut self) {
         self.prev.clear();
+        self.cursor_at = None;
     }
 
     fn lay(piece: &Piece, w: usize, ctx: &Ctx) -> Vec<Line> {
@@ -164,20 +168,27 @@ impl Full {
         for l in &pinned {
             screen.push(encode(&(*l).clone().truncate(w), self.enc));
         }
-        let mut out = String::from("\x1b[?2026h\x1b[?25l");
-        for (i, row) in screen.iter().enumerate() {
-            if self.prev.get(i) == Some(row) {
-                continue;
-            }
-            out.push_str(&format!("\x1b[{};1H\x1b[2K", i + 1));
-            out.push_str(row);
+        let place = cursor
+            .and_then(|(r, c)| r.checked_sub(flow).map(|r| (r, c)))
+            .map(|(r, c)| (view + r.min(pinned.len().saturating_sub(1)), c));
+        let changed: Vec<usize> = (0..screen.len())
+            .filter(|&i| self.prev.get(i) != Some(&screen[i]))
+            .collect();
+        // a frame that changes nothing writes nothing
+        if changed.is_empty() && place == self.cursor_at {
+            return String::new();
         }
-        if let Some((r, c)) = cursor.and_then(|(r, c)| r.checked_sub(flow).map(|r| (r, c))) {
-            let r = view + r.min(pinned.len().saturating_sub(1));
+        let mut out = String::from("\x1b[?2026h\x1b[?25l");
+        for i in changed {
+            out.push_str(&format!("\x1b[{};1H\x1b[2K", i + 1));
+            out.push_str(&screen[i]);
+        }
+        if let Some((r, c)) = place {
             out.push_str(&format!("\x1b[{};{}H\x1b[?25h", r + 1, c + 1));
         }
         out.push_str("\x1b[?2026l");
         self.prev = screen;
+        self.cursor_at = place;
         out
     }
 
@@ -270,13 +281,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_frame_writes_only_the_cursor() {
+    fn an_unchanged_frame_writes_nothing() {
         let e = env();
         let mut f = Full::new(30, 6, Encoding::default());
         f.push(vec![rows(&["a"])], &ctx(&e));
         let first = f.frame(&ctx(&e), &[l("› x")], 0, Some((0, 3)));
-        let second = f.frame(&ctx(&e), &[l("› x")], 0, Some((0, 3)));
-        assert!(second.len() < first.len() && !second.contains('a'));
+        assert!(!first.is_empty());
+        assert_eq!(f.frame(&ctx(&e), &[l("› x")], 0, Some((0, 3))), "");
+        // a cursor that moved is a change
+        assert!(!f.frame(&ctx(&e), &[l("› x")], 0, Some((0, 2))).is_empty());
     }
 
     #[test]
