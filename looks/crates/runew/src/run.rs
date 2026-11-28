@@ -72,37 +72,6 @@ fn unsent_status() -> agent_core::status::Status {
     }
 }
 
-/// The process groups of everything below this process, other than our own: wizard starts
-/// each shell command in a group of its own. Read from /proc, so it is empty off Linux.
-fn descendant_groups() -> Vec<i32> {
-    // SAFETY: getpgrp has no preconditions.
-    let ours = unsafe { libc::getpgrp() };
-    let mut todo = vec![std::process::id() as i32];
-    let mut groups = Vec::new();
-    while let Some(pid) = todo.pop() {
-        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-            continue;
-        };
-        for t in tasks.flatten() {
-            let Ok(kids) = std::fs::read_to_string(t.path().join("children")) else {
-                continue;
-            };
-            for k in kids
-                .split_whitespace()
-                .filter_map(|k| k.parse::<i32>().ok())
-            {
-                todo.push(k);
-                // SAFETY: getpgid only reads.
-                let g = unsafe { libc::getpgid(k) };
-                if g > 0 && g != ours && !groups.contains(&g) {
-                    groups.push(g);
-                }
-            }
-        }
-    }
-    groups
-}
-
 /// The terminal's size from the tty itself, with no file opened. crossterm's size opens
 /// /dev/tty, which the loop would do on every frame.
 fn term_size() -> Option<(u16, u16)> {
@@ -346,7 +315,7 @@ pub async fn run(
                     // the whole job stops, not just this process: wizard, and the commands it
                     // runs in process groups of their own, would otherwise go on editing the
                     // tree while the shell says the job is stopped
-                    let others = descendant_groups();
+                    let others = agent_core::procs::descendant_groups();
                     // SAFETY: signals to process groups we started (and our own).
                     unsafe {
                         for g in &others {
@@ -431,6 +400,9 @@ pub async fn run(
     if app.caps.progress() && app.progress != Progress::Off {
         termcap::emit(&termcap::progress_seq(Progress::Off));
     }
+    // tools wizard runs in groups of their own go now, while they can still be found under
+    // it; wizard itself shares our group and shuts down cleanly
+    agent_core::procs::kill_all();
     let _ = app.tx.send(Request::Shutdown);
     drop(pump);
     guard.restore();

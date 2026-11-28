@@ -199,6 +199,8 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     }
     let result = run::run(&mut app, msg_tx, msg_rx).await;
     let _ = tokio::time::timeout(Duration::from_secs(3), fwd).await;
+    // whatever wizard left running (a tool in a group of its own) goes with us
+    agent_core::procs::kill_all();
     if app.switch_to.is_none() && !app.session_id.is_empty() && app.spoken && !o.mock {
         println!(
             "\x1b[2mresume with  {}\x1b[0m",
