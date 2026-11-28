@@ -1,9 +1,8 @@
 # runew
 
-`wizard-ui-rune`, Wizard's inline look. It never takes the mouse, and the alternate screen only while the `ctrl+o` view is open: what the
-session produces is written into the terminal's scrollback as it finishes, and only the running
-part at the bottom is redrawn. The terminal's own search, selection, reflow and jump-to-prompt work
-on the whole conversation, and it is still there after you quit.
+`wizard-ui-rune`, Wizard's own look. It draws on the whole screen with the composer pinned to the
+bottom; `--inline` instead writes the conversation into the terminal's own scrollback, where the
+terminal's search, selection, reflow and jump-to-prompt work on it.
 
 Build it from `looks/` and put it next to `wizard`:
 

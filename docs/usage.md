@@ -137,7 +137,7 @@ The TUI can wear another coding agent's chrome. `/ui` lists the looks and
 | `pi` | Pi's layout, as its own UI (`wizard-ui-pi`) |
 | `jcode` | jcode's layout, as its own UI (`wizard-ui-jcode`): numbered prompts, a header that scrolls away with the transcript, the composer right under the last line until the screen fills |
 | `claude` | Claude Code's layout, as its own UI (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and coloured diffs |
-| `rune` | Wizard's inline UI (`wizard-ui-rune`). It never takes the mouse, and takes the alternate screen only for the `ctrl+o` view: finished output goes into the terminal's own scrollback, so the terminal's search, selection and reflow work on it and it stays after you quit. Only the running part at the bottom is redrawn. See [rune](#rune) |
+| `rune` | Wizard's own full-screen UI (`wizard-ui-rune`): the conversation fills the screen, the composer and what is still running are pinned to the bottom, the wheel and PgUp/PgDn scroll. `--inline` draws it in the terminal's scrollback instead. See [rune](#rune) |
 
 **Full looks.** `opencode`, `pi`, `jcode`, `claude` and `rune` are separate programs installed
 next to `wizard`, and so are `codex` and `grok` when `wizard-ui-codex` or
@@ -218,10 +218,15 @@ the commands, the model and every fact reported on it are Wizard's.
 
 ### rune
 
-`/ui rune` (or `wizard-ui-rune` on its own) is the look that lives in the terminal instead of on
-top of it. Each finished thing (your message, a tool call, a block of the answer) is written into
-the scrollback once and never redrawn. Below the last of them sit the running calls, one status
-row, the composer and a line of model, mode and branch.
+`/ui rune` (or `wizard-ui-rune` on its own) draws on the whole screen: the conversation fills it
+from the top, and the composer, one status row while a turn runs, and a line of model, mode and
+branch are pinned to the bottom. The wheel and PgUp/PgDn scroll the conversation; End, with an
+empty composer, goes back to the bottom. Because rune takes the mouse for the wheel, select text
+with shift held (Ghostty and most terminals pass a shift-drag through).
+
+`--inline` (or `RUNEW_INLINE=1`) draws it the other way: never the alternate screen or the mouse,
+each finished thing written once into the terminal's own scrollback, so the terminal's search,
+selection, reflow and jump-to-prompt work on it and it stays after you quit.
 
 While a turn runs, the status row rolls a word for the turn and shows the clock, the tokens so
 far and what is in flight (`running cargo test`). When the turn ends, three reels land left to
@@ -236,7 +241,7 @@ What it asks of the terminal, where the terminal is known to read it:
 
 | | |
 |-|-|
-| OSC 133 | each of your messages is a prompt mark, so Ghostty's `jump_to_prompt` moves between turns |
+| OSC 133 | inline: each of your messages is a prompt mark, so Ghostty's `jump_to_prompt` moves between turns |
 | OSC 9;4 | progress on the tab: busy, the todo list's percent, paused on a question, red on an error (Ghostty, Rex, Windows Terminal) |
 | OSC 7501 | working, blocked and done on the Rex tab |
 | OSC 8 | file paths and the working directory are links |
@@ -252,9 +257,9 @@ command and hands its output to the model with your next message. `ctrl+r` searc
 have sent, `alt+p` switches model, `shift+tab` toggles plan mode, `ctrl+g` writes the draft in
 `$EDITOR`.
 
-`ctrl+o` outside Rex opens the transcript view: the whole session with every call's output,
+`ctrl+o` outside Rex opens the transcript view over the screen: the whole session with every call's output,
 diff and subagent steps uncut, the thinking, and dividers where a rewind cut the conversation.
-It is the only thing that takes the alternate screen, and only while it is open. It stays live,
+It stays live,
 says on its last row when wizard is waiting for an answer, scrolls with `j k space b g G` (or
 the wheel), searches with `/`, `n` and `N`, and `q` puts the terminal back as it was.
 

@@ -289,6 +289,10 @@ pub struct App {
     /// The session list has been asked for, and has come back.
     pub sessions_asked: bool,
     pub sessions_loaded: bool,
+    /// Drawn on the whole screen (the default) rather than inline.
+    pub fullscreen: bool,
+    /// Rows of the transcript below the window, when full screen is scrolled up.
+    pub below: usize,
 }
 
 /// What the reels remember between turns and between sessions: the verbs used lately, so one
@@ -424,6 +428,8 @@ impl App {
             denials: 0,
             sessions_asked: false,
             sessions_loaded: false,
+            fullscreen: true,
+            below: 0,
         }
     }
 
@@ -836,7 +842,6 @@ impl App {
         let took = start.elapsed();
         let fresh = turn.thought[turn.thought_logged..].to_string();
         turn.thought_logged = turn.thought.len();
-        let words = fresh.split_whitespace().count();
         if !fresh.trim().is_empty() {
             self.log.push(LogEntry::Thought(fresh));
         }
@@ -844,7 +849,7 @@ impl App {
             plain(" ".repeat(INDENT)),
             span("∴ ", style::dim()),
             span(
-                format!("thought for {} · {} words", short_secs(took), words),
+                format!("thought for {}", short_secs(took)),
                 style::italic_dim(),
             ),
         ]);
@@ -956,11 +961,6 @@ impl App {
                 self.finish_call(&c);
                 turn = self.turn.take().expect("put back above");
             }
-        }
-        if turn.todos_changed && !self.todos.is_empty() {
-            let rows = todo_rows(&self.todos, self.cols, false);
-            self.gap(Block::Plan);
-            self.commit(rows);
         }
         let ok = stop == StopReason::EndTurn;
         if !ok && !turn.retry_text.is_empty() {

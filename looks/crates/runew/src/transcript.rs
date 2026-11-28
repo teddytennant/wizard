@@ -415,7 +415,7 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     let more = |n: usize| {
         Line::new(vec![
             plain(" ".repeat(pad)),
-            span(format!("… +{n} lines · ctrl+o"), style::dim()),
+            span(format!("… +{n} lines"), style::dim()),
         ])
     };
     if hidden_before > 0 {
@@ -505,7 +505,7 @@ pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
     if hidden > 0 {
         rows.push(Line::new(vec![
             plain(" ".repeat(INDENT + 2)),
-            span(format!("… +{hidden} lines · ctrl+o"), style::dim()),
+            span(format!("… +{hidden} lines"), style::dim()),
         ]));
     }
     rows

@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod feel;
+pub mod full;
 pub mod keys;
 pub mod live;
 pub mod menu;

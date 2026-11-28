@@ -26,16 +26,82 @@ pub enum Msg {
     },
 }
 
-pub fn options() -> TermOptions {
+/// Full screen takes the alternate screen and the wheel; inline takes neither, so the
+/// conversation is the terminal's own scrollback.
+pub fn options(full: bool) -> TermOptions {
     TermOptions {
-        // never the alternate screen: the conversation is the terminal's own scrollback
-        alt_screen: false,
-        // and never the mouse: selection, scrolling and links stay the terminal's
-        mouse: false,
+        alt_screen: full,
+        mouse: full,
         bracketed_paste: true,
         focus_events: true,
         keyboard_enhancement: true,
         hide_cursor: false,
+    }
+}
+
+/// The two ways rune draws: the whole screen, or inline above the shell's prompt.
+pub enum Render {
+    Inline(Screen),
+    Full(crate::full::Full),
+}
+
+impl Render {
+    fn cols(&self) -> u16 {
+        match self {
+            Render::Inline(s) => s.cols(),
+            Render::Full(f) => f.cols(),
+        }
+    }
+    fn rows(&self) -> u16 {
+        match self {
+            Render::Inline(s) => s.rows(),
+            Render::Full(f) => f.rows(),
+        }
+    }
+    fn row_cols(&self) -> usize {
+        match self {
+            Render::Inline(s) => s.row_cols(),
+            Render::Full(f) => f.row_cols(),
+        }
+    }
+    fn resize(&mut self, c: u16, r: u16) {
+        match self {
+            Render::Inline(s) => s.resize(c, r),
+            Render::Full(f) => f.resize(c, r),
+        }
+    }
+    fn forget(&mut self) {
+        match self {
+            Render::Inline(s) => s.forget(),
+            Render::Full(f) => f.forget(),
+        }
+    }
+    /// What wipes our drawing before the terminal is handed to something else.
+    fn clear(&mut self) -> String {
+        match self {
+            Render::Inline(s) => s.clear(),
+            Render::Full(f) => {
+                f.forget();
+                String::new()
+            }
+        }
+    }
+    fn frame(
+        &mut self,
+        commits: Vec<Line>,
+        live: &[Line],
+        cursor: Option<(usize, usize)>,
+    ) -> String {
+        match self {
+            Render::Inline(s) => s.frame(&commits, live, cursor),
+            Render::Full(f) => {
+                f.push(commits);
+                f.frame(live, cursor)
+            }
+        }
+    }
+    fn is_full(&self) -> bool {
+        matches!(self, Render::Full(_))
     }
 }
 
@@ -44,14 +110,19 @@ pub async fn run(
     msg_tx: UnboundedSender<Msg>,
     msg_rx: UnboundedReceiver<Msg>,
 ) -> Result<()> {
-    let mut guard = TermGuard::enter(options()).context("could not set up the terminal")?;
+    let mut guard =
+        TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     let enc = Encoding {
         color: !app.caps.no_color,
         links: true,
     };
-    let mut screen = Screen::new(cols, rows, enc);
+    let mut screen = if app.fullscreen {
+        Render::Full(crate::full::Full::new(cols, rows, enc))
+    } else {
+        Render::Inline(Screen::new(cols, rows, enc))
+    };
     app.cols = screen.row_cols();
     app.rows = rows as usize;
     let input = tuikit::input::Input::spawn()?;
@@ -76,7 +147,10 @@ pub async fn run(
             if let Some(mut v) = app.view.take() {
                 // the main screen waits under the view; its live region is drawn on the way out
                 if !in_view {
-                    termcap::emit(crate::view::ENTER);
+                    // full screen is on the alternate screen already
+                    if !screen.is_full() {
+                        termcap::emit(crate::view::ENTER);
+                    }
                     in_view = true;
                     last_view.clear();
                 }
@@ -88,12 +162,19 @@ pub async fn run(
                 app.view = Some(v);
             } else {
                 if in_view {
-                    termcap::emit(crate::view::LEAVE);
+                    if screen.is_full() {
+                        screen.forget();
+                    } else {
+                        termcap::emit(crate::view::LEAVE);
+                    }
                     in_view = false;
+                }
+                if let Render::Full(f) = &screen {
+                    app.below = f.below();
                 }
                 let (live, cursor) = live::build(app);
                 let commits = std::mem::take(&mut app.commits);
-                let bytes = screen.frame(&commits, &live, cursor);
+                let bytes = screen.frame(commits, &live, cursor);
                 termcap::emit(&bytes);
             }
         }
@@ -198,17 +279,19 @@ pub async fn run(
         }
         dirty = true;
     }
-    if app.view.take().is_some() || in_view {
+    if (app.view.take().is_some() || in_view) && !screen.is_full() {
         termcap::emit(crate::view::LEAVE);
     }
-    // leave the scrollback as the record: finished rows stay, the live region goes
-    app.flush_text(true);
-    app.land_payout();
-    let commits = std::mem::take(&mut app.commits);
-    if !commits.is_empty() {
-        termcap::emit(&screen.frame(&commits, &[], None));
+    if !screen.is_full() {
+        // leave the scrollback as the record: finished rows stay, the live region goes
+        app.flush_text(true);
+        app.land_payout();
+        let commits = std::mem::take(&mut app.commits);
+        if !commits.is_empty() {
+            termcap::emit(&screen.frame(commits, &[], None));
+        }
+        termcap::emit(&screen.clear());
     }
-    termcap::emit(&screen.clear());
     if app.caps.progress() && app.progress != Progress::Off {
         termcap::emit(&termcap::progress_seq(Progress::Off));
     }
@@ -218,7 +301,7 @@ pub async fn run(
     Ok(())
 }
 
-fn handle(app: &mut App, screen: &mut Screen, ev: TermEvent<Msg>) {
+fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => {
             use crossterm::event::{KeyCode, KeyModifiers};
@@ -235,6 +318,21 @@ fn handle(app: &mut App, screen: &mut Screen, ev: TermEvent<Msg>) {
                 app.effects.push(Effect::Suspend);
                 return;
             }
+            if let Render::Full(f) = screen {
+                // the transcript scrolls with the page keys; End goes back to the bottom
+                let view = f.view_rows(12);
+                match k.code {
+                    KeyCode::PageUp => return f.scroll(view as isize, view),
+                    KeyCode::PageDown => return f.scroll(-(view as isize), view),
+                    KeyCode::End if app.editor.is_empty() && f.below() > 0 => {
+                        return f.scroll(-(f.below() as isize), view)
+                    }
+                    _ => {}
+                }
+                if k.code == KeyCode::Enter && app.menu.is_none() {
+                    f.scroll(-(f.below() as isize), view);
+                }
+            }
             keys::on_key(app, k);
         }
         TermEvent::Paste(t) => keys::on_paste(app, &t),
@@ -250,7 +348,21 @@ fn handle(app: &mut App, screen: &mut Screen, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::ShellDone { cmd, output, code }) => {
             shell_done(app, &cmd, &output, code)
         }
-        TermEvent::Mouse(_) | TermEvent::ColorScheme(_) | TermEvent::Tick => {}
+        TermEvent::Mouse(m) => {
+            use crossterm::event::MouseEventKind;
+            let by = match m.kind {
+                MouseEventKind::ScrollUp => 3,
+                MouseEventKind::ScrollDown => -3,
+                _ => return,
+            };
+            if let Some(v) = app.view.as_mut() {
+                v.up = (v.up as isize + by).max(0) as usize;
+            } else if let Render::Full(f) = screen {
+                let view = f.view_rows(12);
+                f.scroll(by, view);
+            }
+        }
+        TermEvent::ColorScheme(_) | TermEvent::Tick => {}
     }
 }
 

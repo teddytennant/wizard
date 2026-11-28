@@ -204,14 +204,8 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         l.push(span(" · ", style::dim()));
         l.push(plain(doing));
     }
-    let hint = if pending {
-        ""
-    } else if !app.queue.is_empty() {
-        "↵ sends next now · esc stops"
-    } else {
-        "esc stops"
-    };
-    Some(right(l.truncate(cols), hint, cols))
+    // the one key a running turn needs, and only once something is queued, the other
+    Some(l.truncate(cols))
 }
 
 /// What the turn is doing this moment, in plain words.
@@ -266,20 +260,6 @@ fn first_word(cmd: &str) -> String {
         },
         _ => base.to_string(),
     }
-}
-
-/// `hint` set against the right edge of `l`, when it fits.
-fn right(mut l: Line, hint: &str, cols: usize) -> Line {
-    if hint.is_empty() {
-        return l;
-    }
-    let w = l.width();
-    let hw = text::width(hint);
-    if w + hw + 2 <= cols {
-        l.push(plain(" ".repeat(cols - w - hw)));
-        l.push(span(hint.to_string(), style::dim()));
-    }
-    l
 }
 
 /// The payout line, `ms` after the turn ended. `reduced` (or a time far enough on) shows it
@@ -430,13 +410,13 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize)) {
     let text = app.editor.text().to_string();
     if text.is_empty() {
         let hint = if app.pending.as_ref().is_some_and(|p| p.note) {
-            "the reason, or your answer"
+            "why"
         } else if app.pending.is_some() {
             ""
         } else if busy {
-            "type to queue the next message"
+            ""
         } else if !app.spoken {
-            "ask wizard anything · / commands · @ files · ! shell · ? keys"
+            "? for shortcuts"
         } else {
             ""
         };
@@ -613,6 +593,16 @@ fn footer(app: &App) -> Line {
         vec![span("ctrl+c again to quit", style::warn())]
     } else if let Some((f, _)) = &app.flash {
         vec![span(f.clone(), style::accent())]
+    } else if app.below > 0 {
+        vec![span(format!("↓ {} more · End", app.below), style::accent())]
+    } else if app.turn.is_some() && app.pending.is_none() {
+        // the one key a running turn needs
+        let hint = if app.queue.is_empty() {
+            "esc to interrupt"
+        } else {
+            "↵ send queued now · esc to interrupt"
+        };
+        vec![span(hint, style::dim())]
     } else {
         gauge(app)
     };
@@ -742,11 +732,11 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             rows.push(l.truncate(cols));
         }
         let keys = if p.note {
-            "type the answer below · ↵ sends · esc back to the options"
+            "↵ send · esc back"
         } else if q.multi {
-            "1-9 or space toggles · ↵ done · tab to type an answer · esc skip"
+            "space toggle · ↵ done · tab type · esc skip"
         } else {
-            "1-9 or ↵ picks · tab to type an answer · esc skip"
+            "tab type · esc skip"
         };
         rows.push(hint_row(keys, cols));
         return rows;
@@ -770,9 +760,9 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.extend(option_rows(p, cols));
         rows.push(hint_row(
             if p.note {
-                "say what to change below · ↵ sends · esc back"
+                "↵ send · esc back"
             } else {
-                "1-2 or ↵ · tab to say what to change · esc keep planning"
+                "tab change · esc keep planning"
             },
             cols,
         ));
@@ -818,10 +808,9 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     rows.extend(option_rows(p, cols));
     rows.push(hint_row(
         &if p.note {
-            "tell it why below · ↵ denies with the reason · esc back".to_string()
+            "↵ deny with this · esc back".to_string()
         } else {
-            let n = crate::app::answer_options(req).len();
-            format!("1-{n} or ↵ · tab to deny with a reason · esc deny")
+            "tab reason · esc deny".to_string()
         },
         cols,
     ));

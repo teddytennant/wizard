@@ -16,6 +16,7 @@ Usage: wizard-ui-rune [OPTIONS] [PROMPT]
 
 Options:
       --cwd <DIR>        Working directory
+      --inline           Draw inline above the shell instead of on the whole screen
   -r, --resume <ID>      Resume a session
   -m, --model <MODEL>    Model id, as /model lists them
   -h, --help             Print help
@@ -59,6 +60,7 @@ struct Opts {
     model: Option<String>,
     prompt: Option<String>,
     mock: bool,
+    inline: bool,
     /// `wizard` started this look (it names itself in the env it passes down).
     by_wizard: bool,
 }
@@ -67,6 +69,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
     let mut cwd = None;
     let mut resume = None;
     let mut model = None;
+    let mut inline_mode =
+        std::env::var_os("RUNEW_INLINE").is_some_and(|v| !v.is_empty() && v != "0");
     let mut words = Vec::new();
     let mut it = args.into_iter();
     let mut rest = false;
@@ -91,6 +95,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
                 return Ok(Err(format!("wizard-ui-rune {}", env!("CARGO_PKG_VERSION"))))
             }
             "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
+            "--inline" => inline_mode = true,
             "-r" | "--resume" => resume = Some(value("--resume")?),
             "-m" | "--model" => model = Some(value("--model")?),
             "--" => rest = true,
@@ -110,6 +115,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
         model,
         prompt: (!words.is_empty()).then(|| words.join(" ")),
         mock: std::env::var("RUNEW_BACKEND").as_deref() == Ok("mock"),
+        inline: inline_mode,
         // wizard sets every look's variable when it starts one; a person sets only this one
         by_wizard: ["RUNEW_WIZARD_BIN", "CLAUDEW_WIZARD_BIN"]
             .iter()
@@ -161,6 +167,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     });
     let caps = Caps::from_env();
     let mut app = App::new(caps, o.cwd.clone(), tx.clone());
+    app.fullscreen = !o.inline;
     if !o.mock || std::env::var_os("RUNEW_STATE_DIR").is_some() {
         if let Some(d) = state_dir() {
             app.load_history(d.join("history.jsonl"));

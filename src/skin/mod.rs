@@ -9,9 +9,8 @@
 //!   which the other looks do not use.
 //! - `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` — full terminal UIs
 //!   with those layouts.
-//! - `rune` — Wizard's own full UI that never takes the alternate screen: the
-//!   conversation is the terminal's scrollback, and only the live region at the
-//!   bottom is redrawn.
+//! - `rune` — Wizard's own full UI: the conversation above, the composer pinned
+//!   at the bottom; `--inline` writes into the terminal's scrollback instead.
 //!   `/ui` and onboarding write `[ui] skin` and start the matching
 //!   `wizard-ui-*` binary next to this one. The product name inside each is
 //!   Wizard. The look is the only thing that differs.
@@ -143,7 +142,7 @@ impl Skin {
             Skin::Pi => "the pi layout, as its own UI (restarts into it)",
             Skin::Jcode => "the jcode layout, as its own UI (restarts into it)",
             Skin::Claude => "the claude code layout, as its own UI (restarts into it)",
-            Skin::Rune => "inline, in your terminal's own scrollback (restarts into it)",
+            Skin::Rune => "wizard's own full screen look (restarts into it)",
         }
     }
 

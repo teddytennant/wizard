@@ -289,10 +289,7 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     // the scrollback keeps three lines and says where the rest is
     let sb = scrollback(&mut app);
-    assert!(
-        sb.contains("+37 lines · ctrl+o") && !sb.contains("line 40"),
-        "{sb}"
-    );
+    assert!(sb.contains("+37 lines") && !sb.contains("line 40"), "{sb}");
     keys::on_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
