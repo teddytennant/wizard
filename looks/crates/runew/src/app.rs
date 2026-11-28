@@ -987,6 +987,8 @@ impl App {
 
     /// A resumed session: everything it said, straight into the scrollback.
     fn replay(&mut self, items: Vec<HistoryItem>) {
+        // a replayed session is the session now: its messages are the ones a rewind counts
+        self.user_turns.clear();
         let marks = self.caps.semantic_prompts();
         for item in items {
             match item {
@@ -1128,6 +1130,7 @@ impl App {
                 self.commits
                     .push(rule.with(span(" new session", style::dim())));
                 self.todos.clear();
+                self.user_turns.clear();
                 self.send(Request::NewSession);
                 true
             }

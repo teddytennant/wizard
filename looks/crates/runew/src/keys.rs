@@ -325,15 +325,21 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
 
 /// Keys while a rewind waits on its choice.
 fn rewind_key(app: &mut App, key: KeyEvent) {
-    let (files_ok, conv_ok) = match app.rewind.as_ref().and_then(|r| r.preview.as_ref()) {
-        Some(p) => (p.can_rewind_files, p.can_rewind_conversation),
-        None => (false, false),
+    let (files_ok, conv_ok, together) = match app.rewind.as_ref().and_then(|r| r.preview.as_ref()) {
+        Some(p) => (p.can_rewind_files, p.can_rewind_conversation, p.together),
+        None => (false, false, false),
+    };
+    // a backend that puts both back at once has only the one choice
+    let (files_ok, conv_ok) = if together {
+        (files_ok && conv_ok, files_ok && conv_ok)
+    } else {
+        (files_ok, conv_ok)
     };
     match key.code {
         KeyCode::Esc => app.rewind = None,
         KeyCode::Enter => app.do_rewind(conv_ok, files_ok),
-        KeyCode::Char('c') if conv_ok => app.do_rewind(true, false),
-        KeyCode::Char('f') if files_ok => app.do_rewind(false, true),
+        KeyCode::Char('c') if conv_ok && !together => app.do_rewind(true, false),
+        KeyCode::Char('f') if files_ok && !together => app.do_rewind(false, true),
         _ => {}
     }
 }

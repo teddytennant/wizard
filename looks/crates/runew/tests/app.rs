@@ -87,6 +87,7 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
         deletions: 1,
         can_rewind_conversation: true,
         note: String::new(),
+        together: false,
     }));
     scrollback(&mut app);
     key(&mut app, KeyCode::Enter);

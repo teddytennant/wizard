@@ -872,13 +872,17 @@ fn rewind_rows(app: &App) -> Vec<Line> {
         } else {
             String::new()
         };
-        vec![
+        let mut v = vec![
             span("code  ", style::accent()),
             plain(transcript::count(p.files.len(), "file", "files")),
-            span(format!("  +{}", p.insertions), style::ok()),
-            span(format!(" −{}", p.deletions), style::err()),
-            span(format!("  {}{more}", names.join(", ")), style::dim()),
-        ]
+        ];
+        // a backend that does not count lines says nothing rather than +0 −0
+        if p.insertions + p.deletions > 0 {
+            v.push(span(format!("  +{}", p.insertions), style::ok()));
+            v.push(span(format!(" −{}", p.deletions), style::err()));
+        }
+        v.push(span(format!("  {}{more}", names.join(", ")), style::dim()));
+        v
     } else if p.can_rewind_files {
         vec![
             span("code  ", style::accent()),
@@ -899,7 +903,15 @@ fn rewind_rows(app: &App) -> Vec<Line> {
         rows.push(Line::new(vec![pad(), span(text::clean(&p.note), style::dim())]).truncate(cols));
     }
     let mut keys = Line::new(vec![pad()]);
-    let both = p.can_rewind_conversation && p.can_rewind_files;
+    let both = p.can_rewind_conversation && p.can_rewind_files && !p.together;
+    if p.together && p.can_rewind_conversation {
+        keys.push(span("↵", style::accent()));
+        keys.push(span(" code and conversation · ", style::dim()));
+        keys.push(span("esc", style::accent()));
+        keys.push(span(" cancel", style::dim()));
+        rows.push(keys.truncate(cols));
+        return rows;
+    }
     if both {
         keys.push(span("↵", style::accent()));
         keys.push(span(" code and conversation · ", style::dim()));
