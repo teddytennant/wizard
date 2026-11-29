@@ -45,6 +45,9 @@ pub enum Effect {
 
 pub struct Turn {
     pub started: Instant,
+    /// Since when it waits for the user, and how long it has before that.
+    pub waiting: Option<Instant>,
+    pub waited: Duration,
     pub seed: u64,
     /// The verb this turn landed on, an index into [`feel::VERBS`].
     pub verb: usize,
@@ -101,6 +104,8 @@ impl Turn {
     fn new(prompt: &str, command: bool, usage: &Usage, seed: u64, verb: usize) -> Turn {
         Turn {
             started: Instant::now(),
+            waiting: None,
+            waited: Duration::ZERO,
             seed,
             verb,
             prompt: prompt.to_string(),
@@ -137,9 +142,33 @@ impl Turn {
 }
 
 impl Turn {
-    /// Milliseconds since it began.
+    /// How long it has worked. The time the user takes to answer is not part of it.
+    pub fn worked(&self) -> Duration {
+        let now = self.waiting.unwrap_or_else(Instant::now);
+        let since = now.saturating_duration_since(self.started);
+        since.saturating_sub(self.waited)
+    }
+
+    /// `worked`, in milliseconds.
     pub fn ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+        self.worked().as_millis() as u64
+    }
+
+    fn wait_begins(&mut self) {
+        self.waiting.get_or_insert_with(Instant::now);
+    }
+
+    fn wait_ends(&mut self) {
+        if let Some(since) = self.waiting.take() {
+            let waited = since.elapsed();
+            self.waited += waited;
+            // nor is it part of the calls' time
+            for t in self.tool_started.values_mut() {
+                *t += waited;
+            }
+            let now = self.ms();
+            self.motion.resume(now);
+        }
     }
 
     fn file_changed(&mut self) {
@@ -246,6 +275,10 @@ pub struct Pending {
 /// How long a question has to be on screen before a key answers it. Keys typed in the
 /// moment it appears were meant for something else.
 pub const ARM: Duration = Duration::from_millis(350);
+
+/// How long nothing has to be typed before a question takes the keys from a message that was
+/// being written when it came.
+pub const PAUSE: Duration = Duration::from_millis(1000);
 
 /// What an option of a permission prompt does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +404,10 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// When something was last typed.
+    pub typed_at: Instant,
+    /// The message that was being written when a question came, whole, until it is answered.
+    pub stash: Option<Box<Editor>>,
     /// Settings that were picked and that wizard has not made yet.
     pub wanted: Vec<(Setting, String)>,
     /// The panel of `/status` is open.
@@ -525,6 +562,8 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            typed_at: Instant::now(),
+            stash: None,
             wanted: Vec::new(),
             status: false,
             overlay: Vec::new(),
@@ -784,6 +823,7 @@ impl App {
                     NoticeLevel::Error,
                     format!("wizard stopped: {e}"),
                 ));
+                self.clear_pending();
                 self.fatal = Some(e);
                 self.turn = None;
                 self.set_progress(Progress::Error);
@@ -824,6 +864,9 @@ impl App {
                     sel: 0,
                     note: false,
                 });
+                if let Some(turn) = &mut self.turn {
+                    turn.wait_begins();
+                }
                 self.set_progress(Progress::Paused(self.todo_percent()));
                 if !self.focused {
                     self.notify("wizard needs an answer", &what);
@@ -1294,7 +1337,7 @@ impl App {
         self.flush_text(true);
         self.end_thought();
         // nothing of this turn is left to answer, whoever ended it
-        self.pending = None;
+        self.clear_pending();
         let Some(mut turn) = self.turn.take() else {
             self.after_turn();
             return;
@@ -1351,7 +1394,7 @@ impl App {
                     },
                 ),
                 past,
-                took: turn.started.elapsed(),
+                took: turn.worked(),
                 edits: turn.edits,
                 added: turn.added,
                 removed: turn.removed,
@@ -1574,7 +1617,7 @@ impl App {
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
         let mut t = Turn::new(&text, false, &self.usage, seed, verb);
         if let Some(old) = self.turn.take() {
-            t.started = old.started;
+            (t.started, t.waited) = (old.started, old.waited);
             t.motion = crate::motion::Motion::new(t.ms());
         }
         self.flush_text(true);
@@ -1754,7 +1797,7 @@ impl App {
     /// A frame was drawn, or something else took the screen. `whole` is whether every row of
     /// the waiting question is on it.
     pub fn question_drawn(&mut self, whole: bool) {
-        let away = self.plan_away();
+        let away = self.plan_away() || self.held();
         if let Some(p) = &mut self.pending {
             if !whole || away {
                 p.shown = None;
@@ -1762,6 +1805,53 @@ impl App {
                 p.shown = Some(Instant::now());
             }
         }
+    }
+
+    /// A question waits while a message is being written: the keys are the message's.
+    pub fn held(&self) -> bool {
+        let asks = self.pending.as_ref().is_some_and(|p| !p.note);
+        asks && !self.editor.is_empty()
+    }
+
+    /// How long until the question takes the keys.
+    pub fn hold_due(&self) -> Option<Duration> {
+        let left = PAUSE.saturating_sub(self.typed_at.elapsed());
+        self.held().then(|| left.max(Duration::from_millis(10)))
+    }
+
+    /// Put the message aside, as it is, for the question to have the keys.
+    pub fn set_aside(&mut self) {
+        self.menu = None;
+        let draft = std::mem::replace(&mut self.editor, Editor::new());
+        match &mut self.stash {
+            Some(kept) => kept.paste(draft.text()),
+            None => self.stash = Some(Box::new(draft)),
+        }
+        // the question is another now, and has to be seen as it is
+        self.question_drawn(false);
+    }
+
+    /// The message back, as it was, and what was typed since after it.
+    pub fn take_back(&mut self) {
+        if let Some(kept) = self.stash.take() {
+            let since = std::mem::replace(&mut self.editor, *kept);
+            if !since.is_empty() {
+                self.editor.paste(since.text());
+            }
+        }
+    }
+
+    /// Nothing waits for an answer any more, however that came about.
+    pub fn clear_pending(&mut self) {
+        let Some(p) = self.pending.take() else { return };
+        if let Some(turn) = &mut self.turn {
+            turn.wait_ends();
+        }
+        if p.note && self.stash.is_some() {
+            // a reason that was not given is not part of the message
+            self.editor.clear();
+        }
+        self.take_back();
     }
 
     /// A plan waits for approval and its text, which is in the conversation and not in the
@@ -2119,7 +2209,7 @@ impl App {
         if let Some(t) = &mut self.turn {
             t.stopping = true;
         }
-        self.pending = None;
+        self.clear_pending();
         self.send(Request::Cancel);
         if !self.queue.is_empty() {
             let mut text = std::mem::take(&mut self.queue).join("\n\n");

@@ -361,13 +361,13 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
             plain(" ".repeat(INDENT)),
             span("◼ ", style::dim()),
             span(
-                format!("stopping · {}", feel::duration(turn.started.elapsed())),
+                format!("stopping · {}", feel::duration(turn.worked())),
                 style::dim(),
             ),
         ]));
     }
     turn.tokens.step(reduced);
-    let since = turn.started.elapsed();
+    let since = turn.worked();
     let (at, tools) = (turn.ms(), !turn.running.is_empty());
     turn.motion.step(at, tools);
     let (now, held) = feel::verb_at(turn.verb, turn.seed, since.as_millis() as u64, reduced);
@@ -1004,7 +1004,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 .map(|o| text::width(&text::clean(&o.0)))
                 .max()
                 .unwrap_or(0);
-            let here = i == p.sel && !p.note;
+            let here = i == p.sel && !p.note && !app.held();
             let mut l = Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
                 span(if here { "▸ " } else { "  " }, style::accent()),
@@ -1036,7 +1036,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         } else {
             "tab to type an answer"
         };
-        rows.push(hint_row(keys, cols));
+        rows.push(question_hint(app, keys));
         return rows;
     }
     if crate::app::is_plan_request(req) {
@@ -1055,14 +1055,14 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 style::dim(),
             ),
         ]));
-        rows.extend(option_rows(p, cols));
-        rows.push(hint_row(
+        rows.extend(option_rows(p, app.held(), cols));
+        rows.push(question_hint(
+            app,
             if p.note {
                 "↵ to send · esc to go back"
             } else {
                 "tab to say what to change"
             },
-            cols,
         ));
         return rows;
     }
@@ -1115,14 +1115,14 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             room.saturating_sub(1).min(16),
         ));
     }
-    rows.extend(option_rows(p, cols));
-    rows.push(hint_row(
-        &if p.note {
-            "↵ to deny with this reason · esc to go back".to_string()
+    rows.extend(option_rows(p, app.held(), cols));
+    rows.push(question_hint(
+        app,
+        if p.note {
+            "↵ to deny with this reason · esc to go back"
         } else {
-            "tab to add a reason".to_string()
+            "tab to add a reason"
         },
-        cols,
     ));
     rows
 }
@@ -1132,12 +1132,12 @@ fn answer_rows(p: &crate::app::Pending) -> usize {
 }
 
 /// The numbered answers of a permission or plan prompt, the highlighted one marked.
-fn option_rows(p: &crate::app::Pending, cols: usize) -> Vec<Line> {
+fn option_rows(p: &crate::app::Pending, held: bool, cols: usize) -> Vec<Line> {
     crate::app::answer_options(&p.req)
         .iter()
         .enumerate()
         .map(|(i, (a, label))| {
-            let here = i == p.sel && !p.note;
+            let here = i == p.sel && !p.note && !held;
             let st = match a {
                 crate::app::Answer::Deny => Style::default(),
                 _ if here => style::bold(),
@@ -1146,11 +1146,16 @@ fn option_rows(p: &crate::app::Pending, cols: usize) -> Vec<Line> {
             Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
                 span(if here { "▸ " } else { "  " }, style::accent()),
-                span(format!("{} ", i + 1), style::accent()),
+                span(
+                    format!("{} ", i + 1),
+                    if held { style::dim() } else { style::accent() },
+                ),
                 span(
                     label.clone(),
                     if here {
                         st.add_modifier(Modifier::BOLD)
+                    } else if held {
+                        style::dim()
                     } else {
                         st
                     },
@@ -1159,6 +1164,22 @@ fn option_rows(p: &crate::app::Pending, cols: usize) -> Vec<Line> {
             .truncate(cols)
         })
         .collect()
+}
+
+/// What the keys do for the question, or why they do nothing for it now.
+fn question_hint(app: &App, keys: &str) -> Line {
+    if app.held() {
+        let text = "waiting for your answer · pause typing to answer";
+        let row = Line::new(vec![
+            plain(" ".repeat(INDENT + 2)),
+            span(text, style::warn()),
+        ]);
+        return row.truncate(app.cols);
+    }
+    match app.stash {
+        Some(_) => hint_row(&format!("{keys} · your message is kept"), app.cols),
+        None => hint_row(keys, app.cols),
+    }
 }
 
 fn hint_row(text: &str, cols: usize) -> Line {
@@ -1259,7 +1280,7 @@ fn status_panel(app: &App) -> Vec<Line> {
         (used, size) => format!("{} of {}", feel::compact(used), feel::compact(size)),
     };
     let turn = match &app.turn {
-        Some(t) if !t.quiet => format!("running for {}", feel::duration(t.started.elapsed())),
+        Some(t) if !t.quiet => format!("running for {}", feel::duration(t.worked())),
         _ => "none running".into(),
     };
     let plan = if app.plan { "on" } else { "" };

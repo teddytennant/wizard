@@ -1865,3 +1865,200 @@ fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over()
     app.shell_done(id, Some(0));
     check(&app, "the end of both");
 }
+
+fn plan_arrives(app: &mut App) {
+    ask(app, "exit_plan", serde_json::json!({"plan": "1. build it"}));
+}
+
+/// Nothing has been typed for long enough, and the question has been on screen since.
+fn pause(app: &mut App) {
+    app.typed_at -= runew::app::PAUSE;
+    app.expire();
+    arm(app);
+}
+
+#[test]
+fn a_question_over_a_draft_waits_for_a_pause_and_gives_the_draft_back() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    typed(&mut app, "also update the README, all 3 parts");
+    key(&mut app, KeyCode::Left);
+    let at = app.editor.cursor();
+    plan_arrives(&mut app);
+    // typed through its arrival: all of it goes into the message, digits and Tab too
+    arm(&mut app);
+    for c in ['1', '2', 'x'] {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Tab);
+    assert!(sent(&mut rx).is_empty() && app.pending.as_ref().is_some_and(|p| !p.note));
+    assert!(
+        app.editor.text().contains("part12xs"),
+        "{}",
+        app.editor.text()
+    );
+    let (rows, ..) = runew::live::build(&mut app);
+    let text: String = rows.iter().map(|l| l.text() + "\n").collect();
+    assert!(
+        text.contains("pause typing to answer") && !text.contains('▸'),
+        "{text}"
+    );
+
+    // a pause sets the message aside, and only then do keys answer
+    let draft = app.editor.text().to_string();
+    app.typed_at -= runew::app::PAUSE;
+    app.expire();
+    assert!(app.editor.is_empty());
+    let (rows, ..) = runew::live::build(&mut app);
+    let text: String = rows.iter().map(|l| l.text() + "\n").collect();
+    assert!(
+        text.contains("▸ 1 build it") && text.contains("your message is kept"),
+        "{text}"
+    );
+    key(&mut app, KeyCode::Enter);
+    assert!(
+        sent(&mut rx).is_empty(),
+        "not before it has been seen like that"
+    );
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('1'));
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: true, .. }]
+    ));
+    assert_eq!(
+        (app.editor.text(), app.editor.cursor()),
+        (draft.as_str(), at + 3)
+    );
+    assert!(app.queue.is_empty(), "and it was not sent");
+    assert!(app.editor.can_undo(), "with what can be undone");
+}
+
+#[test]
+fn typing_on_takes_the_message_back_before_it_answers() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    typed(&mut app, "fix the ");
+    plan_arrives(&mut app);
+    pause(&mut app);
+    assert!(app.editor.is_empty());
+    typed(&mut app, "docs");
+    assert_eq!(app.editor.text(), "fix the docs");
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some());
+    // so does a paste
+    pause(&mut app);
+    keys::on_paste(&mut app, " now");
+    assert_eq!(app.editor.text(), "fix the docs now");
+    // Enter while typing queues the message, as ever, and answers nothing
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.queue, ["fix the docs now"]);
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some());
+    // Esc while typing does not turn the plan down: it goes to the question
+    typed(&mut app, "more");
+    key(&mut app, KeyCode::Esc);
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some() && app.editor.is_empty());
+    arm(&mut app);
+    key(&mut app, KeyCode::Esc);
+    assert!(matches!(
+        &sent(&mut rx)[..],
+        [Request::Decide { allow: false, .. }]
+    ));
+    assert_eq!(app.editor.text(), "more");
+}
+
+#[test]
+fn a_draft_is_never_a_reason_and_comes_back_after_one() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    let log: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+    typed(&mut app, "see ");
+    keys::on_paste(&mut app, &log);
+    let draft = app.editor.text().to_string();
+    plan_arrives(&mut app);
+    pause(&mut app);
+    key(&mut app, KeyCode::Tab);
+    assert!(app.editor.is_empty());
+    // a reason that is given up is dropped
+    typed(&mut app, "no, because");
+    key(&mut app, KeyCode::Esc);
+    assert!(app.editor.is_empty() && app.pending.is_some());
+    arm(&mut app);
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "use sqlite");
+    key(&mut app, KeyCode::Enter);
+    match &sent(&mut rx)[..] {
+        [Request::Decide {
+            allow: false, note, ..
+        }] => assert_eq!(note, "use sqlite"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(app.editor.text(), draft);
+    assert!(app.pastes.expand(&draft).contains("line 30"));
+    // whatever else ends the question gives it back too
+    for end in ["stop", "turn", "restart"] {
+        plan_arrives(&mut app);
+        pause(&mut app);
+        assert!(app.editor.is_empty());
+        match end {
+            "stop" => keys::on_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            ),
+            "turn" => app.on_event(Event::TurnEnd(StopReason::EndTurn)),
+            _ => app.on_event(Event::Fatal("gone".into())),
+        }
+        assert!(app.pending.is_none() && app.editor.text() == draft, "{end}");
+    }
+}
+
+#[test]
+fn time_the_user_takes_is_not_work() {
+    use std::time::Duration;
+    let (mut app, mut rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let ago = |app: &mut App, s| {
+        // everything so far happened this much earlier
+        let by = Duration::from_secs(s);
+        let turn = app.turn.as_mut().unwrap();
+        turn.started -= by;
+        if let Some(t) = &mut turn.waiting {
+            *t -= by;
+        }
+    };
+    let worked = |app: &App| app.turn.as_ref().unwrap().worked().as_secs();
+    ago(&mut app, 5);
+    for wait in [30, 600] {
+        let before = worked(&app);
+        plan_arrives(&mut app);
+        ago(&mut app, wait);
+        assert_eq!(worked(&app), before, "it stands still meanwhile");
+        let said = app
+            .turn
+            .as_ref()
+            .unwrap()
+            .motion
+            .label(app.turn.as_ref().unwrap().ms(), false);
+        assert!(!said.contains(&wait.to_string()), "{said}");
+        arm(&mut app);
+        key(&mut app, KeyCode::Char('1'));
+        assert_eq!(worked(&app), before, "and goes on from there");
+        ago(&mut app, 2);
+    }
+    sent(&mut rx);
+    assert_eq!(worked(&app), 9);
+    // one that is open when the turn ends
+    plan_arrives(&mut app);
+    ago(&mut app, 3000);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let p = app.payout.as_ref().unwrap();
+    assert_eq!(p.took.as_secs(), 9);
+    let row = runew::live::payout_row(p, u64::MAX, true, 100).text();
+    assert!(row.contains("9s") || row.contains("9.0s"), "{row}");
+}

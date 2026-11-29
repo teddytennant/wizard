@@ -30,6 +30,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
     if key.kind == KeyEventKind::Release {
         return;
     }
+    app.typed_at = Instant::now();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -178,6 +179,10 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
 
 /// Text arrived as a paste: it goes in as typed, newlines and all.
 pub fn on_paste(app: &mut App, text: &str) {
+    app.typed_at = Instant::now();
+    if app.pending.as_ref().is_some_and(|p| !p.note) {
+        app.take_back();
+    }
     app.help = false;
     let t = text.replace("\r\n", "\n").replace('\r', "\n");
     if let Some(image) = crate::paste::image_path(&t) {
@@ -433,14 +438,38 @@ fn rewind_key(app: &mut App, key: KeyEvent) {
 /// letter goes into the composer as the next message would. Tab makes the composer the
 /// reason (or a typed answer), and Enter then sends that.
 fn pending_key(app: &mut App, key: KeyEvent) -> bool {
-    let Some(p) = app.pending.as_ref() else {
-        return false;
-    };
-    // a plan is read before it is answered: a key pressed while its text is scrolled away
-    // goes back to it, and does nothing else
     let bare = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    if app.held() {
+        // a message is being written, and every key is for it. Esc does not wait for a pause:
+        // it goes to the question, and answers nothing
+        let go = bare && key.code == KeyCode::Esc && app.menu.is_none();
+        if go {
+            app.set_aside();
+        }
+        return go || key.code == KeyCode::Tab && app.menu.is_none();
+    }
+    let Some(p) = app.pending.as_ref() else {
+        return false;
+    };
+    if app.stash.is_some() && !p.note && bare {
+        // typing on goes on with the message
+        let asks = !questions(&p.req).is_empty();
+        let back = match key.code {
+            KeyCode::Char(c) => {
+                !(p.armed() && (c.is_ascii_digit() && c != '0' || c == ' ' && asks))
+            }
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right => true,
+            _ => false,
+        };
+        if back {
+            app.take_back();
+            return false;
+        }
+    }
+    // a plan is read before it is answered: a key pressed while its text is scrolled away
+    // goes back to it, and does nothing else
     let answers = match key.code {
         KeyCode::Enter | KeyCode::Tab | KeyCode::Esc | KeyCode::Up | KeyCode::Down => true,
         KeyCode::Char(c) => c.is_ascii_digit() && app.editor.is_empty(),
@@ -478,6 +507,8 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
                 if let Some(p) = app.pending.as_mut() {
                     p.note = false;
                 }
+                // not a message: it was a reason, and is not given
+                app.editor.clear();
                 true
             }
             KeyCode::Enter => true,
@@ -611,7 +642,7 @@ fn answer_question(app: &mut App, text: String) {
         let answers = std::mem::take(&mut p.answers);
         app.send(Request::Answer { id, answers });
         app.note_answer(answer_row("?", &asked, &text));
-        app.pending = None;
+        app.clear_pending();
         app.after_answer();
     } else {
         app.note_answer(answer_row("?", &asked, &text));
@@ -660,34 +691,27 @@ fn answer(app: &mut App, a: Answer, note: String) {
         scope,
         note,
     });
-    app.pending = None;
+    app.clear_pending();
     app.after_answer();
 }
 
 impl App {
     /// What the user answered, as one quiet row in the transcript: the prompt was theirs.
     pub fn note_answer(&mut self, row: crate::text::Line) {
-        // the time spent deciding is not the calls' time
-        if let (Some(p), Some(turn)) = (&self.pending, &mut self.turn) {
-            let waited = p.since.elapsed();
-            for t in turn.tool_started.values_mut() {
-                *t += waited;
-            }
-        }
         self.gap(crate::app::Block::Notice);
         self.commits.push(crate::piece::Piece::Rows(vec![row]));
     }
 
     /// The question was answered: the turn goes on.
     pub fn after_answer(&mut self) {
-        if let Some(turn) = &mut self.turn {
-            turn.motion.resume(turn.ms());
-        }
         self.set_progress(crate::termcap::Progress::Busy);
     }
 
     /// Drop flashes and armed keys whose time is up. Called every frame.
     pub fn expire(&mut self) {
+        if self.held() && self.typed_at.elapsed() >= crate::app::PAUSE {
+            self.set_aside();
+        }
         if self
             .flash
             .as_ref()

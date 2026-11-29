@@ -232,7 +232,10 @@ status`). Edits, checks, subagents and anything that failed keep rows of their o
 `ctrl+o` has the output of every call.
 
 A question is pinned above the composer, so scrolling never hides it. Keys answer it only once
-all of it has been on screen for a moment. While a plan is scrolled out of view, the first key
+all of it has been on screen for a moment. One that comes while you are typing waits: the keys are
+the message's until you pause for a second (or press Esc), then the message is put aside and comes
+back as it was once you have answered. Typing on brings it back at once. It is never sent as an
+answer or a reason. The time you take is not counted in the turn's clock or its summary. While a plan is scrolled out of view, the first key
 goes back to it and answers nothing.
 
 `--inline` (or `RUNEW_INLINE=1`) draws it the other way: never the alternate screen or the mouse,

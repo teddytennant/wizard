@@ -371,7 +371,7 @@ pub async fn run(
         let wait = if app.animating() || edge != 0 {
             Some(feel::TICK)
         } else {
-            [app.progress_due(), app.pop_due()]
+            [app.progress_due(), app.pop_due(), app.hold_due()]
                 .into_iter()
                 .flatten()
                 .min()
