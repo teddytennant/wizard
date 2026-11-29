@@ -637,15 +637,24 @@ impl Core {
             let tool = self
                 .tools
                 .get(str_of(&call, "toolCallId"))
-                .map(|t| t.name.clone())
-                .unwrap_or_default();
+                .map(|t| t.name.clone());
+            let input = call.get("rawInput").cloned().unwrap_or(Value::Null);
+            let mut title = str_of(&call, "title").to_string();
+            let tool = tool.unwrap_or_else(|| {
+                // a call is asked about before it starts: only the title names its tool
+                let name = wire::tool_name(&title);
+                if !name.is_empty() {
+                    title = wire::tool_title(&name, &title, &input);
+                }
+                name
+            });
             self.asks.insert(key.clone(), (id, options));
             self.emit(Event::Permission(PermissionRequest {
                 id: key,
                 tool,
                 kind: wire::tool_kind(str_of(&call, "kind")),
-                title: str_of(&call, "title").to_string(),
-                input: call.get("rawInput").cloned().unwrap_or(Value::Null),
+                title,
+                input,
                 diff: None,
                 rule: String::new(),
             }));

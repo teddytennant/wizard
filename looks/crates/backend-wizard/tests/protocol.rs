@@ -459,6 +459,37 @@ fn an_asking_core_puts_a_finished_plan_to_the_frontend() {
     );
 }
 
+/// Wizard asks before it says that the call has started, so there is no call to look up, and
+/// the request names its tool only in the title.
+#[test]
+fn a_request_for_a_call_that_has_not_started_says_which_tool_it_is() {
+    let mut run = ready();
+    run.core.set_asking(true);
+    let mut ask = |id: &str, title: &str, input: serde_json::Value| {
+        run.line(&json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":"s1",
+            "toolCall":{"toolCallId":id,"title":title,"kind":"edit","rawInput":input},
+            "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},{"optionId":"reject","name":"No","kind":"reject_once"}]}}));
+        let Some(Event::Permission(req)) = run.events.last() else {
+            panic!("{:?}", run.events)
+        };
+        (req.tool.clone(), req.title.clone())
+    };
+    let said = |tool: &str, title: &str| (tool.to_string(), title.to_string());
+    let write = json!({"path": "config.txt", "content": "only = 1\n"});
+    assert_eq!(
+        ask("a", "write_file: config.txt", write),
+        said("write_file", "config.txt")
+    );
+    let run_it = json!({"command": "cargo test: all"});
+    assert_eq!(
+        ask("b", "execute: cargo test: all", run_it),
+        said("execute", "cargo test: all")
+    );
+    // a title that names no tool is left as it is
+    let plan = json!({"plan": "1. edit"});
+    assert_eq!(ask("c", "Ready to code?", plan), said("", "Ready to code?"));
+}
+
 #[test]
 fn a_cancel_answers_an_open_question() {
     let mut run = ready();
