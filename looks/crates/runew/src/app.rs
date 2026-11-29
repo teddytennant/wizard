@@ -404,6 +404,10 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// How many sessions there were before this one.
+    sessions_before: usize,
+    /// Full screen starts over with the next frame: what it has is another session's.
+    pub start_over: bool,
     /// When something was last typed.
     pub typed_at: Instant,
     /// The message that was being written when a question came, whole, until it is answered.
@@ -563,6 +567,8 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            sessions_before: 0,
+            start_over: false,
             typed_at: Instant::now(),
             stash: None,
             wanted: Vec::new(),
@@ -614,6 +620,45 @@ impl App {
             (State::Done, String::new())
         };
         Status { state, msg, title }
+    }
+
+    /// Wizard is in another session, and has nothing of the one before. Everything that
+    /// belonged to that one goes, so that nothing here says otherwise. One nobody asked for (it
+    /// could not be read back after a restart) leaves the conversation as the record of what
+    /// happened, under a row that says so, and so does inline, where it is the terminal's.
+    fn begin_session(&mut self, asked: bool) {
+        self.sessions_before += 1;
+        self.payout = None;
+        self.usage = Usage::default();
+        self.turn_usage_before = None;
+        self.todos.clear();
+        self.user_turns.clear();
+        self.last_reply.clear();
+        self.last_call = None;
+        self.shell_context.clear();
+        (self.rewind, self.rewinding) = (None, None);
+        self.skip_history = false;
+        self.spoken = false;
+        self.set_progress(Progress::Off);
+        if asked && self.fullscreen {
+            self.log.clear();
+            self.calls.clear();
+            self.quiet_calls.clear();
+            self.fold.clear();
+            self.commits.clear();
+            self.view = None;
+            self.start_over = true;
+            self.last_block = Block::None;
+            self.header_done = false;
+            self.commit_header();
+        } else if !self.log.is_empty() {
+            const TEXT: &str = "another session · the model does not have what is above";
+            self.gap(Block::Notice);
+            let row = crate::view::divider(TEXT, self.cols);
+            self.commits.push(Piece::Rows(vec![row]));
+            self.log.push(LogEntry::Mark(TEXT.into()));
+        }
+        self.session_log_start = self.log.len();
     }
 
     /// The one row rune starts with, written before anything else.
@@ -707,13 +752,21 @@ impl App {
     pub fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Ready { session_id, config } => {
-                self.session_id = session_id;
-                self.set_config(config);
+                let another = !self.session_id.is_empty() && self.session_id != session_id;
+                let asked = self.hold == Some(Hold::Switch);
                 // a session that starts while a turn is stopping is a wizard that was killed
                 // and started again: the old one can no longer say that the turn ended
                 if self.turn.as_ref().is_some_and(|t| t.stopping) {
+                    // what was queued waits for `release`, to go to the session that there is
+                    self.hold = self.hold.or(Some(Hold::Switch));
                     self.end_turn(StopReason::Cancelled);
                 }
+                // one with a past began when that came
+                if another {
+                    self.begin_session(asked);
+                }
+                self.session_id = session_id;
+                self.set_config(config);
                 self.release();
             }
             Event::Commands(c) => {
@@ -762,8 +815,11 @@ impl App {
                         .collect();
                     self.finish_rewind();
                 } else {
+                    let asked = matches!(self.hold, Some(Hold::Start | Hold::Switch));
+                    self.begin_session(asked);
                     self.replay(items);
                 }
+                self.session_id = session_id;
             }
             Event::TurnStart => {
                 if self.turn.is_none() {
@@ -1516,12 +1572,6 @@ impl App {
 
     /// A resumed session: everything it said, straight into the scrollback.
     fn replay(&mut self, items: Vec<HistoryItem>) {
-        // a replayed session is the session now: its messages are the ones a rewind counts
-        self.user_turns.clear();
-        if !self.log.is_empty() {
-            self.log.push(LogEntry::Mark("resumed session".into()));
-        }
-        self.session_log_start = self.log.len();
         for item in items {
             match item {
                 HistoryItem::User(t) => {
@@ -1676,16 +1726,13 @@ impl App {
                     self.flash("finish or stop the turn first (esc)");
                     return true;
                 }
+                if self.hold.is_some() {
+                    self.flash("the session is still loading");
+                    return true;
+                }
+                // it is another session once wizard says so, and messages wait for that
                 self.land_payout();
-                let rule = Line::new(vec![span("─".repeat(self.cols.min(40)), style::dim())]);
-                self.gap(Block::Notice);
-                self.commits.push(Piece::Rows(vec![
-                    rule.with(span(" new session", style::dim()))
-                ]));
-                self.todos.clear();
-                self.user_turns.clear();
-                self.log.push(LogEntry::Mark("new session".into()));
-                self.session_log_start = self.log.len();
+                self.hold = Some(Hold::Switch);
                 self.send(Request::NewSession);
                 true
             }
@@ -1952,7 +1999,7 @@ impl App {
         let said = turn.map_or(0, |t| t.text.len() + t.thought.len());
         let shells: usize = self.shells.iter().map(|s| 1 + s.output.len()).sum();
         (
-            self.log.len() + usize::from(self.pending.is_some()),
+            self.log.len() + usize::from(self.pending.is_some()) + self.sessions_before * SESSION,
             self.calls.values().map(call_size).sum::<usize>() + shells + said,
             self.calls.len() * 64 + running,
         )
@@ -1968,7 +2015,7 @@ impl App {
         });
         let steps = steps.fold((0, 0), |(n, size), c| (n + 1, size + call_size(c)));
         (
-            self.log.len(),
+            self.log.len() + self.sessions_before * SESSION,
             steps.1,
             steps.0 * 64 + self.quiet_calls.len(),
         )
@@ -2352,6 +2399,9 @@ impl App {
         self.history_file = Some(file);
     }
 }
+
+/// More entries than a session has, so that two sessions never have the same stamp.
+const SESSION: usize = 1 << 32;
 
 /// Grows with what a call shows.
 fn call_size(c: &ToolCall) -> usize {

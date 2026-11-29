@@ -178,6 +178,16 @@ impl Full {
         self.anchor = (top < last_top).then_some(top);
     }
 
+    /// Another conversation: nothing of this one is left to scroll to or select.
+    pub fn start_over(&mut self) {
+        self.pieces.clear();
+        self.lines.clear();
+        self.moving.clear();
+        self.select.clear();
+        self.anchor = None;
+        (self.total, self.top, self.below) = (0, 0, 0);
+    }
+
     /// Follow the end again.
     pub fn to_end(&mut self) {
         self.anchor = None;

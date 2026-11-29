@@ -441,7 +441,11 @@ fn draw(app: &mut App, screen: &mut Render) {
             caps: &app.caps,
             cwd: &app.cwd,
         };
+        let start_over = std::mem::take(&mut app.start_over);
         if let Render::Full(f) = &mut *screen {
+            if start_over {
+                f.start_over();
+            }
             f.overlay = std::mem::take(&mut app.overlay);
         }
         let bytes = screen.frame(commits, &ctx, &live, flow, cursor);

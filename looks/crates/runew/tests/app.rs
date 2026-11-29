@@ -1551,6 +1551,9 @@ impl Screen {
             caps: &app.caps,
             cwd: &app.cwd,
         };
+        if std::mem::take(&mut app.start_over) {
+            self.0.start_over();
+        }
         self.0.push(commits, &ctx);
         self.0.overlay = std::mem::take(&mut app.overlay);
         let bytes = self.0.frame(&ctx, &live, flow, cursor);
@@ -2159,4 +2162,181 @@ fn the_landing_says_the_result_first_and_nothing_twice() {
         narrow.contains("1 red → green") && narrow.contains("−12"),
         "{narrow}"
     );
+}
+
+fn ready_in(app: &mut App, id: &str) {
+    app.on_event(Event::Ready {
+        session_id: id.into(),
+        config: config(),
+    });
+}
+
+/// A session with a message, an edit, a list of tasks and some context, on a full screen.
+fn in_a_session(app: &mut App, rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>) {
+    ready_in(app, "old");
+    typed(app, "the old question");
+    key(app, KeyCode::Enter);
+    app.on_event(Event::Todos(vec![agent_core::Todo {
+        text: "old task".into(),
+        ..Default::default()
+    }]));
+    app.on_event(Event::TextDelta("the old answer".into()));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.on_event(Event::Usage(agent_core::Usage {
+        context_tokens: 7600,
+        ..Default::default()
+    }));
+    sent(rx);
+}
+
+fn load(app: &mut App, id: &str, message: &str) {
+    app.on_event(Event::History {
+        session_id: id.into(),
+        items: vec![
+            agent_core::HistoryItem::User(message.into()),
+            agent_core::HistoryItem::Assistant(format!("answer to {message}")),
+        ],
+    });
+    ready_in(app, id);
+}
+
+/// Everything rune shows of the session, in every place that does.
+fn everywhere(app: &mut App, screen: &mut Screen) -> String {
+    app.flash = None;
+    let mut text = screen.rows(app).join("\n");
+    app.status = true;
+    text += &screen.rows(app).join("\n");
+    app.status = false;
+    let all = app.transcript_rows(80);
+    text += &all.iter().map(|l| l.text() + "\n").collect::<String>();
+    text + &app.user_turns.join("\n") + &app.last_reply
+}
+
+#[test]
+fn opening_a_session_or_a_new_one_replaces_the_conversation() {
+    for new in [false, true] {
+        let (mut app, mut rx) = app();
+        let mut screen = Screen::new(&mut app, 100, 40);
+        in_a_session(&mut app, &mut rx);
+        let before = everywhere(&mut app, &mut screen);
+        assert!(
+            before.contains("the old answer") && before.contains("7.6k"),
+            "{before}"
+        );
+        // asked for, and not so yet
+        if new {
+            app.submit("/clear".into());
+            assert_eq!(sent(&mut rx), [Request::NewSession]);
+        } else {
+            app.hold = Some(runew::app::Hold::Switch);
+        }
+        assert!(everywhere(&mut app, &mut screen).contains("the old answer"));
+        // a message sent meanwhile is for the one that opens
+        app.submit("what next?".into());
+        assert!(sent(&mut rx).is_empty());
+        match new {
+            true => ready_in(&mut app, "new"),
+            false => load(&mut app, "new", "another question"),
+        }
+        assert!(sent(&mut rx).contains(&Request::Prompt("what next?".into())));
+        let after = everywhere(&mut app, &mut screen);
+        for old in ["the old", "old task", "7.6k"] {
+            assert!(!after.contains(old), "{old:?}, new {new}: {after}");
+        }
+        assert!(
+            after.contains("what next?") && after.contains("◆ wizard"),
+            "{after}"
+        );
+        assert_eq!(
+            after.contains("answer to another question"),
+            !new,
+            "{after}"
+        );
+        assert!(app.todos.is_empty() && app.usage == Default::default());
+    }
+}
+
+#[test]
+fn a_switch_that_is_refused_changes_nothing() {
+    let (mut app, mut rx) = app();
+    let mut screen = Screen::new(&mut app, 100, 40);
+    in_a_session(&mut app, &mut rx);
+    let before = everywhere(&mut app, &mut screen);
+    app.submit("/clear".into());
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: "New session failed: disk full".into(),
+    });
+    let after = everywhere(&mut app, &mut screen);
+    for kept in ["the old question", "the old answer", "7.6k"] {
+        assert!(
+            before.contains(kept) && after.contains(kept),
+            "{kept:?}: {after}"
+        );
+    }
+    assert!(after.contains("disk full") && app.hold.is_none());
+}
+
+#[test]
+fn a_session_nobody_asked_for_is_marked_and_keeps_the_record() {
+    let (mut app, mut rx) = app();
+    let mut screen = Screen::new(&mut app, 100, 40);
+    in_a_session(&mut app, &mut rx);
+    typed(&mut app, "stuck");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Esc);
+    ready_in(&mut app, "another");
+    let text = everywhere(&mut app, &mut screen);
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s:?} in {text}"));
+    assert!(at("the old answer") < at("the model does not have what is above"));
+    assert!(!text.contains("7.6k") && app.user_turns.is_empty());
+    // the same session read back after a restart is no other one
+    let (mut app, mut rx) = self::app();
+    let mut screen = Screen::new(&mut app, 100, 40);
+    in_a_session(&mut app, &mut rx);
+    typed(&mut app, "stuck");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Esc);
+    load(&mut app, "old", "the old question");
+    let text = everywhere(&mut app, &mut screen);
+    assert!(
+        text.contains("the old answer") && !text.contains("does not have"),
+        "{text}"
+    );
+}
+
+#[test]
+fn inline_marks_where_another_session_begins() {
+    let (mut app, mut rx) = app();
+    app.fullscreen = false;
+    in_a_session(&mut app, &mut rx);
+    scrollback(&mut app);
+    app.hold = Some(runew::app::Hold::Switch);
+    load(&mut app, "new", "another question");
+    let sb = scrollback(&mut app);
+    let at = |s: &str| sb.find(s).unwrap_or_else(|| panic!("no {s:?} in {sb}"));
+    assert!(at("the model does not have what is above") < at("another question"));
+    assert!(app.usage == Default::default() && app.user_turns == ["another question"]);
+}
+
+#[test]
+fn the_transcript_of_another_session_of_the_same_size_is_not_the_last_one() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (80, 20);
+    ready_in(&mut app, "a");
+    app.hold = Some(runew::app::Hold::Switch);
+    load(&mut app, "b", "first one");
+    let mut v = runew::view::View::default();
+    assert!(v.frame(&app, 20).contains("answer to first one"));
+    let mut rows = runew::app::Rows::default();
+    rows.update(&app, 80);
+    app.hold = Some(runew::app::Hold::Switch);
+    load(&mut app, "c", "other one");
+    let frame = v.frame(&app, 20);
+    assert!(
+        frame.contains("answer to other one") && !frame.contains("first one"),
+        "{frame}"
+    );
+    rows.update(&app, 80);
+    assert_eq!(rows.all, app.transcript_rows(80));
 }
