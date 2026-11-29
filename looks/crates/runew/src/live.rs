@@ -952,8 +952,33 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     let req = &p.req;
     let mut rows = Vec::new();
     let qs = questions(req);
+    if !qs.is_empty() && p.question >= qs.len() {
+        rows.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("? ", style::warn()),
+            span("your answers", style::accent()),
+        ]));
+        for (i, q) in qs.iter().enumerate() {
+            let said = text::clean(&p.answer_to(i, q));
+            let (said, st) = match said.is_empty() {
+                true => ("not answered".to_string(), style::dim()),
+                false => (said, style::bold()),
+            };
+            let row = Line::new(vec![
+                plain(" ".repeat(INDENT + 3)),
+                span(format!("{} ", i + 1), style::accent()),
+                span(text::clean(&q.question), style::dim()),
+                span("  → ", style::dim()),
+                span(said, st),
+            ]);
+            // all of it: this is what is sent
+            rows.extend(text::wrap(&row, cols, INDENT + 5));
+        }
+        rows.push(question_hint(app, "↵ to send · a number to change one"));
+        return rows;
+    }
     if !qs.is_empty() {
-        let q = &qs[p.question.min(qs.len() - 1)];
+        let q = &qs[p.question];
         let head = if q.header.is_empty() {
             "question".to_string()
         } else {
@@ -1027,14 +1052,24 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             }
             rows.push(l.truncate(cols));
         }
-        let keys = if p.note {
-            "↵ to send · esc to go back"
-        } else if q.multi {
-            "space to pick · ↵ when done · tab to type an answer"
-        } else {
-            "tab to type an answer"
-        };
-        rows.push(question_hint(app, keys));
+        if let Some(typed) = p.typed.get(p.question).filter(|t| !t.is_empty()) {
+            let row = Line::new(vec![
+                plain(" ".repeat(INDENT + 5)),
+                span("● ", style::accent()),
+                plain(text::clean(typed)),
+            ]);
+            rows.extend(text::wrap(&row, cols, INDENT + 7));
+        }
+        let mut keys = match () {
+            _ if p.note => "↵ to keep it · esc to go back",
+            _ if q.multi => "space to pick · ↵ when done · tab to type an answer",
+            _ => "tab to type an answer",
+        }
+        .to_string();
+        if qs.len() > 1 && !p.note {
+            keys.push_str(" · ← →");
+        }
+        rows.push(question_hint(app, &keys));
         return rows;
     }
     if crate::app::is_plan_request(req) {

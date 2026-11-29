@@ -523,10 +523,11 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
     let plain_key = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-    let n_opts = if qs.is_empty() {
-        answer_options(&p.req).len()
-    } else {
-        qs[p.question.min(qs.len() - 1)].options.len()
+    let reviewing = !qs.is_empty() && p.question >= qs.len();
+    let n_opts = match qs.get(p.question) {
+        Some(q) => q.options.len(),
+        None if reviewing => qs.len(),
+        None => answer_options(&p.req).len(),
     };
     if note {
         match key.code {
@@ -535,7 +536,17 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
                 if qs.is_empty() {
                     answer(app, Answer::Deny, text);
                 } else {
-                    answer_question(app, text);
+                    type_answer(app, text, &qs);
+                }
+                true
+            }
+            KeyCode::Enter if !qs.is_empty() => {
+                // emptied: there is no typed answer any more
+                if let Some(p) = app.pending.as_mut() {
+                    p.note = false;
+                    if let Some(t) = p.typed.get_mut(p.question) {
+                        t.clear();
+                    }
                 }
                 true
             }
@@ -552,9 +563,14 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
         }
     } else {
         match key.code {
+            KeyCode::Tab if plain_key && reviewing => true,
             KeyCode::Tab if plain_key => {
                 if let Some(p) = app.pending.as_mut() {
                     p.note = true;
+                    let typed = p.typed.get(p.question).filter(|t| !t.is_empty());
+                    if let Some(t) = typed.filter(|_| draft_empty) {
+                        app.editor.set_text(t);
+                    }
                 }
                 true
             }
@@ -563,6 +579,17 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
                 true
             }
             _ if !draft_empty => false,
+            KeyCode::Left | KeyCode::Right if plain_key && qs.len() > 1 => {
+                let at = p.question;
+                let to = match key.code {
+                    KeyCode::Left => at.saturating_sub(1),
+                    _ => (at + 1).min(qs.len()),
+                };
+                if to != at {
+                    go_to(app, to);
+                }
+                true
+            }
             KeyCode::Up => {
                 if let Some(p) = app.pending.as_mut() {
                     p.sel = (p.sel + n_opts.max(1) - 1) % n_opts.max(1);
@@ -580,9 +607,16 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
             KeyCode::Char(_) if !armed => false,
             KeyCode::Char(c) if plain_key && c.is_ascii_digit() && c != '0' => {
                 let i = (c as u8 - b'1') as usize;
-                if i < n_opts {
+                if i < n_opts && reviewing {
+                    go_to(app, i);
+                } else if i < n_opts {
                     pick(app, i, &qs);
                 }
+                true
+            }
+            KeyCode::Char(' ') if reviewing => true,
+            KeyCode::Enter if reviewing => {
+                send_answers(app, &qs);
                 true
             }
             KeyCode::Char(' ') if !qs.is_empty() => {
@@ -592,35 +626,14 @@ fn pending_key(app: &mut App, key: KeyEvent) -> bool {
             }
             KeyCode::Enter => {
                 let sel = app.pending.as_ref().map_or(0, |p| p.sel);
-                if qs.is_empty() {
-                    pick(app, sel, &qs);
-                } else {
-                    let q = &qs[app
-                        .pending
-                        .as_ref()
-                        .map_or(0, |p| p.question)
-                        .min(qs.len() - 1)];
-                    if q.multi {
-                        let p = app.pending.as_ref().expect("checked above");
-                        let picks: Vec<String> = q
-                            .options
-                            .iter()
-                            .zip(p.picked.get(p.question).cloned().unwrap_or_default())
-                            .filter(|(_, on)| *on)
-                            .map(|(o, _)| o.0.clone())
-                            .collect();
-                        if picks.is_empty() {
+                match qs.get(p.question) {
+                    Some(q) if q.multi => {
+                        if p.answer_to(p.question, q).is_empty() {
                             pick(app, sel, &qs);
-                            let p = app.pending.as_ref().expect("checked above");
-                            let one = q.options.get(sel).map(|o| o.0.clone()).unwrap_or_default();
-                            let _ = p;
-                            answer_question(app, one);
-                        } else {
-                            answer_question(app, picks.join(", "));
                         }
-                    } else {
-                        pick(app, sel, &qs);
+                        next_question(app, &qs);
                     }
+                    _ => pick(app, sel, &qs),
                 }
                 true
             }
@@ -641,8 +654,10 @@ fn pick(app: &mut App, i: usize, qs: &[crate::app::Question]) {
         }
         return;
     }
-    let qi = p.question.min(qs.len() - 1);
-    let q = &qs[qi];
+    let qi = p.question;
+    let Some(q) = qs.get(qi).filter(|q| i < q.options.len()) else {
+        return;
+    };
     p.sel = i;
     if q.multi {
         if let Some(v) = p.picked.get_mut(qi).and_then(|v| v.get_mut(i)) {
@@ -650,43 +665,72 @@ fn pick(app: &mut App, i: usize, qs: &[crate::app::Question]) {
         }
         return;
     }
-    if let Some(o) = q.options.get(i) {
-        let label = o.0.clone();
-        answer_question(app, label);
-    }
+    // it takes one answer: this, and not what was typed
+    p.chosen[qi] = Some(i);
+    p.typed[qi].clear();
+    next_question(app, qs);
 }
 
-/// The current question is answered with `text`; on to the next, or back to the model.
-fn answer_question(app: &mut App, text: String) {
+/// A typed answer goes with the picks, or in place of the one there can be.
+fn type_answer(app: &mut App, text: String, qs: &[crate::app::Question]) {
     let Some(p) = app.pending.as_mut() else {
         return;
     };
-    let qs = questions(&p.req);
-    if qs.is_empty() {
+    let qi = p.question;
+    let Some(q) = qs.get(qi) else {
         return;
-    }
-    let q = &qs[p.question.min(qs.len() - 1)];
-    p.answers.push((q.question.clone(), text.clone()));
-    let asked = crate::text::clean(&q.question);
-    p.question += 1;
-    // the next one has not been seen yet
-    p.shown = None;
-    p.sel = 0;
+    };
+    p.typed[qi] = text;
     p.note = false;
-    if p.question >= qs.len() {
-        let id = p.req.id.clone();
-        let answers = std::mem::take(&mut p.answers);
-        app.send(Request::Answer { id, answers });
-        app.note_answer(answer_row("?", &asked, &text));
-        app.clear_pending();
-        app.after_answer();
-    } else {
-        app.note_answer(answer_row("?", &asked, &text));
+    if !q.multi {
+        p.chosen[qi] = None;
+        next_question(app, qs);
     }
 }
 
+/// Show question `to`, or after the last the answers. It has not been seen yet, so no key
+/// answers it for a moment.
+fn go_to(app: &mut App, to: usize) {
+    if let Some(p) = app.pending.as_mut() {
+        p.question = to;
+        p.sel = p.chosen.get(to).copied().flatten().unwrap_or(0);
+        p.note = false;
+        p.shown = None;
+    }
+}
+
+/// On from a question that was answered. One alone needs no looking over.
+fn next_question(app: &mut App, qs: &[crate::app::Question]) {
+    match app.pending.as_ref().map(|p| p.question + 1) {
+        Some(_) if qs.len() == 1 => send_answers(app, qs),
+        Some(next) => go_to(app, next),
+        None => {}
+    }
+}
+
+/// The answers go to the model, and into the transcript. One left out is not sent.
+fn send_answers(app: &mut App, qs: &[crate::app::Question]) {
+    let Some(p) = app.pending.as_ref() else {
+        return;
+    };
+    let all = qs.iter().enumerate();
+    let all = all.map(|(i, q)| (q.question.clone(), p.answer_to(i, q)));
+    let answers: Vec<(String, String)> = all.filter(|(_, a)| !a.is_empty()).collect();
+    if answers.is_empty() {
+        app.flash("nothing is answered yet · esc to dismiss");
+        return;
+    }
+    let id = p.req.id.clone();
+    for (q, a) in &answers {
+        app.note_answer(answer_row("?", &crate::text::clean(q), a));
+    }
+    app.send(Request::Answer { id, answers });
+    app.clear_pending();
+    app.after_answer();
+}
+
 /// `? Which language… → Rust`, in the transcript after a question is answered.
-fn answer_row(glyph: &str, what: &str, answer: &str) -> crate::text::Line {
+pub(crate) fn answer_row(glyph: &str, what: &str, answer: &str) -> crate::text::Line {
     use crate::text::{plain, span};
     crate::text::Line::new(vec![
         plain(" ".repeat(crate::transcript::INDENT)),
@@ -735,7 +779,10 @@ impl App {
     /// What the user answered, as one quiet row in the transcript: the prompt was theirs.
     pub fn note_answer(&mut self, row: crate::text::Line) {
         self.gap(crate::app::Block::Notice);
-        self.commits.push(crate::piece::Piece::Rows(vec![row]));
+        self.log.push(crate::app::LogEntry::Answer(row.clone()));
+        let hang = crate::transcript::INDENT + 2;
+        self.commits
+            .push(crate::piece::Piece::Wrapped(vec![row], hang));
     }
 
     /// The question was answered: the turn goes on.

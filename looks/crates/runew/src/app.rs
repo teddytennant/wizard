@@ -271,9 +271,12 @@ pub struct Pending {
     pub shown: Option<Instant>,
     /// Picks for a multi-select question, by question index.
     pub picked: Vec<Vec<bool>>,
-    /// Which question of an `AskUserQuestion` is being answered.
+    /// The pick for one that takes only one, and what was typed, by question index.
+    pub chosen: Vec<Option<usize>>,
+    pub typed: Vec<String>,
+    /// Which question is on screen. After the last of several come the answers, to look over
+    /// before they are sent.
     pub question: usize,
-    pub answers: Vec<(String, String)>,
     /// The highlighted option.
     pub sel: usize,
     /// Tab was pressed: the composer holds a reason (or a typed answer), not a message.
@@ -316,6 +319,18 @@ pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
 }
 
 impl Pending {
+    /// The answer to question `i` so far, empty when there is none.
+    pub fn answer_to(&self, i: usize, q: &Question) -> String {
+        let on = |o: usize| match q.multi {
+            true => self.picked.get(i).and_then(|v| v.get(o)) == Some(&true),
+            false => self.chosen.get(i) == Some(&Some(o)),
+        };
+        let picks = q.options.iter().enumerate().filter(|(o, _)| on(*o));
+        let typed = self.typed.get(i).filter(|t| !t.is_empty());
+        let all = picks.map(|(_, o)| &o.0).chain(typed);
+        all.map(String::as_str).collect::<Vec<_>>().join(", ")
+    }
+
     pub fn armed(&self) -> bool {
         self.shown.is_some_and(|t| t.elapsed() >= ARM)
     }
@@ -342,6 +357,8 @@ pub struct App {
     pub editor: Editor,
     pub menu: Option<Menu>,
     pub edits: edits::Edits,
+    /// The user was shown the questions of the call that is running.
+    asked: bool,
     /// Finds files for `@`, on its own thread.
     pub finder: Option<std::sync::mpsc::Sender<crate::finder::Ask>>,
     /// A short message on the status line that goes away by itself.
@@ -500,6 +517,8 @@ pub enum LogEntry {
     Thought(String),
     Notice(NoticeLevel, String),
     Call(Box<ToolCall>),
+    /// A question and what came of it.
+    Answer(Line),
     /// A divider: where a rewind cut the conversation, where a new session began.
     Mark(String),
 }
@@ -534,6 +553,7 @@ impl App {
             editor: Editor::new(),
             menu: None,
             edits: edits::Edits::default(),
+            asked: false,
             finder: None,
             flash: None,
             quit_armed: None,
@@ -834,6 +854,7 @@ impl App {
             }
             Event::TurnStart => {
                 self.edits.turn(&self.cwd);
+                self.asked = false;
                 if self.turn.is_none() {
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
@@ -913,19 +934,21 @@ impl App {
                         self.log.push(LogEntry::Text(format!("**plan**\n\n{plan}")));
                     }
                 }
-                let picked = questions(&req)
+                let picked: Vec<Vec<bool>> = questions(&req)
                     .iter()
                     .map(|q| vec![false; q.options.len()])
                     .collect();
+                self.asked |= !questions(&req).is_empty();
                 let what = transcript::target_of_request(&req);
                 self.pending = Some(Pending {
                     replaces,
                     req,
                     since: Instant::now(),
                     shown: None,
+                    chosen: vec![None; picked.len()],
+                    typed: vec![String::new(); picked.len()],
                     picked,
                     question: 0,
-                    answers: Vec::new(),
                     sel: 0,
                     note: false,
                 });
@@ -1110,6 +1133,16 @@ impl App {
         // a task list is drawn from Event::Todos, and a question or a plan is the prompt that
         // asked it: neither is a row of its own
         if is_todo_call(&call) || is_prompt_call(&call) {
+            let first = !self.calls.get(&id).is_some_and(|c| c.status == call.status);
+            if finished && first && is_question_call(&call) {
+                // the rows of an answer that was given are there already
+                if !std::mem::take(&mut self.asked) {
+                    self.flush_text(true);
+                    for row in unasked_rows(&call, true) {
+                        self.note_answer(row);
+                    }
+                }
+            }
             self.calls.insert(id, call);
             return;
         }
@@ -1600,6 +1633,11 @@ impl App {
                 }
                 HistoryItem::Thought(t) => self.log.push(LogEntry::Thought(t)),
                 HistoryItem::Tool(c) => {
+                    if c.parent_id.is_none() && is_question_call(&c) {
+                        for row in unasked_rows(&c, false) {
+                            self.note_answer(row);
+                        }
+                    }
                     if c.parent_id.is_some() || is_todo_call(&c) || is_prompt_call(&c) {
                         self.calls.insert(c.id.clone(), c);
                         continue;
@@ -1945,6 +1983,10 @@ impl App {
                 }
                 LogEntry::Notice(level, t) => {
                     rows.extend(transcript::notice(*level, t, cols));
+                    rows.push(Line::blank());
+                }
+                LogEntry::Answer(l) => {
+                    rows.extend(crate::text::wrap(l, cols, INDENT + 2));
                     rows.push(Line::blank());
                 }
                 LogEntry::Mark(t) => {
@@ -2486,7 +2528,43 @@ pub fn short_secs(d: Duration) -> String {
     }
 }
 
-/// A todo-list call. Its list is drawn from `Event::Todos`, so the call itself is not a row.
+fn is_question_call(c: &ToolCall) -> bool {
+    matches!(c.name.as_str(), "AskUserQuestion" | "interview")
+}
+
+/// What a call asked when no question was on screen for it, and what came of it: `live`, the
+/// user was not asked, whatever the model was told. In a session from before that is not
+/// known, but the answers are.
+fn unasked_rows(c: &ToolCall, live: bool) -> Vec<Line> {
+    let output = c.output.as_deref().unwrap_or("");
+    let given = |q: &str| {
+        let (_, rest) = output.split_once(&format!("\nQ: {q}\nA: "))?;
+        Some(rest.split("\n\n").next().unwrap_or(rest).to_string())
+    };
+    let none = match live {
+        true if output.contains("The user dismissed") => {
+            "not shown to you; the model was told you dismissed it"
+        }
+        true => "not shown to you",
+        false => "no answer",
+    };
+    let req = PermissionRequest {
+        tool: c.name.clone(),
+        input: c.input.clone(),
+        ..Default::default()
+    };
+    let row = |q: &Question| {
+        let said = given(&q.question);
+        let said = said.as_deref().map_or(none, str::trim);
+        crate::keys::answer_row(
+            "?",
+            &crate::text::clean(&q.question),
+            &crate::text::clean(said),
+        )
+    };
+    questions(&req).iter().map(row).collect()
+}
+
 /// A call that is a question to the user or a plan for approval.
 pub fn is_prompt_call(c: &ToolCall) -> bool {
     matches!(
@@ -2495,6 +2573,7 @@ pub fn is_prompt_call(c: &ToolCall) -> bool {
     )
 }
 
+/// A todo-list call. Its list is drawn from `Event::Todos`, so the call itself is not a row.
 pub fn is_todo_call(c: &ToolCall) -> bool {
     matches!(
         c.name.as_str(),

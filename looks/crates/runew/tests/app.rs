@@ -2490,3 +2490,103 @@ fn what_is_not_known_of_an_edit_is_said_and_never_counted() {
     app.on_event(Event::Tool(swap));
     assert!(app.turn.as_ref().unwrap().unsure);
 }
+
+#[test]
+fn answers_can_be_changed_and_are_looked_over_before_they_are_sent() {
+    let (mut app, mut rx) = app();
+    ask(
+        &mut app,
+        "interview",
+        serde_json::json!({"questions": [
+            {"question": "Which language?", "options": ["Rust", "Go"]},
+            {"question": "What else?", "multiSelect": true, "options": ["Tests", "Docs"]},
+            {"question": "What name?"},
+        ]}),
+    );
+    arm(&mut app);
+    key(&mut app, KeyCode::Enter);
+    arm(&mut app);
+    // a typed answer is one more, not the only one
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "also benches");
+    key(&mut app, KeyCode::Enter);
+    assert!(menu_text(&mut app).contains("● also benches"));
+    arm(&mut app);
+    // back, and the first is changed
+    key(&mut app, KeyCode::Left);
+    arm(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    arm(&mut app);
+    key(&mut app, KeyCode::Enter);
+    arm(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.pending.as_ref().unwrap().question, 2, "nothing to pick");
+    key(&mut app, KeyCode::Right);
+    let text = menu_text(&mut app);
+    for want in ["→ Go", "→ Tests, also benches", "→ not answered"] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    // the answers have to be seen before they can be sent
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty() && app.pending.is_some());
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('3'));
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "rune");
+    key(&mut app, KeyCode::Enter);
+    arm(&mut app);
+    key(&mut app, KeyCode::Enter);
+    let all = sent(&mut rx);
+    let Some(Request::Answer { answers, .. }) = all.last() else {
+        panic!("{all:?}");
+    };
+    let said: Vec<&str> = answers.iter().map(|a| a.1.as_str()).collect();
+    assert_eq!(said, ["Go", "Tests, also benches", "rune"]);
+    assert!(app.pending.is_none());
+}
+
+#[test]
+fn one_question_is_answered_at_once() {
+    let (mut app, mut rx) = app();
+    ask(
+        &mut app,
+        "interview",
+        serde_json::json!({"questions": [{"question": "Which?", "options": ["A", "B"]}]}),
+    );
+    arm(&mut app);
+    key(&mut app, KeyCode::Char('2'));
+    let all = sent(&mut rx);
+    assert!(
+        matches!(all.last(), Some(Request::Answer { answers, .. }) if answers[0].1 == "B"),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_question_the_user_was_never_shown_is_said_to_be() {
+    let call = |status, output: &str| agent_core::ToolCall {
+        id: "i".into(),
+        name: "interview".into(),
+        status,
+        input: serde_json::json!({"questions": [{"question": "Rust or Go?"}]}),
+        output: Some(output.into()),
+        ..Default::default()
+    };
+    let told = "The user dismissed the interview without answering. Proceed using your best \
+                judgment for:\n\n1. Rust or Go?";
+    let shown = |app: &App| -> String {
+        let rows = app.transcript_rows(120);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    app.on_event(Event::Tool(call(agent_core::ToolStatus::Running, "")));
+    for _ in 0..2 {
+        app.on_event(Event::Tool(call(agent_core::ToolStatus::Completed, told)));
+    }
+    let text = shown(&app);
+    let want = "Rust or Go?  → not shown to you; the model was told you dismissed it";
+    assert_eq!(text.matches(want).count(), 1, "{text}");
+}
