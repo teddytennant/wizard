@@ -145,6 +145,8 @@ pub struct Core {
     rewind: Option<(RewindJob, String)>,
     /// Wizard's own turn number for a user message, from the last preview.
     rewind_turns: HashMap<usize, u64>,
+    /// Settings to change once nothing runs, as wizard's option id and the value.
+    settings: VecDeque<(String, String)>,
     /// What a rewind did to files, to say once the cut session is loaded.
     rewound: Option<String>,
     out: Vec<Action>,
@@ -178,6 +180,7 @@ impl Core {
             prompts: Vec::new(),
             rewind: None,
             rewind_turns: HashMap::new(),
+            settings: VecDeque::new(),
             rewound: None,
             out: Vec::new(),
         }
@@ -317,6 +320,10 @@ impl Core {
             && self.probe.is_none()
             && self.rewind.is_none()
             && !self.opening()
+            && !self
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::SetConfig))
     }
 
     pub fn on_request(&mut self, r: Request) -> Vec<Action> {
@@ -470,26 +477,24 @@ impl Core {
     }
 
     fn set_option(&mut self, id: &str, value: String) {
-        let Some(sid) = self.session.clone() else {
-            self.notice(NoticeLevel::Warn, "No session yet.");
-            return;
-        };
-        if self.turn.is_some() || self.probe.is_some() {
-            self.notice(
-                NoticeLevel::Warn,
-                "Options can only be changed between turns.",
-            );
-            return;
-        }
-        self.request(
-            "session/set_config_option",
-            json!({"sessionId": sid, "configId": id, "value": value}),
-            Pending::SetConfig,
-        );
+        // wizard changes nothing while a turn runs, its hidden probe included. The choice waits
+        // for the end, the last one of each kind, and is made before the next message
+        self.settings.retain(|(set, _)| set != id);
+        self.settings.push_back((id.to_string(), value));
+        self.pump();
     }
 
     fn pump(&mut self) {
         if !self.idle() {
+            return;
+        }
+        if let Some((id, value)) = self.settings.pop_front() {
+            let sid = self.session.clone();
+            self.request(
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": id, "value": value}),
+                Pending::SetConfig,
+            );
             return;
         }
         if let Some(target) = self.switch_after_probe.take() {
@@ -801,21 +806,24 @@ impl Core {
             Pending::SetConfig => {
                 if let Some(e) = err {
                     if wire::is_turn_running_error(e) {
-                        return self.notice(
+                        self.notice(
                             NoticeLevel::Warn,
                             "Options can only be changed between turns.",
                         );
+                    } else {
+                        self.notice(
+                            NoticeLevel::Error,
+                            format!("Could not change the setting: {}", wire::rpc_error_text(e)),
+                        );
                     }
-                    return self.notice(
-                        NoticeLevel::Error,
-                        format!("Could not change the setting: {}", wire::rpc_error_text(e)),
-                    );
+                    return self.pump();
                 }
                 if let Some(o) = result.get("configOptions").and_then(Value::as_array) {
                     self.options = o.clone();
                 }
                 let c = self.config();
                 self.emit(Event::ConfigChanged(c));
+                self.pump();
             }
             Pending::Prompt => self.end_turn(err, &result),
             Pending::Rewind => {

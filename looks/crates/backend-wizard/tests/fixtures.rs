@@ -355,7 +355,7 @@ fn file_tools_map_kind_title_and_synthesized_diffs() {
 }
 
 #[test]
-fn cancel_sends_notification_and_midturn_option_changes_only_warn() {
+fn cancel_sends_notification_and_midturn_option_changes_wait() {
     let run = replay("cancel_midturn", "/work/proj", None);
     let cancel = run
         .sent
@@ -364,13 +364,16 @@ fn cancel_sends_notification_and_midturn_option_changes_only_warn() {
         .unwrap();
     assert!(cancel.get("id").is_none(), "cancel is a notification");
     assert_eq!(cancel["params"]["sessionId"], "2026-10-05T17-22-30");
-    // The mid-turn set_config_option never goes on the wire.
-    let sets = run
-        .sent
-        .iter()
-        .filter(|m| m["method"] == "session/set_config_option")
-        .count();
-    assert_eq!(sets, 1);
+    // The mid-turn set_config_option goes on the wire, but not before the cancel it came before:
+    // that turn has to end first.
+    let at = |method: &str| {
+        let found = run.sent.iter().enumerate();
+        let found = found.filter(|(_, m)| m["method"] == method);
+        found.map(|(i, _)| i).collect::<Vec<_>>()
+    };
+    let sets = at("session/set_config_option");
+    assert_eq!(sets.len(), 2);
+    assert!(sets[1] > at("session/cancel")[0], "{sets:?}");
     let warns = run
         .events
         .iter()
@@ -384,8 +387,9 @@ fn cancel_sends_notification_and_midturn_option_changes_only_warn() {
             )
         })
         .count();
-    // The recording also tried to switch model while the sleep was still running.
-    assert_eq!(warns, 2);
+    // The recording also tried to switch model while the sleep was still running: both waited,
+    // and neither was refused.
+    assert_eq!(warns, 0);
     // wizard finishes the running tool, then ends the turn as cancelled.
     let end = run
         .events

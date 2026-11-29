@@ -153,6 +153,9 @@ fn bare_model_tag_prefers_the_current_provider() {
     run.request(Request::SetModel("grok-4.6".into()));
     // Two providers carry grok-4.6 and neither is current: sent as typed.
     assert_eq!(run.sent.last().unwrap()["params"]["value"], "grok-4.6");
+    // one change at a time
+    let id = last_id(&run, "session/set_config_option");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{}}));
     run.request(Request::SetModel("xai/grok-4.6".into()));
     assert_eq!(run.sent.last().unwrap()["params"]["value"], "xai/grok-4.6");
 }
@@ -649,4 +652,64 @@ fn a_rewind_preview_names_the_files_of_every_later_message() {
         &|e| matches!(e, Event::Notice { text, .. } if text == "rewind deleted /nowhere/three.txt"),
     );
     assert!(said.is_some_and(|s| s > ready), "{evs:?}");
+}
+
+fn sent_methods(run: &common::Run, from: usize) -> Vec<String> {
+    let said = |m: &serde_json::Value| {
+        let p = &m["params"];
+        match m["method"].as_str().unwrap_or("") {
+            "session/set_config_option" => format!("{}={}", p["configId"], p["value"]),
+            "session/prompt" => format!("prompt {}", p["prompt"][0]["text"]),
+            other => other.to_string(),
+        }
+    };
+    run.sent[from..]
+        .iter()
+        .map(said)
+        .map(|s| s.replace('"', ""))
+        .collect()
+}
+
+/// A setting changed while a turn (or the hidden usage probe after one) runs was refused, and
+/// the choice was lost. It waits for the end, and goes before the next message, which is the
+/// one it was made for.
+#[test]
+fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
+    let mut run = ready();
+    run.request(Request::Prompt("one".into()));
+    let turn = last_id(&run, "session/prompt");
+    drain(&mut run);
+    let from = run.sent.len();
+    run.request(Request::SetEffort("low".into()));
+    run.request(Request::SetEffort("high".into()));
+    run.request(Request::SetMode("chat".into()));
+    run.request(Request::Prompt("two".into()));
+    assert!(sent_methods(&run, from).is_empty(), "not while it runs");
+    assert!(!drain(&mut run)
+        .iter()
+        .any(|e| matches!(e, Event::Notice { .. })));
+
+    run.line(&json!({"jsonrpc":"2.0","id":turn,"result":{"stopReason":"end_turn"}}));
+    // after the hidden probe, which `Run` answers: the last choice of each, one at a time, and
+    // only then the message
+    let first = last_id(&run, "session/set_config_option");
+    assert_eq!(
+        sent_methods(&run, from),
+        ["prompt /status", "thought_level=high"]
+    );
+    let from = from + 1;
+    run.line(&json!({"jsonrpc":"2.0","id":first,"result":{"configOptions":[]}}));
+    let second = last_id(&run, "session/set_config_option");
+    // one that is refused says so, and does not hold up what is behind it
+    run.line(
+        &json!({"jsonrpc":"2.0","id":second,"error":{"code":-32602,"message":"no such mode"}}),
+    );
+    assert_eq!(
+        sent_methods(&run, from),
+        ["thought_level=high", "wizard_mode=chat", "prompt two"]
+    );
+    let evs = drain(&mut run);
+    let refused =
+        |e: &Event| matches!(e, Event::Notice { text, .. } if text.contains("no such mode"));
+    assert!(evs.iter().any(refused), "{evs:?}");
 }
