@@ -1462,7 +1462,6 @@ dependencies = [
  "tokio",
  "tuikit",
  "unicode-segmentation",
- "unicode-width 0.2.2",
  "vt100",
 ]
 

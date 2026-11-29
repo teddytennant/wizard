@@ -20,7 +20,6 @@ crossterm.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
 anyhow.workspace = true
-unicode-width.workspace = true
 unicode-segmentation.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = "2"
