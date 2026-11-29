@@ -21,8 +21,8 @@ pub fn config_file() -> Option<PathBuf> {
 
 /// The provider a `/provider use` names.
 pub fn used(command: &str) -> Option<&str> {
-    let mut words = command.split_whitespace();
-    let (Some("/provider" | "/providers"), Some("use"), Some(name), None) =
+    let mut words = command.strip_prefix('/')?.split_whitespace();
+    let (Some("provider" | "providers"), Some("use"), Some(name), None) =
         (words.next(), words.next(), words.next(), words.next())
     else {
         return None;
