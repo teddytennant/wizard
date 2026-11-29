@@ -401,6 +401,10 @@ pub fn sgr(style: Style, color: bool) -> String {
         }
     }
     if color {
+        let style = Style {
+            bg: style.bg.and_then(crate::tint::resolve),
+            ..style
+        };
         if let Some(fg) = style.fg.and_then(|c| color_code(c, false)) {
             parts.push(fg);
         }

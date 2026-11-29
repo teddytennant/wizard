@@ -235,7 +235,11 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         calls.extend(rows);
     }
     if !calls.is_empty() {
-        if !matches!(above, Block::Tool | Block::None) {
+        let first = app.turn.as_ref().and_then(|t| t.order.first());
+        let first = first.filter(|_| app.fold.is_empty());
+        let first = first.and_then(|id| app.calls.get(id));
+        let kind = first.map_or(Block::Tool, Block::of);
+        if above != Block::None && (above, kind) != (Block::Tool, Block::Tool) {
             middle.push(Line::blank());
         }
         above = Block::Tool;

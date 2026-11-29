@@ -556,20 +556,24 @@ impl TermGuard {
     /// then draws some, and measure text the same way. Terminals differ in this with or without
     /// the mode, and a multiplexer has a way of its own, so it is measured and not asked. Call
     /// it before anything is laid out and anything else reads the terminal. What it draws is
-    /// erased.
-    pub fn match_widths(&mut self) -> io::Result<()> {
+    /// erased. `query` is asked along with it, and what the terminal said is returned.
+    pub fn match_widths(&mut self, query: &str) -> io::Result<Vec<u8>> {
+        let also = query;
         self.enable_grapheme_clusters()?;
         let mut query = b"\x1b[?25l".to_vec();
         for g in WIDTH_SAMPLES {
             query.extend_from_slice(format!("\r{g}\x1b[6n").as_bytes());
         }
         query.extend_from_slice(b"\r\x1b[K");
-        if let Some(cluster) = cluster_widths_of(&parse_columns(&ask(&query, PROBE_TIMEOUT))) {
+        query.extend_from_slice(also.as_bytes());
+        let said = ask(&query, PROBE_TIMEOUT);
+        if let Some(cluster) = cluster_widths_of(&parse_columns(&said)) {
             crate::width::set_cluster_widths(cluster);
         }
         let mut out = io::stdout();
         out.write_all(b"\x1b[?25h")?;
-        out.flush()
+        out.flush()?;
+        Ok(said)
     }
 
     /// Record that the app wraps its frames in mode 2026 (synchronized output), so a signal or

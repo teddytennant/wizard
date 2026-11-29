@@ -21,6 +21,8 @@ const BURST: Duration = Duration::from_millis(10);
 pub enum Msg {
     Backend(Box<Event>),
     Found(crate::finder::Found),
+    /// The terminal said what its colors are: the next frame has them.
+    Colors,
     /// What was on the clipboard, for ctrl+v.
     Image(Option<std::path::PathBuf>),
     /// The viewer in a Rex split connected, said how wide it is, or is gone, and why.
@@ -187,7 +189,12 @@ pub async fn run(
     let mut guard =
         TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
-    let _ = guard.match_widths();
+    crate::tint::set_any(app.caps.any_color && !app.caps.no_color);
+    if let Ok(said) = guard.match_widths(crate::tint::QUERY) {
+        crate::tint::learn_all(&said);
+    }
+    // told when the theme changes, to ask for its colors again
+    let _ = guard.enable_scheme_notifications();
 
     let (cols, rows) = term_size().unwrap_or((80, 24));
     let enc = Encoding {
@@ -204,7 +211,16 @@ pub async fn run(
     let found = msg_tx.clone();
     let answer = move |f| found.send(Msg::Found(f)).is_ok();
     app.finder = Some(crate::finder::spawn(app.cwd.clone(), answer));
-    let input = tuikit::input::Input::spawn()?;
+    let (input, mut replies) = tuikit::input::Input::spawn_with_replies(Vec::new())?;
+    let heard = msg_tx.clone();
+    tokio::spawn(async move {
+        while let Some(reply) = replies.recv().await {
+            crate::tint::learn(&reply);
+            if heard.send(Msg::Colors).is_err() {
+                return;
+            }
+        }
+    });
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
@@ -558,7 +574,8 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
             (None, Render::Full(f)) => f.edge_scroll(),
             _ => {}
         },
-        TermEvent::ColorScheme(_) => {}
+        TermEvent::ColorScheme(_) => termcap::emit(crate::tint::QUERY),
+        TermEvent::Msg(Msg::Colors) => {}
     }
 }
 

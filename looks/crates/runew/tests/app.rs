@@ -2590,3 +2590,31 @@ fn a_question_the_user_was_never_shown_is_said_to_be() {
     let want = "Rust or Go?  → not shown to you; the model was told you dismissed it";
     assert_eq!(text.matches(want).count(), 1, "{text}");
 }
+
+#[test]
+fn only_the_words_that_changed_are_marked() {
+    use ratatui::style::Modifier;
+    let d = |old: &str, new: &str| agent_core::FileDiff {
+        path: "f.rs".into(),
+        old: Some(old.into()),
+        new: new.into(),
+    };
+    // no tints here (nothing was asked of a terminal): the words are underlined
+    let marked = |d: &agent_core::FileDiff| -> Vec<String> {
+        let rows = runew::transcript::diff_rows(d, 80, 20);
+        let words = |l: &runew::text::Line| -> String {
+            let on = |s: &&runew::text::Span| s.style.add_modifier.contains(Modifier::UNDERLINED);
+            l.spans.iter().filter(on).map(|s| s.text.as_str()).collect()
+        };
+        rows.iter().map(words).filter(|w| !w.is_empty()).collect()
+    };
+    let one = d("say(\"hi {name}\");\n", "say(\"hello {name}\");\n");
+    assert_eq!(marked(&one), ["hi", "hello"]);
+    // a new line, or one that is all different, says so as it is
+    assert!(marked(&d("a\n", "a\nb\n")).is_empty());
+    assert!(marked(&d("alpha\n", "omega\n")).is_empty());
+    // and an added line is not only told by its sign
+    let rows = runew::transcript::diff_rows(&d("", "let x = \"s\";\n"), 80, 20);
+    let code = rows[0].spans.iter().filter(|s| s.text.contains("let"));
+    assert!(code.clone().count() == 1 && code.into_iter().all(|s| s.style == runew::style::ok()));
+}

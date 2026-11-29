@@ -21,5 +21,6 @@ pub mod shell;
 pub mod style;
 pub mod termcap;
 pub mod text;
+pub mod tint;
 pub mod transcript;
 pub mod view;

@@ -22,7 +22,7 @@ tokio = { workspace = true, features = ["net"] }
 anyhow.workspace = true
 unicode-segmentation.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-similar = "2"
+similar = { version = "2", features = ["inline", "unicode"] }
 base64 = "0.22"
 libc = "0.2"
 signal-hook = "0.3"

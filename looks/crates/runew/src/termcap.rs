@@ -29,6 +29,8 @@ pub struct Caps {
     /// Rex block and session ids, when inside Rex.
     pub rex_block: Option<String>,
     pub rex_session: Option<String>,
+    /// The terminal draws any color, not only palette entries.
+    pub any_color: bool,
     /// `NO_COLOR` is set.
     pub no_color: bool,
     /// `WIZARD_REDUCED_MOTION` or `NO_MOTION`: every animation holds its first frame.
@@ -71,6 +73,8 @@ impl Caps {
             nested_mux: get("TMUX").is_some() || get("STY").is_some(),
             rex_session: get("REX_SESSION"),
             rex_block,
+            any_color: kind != Term::Other
+                || get("COLORTERM").is_some_and(|c| c == "truecolor" || c == "24bit"),
             no_color: get("NO_COLOR").is_some(),
             reduced_motion: motion_off("WIZARD_REDUCED_MOTION") || motion_off("NO_MOTION"),
             host: hostname(),

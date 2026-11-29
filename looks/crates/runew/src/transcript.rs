@@ -4,12 +4,13 @@
 use std::path::Path;
 
 use agent_core::{FileDiff, PermissionRequest, ToolCall, ToolKind, ToolStatus};
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 
 use crate::edits::{self, Partial};
 use crate::style;
 use crate::termcap::Caps;
 use crate::text::{self, plain, span, wrap, Line};
+use crate::tint;
 
 /// The column everything the agent says starts in.
 pub const INDENT: usize = 2;
@@ -724,6 +725,37 @@ pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
     diff_rows_at(d, cols, max, Some(1))
 }
 
+/// A line as it is shown, and for each of its characters whether it is in a word that changed.
+/// None is when all of them are: that says no more than that the line changed.
+fn changed_words(parts: impl Iterator<Item = (bool, String)>) -> (String, Vec<bool>) {
+    let (mut line, mut shown, mut words) = (String::new(), String::new(), Vec::new());
+    for (changed, part) in parts {
+        let part = part.trim_end_matches('\n');
+        line.push_str(part);
+        let part = text::clean(part);
+        words.extend(part.chars().map(|_| changed));
+        shown.push_str(&part);
+    }
+    let line = text::clean(&line);
+    let mut letters = shown
+        .chars()
+        .zip(&words)
+        .filter(|(c, _)| !c.is_whitespace());
+    if line != shown || letters.all(|(_, changed)| *changed) {
+        words.clear();
+    }
+    (line, words)
+}
+
+/// `st` on the tint of its line, or of its words. Where there are no tints words are underlined.
+fn mark(st: Style, band: Option<(Color, Color)>, word: bool) -> Style {
+    match band {
+        Some((line, words)) => st.bg(if word { words } else { line }),
+        None if word => st.add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        None => st,
+    }
+}
+
 /// A line diff that begins at line `from` of its file, or who knows where: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim
 /// as context, long unchanged runs folded.
 fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> Vec<Line> {
@@ -736,6 +768,7 @@ fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> V
         .len()
         .max(2);
     let syntax = tuikit::syntax::find_syntax_for_path(&d.path);
+    let tinted = tint::known();
     for group in diff.grouped_ops(2) {
         if !rows.is_empty() {
             rows.push(Line::new(vec![
@@ -744,11 +777,22 @@ fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> V
             ]));
         }
         for op in group {
-            for change in diff.iter_changes(&op) {
-                let (sign, num, st) = match change.tag() {
-                    similar::ChangeTag::Delete => ("-", change.old_index(), style::err()),
-                    similar::ChangeTag::Insert => ("+", change.new_index(), style::ok()),
-                    similar::ChangeTag::Equal => (" ", change.new_index(), style::dim()),
+            for change in diff.iter_inline_changes(&op) {
+                use similar::ChangeTag::{Delete, Equal, Insert};
+                let (sign, num, st, tints) = match change.tag() {
+                    Delete => (
+                        "-",
+                        change.old_index(),
+                        style::err(),
+                        Some((tint::REMOVED, tint::REMOVED_WORDS)),
+                    ),
+                    Insert => (
+                        "+",
+                        change.new_index(),
+                        style::ok(),
+                        Some((tint::ADDED, tint::ADDED_WORDS)),
+                    ),
+                    Equal => (" ", change.new_index(), style::dim(), None),
                 };
                 if rows.len() >= max {
                     hidden += 1;
@@ -756,34 +800,63 @@ fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> V
                 }
                 let num = num.zip(from).map(|(n, from)| (n + from).to_string());
                 let num = num.unwrap_or_default();
-                let body = text::clean(change.value().trim_end_matches('\n'));
+                let (body, words) = changed_words(
+                    change
+                        .iter_strings_lossy()
+                        .map(|(changed, s)| (changed, s.into_owned())),
+                );
+                let band = tints.filter(|_| tinted);
+                let sign_st = match band {
+                    Some((line, _)) => st.bg(line),
+                    None => st,
+                };
                 let mut l = Line::new(vec![
                     plain(" ".repeat(INDENT + 1)),
                     span(format!("{num:>numw$} "), style::dim()),
-                    span(sign, st),
-                    plain(" "),
+                    span(format!("{sign} "), sign_st),
                 ]);
-                if change.tag() == similar::ChangeTag::Equal {
-                    l.push(span(body, style::dim()));
-                } else if let Some(sy) = syntax {
-                    let mut h = tuikit::syntax::LineHighlighter::new(Some(sy));
-                    for s in h.line(&body, style::theme()) {
-                        // a removed line stays one plain color: it is gone, not code to read
-                        let st2 = if change.tag() == similar::ChangeTag::Delete {
-                            st
-                        } else {
-                            style::to_palette(s.style)
+                // on a tint it can be read as code; without one its color says what it is
+                let code = match (band, syntax) {
+                    (Some(_), Some(sy)) => {
+                        let mut h = tuikit::syntax::LineHighlighter::new(Some(sy));
+                        let spans = h.line(&body, style::theme());
+                        let ours = |s: &ratatui::text::Span| {
+                            (s.content.to_string(), style::to_palette(s.style))
                         };
-                        l.push(span(s.content.to_string(), st2));
+                        spans.iter().map(ours).collect()
                     }
-                } else {
-                    l.push(span(body, st));
+                    (Some(_), None) => vec![(body, Style::default())],
+                    (None, _) => vec![(body, st)],
+                };
+                let mut at = 0;
+                for (text, st) in code {
+                    let mut run = String::new();
+                    let mut marked = false;
+                    for c in text.chars() {
+                        let on = words.get(at) == Some(&true);
+                        if on != marked && !run.is_empty() {
+                            l.push(span(std::mem::take(&mut run), mark(st, band, marked)));
+                        }
+                        (marked, at) = (on, at + 1);
+                        run.push(c);
+                    }
+                    l.push(span(run, mark(st, band, marked)));
                 }
+                let fill = |l: Line| match band {
+                    Some((line, _)) => {
+                        let room = cols.saturating_sub(INDENT + l.width());
+                        let mut l = l;
+                        l.push(span(" ".repeat(room), Style::default().bg(line)));
+                        l
+                    }
+                    None => l,
+                };
                 // the uncut view wraps a long line under its code column; the scrollback cuts it
                 if max == usize::MAX {
-                    rows.extend(wrap(&l, cols, INDENT + 1 + numw + 3));
+                    let wrapped = wrap(&l, cols, INDENT + 1 + numw + 3);
+                    rows.extend(wrapped.into_iter().map(fill));
                 } else {
-                    rows.push(l.truncate(cols));
+                    rows.push(fill(l.truncate(cols.saturating_sub(INDENT))));
                 }
             }
         }

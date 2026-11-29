@@ -227,9 +227,20 @@ pub enum Block {
     None,
     Text,
     Tool,
+    /// A call with what it changed under it.
+    Change,
     Notice,
     Plan,
     Payout,
+}
+
+impl Block {
+    pub fn of(call: &ToolCall) -> Block {
+        match call.diff {
+            Some(_) => Block::Change,
+            None => Block::Tool,
+        }
+    }
 }
 
 /// The line a finished turn leaves, while its glyph is still landing.
@@ -1291,7 +1302,7 @@ impl App {
         } else if let Some(turn) = self.turn.as_mut().filter(|t| t.order.contains(&id)) {
             turn.ended.insert(id, piece);
         } else {
-            self.gap(Block::Tool);
+            self.gap(Block::of(&piece.call));
             self.commits.push(Piece::Call(Box::new(piece)));
             return;
         }
@@ -1306,7 +1317,7 @@ impl App {
             let Some(id) = turn.order.get(i) else { break };
             if let Some(piece) = turn.ended.remove(id) {
                 turn.order.remove(i);
-                self.gap(Block::Tool);
+                self.gap(Block::of(&piece.call));
                 self.commits.push(Piece::Call(Box::new(piece)));
                 continue;
             }

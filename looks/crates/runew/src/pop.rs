@@ -311,7 +311,10 @@ pub async fn follow(socket: &Path) -> Result<()> {
     let caps = crate::termcap::Caps::from_env();
     let mut guard = TermGuard::enter(crate::run::options(true))?;
     guard.note_synchronized_output();
-    let _ = guard.match_widths();
+    crate::tint::set_any(caps.any_color && !caps.no_color);
+    if let Ok(said) = guard.match_widths(crate::tint::QUERY) {
+        crate::tint::learn_all(&said);
+    }
     let input = tuikit::input::Input::spawn()?;
     let mut pump = EventPump::<Fed>::spawn_raw(input, Duration::ZERO, rx);
     let mut view = View::default();
