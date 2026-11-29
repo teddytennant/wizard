@@ -243,22 +243,27 @@ each finished thing written once into the terminal's own scrollback, so the term
 selection, reflow and jump-to-prompt work on it and it stays after you quit.
 
 While a turn runs, a status row under the conversation has a moon (`◐◓◑◒`), a word rolled for the
-turn, the clock, an estimate of the tokens so far (`~`) and what the model is doing. The moon
-moves by that: it turns quickly while the model writes and slower while a tool runs, and rocks
-while it thinks. `thinking` keeps its clock through the gaps in a thought and ends as `thought for
-22s`. Wizard sends nothing while the model writes a tool call, so when nothing has come for a few
-seconds (ten in a thought) the row says `waiting for the model`, with a clock, and the moon slows
-and fades the longer it lasts. The call's size is counted when it arrives. Scrolled back, the row is pinned above the composer and names what is
-running. When the turn ends, the moon lands on one glyph, on the same row, and the line says what
-happened: `✦ Tempered for 12s · 2 edits +12
-−3 · 3 runs`. `✦` is a turn that finished, `✕` one that left a check failing or failed itself, `◼`
-one you stopped. A turn that changed the code and left every check it ran passing gets a bright
-band run along the line. A check that failed reads `1 red → green` only once the same check
-passes in the same directory with no edit since. A narrower run never clears it, and when the
-status could belong to something else (`cargo test; echo done`) rune claims nothing. A call you stopped or refused says `stopped` or `denied` on its
-row and counts for nothing. The facts are true from the first frame. The word is
-decoration and never names a coding step or a result. It comes from a couple of hundred, and one
-used lately does not come back soon (`~/.local/state/rune/feel.json` keeps those). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
+turn, the clock and an estimate of the tokens so far (`~1.2k tokens`). It is the one thing that
+moves, and the moon moves by what the model does: it turns quickly while it writes and slower
+while a tool runs, and rocks while it thinks. `thinking` goes on through the gaps in a thought
+and ends as `thought for 22s`. Wizard sends nothing while the model writes a tool call, so when
+nothing has come for a few seconds (ten in a thought) the row says `waiting for the model`, and
+the moon slows and fades the longer it lasts. The call's size is counted when it arrives. A
+thought, a wait or a call has a clock of its own only when that says something the turn's does
+not. Scrolled back, the row is pinned above the composer and says what is going on out of sight.
+
+When the turn ends, the moon lands on one glyph, on the same row: `✦ Scried for 12s`. `✦` is a
+turn that finished, `✕` one that left a check failing or failed itself, `◼` one you stopped. What
+went wrong comes first (`✕ 1 check failing after 12s`), with no word. After the clock come only
+what the rows above do not add up to: `1 red → green`, the total of several edits, the cost. The
+word goes before any of that is cut. A turn that changed the code and left every check it ran
+passing gets a bright band run along the line. A check that failed reads `1 red → green` only once
+the same check passes in the same directory with no edit since. A narrower run never clears it,
+and when the status could belong to something else (`cargo test; echo done`) rune claims nothing.
+A call you stopped or refused says `stopped` or `denied` on its row and counts for nothing. The
+facts are true from the first frame. The word is decoration: what a wizard might be up to, never a
+coding step or a result. It does not come back for dozens of turns
+(`~/.local/state/rune/feel.json` keeps the last ones). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
 What it asks of the terminal, where the terminal is known to read it:
 

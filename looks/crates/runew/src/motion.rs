@@ -22,7 +22,7 @@ pub enum Work {
 /// How long nothing can come before it is waiting. Thoughts come in bursts.
 const QUIET: u64 = 3_000;
 const QUIET_THINKING: u64 = 10_000;
-/// A clock shorter than this says nothing.
+/// A clock shorter than this says nothing, and nor does one this close to the turn's.
 const COUNTED: u64 = 5_000;
 /// How long `thought for` stays, and how long a thought has to be to have one.
 const BEAT: u64 = 2_500;
@@ -111,11 +111,13 @@ impl Motion {
         }
     }
 
-    /// What it is doing, in words. Empty when the rows above say it.
-    pub fn label(&self, now: u64, tools: bool) -> String {
-        let timed = |what: &str, ms: u64| match ms {
-            0..COUNTED => what.to_string(),
-            ms => format!("{what} {}", secs(ms)),
+    /// What it is doing, in words, for a row that begins with how long the turn has gone on.
+    /// Empty when that says nothing new: text that is being written is on screen, and so is
+    /// a call that runs. `away`: they are scrolled out of sight.
+    pub fn label(&self, now: u64, tools: bool, away: bool) -> String {
+        let timed = |what: &str, ms: u64| match beside(ms, now) {
+            Some(t) => format!("{what} {t}"),
+            None => what.to_string(),
         };
         match self.work(now, tools) {
             Work::Thinking => {
@@ -129,7 +131,7 @@ impl Motion {
             Some((at, took)) if now.saturating_sub(at) < BEAT => {
                 format!("thought for {}", secs(took))
             }
-            _ if self.work(now, tools) == Work::Writing => "writing".into(),
+            _ if away && self.work(now, tools) == Work::Writing => "writing".into(),
             _ => String::new(),
         }
     }
@@ -209,12 +211,9 @@ fn secs(ms: u64) -> String {
     crate::feel::duration(std::time::Duration::from_secs(ms / 1000))
 }
 
-/// The moon of the `i`th of the calls that run side by side: none turns in step with the next.
-pub fn tool_face(ms: u64, i: usize, reduced: bool) -> &'static str {
-    match reduced {
-        true => REEL[0],
-        false => REEL[((ms / 160) as usize + i) % REEL.len()],
-    }
+/// A second clock beside the turn's, when it says something that one does not.
+pub fn beside(ms: u64, turn: u64) -> Option<String> {
+    (ms >= COUNTED && turn.saturating_sub(ms) >= COUNTED).then(|| secs(ms))
 }
 
 #[cfg(test)]
@@ -230,7 +229,12 @@ mod tests {
             .map(|now| {
                 m.step(now, false);
                 let band = m.band(now, false, 9, false);
-                (now, m.label(now, false), m.face(now, false, false), band)
+                (
+                    now,
+                    m.label(now, false, true),
+                    m.face(now, false, false),
+                    band,
+                )
             })
             .collect()
     }
@@ -255,19 +259,33 @@ mod tests {
 
     #[test]
     fn bursts_of_one_thought_are_one_label_and_it_ends() {
-        let mut m = Motion::new(0);
+        // well into a turn, so that its clock is not the turn's, and shows
+        let from = 60_000;
+        let mut m = Motion::new(from);
         let mut frames = Vec::new();
         let bursts = [0, 2_500, 6_900, 9_200, 13_700, 18_200, 22_000, 28_000];
         for (i, at) in bursts.iter().enumerate() {
-            m.thought(*at);
+            m.thought(from + at);
             let next = bursts.get(i + 1).copied().unwrap_or(29_000);
-            frames.extend(play(&mut m, *at, next));
+            frames.extend(play(&mut m, from + at, from + next));
         }
         assert_eq!(changes(&frames), ["thinking"]);
         // the clock is of the whole thought, and never goes back
-        assert_eq!(m.label(29_000, false), "thinking 29s");
-        m.wrote(29_000);
-        let after = play(&mut m, 29_000, 31_900);
+        let clock = |l: &str| -> u64 {
+            let t = l
+                .trim_start_matches("thinking")
+                .trim()
+                .trim_end_matches('s');
+            t.parse().unwrap_or(0)
+        };
+        let clocks: Vec<u64> = frames.iter().map(|f| clock(&f.1)).collect();
+        assert!(
+            clocks.is_sorted() && clocks.last() == Some(&28),
+            "{clocks:?}"
+        );
+        assert_eq!(m.label(from + 29_000, false, true), "thinking 29s");
+        m.wrote(from + 29_000);
+        let after = play(&mut m, from + 29_000, from + 31_900);
         assert_eq!(changes(&after), ["thought for", "writing"]);
         assert_eq!(after[0].1, "thought for 28s");
         // a short one is not worth a word
@@ -275,7 +293,7 @@ mod tests {
         m.thought(0);
         m.thought(1_000);
         m.wrote(1_200);
-        assert_eq!(m.label(1_300, false), "writing");
+        assert_eq!(m.label(1_300, false, true), "writing");
     }
 
     #[test]
@@ -325,7 +343,8 @@ mod tests {
         assert!(writing > early && early > late, "{writing} {early} {late}");
         assert_eq!((m.faded(5_000, false), m.faded(12_000, false)), (0, 1));
         assert_eq!(m.faded(25_000, false), 2);
-        assert_eq!(m.label(34_000, false), "waiting for the model 34s");
+        // the turn's clock says as much, so this has none
+        assert_eq!(m.label(34_000, false, true), "waiting for the model");
         // a tool that says nothing is still a tool that runs
         assert_eq!(
             (m.work(34_000, true), m.faded(34_000, true)),
@@ -358,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn rocking_goes_back_and_calls_side_by_side_are_out_of_step() {
+    fn rocking_goes_back() {
         let mut m = Motion::new(0);
         m.thought(0);
         let faces: Vec<&str> = play(&mut m, 0, 6_000).iter().map(|f| f.2).collect();
@@ -366,21 +385,32 @@ mod tests {
             !faces.contains(&REEL[3]),
             "it rocks, and does not turn over"
         );
-        for i in 0..8 {
-            assert_ne!(tool_face(500, i, false), tool_face(500, i + 1, false));
-        }
+    }
+
+    #[test]
+    fn a_row_says_nothing_twice() {
+        // the same time as the turn's is not said again
+        let mut m = Motion::new(0);
+        assert_eq!(m.label(6_000, false, false), "waiting for the model");
+        m.wrote(30_000);
+        assert_eq!(m.label(38_000, false, false), "waiting for the model 8s");
+        // text can be seen being written, unless it is out of sight
+        assert_eq!(m.label(31_000, false, false), "");
+        assert_eq!(m.label(31_000, false, true), "writing");
+        assert_eq!(beside(12_000, 14_000), None);
+        assert_eq!(beside(12_000, 60_000).as_deref(), Some("12s"));
+        assert_eq!(beside(2_000, 60_000), None);
     }
 
     #[test]
     fn reduced_motion_is_at_rest_and_still_says_what_goes_on() {
-        let mut m = Motion::new(0);
-        m.thought(0);
-        for now in (0..9_000).step_by(FRAME as usize) {
+        let mut m = Motion::new(20_000);
+        m.thought(20_000);
+        for now in (20_000..29_000).step_by(FRAME as usize) {
             m.step(now, false);
             assert_eq!(m.face(now, false, true), REEL[0]);
             assert_eq!(m.band(now, false, 9, true), None);
         }
-        assert_eq!(m.label(8_000, false), "thinking 8s");
-        assert_eq!(tool_face(900, 3, true), REEL[0]);
+        assert_eq!(m.label(28_000, false, true), "thinking 8s");
     }
 }

@@ -169,21 +169,20 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 continue;
             }
             let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
-            let spin = crate::motion::tool_face(ms, calls.len() + going.len(), reduced);
+            let clock = elapsed.and_then(|e| call_clock(e, turn));
             // a command is read while it can still be stopped: all of it, and it only joins the
             // row of routine calls once it has ended
             if call.kind == agent_core::ToolKind::Execute {
-                calls.extend(running_command(app, call, elapsed, spin, room));
+                calls.extend(running_command(app, call, clock, room));
                 continue;
             }
             if transcript::may_be_routine(call, &app.cwd) {
                 going.push((call.clone(), elapsed.unwrap_or_default()));
                 continue;
             }
-            calls.push(running_row(app, call, elapsed, spin));
+            calls.push(running_row(app, call, clock));
         }
         // routine calls, ended and running, are one row
-        let spin = crate::motion::tool_face(ms, calls.len(), reduced);
         let last = going.iter().map(|g| g.1).max().unwrap_or_default();
         let going: Vec<_> = going.into_iter().map(|g| g.0).collect();
         let now = transcript::fold_text(&going, true, &app.cwd);
@@ -194,29 +193,42 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             }
             let mut row = Line::new(vec![
                 plain(" ".repeat(INDENT)),
-                span(spin, style::accent()),
+                span(STILL, style::dim()),
                 plain(" "),
                 span(done, style::dim()),
                 plain(now),
             ]);
-            if last.as_secs() >= 1 {
-                row.push(span(format!("  {}", feel::duration(last)), style::dim()));
+            if let Some(clock) = call_clock(last, turn) {
+                row.push(span(format!("  {}", feel::duration(clock)), style::dim()));
             }
             calls.insert(0, row.truncate(cols));
         } else {
             calls.splice(0..0, transcript::fold_row(&app.fold, cols, &app.cwd));
         }
     }
-    for s in &app.shells {
-        let spin = crate::motion::tool_face(ms, calls.len(), reduced);
-        let mut rows = transcript::command_rows(span(spin, style::accent()), "shell", &s.cmd, cols);
-        cut_rows(&mut rows, room, cols);
-        let said = match s.stopping {
-            true => "  stopping".to_string(),
-            false => format!("  {} · esc stops it", feel::duration(s.started.elapsed())),
+    for (i, s) in app.shells.iter().enumerate() {
+        // with no turn there is no other row that moves, and no other clock
+        let alone = app.turn.is_none() && i + 1 == app.shells.len();
+        let glyph = match alone {
+            true => span(feel::spinner(ms, reduced), style::accent()),
+            false => span(STILL, style::dim()),
         };
+        let mut rows = transcript::command_rows(glyph, "shell", &s.cmd, cols);
+        cut_rows(&mut rows, room, cols);
+        let ran = s.started.elapsed();
+        let clock = match &app.turn {
+            Some(turn) => call_clock(ran, turn),
+            None => Some(ran),
+        };
+        let mut said = vec![if s.stopping {
+            "stopping"
+        } else {
+            "esc stops it"
+        }
+        .to_string()];
+        said.splice(0..0, clock.filter(|_| !s.stopping).map(feel::duration));
         if let Some(last) = rows.last_mut() {
-            last.push(span(said, style::dim()));
+            last.push(span(format!("  {}", said.join(" · ")), style::dim()));
         }
         let left = room.saturating_sub(rows.len()).clamp(1, 8);
         rows.extend(transcript::tail_rows(&s.output, cols, left));
@@ -272,23 +284,30 @@ fn cut_rows(rows: &mut Vec<Line>, max: usize, cols: usize) {
     }
 }
 
+/// What a call that runs begins with. It does not move: the status row does.
+const STILL: &str = "●";
+
+/// How long a call has run, when the turn's clock does not say as much.
+fn call_clock(ran: Duration, turn: &crate::app::Turn) -> Option<Duration> {
+    let long = ran >= Duration::from_secs(10);
+    let more = turn.worked().saturating_sub(ran) >= Duration::from_secs(5);
+    (long && more).then_some(ran)
+}
+
 /// A command that is running, whole, with its clock and what it has printed so far in a few
 /// words. `max` rows at most, and it says when that is not all of it.
 fn running_command(
     app: &App,
     call: &agent_core::ToolCall,
-    elapsed: Option<Duration>,
-    spin: &'static str,
+    clock: Option<Duration>,
     max: usize,
 ) -> Vec<Line> {
     let cols = app.cols;
     let cmd = transcript::command(call);
-    let mut rows = transcript::command_rows(span(spin, style::accent()), "run", &cmd, cols);
+    let mut rows = transcript::command_rows(span(STILL, style::dim()), "run", &cmd, cols);
     cut_rows(&mut rows, max, cols);
     let mut facts = Vec::new();
-    if let Some(e) = elapsed.filter(|e| e.as_secs() >= 1) {
-        facts.push(feel::duration(e));
-    }
+    facts.extend(clock.map(feel::duration));
     let out = text::clean(call.output.as_deref().unwrap_or(""));
     let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
     if let Some(newest) = lines.last() {
@@ -310,15 +329,13 @@ fn running_command(
 /// The row of a running call, and at its end, where there is room, the newest thing it is
 /// doing: a subagent's last step, a command's last line. Always one row, so that what is below
 /// it stays where it is.
-fn running_row(
-    app: &App,
-    call: &agent_core::ToolCall,
-    elapsed: Option<Duration>,
-    spin: &'static str,
-) -> Line {
+fn running_row(app: &App, call: &agent_core::ToolCall, clock: Option<Duration>) -> Line {
     let kids = app.turn.as_ref().and_then(|t| t.children.get(&call.id));
     let steps = kids.map_or(0, |k| k.0);
-    let row = transcript::tool_header(call, spin, elapsed, steps, app.cols, &app.caps, &app.cwd);
+    let mut row = transcript::tool_header(call, STILL, clock, steps, app.cols, &app.caps, &app.cwd);
+    if let Some(glyph) = row.spans.get_mut(1) {
+        glyph.style = style::dim();
+    }
     let newest = match kids {
         Some((_, last)) if !last.is_empty() => Some(last.clone()),
         _ => call.output.as_deref().and_then(|o| {
@@ -404,7 +421,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     let shown = turn.tokens.shown();
     if shown > 0 {
         // counted from the text until wizard says what it was, at the end
-        facts.push(format!("↓ ~{}", feel::compact(shown)));
+        facts.push(format!("~{} tokens", feel::compact(shown)));
     }
     for f in facts {
         l.push(span(" · ", style::dim()));
@@ -432,7 +449,7 @@ fn doing(app: &App) -> String {
     if let Some(id) = turn.running.last() {
         // the rows right above say what is running, when they are on screen
         if app.below == 0 {
-            return turn.motion.label(turn.ms(), true);
+            return turn.motion.label(turn.ms(), true, false);
         }
         if let Some(c) = app.calls.get(id) {
             let what = match c.kind {
@@ -453,7 +470,7 @@ fn doing(app: &App) -> String {
             };
         }
     }
-    turn.motion.label(turn.ms(), false)
+    turn.motion.label(turn.ms(), false, app.below > 0)
 }
 
 fn first_word(cmd: &str) -> String {
@@ -489,95 +506,70 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     };
     l.push(span(face, st));
     l.push(plain(" "));
-    let lead = match p.stop {
-        StopReason::EndTurn => format!("{} for", p.past),
-        StopReason::Cancelled => "Stopped after".into(),
-        StopReason::MaxTurns => "Turn limit after".into(),
-        StopReason::Error => "Failed after".into(),
-    };
-    let lead_st = if jackpot && all_landed {
-        style::bold()
-    } else {
-        Style::default()
-    };
-    l.push(span(format!("{lead} "), lead_st));
-    // the facts are true from the first frame: only the glyph moves
-    let roll = |s: String, _salt: u64| s;
     let took = if p.took < Duration::from_secs(10) {
         format!("{:.1}s", p.took.as_secs_f64())
     } else {
         feel::duration(p.took)
     };
-    l.push(span(roll(took, 1), lead_st));
+    // what went wrong comes first, and the word is only for a turn that went right
+    let failing = (p.failed_runs > 0).then(|| match p.failed_runs {
+        1 => "1 check failing".to_string(),
+        n => format!("{n} checks failing"),
+    });
+    let (lead, word) = match (p.stop, &failing) {
+        (StopReason::Cancelled, _) => ("Stopped after", false),
+        (StopReason::MaxTurns, _) => ("Turn limit after", false),
+        (StopReason::Error, _) => ("Failed after", false),
+        (_, Some(f)) => (f.as_str(), false),
+        _ => (p.past, true),
+    };
+    let said_failing = p.stop == StopReason::EndTurn && failing.is_some();
+    let lead_st = match jackpot && all_landed {
+        true => style::bold(),
+        false => Style::default(),
+    };
+    // what the rows above do not add up to
     let mut facts: Vec<Vec<text::Span>> = Vec::new();
-    if p.edits > 0 {
+    if let Some(f) = failing.as_ref().filter(|_| !said_failing) {
+        facts.push(vec![span(f.clone(), style::err())]);
+    }
+    if p.went_green > 0 {
+        let green = format!("{} red → green", p.went_green);
+        facts.push(vec![span(green, style::ok())]);
+    }
+    if p.edits > 1 {
         facts.push(vec![
-            plain(roll(
-                if p.edits == 1 {
-                    "1 edit".into()
-                } else {
-                    format!("{} edits", p.edits)
-                },
-                2,
-            )),
-            plain(" "),
-            span(roll(format!("+{}", p.added), 3), style::ok()),
-            plain(" "),
-            span(roll(format!("−{}", p.removed), 4), style::err()),
+            span(format!("{} edits ", p.edits), style::dim()),
+            span(format!("+{} ", p.added), style::ok()),
+            span(format!("−{}", p.removed), style::err()),
         ]);
     }
-    if p.runs > 0 {
-        let mut f = vec![plain(roll(
-            if p.runs == 1 {
-                "1 run".into()
-            } else {
-                format!("{} runs", p.runs)
-            },
-            5,
-        ))];
-        if p.went_green > 0 {
-            f.push(plain(", "));
-            f.push(span(
-                roll(format!("{} red → green", p.went_green), 6),
-                style::ok(),
-            ));
-        }
-        if p.failed_runs > 0 {
-            f.push(plain(", "));
-            f.push(span(
-                roll(
-                    if p.failed_runs == 1 {
-                        "1 check failing".to_string()
-                    } else {
-                        format!("{} checks failing", p.failed_runs)
-                    },
-                    6,
-                ),
-                style::err(),
-            ));
-        }
-        facts.push(f);
-    }
-    if p.tokens > 0 {
-        let approx = if p.tokens_exact { "" } else { "~" };
-        facts.push(vec![plain(roll(
-            format!("↓ {approx}{}", feel::compact(p.tokens)),
-            7,
-        ))]);
-    }
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
-        facts.push(vec![plain(roll(format!("${c:.2}"), 8))]);
+        facts.push(vec![span(format!("${c:.2}"), style::dim())]);
     }
-    for f in facts {
-        l.push(span(" · ", style::dim()));
-        for s in f {
-            let mut s = s;
-            if s.style == Style::default() {
-                s.style = style::dim();
-            }
-            l.push(s);
+    let row = |with_word: bool| {
+        let mut l = l.clone();
+        if said_failing {
+            l.push(span(lead.to_string(), style::err()));
+            l.push(span(format!(" after {took}"), lead_st));
+        } else if !word {
+            l.push(span(format!("{lead} {took}"), lead_st));
+        } else if with_word {
+            l.push(span(format!("{lead} for {took}"), lead_st));
+        } else {
+            l.push(span(took.clone(), lead_st));
         }
-    }
+        for f in &facts {
+            l.push(span(" · ", style::dim()));
+            l.spans.extend(f.iter().cloned());
+        }
+        l
+    };
+    // the word goes before any of the result does
+    let l = match row(true) {
+        l if l.width() <= cols => l,
+        _ => row(false),
+    };
     let l = l.truncate(cols);
     // a jackpot: once the last reel lands, one bright band runs along the line
     match feel::sweep(ms, l.width(), jackpot && !reduced) {
@@ -1392,25 +1384,13 @@ mod tests {
     fn the_payout_lands_on_the_facts() {
         let p = payout(feel::Landing::Jackpot);
         let l = payout_row(&p, u64::MAX, false, 100).text();
-        assert_eq!(l, "  ✦ Scried for 14s · 2 edits +12 −3 · 3 runs · ↓ 4.1k");
+        assert_eq!(l, "  ✦ Scried for 14s · 2 edits +12 −3");
         // the facts are true in the first frame; only the glyph moves
         let first = payout_row(&p, 0, false, 100).text();
         let landed = payout_row(&p, u64::MAX, false, 100).text();
         assert_eq!(
             first.chars().skip(3).collect::<String>(),
             landed.chars().skip(3).collect::<String>()
-        );
-    }
-
-    #[test]
-    fn an_estimate_says_it_is_one() {
-        let mut p = payout(feel::Landing::Clean);
-        p.tokens_exact = false;
-        p.edits = 0;
-        p.runs = 0;
-        assert_eq!(
-            payout_row(&p, u64::MAX, true, 100).text(),
-            "  ✦ Scried for 14s · ↓ ~4.1k"
         );
     }
 }

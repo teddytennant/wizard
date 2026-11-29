@@ -523,7 +523,7 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
     assert_eq!(p.landing, runew::feel::Landing::Jackpot);
     let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
-        line.contains("2 runs, 1 red → green") && !line.contains("failing"),
+        line.contains("1 red → green") && !line.contains("failing"),
         "{line}"
     );
 }
@@ -1249,8 +1249,12 @@ fn the_status_says_what_came_last_and_when_nothing_does() {
     app.on_event(Event::TextDelta("I will write it now.".into()));
     let row = status(&mut app);
     assert!(
-        row.contains("writing") && !row.contains("↓ 5"),
-        "an estimate says so: {row}"
+        row.contains("~") && row.contains(" tokens"),
+        "an estimate says so, and of what: {row}"
+    );
+    assert!(
+        !row.contains("writing") && !row.contains("thinking"),
+        "{row}"
     );
     // the model is making the call, and nothing says how far it is
     let quiet = |app: &mut App, s| {
@@ -1262,7 +1266,11 @@ fn the_status_says_what_came_last_and_when_nothing_does() {
         row.contains("waiting for the model") && !row.contains("writing"),
         "{row}"
     );
-    assert!(quiet(&mut app, 9).contains("waiting for the model 12s"));
+    let row = quiet(&mut app, 9);
+    assert!(
+        row.contains("· 12s ·") && row.ends_with("waiting for the model"),
+        "{row}"
+    );
     // the call arrives whole, and what it took to write it counts
     let before = app.turn.as_ref().unwrap().tokens.target();
     let mut call = running("1", agent_core::ToolKind::Edit, "write_file", "big.rs");
@@ -1273,7 +1281,9 @@ fn the_status_says_what_came_last_and_when_nothing_does() {
     assert!(!status(&mut app).contains("waiting"));
     app.on_event(Event::Tool(finished(call)));
     assert_eq!(app.turn.as_ref().unwrap().tokens.target(), after, "once");
-    assert!(status(&mut app).contains("↓ ~"));
+    let row = status(&mut app);
+    // it rolls up to what `target` says, above
+    assert!(row.contains("· ~") && row.ends_with(" tokens"), "{row}");
 }
 
 #[test]
@@ -2039,12 +2049,12 @@ fn time_the_user_takes_is_not_work() {
         plan_arrives(&mut app);
         ago(&mut app, wait);
         assert_eq!(worked(&app), before, "it stands still meanwhile");
-        let said = app
-            .turn
-            .as_ref()
-            .unwrap()
-            .motion
-            .label(app.turn.as_ref().unwrap().ms(), false);
+        let said =
+            app.turn
+                .as_ref()
+                .unwrap()
+                .motion
+                .label(app.turn.as_ref().unwrap().ms(), false, true);
         assert!(!said.contains(&wait.to_string()), "{said}");
         arm(&mut app);
         key(&mut app, KeyCode::Char('1'));
@@ -2061,4 +2071,92 @@ fn time_the_user_takes_is_not_work() {
     assert_eq!(p.took.as_secs(), 9);
     let row = runew::live::payout_row(p, u64::MAX, true, 100).text();
     assert!(row.contains("9s") || row.contains("9.0s"), "{row}");
+}
+
+#[test]
+fn one_thing_moves_and_one_clock_runs() {
+    let (mut app, _rx) = app();
+    app.cols = 100;
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    for (id, what) in [("1", "first"), ("2", "second"), ("3", "third")] {
+        let call = running(id, agent_core::ToolKind::Other, "task", what);
+        app.on_event(Event::Tool(call));
+    }
+    let mut make = running("4", agent_core::ToolKind::Execute, "execute", "make all");
+    make.output = Some("one\n".into());
+    app.on_event(Event::Tool(make));
+    let moons = |rows: &[String]| {
+        let at = |r: &&String| r.contains(['◐', '◓', '◑', '◒']);
+        rows.iter().filter(at).count()
+    };
+    let rows = shown(&mut app, &mut Vec::new());
+    assert_eq!(moons(&rows), 1, "{rows:#?}");
+    let clocked = |rows: &[String], t: &str| rows.iter().filter(|r| r.contains(t)).count();
+    // as old as the turn is, about: the turn's clock says it
+    let back = |app: &mut App, turn: u64, call: u64| {
+        let t = app.turn.as_mut().unwrap();
+        t.started -= std::time::Duration::from_secs(turn);
+        *t.tool_started.get_mut("4").unwrap() -= std::time::Duration::from_secs(call);
+    };
+    back(&mut app, 20, 20);
+    let rows = shown(&mut app, &mut Vec::new());
+    assert_eq!(clocked(&rows, "20s"), 1, "{rows:#?}");
+    // and once it says something else, its own
+    back(&mut app, 60, 0);
+    let rows = shown(&mut app, &mut Vec::new());
+    assert_eq!(
+        (clocked(&rows, "1m 20s"), clocked(&rows, " 20s · 1 line")),
+        (1, 1),
+        "{rows:#?}"
+    );
+    assert!(!rows.concat().contains('↓') && !rows.concat().contains("writing"));
+    // a command of the user's with no turn is what moves
+    let (mut app, _rx) = self::app();
+    app.shell_started("one");
+    app.shell_started("two");
+    assert_eq!(moons(&shown(&mut app, &mut Vec::new())), 1);
+}
+
+#[test]
+fn the_landing_says_the_result_first_and_nothing_twice() {
+    use runew::feel::Landing;
+    use serde_json::json;
+    let edit = |f: &str| ("edit", json!({ "path": f }), true);
+    let run = |cmd: &str, ok| ("run", json!({ "command": cmd }), ok);
+    let words = runew::feel::VERBS.iter().flat_map(|v| [v.0, v.1]);
+    let has_word = |row: &str| words.clone().any(|w| row.contains(w));
+
+    let (l, row) = landed(&[edit("a.rs"), run("cargo test", false)]);
+    assert_eq!(l, Landing::Red);
+    assert!(
+        row.trim().starts_with("✕ 1 check failing after ") && !has_word(&row),
+        "{row}"
+    );
+    // one edit and its run are right above
+    let (_, row) = landed(&[edit("a.rs"), run("cargo test", true)]);
+    assert!(
+        has_word(&row) && row.contains(" for ") && !row.contains('·'),
+        "{row}"
+    );
+    let (_, row) = landed(&[edit("a.rs"), edit("b.rs"), run("make x", true)]);
+    assert!(
+        row.contains("2 edits") && !row.contains("run") && !row.contains('↓'),
+        "{row}"
+    );
+
+    // a narrow window loses the word before any of the result
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let mut p = app.payout.take().unwrap();
+    (p.went_green, p.edits, p.added, p.removed) = (1, 3, 40, 12);
+    let wide = runew::live::payout_row(&p, u64::MAX, true, 80).text();
+    let narrow = runew::live::payout_row(&p, u64::MAX, true, 42).text();
+    assert!(has_word(&wide) && !has_word(&narrow), "{wide} / {narrow}");
+    assert!(
+        narrow.contains("1 red → green") && narrow.contains("−12"),
+        "{narrow}"
+    );
 }

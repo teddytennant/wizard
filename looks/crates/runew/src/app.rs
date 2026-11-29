@@ -440,7 +440,8 @@ pub struct FeelState {
 }
 
 impl FeelState {
-    const VERBS_KEPT: usize = 120;
+    /// Fewer than there are, or every word would be one used lately.
+    const VERBS_KEPT: usize = feel::VERBS.len() * 2 / 3;
 
     pub fn load(file: PathBuf) -> FeelState {
         let v: serde_json::Value = std::fs::read(&file)
