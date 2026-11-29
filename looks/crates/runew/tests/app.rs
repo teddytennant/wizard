@@ -1610,3 +1610,158 @@ fn the_composer_and_the_conversation_stay_put_under_every_menu() {
         }
     }
 }
+
+fn config() -> agent_core::Config {
+    let model = |id: &str| agent_core::ModelOption {
+        id: id.into(),
+        name: String::new(),
+        provider: "xai".into(),
+    };
+    agent_core::Config {
+        model: "xai/grok-4.7".into(),
+        models: vec![model("xai/grok-4.7"), model("xai/grok-4.6")],
+        effort: "high".into(),
+        efforts: vec!["low".into(), "high".into()],
+        mode: "genie".into(),
+        modes: vec!["genie".into(), "chat".into()],
+        ..Default::default()
+    }
+}
+
+fn last_row(app: &mut App) -> String {
+    app.flash = None;
+    let (rows, ..) = runew::live::build(app);
+    rows.last().unwrap().text()
+}
+
+#[test]
+fn a_setting_is_shown_as_made_only_once_wizard_says_so() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::ConfigChanged(config()));
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    typed(&mut app, "/model");
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::SetModel("xai/grok-4.6".into())]);
+    let row = last_row(&mut app);
+    assert!(row.contains("grok-4.7 → grok-4.6 after this turn"), "{row}");
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(
+        last_row(&mut app).contains("grok-4.7 → grok-4.6…"),
+        "asked for, not made"
+    );
+    let made = agent_core::Config {
+        model: "xai/grok-4.6".into(),
+        ..config()
+    };
+    app.on_event(Event::ConfigChanged(made));
+    let row = last_row(&mut app);
+    assert!(row.contains("grok-4.6") && !row.contains('→'), "{row}");
+    // one that wizard refuses is not shown any more, and its reason is
+    app.set(runew::app::Setting::Effort, "low");
+    assert!(last_row(&mut app).contains("high → low…"));
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: "Could not change the setting: no".into(),
+    });
+    assert!(!last_row(&mut app).contains('→'));
+}
+
+#[test]
+fn effort_and_mode_are_lists_and_take_a_value() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::ConfigChanged(config()));
+    typed(&mut app, "/effort");
+    key(&mut app, KeyCode::Enter);
+    let menu = app.menu.as_ref().expect("one Enter opens it");
+    assert_eq!(menu.selected().unwrap().label, "high", "at the one it has");
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Enter);
+    app.submit("/mode chat".into());
+    assert_eq!(
+        sent(&mut rx),
+        [
+            Request::SetEffort("low".into()),
+            Request::SetMode("chat".into())
+        ]
+    );
+    assert!(app.turn.is_none() && !scrollback(&mut app).contains("usage"));
+}
+
+#[test]
+fn help_and_status_open_at_once_and_are_no_turn() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::ConfigChanged(config()));
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    for (cmd, says) in [
+        ("/help", "rewind to an earlier message"),
+        ("/status", "xai/grok-4.7"),
+    ] {
+        app.submit(cmd.into());
+        runew::live::build(&mut app);
+        let text: String = app.overlay.iter().map(|l| l.text() + "\n").collect();
+        assert!(text.contains(says), "{cmd}: {text}");
+        // Esc closes it, and the turn goes on
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.help && !app.status && app.queue.is_empty(), "{cmd}");
+        assert!(sent(&mut rx).is_empty() && !app.turn.as_ref().unwrap().stopping);
+    }
+}
+
+#[test]
+fn commands_wizard_does_not_have_are_nowhere() {
+    let (mut app, _rx) = app();
+    let command = |name: &str, what: &str| agent_core::SlashCommand {
+        name: name.into(),
+        description: what.into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Commands(vec![
+        command("upgrade", "plan upgrade (not available here)"),
+        command("update-config", "change the configuration"),
+    ]));
+    typed(&mut app, "/up");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(
+        menu.selected().unwrap().label.trim_start_matches('/'),
+        "update-config"
+    );
+    assert!(!menu.all.iter().any(|i| i.label.contains("upgrade")));
+}
+
+#[test]
+fn esc_and_ctrl_c_never_cancel_runes_own_command() {
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let (mut app, mut rx) = app();
+    app.submit("/provider".into());
+    assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
+    for _ in 0..4 {
+        key(&mut app, KeyCode::Esc);
+    }
+    keys::on_key(&mut app, ctrl_c);
+    assert!(sent(&mut rx).is_empty(), "no cancel");
+    assert!(app.menu.is_none() && !app.turn.as_ref().unwrap().stopping);
+    let rows = shown(&mut app, &mut Vec::new()).concat();
+    assert!(
+        !rows.contains(['◐', '◓', '◑', '◒', '◼']),
+        "and no spinner: {rows}"
+    );
+    assert!(!last_row(&mut app).contains("interrupt"));
+    // one the user typed says what it is, and can be stopped
+    let (mut app, mut rx) = self::app();
+    app.submit("/compact".into());
+    sent(&mut rx);
+    let rows = shown(&mut app, &mut Vec::new());
+    assert!(
+        rows.iter()
+            .any(|r| r.trim().ends_with("/compact") && !r.starts_with('›')),
+        "{rows:?}"
+    );
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(sent(&mut rx), [Request::Cancel]);
+}

@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::{StopReason, TodoStatus, ToolStatus};
 use ratatui::style::{Modifier, Style};
 
-use crate::app::{questions, todo_rows, App, Block, Payout};
+use crate::app::{questions, todo_rows, App, Block, Payout, Setting};
 use crate::feel;
 use crate::menu::{self, Kind};
 use crate::style;
@@ -76,6 +76,9 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     let mut over = Vec::new();
     if app.help {
         over.extend(help_rows(cols));
+    }
+    if app.status {
+        over.extend(status_panel(app));
     }
     if let Some(m) = &app.menu {
         over.extend(menu_rows(m, cols));
@@ -342,12 +345,16 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     let cols = app.cols;
     let pending = app.pending.is_some();
     let doing = doing(app);
-    let turn = app.turn.as_mut()?;
-    if turn.command {
-        return Some(Line::new(vec![
-            plain(" ".repeat(INDENT)),
-            span(feel::spinner(ms, reduced), style::accent()),
-        ]));
+    let turn = app.turn.as_mut().filter(|t| !t.quiet)?;
+    if turn.command && !turn.stopping {
+        return Some(
+            Line::new(vec![
+                plain(" ".repeat(INDENT)),
+                span(feel::spinner(ms, reduced), style::accent()),
+                span(format!(" {}", text::clean(&turn.prompt)), style::dim()),
+            ])
+            .truncate(cols),
+        );
     }
     // stopping: nothing turns any more, it only says so until the backend confirms
     if turn.stopping {
@@ -711,7 +718,12 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     // lists with a filter of their own show it, so what is typed is never invisible
     if matches!(
         m.kind,
-        Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+        Kind::Models
+            | Kind::Sessions
+            | Kind::Rewind
+            | Kind::Providers
+            | Kind::Efforts
+            | Kind::Modes
     ) && !m.query.is_empty()
     {
         rows.push(Line::new(vec![
@@ -812,12 +824,30 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
 fn footer(app: &App) -> Line {
     let cols = app.cols;
     let mut parts: Vec<text::Span> = Vec::new();
-    let model = model_name(&app.cfg.model);
-    if !model.is_empty() {
-        parts.push(plain(model));
-    }
-    if !app.cfg.effort.is_empty() && app.cfg.effort != "default" {
-        parts.push(plain(app.cfg.effort.clone()));
+    // a setting that was picked is shown next to the one there is, until wizard has made it
+    let when = if app.turn.as_ref().is_some_and(|t| !t.quiet) {
+        " after this turn"
+    } else {
+        "…"
+    };
+    let said = |now: &str, what: Setting| {
+        let now = if now == "default" { "" } else { now };
+        match app.wanted.iter().find(|(w, _)| *w == what) {
+            Some((_, to)) => format!("{now} → {}{when}", model_name(to)),
+            None => now.to_string(),
+        }
+    };
+    let model = said(&model_name(&app.cfg.model), Setting::Model);
+    let effort = said(&app.cfg.effort, Setting::Effort);
+    let chat = match app.cfg.mode.as_str() {
+        "genie" => "",
+        m => m,
+    };
+    let mode = said(chat, Setting::Mode);
+    for part in [model, effort] {
+        if !part.is_empty() {
+            parts.push(plain(part.trim_start().to_string()));
+        }
     }
     if let Some(on) = app.plan_next() {
         let what = if on {
@@ -828,8 +858,8 @@ fn footer(app: &App) -> Line {
         parts.push(span(what, style::dim()));
     } else if app.plan {
         parts.push(span("plan", style::warn()));
-    } else if !app.cfg.mode.is_empty() && app.cfg.mode != "genie" && app.cfg.mode != "default" {
-        parts.push(plain(app.cfg.mode.clone()));
+    } else if !mode.is_empty() {
+        parts.push(plain(mode.trim_start().to_string()));
     }
     if !app.cfg.permission_mode.is_empty() && app.cfg.permission_mode != "default" {
         parts.push(plain(app.cfg.permission_mode.clone()));
@@ -865,7 +895,7 @@ fn footer(app: &App) -> Line {
         vec![span("waiting for your answer · End", style::warn())]
     } else if app.below > 0 {
         vec![span(format!("↓ {} more · End", app.below), style::accent())]
-    } else if app.turn.is_some() && app.pending.is_none() {
+    } else if app.stoppable() && app.pending.is_none() {
         // the one key a running turn needs
         let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
             "ctrl+c again to force it"
@@ -1233,6 +1263,45 @@ fn rewind_rows(app: &App) -> Vec<Line> {
     keys.push(span(" cancel", style::dim()));
     rows.push(keys.truncate(cols));
     rows
+}
+
+/// `/status`, from what is known here: it is there at once, a turn running or not.
+fn status_panel(app: &App) -> Vec<Line> {
+    let c = &app.cfg;
+    let ctx = match (app.usage.context_tokens, app.usage.context_window) {
+        (0, _) => String::new(),
+        (used, 0) => feel::compact(used),
+        (used, size) => format!("{} of {}", feel::compact(used), feel::compact(size)),
+    };
+    let turn = match &app.turn {
+        Some(t) if !t.quiet => format!("running for {}", feel::duration(t.started.elapsed())),
+        _ => "none running".into(),
+    };
+    let plan = if app.plan { "on" } else { "" };
+    [
+        ("session", app.session_id.as_str()),
+        ("directory", &app.cwd.display().to_string()),
+        ("branch", &app.branch),
+        ("model", &c.model),
+        ("effort", &c.effort),
+        ("mode", &c.mode),
+        ("permissions", &c.permission_mode),
+        ("plan mode", plan),
+        ("context", &ctx),
+        ("turn", &turn),
+        ("wizard", &app.version),
+    ]
+    .iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| {
+        Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(format!("{name:<13}"), style::accent()),
+            plain(text::clean(value)),
+        ])
+        .truncate(app.cols)
+    })
+    .collect()
 }
 
 fn help_rows(cols: usize) -> Vec<Line> {

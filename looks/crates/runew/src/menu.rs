@@ -24,6 +24,8 @@ pub enum Kind {
     Rewind,
     /// wizard's configured providers.
     Providers,
+    Efforts,
+    Modes,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +125,35 @@ impl List {
         if let Some(i) = l.shown.iter().position(|(it, _)| it.value == cfg.model) {
             l.sel = i;
         }
+        l
+    }
+
+    pub fn efforts(cfg: &Config) -> List {
+        List::values(Kind::Efforts, "effort", &cfg.efforts, &cfg.effort)
+    }
+
+    pub fn modes(cfg: &Config) -> List {
+        List::values(Kind::Modes, "mode", &cfg.modes, &cfg.mode)
+    }
+
+    /// The values a setting can have, opened at the one it has.
+    fn values(kind: Kind, title: &'static str, all: &[String], now: &str) -> List {
+        let item = |v: &String| Item {
+            label: v.clone(),
+            detail: if v == now {
+                "current".into()
+            } else {
+                String::new()
+            },
+            value: v.clone(),
+            takes_arg: false,
+        };
+        let mut l = List::new(kind, title, all.iter().map(item).collect());
+        l.sel = l
+            .shown
+            .iter()
+            .position(|(i, _)| i.value == now)
+            .unwrap_or(0);
         l
     }
 

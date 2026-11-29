@@ -52,6 +52,8 @@ pub struct Turn {
     pub prompt: String,
     /// A `/command`: no reel and no payout, its answer is a notice.
     pub command: bool,
+    /// rune's own command, which nobody typed: nothing shows it, and nothing stops it.
+    pub quiet: bool,
     /// Text of the block being streamed since the last tool call.
     pub text: String,
     /// Bytes of `text` already in the scrollback as whole blocks.
@@ -104,6 +106,7 @@ impl Turn {
             verb,
             prompt: prompt.to_string(),
             command,
+            quiet: false,
             text: String::new(),
             text_done: 0,
             tail_done: 0,
@@ -157,6 +160,18 @@ fn in_background(call: &ToolCall) -> bool {
 pub fn is_command(text: &str) -> bool {
     let word = text.split_whitespace().next().unwrap_or("");
     word.strip_prefix('/').is_some_and(|w| !w.contains('/'))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Model,
+    Effort,
+    Mode,
+}
+
+/// A command wizard lists only to say that it does not have it.
+fn is_unavailable(c: &SlashCommand) -> bool {
+    c.description.contains("(not available here)")
 }
 
 /// What messages wait for.
@@ -353,6 +368,10 @@ pub struct App {
     pub fullscreen: bool,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
+    /// Settings that were picked and that wizard has not made yet.
+    pub wanted: Vec<(Setting, String)>,
+    /// The panel of `/status` is open.
+    pub status: bool,
     /// Rows drawn over the end of the conversation in full screen: a menu, or the keys.
     pub overlay: Vec<Line>,
     /// `!` commands that are running, oldest first.
@@ -510,6 +529,8 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
+            wanted: Vec::new(),
+            status: false,
             overlay: Vec::new(),
             shells: Vec::new(),
             shell_id: 0,
@@ -666,6 +687,7 @@ impl App {
             }
             Event::Commands(c) => {
                 self.commands = c;
+                self.commands.retain(|c| !is_unavailable(c));
                 // a list opened before wizard said what it runs is built again, query kept
                 if let Some(m) = self
                     .menu
@@ -834,6 +856,12 @@ impl App {
     }
 
     fn set_config(&mut self, c: Config) {
+        // what was asked for is so
+        self.wanted.retain(|(what, value)| match what {
+            Setting::Model => *value != c.model,
+            Setting::Effort => *value != c.effort,
+            Setting::Mode => *value != c.mode,
+        });
         if !c.backend.is_empty() {
             self.version = c.version().to_string();
         }
@@ -872,6 +900,10 @@ impl App {
     fn on_notice(&mut self, level: NoticeLevel, text: String) {
         let refused = !matches!(level, NoticeLevel::Info)
             && matches!(self.hold, Some(Hold::Switch | Hold::Rewind));
+        if !matches!(level, NoticeLevel::Info) && self.turn.is_none() {
+            // the one that was being made was refused, and the notice says why
+            self.wanted.clear();
+        }
         self.show_notice(level, text);
         if refused {
             self.release();
@@ -927,9 +959,19 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        // a fence with nothing in it: there was nothing to show
+        let shown = text.replace("```diff\n```", "").replace("```\n```", "");
+        let text = match shown.trim() {
+            "" => "nothing to show".to_string(),
+            _ if shown.len() != text.len() => shown,
+            _ => text,
+        };
         self.log.push(LogEntry::Notice(level, text.clone()));
         self.gap(Block::Notice);
-        self.commits.push(Piece::Notice(level, text));
+        self.commits.push(match text.contains("```") {
+            true => Piece::Markdown(text),
+            false => Piece::Notice(level, text),
+        });
     }
 
     fn on_tool(&mut self, call: ToolCall) {
@@ -1625,16 +1667,36 @@ impl App {
                 self.quiet_command("/provider");
                 true
             }
+            "help" | "keys" => {
+                self.help = true;
+                true
+            }
+            "status" if arg.is_empty() => {
+                self.status = true;
+                true
+            }
+            "effort" if arg.is_empty() && !self.cfg.efforts.is_empty() => {
+                self.menu = Some(Menu::efforts(&self.cfg));
+                true
+            }
+            "mode" if arg.is_empty() && !self.cfg.modes.is_empty() => {
+                self.menu = Some(Menu::modes(&self.cfg));
+                true
+            }
+            "effort" if self.cfg.efforts.iter().any(|e| e == arg) => {
+                self.set(Setting::Effort, arg);
+                true
+            }
+            "mode" if self.cfg.modes.iter().any(|m| m == arg) => {
+                self.set(Setting::Mode, arg);
+                true
+            }
             "model" if arg.is_empty() => {
                 self.menu = Some(Menu::models(&self.cfg));
                 true
             }
             "copy" => {
                 self.copy_reply();
-                true
-            }
-            "keys" => {
-                self.help = true;
                 true
             }
             "view" | "last" => {
@@ -1851,6 +1913,26 @@ impl App {
         rows
     }
 
+    /// Change a setting: at once, or after the turn that is running. The footer says which,
+    /// and shows it as made only once wizard says that it is.
+    pub fn set(&mut self, what: Setting, value: &str) {
+        self.wanted.retain(|(w, _)| *w != what);
+        let now = match what {
+            Setting::Model => &self.cfg.model,
+            Setting::Effort => &self.cfg.effort,
+            Setting::Mode => &self.cfg.mode,
+        };
+        if now != value {
+            self.wanted.push((what, value.to_string()));
+        }
+        // sent even when it is so now: it takes back one that was going to change it
+        self.send(match what {
+            Setting::Model => Request::SetModel(value.to_string()),
+            Setting::Effort => Request::SetEffort(value.to_string()),
+            Setting::Mode => Request::SetMode(value.to_string()),
+        });
+    }
+
     /// Run a `/command` for a key, without echoing it as a message. It gets a turn of its
     /// own, with no payout: mid-turn it waits for the end, and goes before queued messages,
     /// so its end is never taken for theirs.
@@ -1861,7 +1943,9 @@ impl App {
         }
         self.land_payout();
         let seed = self.next_seed();
-        self.turn = Some(Turn::new(text, true, &self.usage, seed, 0));
+        let mut turn = Turn::new(text, true, &self.usage, seed, 0);
+        turn.quiet = true;
+        self.turn = Some(turn);
         self.send(Request::Prompt(text.to_string()));
     }
 
@@ -1994,6 +2078,12 @@ impl App {
                 false => "plan mode goes off after this turn",
             });
         }
+    }
+
+    /// There is a turn for Esc and ctrl+c to stop. Not one of rune's own commands: it takes a
+    /// moment, and wizard can be restarted over a cancel that it is slow to answer.
+    pub fn stoppable(&self) -> bool {
+        self.turn.as_ref().is_some_and(|t| !t.quiet)
     }
 
     pub fn interrupt(&mut self) {

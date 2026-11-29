@@ -8,7 +8,7 @@ use agent_core::{DecideScope, Request};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tuikit::editor::KeyOutcome;
 
-use crate::app::{answer_options, questions, Answer, App, Effect};
+use crate::app::{answer_options, questions, Answer, App, Effect, Setting};
 use crate::menu::{self, Kind, List};
 
 pub const LOCAL: &[(&str, &str)] = &[
@@ -16,10 +16,13 @@ pub const LOCAL: &[(&str, &str)] = &[
     ("resume", "open an earlier session"),
     ("model", "switch model"),
     ("provider", "switch provider"),
+    ("effort", "how hard the model thinks"),
+    ("mode", "wizard's mode"),
+    ("status", "the session, its model and its context"),
+    ("help", "what the keys do"),
     ("copy", "copy the last reply"),
     ("view", "the whole session, nothing cut"),
     ("rewind", "go back to before an earlier message"),
-    ("keys", "what the keys do"),
     ("quit", "leave"),
 ];
 
@@ -32,6 +35,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
         app.quit_armed = None;
+    }
+    if std::mem::take(&mut app.status) && key.code == KeyCode::Esc {
+        return;
     }
     if app.help {
         app.help = false;
@@ -53,7 +59,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if ctrl => {
             // while a turn runs, ctrl+c stops it, first and whatever else is on screen
             if app.stop_shell() {
-            } else if app.turn.is_some() {
+            } else if app.stoppable() {
                 app.hard_stop();
             } else if !app.editor.is_empty() {
                 app.editor.clear();
@@ -71,7 +77,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Esc => {
             if app.stop_shell() {
-            } else if app.turn.is_some() {
+            } else if app.stoppable() {
                 app.interrupt();
             } else if app
                 .esc_at
@@ -205,7 +211,15 @@ pub fn refresh_menu(app: &mut App) {
     let cursor = app.editor.cursor();
     let keep_other = matches!(
         app.menu.as_ref().map(|m| m.kind),
-        Some(Kind::Models | Kind::Sessions | Kind::History | Kind::Rewind | Kind::Providers)
+        Some(
+            Kind::Models
+                | Kind::Sessions
+                | Kind::History
+                | Kind::Rewind
+                | Kind::Providers
+                | Kind::Efforts
+                | Kind::Modes
+        )
     );
     if keep_other {
         return;
@@ -299,7 +313,12 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(c)
             if matches!(
                 kind,
-                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+                Kind::Models
+                    | Kind::Sessions
+                    | Kind::Rewind
+                    | Kind::Providers
+                    | Kind::Efforts
+                    | Kind::Modes
             ) && !ctrl =>
         {
             let q = format!("{}{c}", m.query);
@@ -309,7 +328,12 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Backspace
             if matches!(
                 kind,
-                Kind::Models | Kind::Sessions | Kind::Rewind | Kind::Providers
+                Kind::Models
+                    | Kind::Sessions
+                    | Kind::Rewind
+                    | Kind::Providers
+                    | Kind::Efforts
+                    | Kind::Modes
             ) =>
         {
             let mut q = m.query.clone();
@@ -349,8 +373,7 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
             }
         }
         Kind::Models => {
-            app.send(Request::SetModel(item.value.clone()));
-            app.flash(format!("switching to {}", item.label));
+            app.set(Setting::Model, &item.value);
         }
         Kind::Sessions => {
             if app.turn.is_some() || app.hold.is_some() {
@@ -364,6 +387,8 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
             app.hold = Some(crate::app::Hold::Switch);
             app.send(Request::LoadSession(item.value.clone()));
         }
+        Kind::Efforts => app.set(Setting::Effort, &item.value),
+        Kind::Modes => app.set(Setting::Mode, &item.value),
         Kind::History => {
             app.editor.set_text(&item.value);
         }
