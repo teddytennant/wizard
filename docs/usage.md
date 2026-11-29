@@ -324,7 +324,8 @@ attaches. `ctrl+v` attaches the image on the clipboard of the machine rune runs 
 command, shows its output as it comes (the first megabyte is kept, and the rest counted), and hands it to the model with your next message. Esc or
 ctrl+c stops whatever started last, that command or the turn; a stopped command comes back to the
 composer, and one still running ends when rune does. `ctrl+r` searches what you
-have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `/model`, `/effort` and `/mode` open lists. Picked during a turn, the new value is made when it
+have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between and saves the one you pick as your default
+(`active_provider` in `config.toml`; `/provider use <name>` does too), `/model`, `/effort` and `/mode` open lists. Picked during a turn, the new value is made when it
 ends, before your next message, and the footer shows `grok-4.7 → grok-4.6 after this turn` until
 wizard says that it is so. `/help` and `/status` open over the conversation at once. `shift+tab`
 toggles plan mode (wizard cannot change it while a turn runs: the footer says

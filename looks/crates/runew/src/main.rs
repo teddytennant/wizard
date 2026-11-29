@@ -188,6 +188,9 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
             app.feel = runew::app::FeelState::load(d.join("feel.json"));
         }
     }
+    if !o.mock {
+        app.wizard_config = runew::provider::config_file();
+    }
     if let Some(m) = &o.model {
         let _ = tx.send(Request::SetModel(m.clone()));
     }

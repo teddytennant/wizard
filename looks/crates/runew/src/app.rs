@@ -19,6 +19,7 @@ use crate::edits;
 use crate::feel::{self, Odometer};
 use crate::menu::Menu;
 use crate::piece::Piece;
+use crate::provider;
 use crate::style;
 use crate::termcap::{self, Caps, Progress};
 use crate::text::{plain, span, Line};
@@ -430,6 +431,11 @@ pub struct App {
     pub quiet_queue: std::collections::VecDeque<String>,
     /// A bare /provider went to wizard for its list, which opens as a menu.
     pub provider_wanted: bool,
+    /// wizard's config.toml, where a provider that is picked is kept. `None` keeps it nowhere.
+    pub wizard_config: Option<std::path::PathBuf>,
+    /// The model the provider last kept came with: wizard read its config when it started, so
+    /// the sessions it opens after that are still on the old one.
+    pub kept_model: Option<String>,
     /// ctrl+o's view, while it is open.
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
@@ -608,6 +614,8 @@ impl App {
             quiet_queue: std::collections::VecDeque::new(),
             view: None,
             provider_wanted: false,
+            wizard_config: None,
+            kept_model: None,
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
@@ -827,6 +835,12 @@ impl App {
                 }
                 self.session_id = session_id;
                 self.set_config(config);
+                if let Some(id) = self.kept_model.clone() {
+                    if provider::of(&id) != provider::of(&self.cfg.model) {
+                        // goes before the messages that waited for the session
+                        self.set(Setting::Model, &id);
+                    }
+                }
                 self.release();
             }
             Event::Commands(c) => {
@@ -1496,6 +1510,9 @@ impl App {
         // a refusal whose call never came back is not the next turn's
         self.denials = 0;
         let ok = stop == StopReason::EndTurn;
+        if let Some(name) = provider::used(&turn.prompt).filter(|_| ok && turn.command) {
+            self.provider_used(name);
+        }
         if !ok && !turn.retry_text.is_empty() {
             self.gap(Block::Notice);
             self.commits
@@ -1569,6 +1586,26 @@ impl App {
         }
         self.branch = git_branch(&self.cwd);
         self.after_turn();
+    }
+
+    /// A `/provider use` is over. When wizard made the switch, it is the default too.
+    fn provider_used(&mut self, name: &str) {
+        if provider::of(&self.cfg.model) != name {
+            return; // it did not, and said why
+        }
+        let Some(path) = &self.wizard_config else {
+            return self.flash(format!("provider · {name}"));
+        };
+        match provider::save_default(path, name) {
+            Ok(()) => {
+                self.kept_model = Some(self.cfg.model.clone());
+                self.flash(format!("provider · {name} · saved as default"));
+            }
+            Err(e) => self.show_notice(
+                NoticeLevel::Error,
+                format!("{name} is on for this session, but is not saved as the default: {e:#}"),
+            ),
+        }
     }
 
     /// The payout has landed: into the scrollback with it.

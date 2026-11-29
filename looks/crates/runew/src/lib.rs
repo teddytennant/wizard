@@ -15,6 +15,7 @@ pub mod motion;
 pub mod paste;
 pub mod piece;
 pub mod pop;
+pub mod provider;
 pub mod run;
 pub mod screen;
 pub mod select;

@@ -435,7 +435,6 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         }
         Kind::Providers => {
             app.quiet_command(&format!("/provider use {}", item.value));
-            app.flash(format!("provider · {}", item.label));
         }
         Kind::Rewind => {
             if let Ok(turn) = item.value.parse() {

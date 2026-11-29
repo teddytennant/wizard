@@ -25,6 +25,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = { version = "2", features = ["inline", "unicode"] }
 base64 = "0.22"
 libc = "0.2"
+toml_edit = "0.22"
 signal-hook = "0.3"
 
 [dev-dependencies]
