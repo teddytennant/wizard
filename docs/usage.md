@@ -231,12 +231,31 @@ worked, reads, searches, plain commands and other calls share one dim row (`read
 status`). Edits, checks, subagents and anything that failed keep rows of their own, and
 `ctrl+o` has the output of every call.
 
+Wizard sends what an edit was asked to do, not what was in the file, so rune works out the rest
+and shows it only when it can check it. What a file held comes from the copy wizard makes before
+it edits it, or from what rune saw the last edit leave; after a command, a subagent or anything
+else that could have changed files, that is not used. What an edit replaced has to match the
+number of places and the line wizard reports. When something is not certain the row says so in
+place of its `+` and `−` (`old text not known`, `6 places`), and the total at the end of the turn
+leaves them out. A resumed session knows less: its edits are placed in the files as they are now,
+where they fit in only one way, and what an overwrite replaced is not known. An approval shows
+the change against the file as it is. Changed lines are on a red or green tint, with the words
+that changed on a stronger one, mixed from your terminal's own background, red and green. Where
+the terminal does not say what those are, the lines are red and green and the words underlined.
+
 A question is pinned above the composer, so scrolling never hides it. Keys answer it only once
 all of it has been on screen for a moment. One that comes while you are typing waits: the keys are
 the message's until you pause for a second (or press Esc), then the message is put aside and comes
 back as it was once you have answered. Typing on brings it back at once. It is never sent as an
 answer or a reason. The time you take is not counted in the turn's clock or its summary. While a plan is scrolled out of view, the first key
 goes back to it and answers nothing.
+
+When wizard asks several questions, `←` and `→` move between them, what you type is added to what
+you ticked, and your answers are listed to look over before Enter sends them. Wizard's own
+`interview` questions do not reach rune yet: wizard tells the model you dismissed them. Rune then
+shows each question and says that it was not shown to you.
+
+`/resume` and `/clear` change the conversation on screen once wizard says it has switched.
 
 `--inline` (or `RUNEW_INLINE=1`) draws it the other way: never the alternate screen or the mouse,
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
@@ -245,14 +264,17 @@ selection, reflow and jump-to-prompt work on it and it stays after you quit.
 While a turn runs, a status row under the conversation has a moon (`◐◓◑◒`), a word rolled for the
 turn, the clock and an estimate of the tokens so far (`~1.2k tokens`). It is the one thing that
 moves, and the moon moves by what the model does: it turns quickly while it writes and slower
-while a tool runs, and rocks while it thinks. `thinking` goes on through the gaps in a thought
+while a tool runs, and rocks while it thinks. It rests at its ends, its light rises and falls as
+it goes, and a soft light runs along the word, in shades between your terminal's accent (its
+magenta) and its text color, or in two where it does not say what those are. `thinking` goes on through the gaps in a thought
 and ends as `thought for 22s`. Wizard sends nothing while the model writes a tool call, so when
 nothing has come for a few seconds (ten in a thought) the row says `waiting for the model`, and
 the moon slows and fades the longer it lasts. The call's size is counted when it arrives. A
 thought, a wait or a call has a clock of its own only when that says something the turn's does
 not. Scrolled back, the row is pinned above the composer and says what is going on out of sight.
 
-When the turn ends, the moon lands on one glyph, on the same row: `✦ Scried for 12s`. `✦` is a
+When the turn ends, the moon lands on one glyph, on the same row: `✦ Scried for 12s`. A turn that
+went well lands at its brightest and settles. `✦` is a
 turn that finished, `✕` one that left a check failing or failed itself, `◼` one you stopped. What
 went wrong comes first (`✕ 1 check failing after 12s`), with no word. After the clock come only
 what the rows above do not add up to: `1 red → green`, the total of several edits, the cost. The
@@ -260,8 +282,7 @@ word goes before any of that is cut. A turn that changed the code and left every
 passing gets a bright band run along the line. A check that failed reads `1 red → green` only once
 the same check passes in the same directory with no edit since. A narrower run never clears it,
 and when the status could belong to something else (`cargo test; echo done`) rune claims nothing.
-A call you stopped or refused says `stopped` or `denied` on its row and counts for nothing. The
-facts are true from the first frame. The word is decoration: what a wizard might be up to, never a
+A call you stopped or refused says `stopped` or `denied` on its row and counts for nothing. The word is decoration: what a wizard might be up to, never a
 coding step or a result. It does not come back for dozens of turns
 (`~/.local/state/rune/feel.json` keeps the last ones). `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
@@ -273,6 +294,8 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 9;4 | progress on the tab: busy, the todo list's percent, paused on a question, red on an error (Ghostty, Rex, Windows Terminal) |
 | OSC 7501 | working, blocked and done on the Rex tab |
 | OSC 8 | file paths and the working directory are links |
+| OSC 10, 11, 4 | asks for the colors of text, background, red, green and magenta, for the tints and shades; asked again when the terminal says its theme changed (mode 2031) |
+| mode 2027 | turns on cluster widths, then measures some emoji to lay out text the way this terminal draws it |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | copies what you select, and `ctrl+y` copies the last reply |
 | Rex | `ctrl+o` opens the whole session in a split beside the pane, and again closes it. It is live, laid out to the width of the split, has the keys of the transcript view, and ends with rune. It is fed over a private socket; none of the session is written to disk for it |
@@ -294,7 +317,7 @@ space goes into the message in quotes, without the `@`. A
 pasted or dropped image path becomes `[image #1 · shot.png]` and is sent as `@path`, which wizard
 attaches. `ctrl+v` attaches the image on the clipboard of the machine rune runs on (with
 `wl-paste`, `xclip` or `pngpaste`); over SSH that is not your own clipboard. `!cmd` runs a
-command, shows its output as it comes, and hands it to the model with your next message. Esc or
+command, shows its output as it comes (the first megabyte is kept, and the rest counted), and hands it to the model with your next message. Esc or
 ctrl+c stops whatever started last, that command or the turn; a stopped command comes back to the
 composer, and one still running ends when rune does. `ctrl+r` searches what you
 have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `/model`, `/effort` and `/mode` open lists. Picked during a turn, the new value is made when it
@@ -305,7 +328,7 @@ toggles plan mode (wizard cannot change it while a turn runs: the footer says
 `$EDITOR`.
 
 `ctrl+o` outside Rex opens the transcript view over the screen: the whole session with every call's output,
-diff and subagent steps uncut, the thinking, and dividers where a rewind cut the conversation.
+subagent steps and what is known of its diff uncut, the thinking, and dividers where a rewind cut the conversation.
 It stays live, with
 running calls and subagents and what they have printed so far,
 says on its last row when wizard is waiting for an answer, scrolls with `j k space b g G` (or
