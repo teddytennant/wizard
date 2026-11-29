@@ -294,7 +294,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 9;4 | progress on the tab: busy, the todo list's percent, paused on a question, red on an error (Ghostty, Rex, Windows Terminal) |
 | OSC 7501 | working, blocked and done on the Rex tab |
 | OSC 8 | file paths and the working directory are links |
-| OSC 10, 11, 4 | asks for the colors of text, background, red, green and magenta, for the tints and shades; asked again when the terminal says its theme changed (mode 2031) |
+| OSC 10, 11, 4 | asks for the colors of text, background, red, green and magenta, for the tints and shades; asked again when the window gets focus, and when the terminal says its theme changed (mode 2031). A Rex pane with no app attached does not say what its text and background are |
 | mode 2027 | turns on cluster widths, then measures some emoji to lay out text the way this terminal draws it |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | copies what you select, and `ctrl+y` copies the last reply |
