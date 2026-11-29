@@ -399,7 +399,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         turn.motion.face(at, tools, reduced)
     };
     let glow = match turn.motion.faded(at, tools) {
-        0 => style::accent_bright(),
+        0 => style::glow(0.3 + 0.7 * turn.motion.light(reduced)),
         1 => style::accent(),
         _ => style::dim(),
     };
@@ -411,13 +411,10 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         false => None,
     };
     for (i, c) in word.chars().enumerate() {
-        let lit = band.is_some_and(|b| i + 1 >= b && i <= b + 1);
-        let st = if !held {
-            style::dim().patch(style::accent())
-        } else if lit {
-            style::accent_bright()
-        } else {
-            style::accent()
+        let light = band.map_or(0.0, |b| feel::falloff(i as f64 - b, crate::motion::REACH));
+        let st = match held {
+            true => style::glow(light),
+            false => style::dim().patch(style::accent()),
         };
         l.push(span(c.to_string(), st));
     }
@@ -498,12 +495,17 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     let jackpot = p.landing == feel::Landing::Jackpot;
     let all_landed = reduced || ms >= feel::LAND_MS;
     let (face, landed) = feel::landing_face(p.landing, ms, reduced);
+    // a good turn lands at its brightest and settles; it is never dimmer than the wait was
+    let light = match p.landing {
+        feel::Landing::Jackpot | feel::Landing::Clean => feel::bloom(ms, reduced),
+        feel::Landing::Red | feel::Landing::Stopped => 0.0,
+    };
     let st = if !landed {
-        style::accent()
+        style::glow(light)
     } else {
         match p.landing {
             feel::Landing::Jackpot => style::accent_bright(),
-            feel::Landing::Clean => style::accent(),
+            feel::Landing::Clean => style::glow(light),
             feel::Landing::Red => style::err(),
             feel::Landing::Stopped => style::dim(),
         }
@@ -579,13 +581,16 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
     let l = l.truncate(cols);
     // a jackpot: once the last reel lands, one bright band runs along the line
     match feel::sweep(ms, l.width(), jackpot && !reduced) {
-        Some(at) => sweep(l, INDENT + 2, at),
+        Some(at) => {
+            let reach = feel::reach(l.width());
+            sweep(l, at, reach)
+        }
         None => l,
     }
 }
 
-/// `l` with the columns around `at` (counted from `from`) drawn bright.
-fn sweep(l: Line, from: usize, at: usize) -> Line {
+/// `l` with light on the columns around `at`.
+fn sweep(l: Line, at: f64, reach: f64) -> Line {
     let mut out = Line {
         spans: Vec::new(),
         raw: l.raw,
@@ -596,8 +601,12 @@ fn sweep(l: Line, from: usize, at: usize) -> Line {
     for s in l.spans {
         for ch in s.text.chars() {
             let w = text::width(&ch.to_string());
-            let lit = col >= from && (col - from).abs_diff(at) <= 1;
-            let st = if lit { style::accent_bright() } else { s.style };
+            let light = feel::falloff(col as f64 - at, reach);
+            // its edge is what the row is in any case
+            let st = match light >= 0.2 {
+                true => style::glow(light),
+                false => s.style,
+            };
             out.spans.push(text::Span {
                 text: ch.to_string(),
                 style: st,

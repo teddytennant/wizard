@@ -30,6 +30,9 @@ const THOUGHT: u64 = 3_000;
 /// How long the pace takes to get to a new one, about.
 const EASE: f64 = 600.0;
 
+/// How far the light of a sweep reaches on each side, in columns.
+pub const REACH: f64 = 3.5;
+
 #[derive(Clone, Debug)]
 pub struct Motion {
     /// What came last, and when.
@@ -57,7 +60,7 @@ impl Motion {
             thought: None,
             ended: None,
             phase: 0.0,
-            pace: 120.0,
+            pace: 180.0,
             at: now,
             sweep: None,
             rest: now,
@@ -149,11 +152,11 @@ impl Motion {
         let passed = now.saturating_sub(self.at).min(250) as f64;
         self.at = now;
         let want = match self.work(now, tools) {
-            Work::Writing => 90.0,
-            Work::Starting => 120.0,
-            Work::Tool => 160.0,
-            Work::Thinking => 260.0,
-            Work::Waiting => 260.0 + 640.0 * self.silence(now),
+            Work::Writing => 160.0,
+            Work::Starting => 180.0,
+            Work::Tool => 240.0,
+            Work::Thinking => 340.0,
+            Work::Waiting => 340.0 + 640.0 * self.silence(now),
         };
         self.pace += (want - self.pace) * (passed / EASE).min(1.0);
         self.phase = (self.phase + passed / self.pace) % REEL.len() as f64;
@@ -169,7 +172,13 @@ impl Motion {
         if reduced {
             return REEL[0];
         }
-        let i = self.phase as usize % REEL.len();
+        // it rests at either end and is quickly through what is between them
+        let i = match self.phase / REEL.len() as f64 {
+            p if p < 0.36 => 0,
+            p if p < 0.5 => 1,
+            p if p < 0.86 => 2,
+            _ => 3,
+        };
         match self.work(now, tools) {
             Work::Thinking | Work::Waiting => REEL[[0, 1, 2, 1][i]],
             _ => REEL[i],
@@ -185,30 +194,45 @@ impl Motion {
         }
     }
 
-    /// Which column of a word of `len` the bright band is on. A sweep begins only while
-    /// something happens, and always gets to the end of the word.
-    pub fn band(&mut self, now: u64, tools: bool, len: usize, reduced: bool) -> Option<usize> {
+    /// The light on the moon: most while it rests at an end, and least on its way to the other,
+    /// so that between two faces it is never still.
+    pub fn light(&self, reduced: bool) -> f64 {
+        if reduced {
+            return 0.0;
+        }
+        // the ends are at 0.18 and 0.68 of a turn
+        let p = self.phase / REEL.len() as f64 - 0.18;
+        0.5 + 0.5 * (p * 2.0 * std::f64::consts::TAU).cos()
+    }
+
+    /// Something glides, so frames come faster.
+    pub fn glides(&self, now: u64, tools: bool) -> bool {
+        self.sweep.is_some() || self.work(now, tools) != Work::Waiting
+    }
+
+    /// Where the middle of the sweep along a word of `len` columns is. It comes from before the
+    /// word and goes on past its end, always at the same speed, and once begun it gets there.
+    pub fn band(&mut self, now: u64, tools: bool, len: usize, reduced: bool) -> Option<f64> {
         if reduced || len == 0 {
             return None;
         }
-        let cols = len as u64 + 6;
+        let cols = len as f64 + 2.0 * REACH;
         if let Some((began, col)) = self.sweep {
-            let at = now.saturating_sub(began) / col;
+            let at = now.saturating_sub(began) as f64 / col as f64;
             if at < cols {
-                return Some((at as usize).saturating_sub(1)).filter(|c| *c < len + 2);
+                return Some(at - REACH);
             }
             self.sweep = None;
-            self.rest = now + cols * col;
+            self.rest = now + (cols * col as f64) as u64;
         }
         let col = match self.work(now, tools) {
             Work::Waiting => return None,
-            Work::Thinking => 80,
-            Work::Tool => 60,
-            _ => 45,
+            Work::Thinking | Work::Tool => 80,
+            _ => 40,
         };
         if now >= self.rest {
             self.sweep = Some((now, col));
-            return Some(0);
+            return Some(-REACH);
         }
         None
     }
@@ -227,10 +251,10 @@ pub fn beside(ms: u64, turn: u64) -> Option<String> {
 mod tests {
     use super::*;
 
-    const FRAME: u64 = 80;
+    const FRAME: u64 = 40;
 
     /// Every frame from `from` to `to`: its label, face and band.
-    fn play(m: &mut Motion, from: u64, to: u64) -> Vec<(u64, String, &'static str, Option<usize>)> {
+    fn play(m: &mut Motion, from: u64, to: u64) -> Vec<(u64, String, &'static str, Option<f64>)> {
         (from..to)
             .step_by(FRAME as usize)
             .map(|now| {
@@ -247,7 +271,7 @@ mod tests {
     }
 
     /// Labels without their clocks, each time one changes.
-    fn changes(frames: &[(u64, String, &'static str, Option<usize>)]) -> Vec<String> {
+    fn changes(frames: &[(u64, String, &'static str, Option<f64>)]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for (_, label, ..) in frames {
             let what = label.trim_end_matches(|c: char| c.is_ascii_digit() || " ms".contains(c));
@@ -339,15 +363,16 @@ mod tests {
         let mut frames = play(&mut m, 0, 2_000);
         m.wrote(2_000);
         frames.extend(play(&mut m, 2_000, 30_000));
-        let bands: Vec<Option<usize>> = frames.iter().map(|f| f.3).collect();
+        let bands: Vec<Option<f64>> = frames.iter().map(|f| f.3).collect();
         let mut ends = 0;
         for w in bands.windows(2) {
             if let (Some(a), None) = (w[0], w[1]) {
-                assert!(a >= 8, "it stopped at {a} of 9");
+                assert!(a >= 8.0, "it stopped at {a} of 9");
                 ends += 1;
             }
             if let (Some(a), Some(b)) = (w[0], w[1]) {
-                assert!(b >= a, "it went back from {a} to {b}");
+                // never two columns at once, and never still: nothing sticks or is skipped
+                assert!(b > a && b - a <= 1.01, "from {a} to {b}");
             }
         }
         assert!(ends >= 2, "{ends} sweeps");
@@ -410,6 +435,36 @@ mod tests {
         m.step(900_000, false);
         let moved = (m.phase - before).rem_euclid(REEL.len() as f64);
         assert!(moved < 3.0, "{moved}");
+    }
+
+    #[test]
+    fn the_moon_rests_at_its_ends_and_its_light_never_jumps() {
+        let mut m = Motion::new(0);
+        let (mut holds, mut face, mut held) = (Vec::new(), "", 0);
+        let mut light = m.light(false);
+        for now in (0..6_000).step_by(FRAME as usize) {
+            m.wrote(now);
+            m.step(now, false);
+            assert!((m.light(false) - light).abs() < 0.45, "at {now}");
+            light = m.light(false);
+            let shown = m.face(now, false, false);
+            if shown == face {
+                held += FRAME;
+            } else {
+                holds.push((face, held));
+                (face, held) = (shown, FRAME);
+            }
+        }
+        let of = |i: usize| -> Vec<u64> {
+            let steady = holds.iter().skip(6).filter(|h| h.0 == REEL[i]);
+            steady.map(|h| h.1).collect()
+        };
+        for (end, between) in [(0, 1), (2, 3)] {
+            let (rests, passes) = (of(end), of(between));
+            assert!(rests.iter().min() >= Some(&200), "{rests:?}");
+            assert!(passes.iter().max() <= Some(&120), "{passes:?}");
+        }
+        assert_eq!(m.light(true), 0.0);
     }
 
     #[test]

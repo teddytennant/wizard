@@ -13,7 +13,7 @@ use crate::app::{App, Effect};
 use crate::screen::Screen;
 use crate::termcap::{self, Progress};
 use crate::text::{Encoding, Line};
-use crate::{feel, keys, live};
+use crate::{keys, live};
 
 /// How long events that are waiting are taken for before the next frame.
 const BURST: Duration = Duration::from_millis(10);
@@ -399,7 +399,7 @@ pub async fn run(
             _ => 0,
         };
         let wait = if app.animating() || edge != 0 {
-            Some(feel::TICK)
+            Some(app.frame())
         } else {
             [app.progress_due(), app.pop_due(), app.hold_due()]
                 .into_iter()

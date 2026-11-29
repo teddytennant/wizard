@@ -787,6 +787,17 @@ impl App {
             || self.quit_armed.is_some()
     }
 
+    /// How long until the next frame, while something moves.
+    pub fn frame(&self) -> Duration {
+        let turn = self.turn.as_ref().filter(|t| !t.stopping);
+        let glides = self.payout.is_some()
+            || turn.is_some_and(|t| t.motion.glides(t.ms(), !t.running.is_empty()));
+        match glides && !self.caps.reduced_motion {
+            true => feel::GLIDE,
+            false => feel::TICK,
+        }
+    }
+
     // -----------------------------------------------------------------------------------
     // backend events
     // -----------------------------------------------------------------------------------

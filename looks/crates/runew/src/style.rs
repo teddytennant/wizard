@@ -18,6 +18,17 @@ pub fn accent_bright() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// The accent with `light` (0 to 1) on it, in as many shades as the terminal lets us mix.
+pub fn glow(light: f64) -> Style {
+    if crate::tint::shades() {
+        Style::default().fg(crate::tint::lit(light))
+    } else if light >= 0.5 {
+        accent_bright()
+    } else {
+        accent()
+    }
+}
+
 pub fn ok() -> Style {
     Style::default().fg(Color::Indexed(2))
 }

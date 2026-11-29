@@ -8,8 +8,17 @@
 
 use std::time::Duration;
 
-/// One frame is about this long. The loop wakes at this rate only while something moves.
+/// One frame is about this long while something runs, for its clock and its counter.
 pub const TICK: Duration = Duration::from_millis(80);
+/// And this long while something glides.
+pub const GLIDE: Duration = Duration::from_millis(40);
+
+/// How much light falls `away` columns from the middle of a glow that reaches `half` columns.
+/// It fades out to nothing at its edge, so what moves through it has no hard edge either.
+pub fn falloff(away: f64, half: f64) -> f64 {
+    let x = (away.abs() / half).min(1.0);
+    (x * std::f64::consts::FRAC_PI_2).cos().powi(2)
+}
 
 /// The words a turn rolls. Present for the running line, past for the payout. A turn rolls one
 /// when it starts and keeps it.
@@ -261,24 +270,46 @@ pub fn landing(edits: usize, passing: bool, still_red: usize, finished: Finish) 
 pub const LAND_MS: u64 = 320;
 
 /// How long a jackpot's sweep takes to run along the line.
-pub const SWEEP_MS: u64 = 420;
+pub const SWEEP_MS: u64 = 900;
+
+/// How long what a good turn lands on takes to settle from its brightest.
+pub const BLOOM_MS: u64 = 700;
 
 /// When a payout is done moving: a jackpot also waits for its sweep.
 pub fn payout_ms(jackpot: bool) -> u64 {
     if jackpot {
         LAND_MS + SWEEP_MS + 60
     } else {
-        LAND_MS + 200
+        LAND_MS + BLOOM_MS
     }
 }
 
-/// The column, from the start of the facts, a jackpot's sweep is at `ms` after the turn
-/// ended, or `None` when there is no sweep or it is over.
-pub fn sweep(ms: u64, width: usize, on: bool) -> Option<usize> {
+/// The light on what a good turn landed on, `ms` after it ended: all of it while the glyph
+/// turns and as it lands, then less and less.
+pub fn bloom(ms: u64, reduced: bool) -> f64 {
+    if reduced {
+        return 0.0;
+    }
+    let left = 1.0 - ms.saturating_sub(LAND_MS) as f64 / BLOOM_MS as f64;
+    left.clamp(0.0, 1.0).powi(2)
+}
+
+/// How far a jackpot's sweep reaches on each side of its middle, for a line this wide. It is
+/// wider than the middle moves in two frames, so no column is left out even when one is late.
+pub fn reach(width: usize) -> f64 {
+    (width as f64 / 5.0).max(6.0)
+}
+
+/// Where the middle of a jackpot's sweep is, in columns, `ms` after the turn ended, or `None`
+/// when there is no sweep or it is over. It sets off and arrives slowly, out of sight.
+pub fn sweep(ms: u64, width: usize, on: bool) -> Option<f64> {
     if !on || !(LAND_MS..LAND_MS + SWEEP_MS).contains(&ms) || width == 0 {
         return None;
     }
-    Some(((ms - LAND_MS) * width as u64 / SWEEP_MS) as usize)
+    let t = (ms - LAND_MS) as f64 / SWEEP_MS as f64;
+    let eased = t * t * (3.0 - 2.0 * t);
+    let reach = reach(width);
+    Some(eased * (width as f64 + 2.0 * reach) - reach)
 }
 
 /// The payout's glyph `ms` after the turn ended: still turning, then where it landed.
@@ -496,10 +527,48 @@ mod tests {
     #[test]
     fn a_sweep_runs_once_after_the_last_reel() {
         assert_eq!(sweep(LAND_MS - 1, 40, true), None);
-        assert_eq!(sweep(LAND_MS, 40, true), Some(0));
-        assert!(sweep(LAND_MS + SWEEP_MS - 1, 40, true).unwrap() < 40);
+        assert!(sweep(LAND_MS, 40, true).unwrap() < 0.0, "from out of sight");
+        assert!(sweep(LAND_MS + SWEEP_MS - 1, 40, true).unwrap() > 40.0);
         assert_eq!(sweep(LAND_MS + SWEEP_MS, 40, true), None);
         assert_eq!(sweep(LAND_MS + 10, 40, false), None);
+    }
+
+    #[test]
+    fn a_sweep_lights_every_column_even_when_frames_are_late() {
+        for width in [12, 33, 60, 98, 198] {
+            for frame in [40, 55, 80] {
+                for first in [0, 7, 31] {
+                    let mut best = vec![0.0f64; width];
+                    let mut last = None;
+                    for ms in (LAND_MS + first..LAND_MS + SWEEP_MS).step_by(frame) {
+                        let at = sweep(ms, width, true).unwrap();
+                        assert!(last.is_none_or(|l| at > l), "it only goes on");
+                        last = Some(at);
+                        for (col, b) in best.iter_mut().enumerate() {
+                            *b = b.max(falloff(col as f64 - at, reach(width)));
+                        }
+                    }
+                    // bright enough for a terminal with only two shades too
+                    let dark = best.iter().position(|b| *b < 0.5);
+                    assert_eq!(dark, None, "{width} wide, {frame}ms frames from {first}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_good_turn_lands_brighter_than_it_rests_and_settles() {
+        assert_eq!((bloom(0, false), bloom(LAND_MS, false)), (1.0, 1.0));
+        let all: Vec<f64> = (LAND_MS..LAND_MS + BLOOM_MS + 40)
+            .step_by(40)
+            .map(|ms| bloom(ms, false))
+            .collect();
+        assert!(
+            all.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.15),
+            "{all:?}"
+        );
+        assert_eq!(bloom(payout_ms(false), false), 0.0);
+        assert_eq!(bloom(0, true), 0.0);
     }
 
     #[test]
