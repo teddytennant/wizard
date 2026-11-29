@@ -17,7 +17,7 @@ use crate::{feel, keys, live};
 
 pub enum Msg {
     Backend(Box<Event>),
-    Files(Vec<String>),
+    Found(crate::finder::Found),
     /// What was on the clipboard, for ctrl+v.
     Image(Option<std::path::PathBuf>),
     /// The viewer in a Rex split connected, said how wide it is, or is gone, and why.
@@ -196,6 +196,9 @@ pub async fn run(
     };
     app.cols = screen.row_cols();
     app.rows = rows as usize;
+    let found = msg_tx.clone();
+    let answer = move |f| found.send(Msg::Found(f)).is_ok();
+    app.finder = Some(crate::finder::spawn(app.cwd.clone(), answer));
     let input = tuikit::input::Input::spawn()?;
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
@@ -522,7 +525,7 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::FocusGained => app.focused = true,
         TermEvent::FocusLost => app.focused = false,
         TermEvent::Msg(Msg::Backend(e)) => app.on_event(*e),
-        TermEvent::Msg(Msg::Files(f)) => app.files = f,
+        TermEvent::Msg(Msg::Found(f)) => keys::on_found(app, f),
         TermEvent::Msg(Msg::Stop) => app.effects.push(Effect::Suspend),
         TermEvent::Msg(Msg::Cont) => app.effects.push(Effect::Continue),
         TermEvent::Msg(Msg::Image(Some(image))) => keys::attach(app, &image),

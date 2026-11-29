@@ -714,10 +714,10 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
         rows.push(Line::new(vec![
             plain("  "),
             span(
-                if m.kind == Kind::Providers {
-                    "loading providers…"
-                } else {
-                    "loading sessions…"
+                match m.kind {
+                    Kind::Providers => "loading providers…",
+                    Kind::Files => "searching…",
+                    _ => "loading sessions…",
                 },
                 style::dim(),
             ),
@@ -739,6 +739,8 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     }
     if m.shown.is_empty() {
         let what = match m.kind {
+            Kind::Files if !m.complete => "searching…",
+            Kind::Files if m.cut => "nothing matches in the part that was searched",
             Kind::Files => "no file matches",
             Kind::History => "no earlier message matches",
             Kind::Sessions => "no saved sessions",
@@ -789,11 +791,13 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
         }
         rows.push(l.truncate(cols));
     }
-    if m.shown.len() > win.len() {
-        rows.push(Line::new(vec![
-            plain("  "),
-            span(format!("{}/{}", m.sel + 1, m.shown.len()), style::dim()),
-        ]));
+    let total = m.shown.len().max(m.total);
+    if total > win.len() {
+        let mut said = format!("{}/{total}", m.sel + 1);
+        if m.cut {
+            said.push_str(" · too many files here to search them all");
+        }
+        rows.push(Line::new(vec![plain("  "), span(said, style::dim())]));
     }
     rows
 }

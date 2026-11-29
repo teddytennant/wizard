@@ -684,25 +684,28 @@ fn the_file_list_sees_files_made_after_launch() {
     std::fs::write(dir.join("old.rs"), "").unwrap();
     let (tx, _rx) = unbounded_channel();
     let mut app = App::new(Caps::from_lookup(&|_| None), dir.clone(), tx);
+    let (tx, answers) = std::sync::mpsc::channel();
+    app.finder = Some(runew::finder::spawn(dir.clone(), move |f| {
+        tx.send(f).is_ok()
+    }));
+    // the last word on what is typed
+    let selected = |app: &mut App, query: &str| loop {
+        let wait = std::time::Duration::from_secs(10);
+        let f = answers.recv_timeout(wait).expect("an answer");
+        let last = f.complete && f.query == query;
+        keys::on_found(app, f);
+        if last {
+            let m = app.menu.as_ref().expect("the list is open");
+            return m.selected().map(|i| i.value.clone());
+        }
+    };
     typed(&mut app, "@ol");
-    assert_eq!(
-        app.menu
-            .as_ref()
-            .and_then(|m| m.selected())
-            .map(|i| i.value.as_str()),
-        Some("old.rs")
-    );
+    assert_eq!(selected(&mut app, "ol").as_deref(), Some("old.rs"));
     app.editor.clear();
     app.menu = None;
     std::fs::write(dir.join("newmod.py"), "").unwrap();
     typed(&mut app, "@newm");
-    assert_eq!(
-        app.menu
-            .as_ref()
-            .and_then(|m| m.selected())
-            .map(|i| i.value.as_str()),
-        Some("newmod.py")
-    );
+    assert_eq!(selected(&mut app, "newm").as_deref(), Some("newmod.py"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1573,7 +1576,6 @@ fn the_composer_and_the_conversation_stay_put_under_every_menu() {
                 name: "compact".into(),
                 ..Default::default()
             }];
-            app.files = vec!["src/main.rs".into(), "README.md".into()];
             let mut screen = Screen::new(&mut app, cols, height);
             if long {
                 let text: String = (0..60).map(|i| format!("row {i}\n\n")).collect();
@@ -1608,7 +1610,7 @@ fn the_composer_and_the_conversation_stay_put_under_every_menu() {
                         .map(|s| s.as_str()),
                 ),
                 List::rewind(&["first".to_string(), "second".to_string()]),
-                List::files(&["a.rs".to_string()], 0),
+                List::files(0),
             ] {
                 let what = format!("{:?}", list.kind);
                 app.menu = Some(list);
@@ -2339,4 +2341,98 @@ fn the_transcript_of_another_session_of_the_same_size_is_not_the_last_one() {
     );
     rows.update(&app, 80);
     assert_eq!(rows.all, app.transcript_rows(80));
+}
+
+fn found(query: &str, paths: &[&str], complete: bool) -> runew::finder::Found {
+    runew::finder::Found {
+        query: query.into(),
+        matches: paths.iter().map(|p| (p.to_string(), Vec::new())).collect(),
+        total: paths.len(),
+        complete,
+        cut: false,
+    }
+}
+
+fn menu_text(app: &mut App) -> String {
+    let (rows, ..) = runew::live::build(app);
+    let rows = rows.iter().chain(&app.overlay);
+    rows.map(|l| l.text() + "\n").collect()
+}
+
+#[test]
+fn only_files_found_for_what_was_typed_are_shown_as_such_and_picked() {
+    use runew::finder::Ask;
+    let (mut app, mut rx) = app();
+    let (tx, asked) = std::sync::mpsc::channel();
+    app.finder = Some(tx);
+    typed(&mut app, "see @ta");
+    assert!(matches!(asked.recv().unwrap(), Ask::Open(q) if q.is_empty()));
+    assert!(matches!(asked.recv().unwrap(), Ask::Query(q) if q == "t"));
+    assert!(matches!(asked.recv().unwrap(), Ask::Query(q) if q == "ta"));
+    // "no file matches" is for when all of them were looked at
+    assert!(menu_text(&mut app).contains("searching…"));
+    keys::on_found(&mut app, found("ta", &[], false));
+    let text = menu_text(&mut app);
+    assert!(
+        text.contains("searching…") && !text.contains("no file"),
+        "{text}"
+    );
+    // Enter waits, and an answer for something else is not one
+    key(&mut app, KeyCode::Enter);
+    keys::on_found(&mut app, found("t", &["wrong.rs"], true));
+    assert_eq!(app.editor.text(), "see @ta");
+    keys::on_found(&mut app, found("ta", &["zz/target_file.rs"], true));
+    assert_eq!(app.editor.text(), "see @zz/target_file.rs ");
+    assert!(
+        app.menu.is_none() && sent(&mut rx).is_empty(),
+        "picked, not sent"
+    );
+
+    // typing on takes the pick back
+    typed(&mut app, "@x");
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "y");
+    keys::on_found(&mut app, found("xy", &["xy.rs"], true));
+    assert!(app.editor.text().ends_with("@xy"), "{}", app.editor.text());
+    keys::on_found(&mut app, found("xy", &[], true));
+    assert!(menu_text(&mut app).contains("no file matches"));
+}
+
+#[test]
+fn a_folder_is_gone_into_and_a_path_with_spaces_goes_as_one() {
+    let (mut app, _rx) = app();
+    typed(&mut app, "@sr");
+    keys::on_found(&mut app, found("sr", &["src/", "src/parser.rs"], true));
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.editor.text(), "@src/");
+    let m = app.menu.as_ref().expect("still open, for what is in it");
+    assert!(m.query == "src/" && m.loading);
+    keys::on_found(&mut app, found("src/", &["src/parser.rs"], true));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.editor.text(), "@src/parser.rs ");
+    typed(&mut app, "@no");
+    keys::on_found(&mut app, found("no", &["my notes.md"], true));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.editor.text(), "@src/parser.rs \"my notes.md\" ");
+    assert!(app.flash.is_some(), "and it says why");
+    // how many there are, not how many are listed, and whether that is all
+    typed(&mut app, "@f");
+    let paths: Vec<String> = (0..20).map(|i| format!("f{i}.rs")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let more = runew::finder::Found {
+        total: 49_097,
+        cut: true,
+        ..found("f", &paths, true)
+    };
+    keys::on_found(&mut app, more);
+    let text = menu_text(&mut app);
+    assert!(
+        text.contains("1/49097") && text.contains("too many files"),
+        "{text}"
+    );
+    // what comes again does not move the selection off its file
+    key(&mut app, KeyCode::Down);
+    let was = app.menu.as_ref().unwrap().selected().unwrap().value.clone();
+    keys::on_found(&mut app, found("f", &["f.rs", "f0.rs", "f1.rs"], true));
+    assert_eq!(app.menu.as_ref().unwrap().selected().unwrap().value, was);
 }

@@ -190,13 +190,6 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     if let Some(m) = &o.model {
         let _ = tx.send(Request::SetModel(m.clone()));
     }
-    {
-        let cwd = o.cwd.clone();
-        let tx = msg_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = tx.send(Msg::Files(runew::menu::list_files(&cwd)));
-        });
-    }
     app.version = if o.mock {
         String::new()
     } else {

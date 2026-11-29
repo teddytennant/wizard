@@ -286,7 +286,11 @@ and every one after it and deleting files they created. The panel names each of 
 first, and there is no undo. Files changed by a shell command are not put back. It refuses when
 it cannot tell which of wizard's turns the message is, and the message comes back to the composer. A
 long paste stands in the composer as one marker (`[pasted #1 · 60 lines]`), which goes out as the
-text and is deleted as one; pasting the same again right after it puts the text in its place. A
+text and is deleted as one; pasting the same again right after it puts the text in its place. `@` finds files and folders: all that git tracks or
+would (in any other directory, up to half a million), by any part of the path. A folder opens
+when it is picked, and `../`, `~/` and `/` browse outside the project. It says `no file matches`
+only once everything was searched. Wizard reads an `@` path up to its first space, so one with a
+space goes into the message in quotes, without the `@`. A
 pasted or dropped image path becomes `[image #1 · shot.png]` and is sent as `@path`, which wizard
 attaches. `ctrl+v` attaches the image on the clipboard of the machine rune runs on (with
 `wl-paste`, `xclip` or `pngpaste`); over SSH that is not your own clipboard. `!cmd` runs a

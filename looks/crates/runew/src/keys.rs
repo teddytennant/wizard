@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tuikit::editor::KeyOutcome;
 
 use crate::app::{answer_options, questions, Answer, App, Effect, Setting};
+use crate::finder::Ask;
 use crate::menu::{self, Kind, List};
 
 pub const LOCAL: &[(&str, &str)] = &[
@@ -201,6 +202,21 @@ pub fn on_paste(app: &mut App, text: &str) {
     refresh_menu(app);
 }
 
+/// Files were found for an `@`. One that was picked before they were is picked now.
+pub fn on_found(app: &mut App, found: crate::finder::Found) {
+    let current = |m: &&mut List| m.kind == Kind::Files && m.query == found.query;
+    let Some(m) = app.menu.as_mut().filter(current) else {
+        return;
+    };
+    m.found(found);
+    if let Some(enter) = m.pick.take_if(|_| !m.shown.is_empty() || m.complete) {
+        if let Some(item) = m.selected().cloned() {
+            app.menu = None;
+            choose(app, Kind::Files, item, enter);
+        }
+    }
+}
+
 /// An image goes into the draft as a marker.
 pub fn attach(app: &mut App, image: &std::path::Path) {
     match app.pastes.add_image(image, &crate::paste::image_dir()) {
@@ -242,16 +258,26 @@ pub fn refresh_menu(app: &mut App) {
         }
     }
     if let Some((at, word)) = menu::at_token(&text, cursor) {
-        let mut m = match app.menu.take() {
-            Some(m) if m.kind == Kind::Files && m.anchor == at => m,
-            _ => {
-                // the tree changes under a session (the agent writes files, a checkout, another
-                // pane): read it again each time the list opens, which is milliseconds for git
-                app.files = menu::list_files(&app.cwd);
-                List::files(&app.files, at)
-            }
+        let word = word.to_string();
+        let open = app
+            .menu
+            .take()
+            .filter(|m| m.kind == Kind::Files && m.anchor == at);
+        // the tree changes under a session (the agent writes files, a checkout, another pane):
+        // it is read again each time the list opens
+        let ask = match &open {
+            None => Some(Ask::Open(word.clone())),
+            Some(m) if m.query != word => Some(Ask::Query(word.clone())),
+            Some(_) => None,
         };
-        m.filter(word);
+        let mut m = open.unwrap_or_else(|| List::files(at));
+        if let Some(ask) = ask {
+            // until the answer is here, nothing in the list is what was typed
+            (m.query, m.loading, m.pick) = (word, true, None);
+            if let Some(finder) = &app.finder {
+                let _ = finder.send(ask);
+            }
+        }
         app.menu = Some(m);
         return;
     }
@@ -291,6 +317,11 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::Tab | KeyCode::Enter => {
             let enter = key.code == KeyCode::Enter;
+            if kind == Kind::Files && (m.loading || m.shown.is_empty() && !m.complete) {
+                // for what was typed, and that is not here yet
+                m.pick = Some(enter);
+                return true;
+            }
             let Some(item) = m.selected().cloned() else {
                 if m.loading {
                     // the list is on its way; Enter waits for it
@@ -365,16 +396,21 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
             let text = app.editor.text().to_string();
             let cursor = app.editor.cursor();
             if let Some((at, _)) = menu::at_token(&text, cursor) {
-                let mut t = String::new();
-                t.push_str(&text[..at]);
-                t.push('@');
-                t.push_str(&item.value);
-                t.push(' ');
-                let after = &text[cursor..];
-                let at_end = t.len();
-                t.push_str(after);
+                let path = &item.value;
+                let fits = crate::finder::fits(path);
+                let put = match path.ends_with('/') {
+                    // into it, for what is there
+                    true if fits => format!("@{path}"),
+                    _ if fits => format!("@{path} "),
+                    _ => format!("\"{path}\" "),
+                };
+                let t = format!("{}{put}{}", &text[..at], &text[cursor..]);
                 app.editor.set_text(&t);
-                app.editor.set_cursor(at_end);
+                app.editor.set_cursor(at + put.len());
+                if !fits {
+                    app.flash("wizard can't read @ paths with spaces: it gets the path");
+                }
+                refresh_menu(app);
             }
         }
         Kind::Models => {

@@ -333,7 +333,8 @@ pub struct App {
     pub queue: Vec<String>,
     pub editor: Editor,
     pub menu: Option<Menu>,
-    pub files: Vec<String>,
+    /// Finds files for `@`, on its own thread.
+    pub finder: Option<std::sync::mpsc::Sender<crate::finder::Ask>>,
     /// A short message on the status line that goes away by itself.
     pub flash: Option<(String, Instant)>,
     pub quit_armed: Option<Instant>,
@@ -523,7 +524,7 @@ impl App {
             queue: Vec::new(),
             editor: Editor::new(),
             menu: None,
-            files: Vec::new(),
+            finder: None,
             flash: None,
             quit_armed: None,
             focused: true,

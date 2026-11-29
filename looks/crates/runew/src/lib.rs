@@ -4,6 +4,7 @@ pub mod app;
 pub mod checks;
 pub mod feel;
 pub mod files;
+pub mod finder;
 pub mod full;
 pub mod keys;
 pub mod live;

@@ -40,6 +40,12 @@ pub struct List {
     pub title: &'static str,
     /// The items are still on their way (the session list takes a moment with many sessions).
     pub loading: bool,
+    /// For `@`: how many files match, whether all of them were looked at, whether there were
+    /// too many for that, and Enter (or Tab) while what is asked for was not there yet.
+    pub total: usize,
+    pub complete: bool,
+    pub cut: bool,
+    pub pick: Option<bool>,
 }
 
 /// Rows of the list on screen at once.
@@ -58,6 +64,10 @@ impl List {
             anchor: 0,
             title,
             loading: false,
+            total: 0,
+            complete: false,
+            cut: false,
+            pick: None,
         };
         l.filter("");
         l
@@ -87,19 +97,32 @@ impl List {
         List::new(Kind::Slash, "commands", all)
     }
 
-    pub fn files(files: &[String], anchor: usize) -> List {
-        let all = files
-            .iter()
-            .map(|f| Item {
-                label: f.clone(),
-                detail: String::new(),
-                value: f.clone(),
-                takes_arg: false,
-            })
-            .collect();
-        let mut l = List::new(Kind::Files, "files", all);
+    /// The list for an `@`. What is in it comes from the finder.
+    pub fn files(anchor: usize) -> List {
+        let mut l = List::new(Kind::Files, "files", Vec::new());
         l.anchor = anchor;
         l
+    }
+
+    /// What was found. The selection stays on its file when that is still there.
+    pub fn found(&mut self, f: crate::finder::Found) {
+        let was = self.selected().map(|i| i.value.clone());
+        let again = !self.loading;
+        let item = |path: String| Item {
+            label: path.clone(),
+            detail: String::new(),
+            value: path,
+            takes_arg: false,
+        };
+        let matches = f.matches.into_iter();
+        self.shown = matches.map(|(path, hits)| (item(path), hits)).collect();
+        let same = self
+            .shown
+            .iter()
+            .position(|(i, _)| Some(&i.value) == was.as_ref());
+        self.sel = same.filter(|_| again).unwrap_or(0);
+        (self.total, self.complete, self.cut) = (f.total, f.complete, f.cut);
+        self.loading = false;
     }
 
     pub fn models(cfg: &Config) -> List {
@@ -390,54 +413,6 @@ pub fn at_token(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let word = &before[start..];
     let rest = word.strip_prefix('@')?;
     Some((start, rest))
-}
-
-/// Every file under `cwd` for the `@` list: git's own list when it is a repository, so
-/// ignored files stay out, else a bounded walk.
-pub fn list_files(cwd: &std::path::Path) -> Vec<String> {
-    if let Ok(out) = std::process::Command::new("git")
-        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
-        .current_dir(cwd)
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            let mut v: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .take(20_000)
-                .map(str::to_string)
-                .collect();
-            v.sort_by_key(|p| (p.matches('/').count(), p.clone()));
-            return v;
-        }
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![cwd.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
-                continue;
-            }
-            let p = e.path();
-            let Ok(rel) = p.strip_prefix(cwd) else {
-                continue;
-            };
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                stack.push(p.clone());
-            } else {
-                out.push(rel.display().to_string());
-            }
-            if out.len() >= 5000 {
-                return out;
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 #[cfg(test)]
