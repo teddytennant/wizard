@@ -2640,3 +2640,59 @@ fn only_the_words_that_changed_are_marked() {
     let code = rows[0].spans.iter().filter(|s| s.text.contains("let"));
     assert!(code.clone().count() == 1 && code.into_iter().all(|s| s.style == runew::style::ok()));
 }
+
+#[test]
+fn what_an_edit_did_is_still_there_when_its_session_is_opened_again() {
+    use agent_core::{FileDiff, HistoryItem, ToolCall, ToolKind, ToolStatus};
+    let dir = std::env::temp_dir().join(format!("rune-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let call = |id: &str, old: Option<&str>| ToolCall {
+        id: id.into(),
+        name: "write_file".into(),
+        kind: ToolKind::Edit,
+        status: ToolStatus::Completed,
+        input: serde_json::json!({"path": "/no/such/f", "content": "new\n"}),
+        output: Some("Overwrote /no/such/f (4 bytes)".into()),
+        diff: Some(FileDiff {
+            path: "/no/such/f".into(),
+            old: old.map(Into::into),
+            new: "new\n".into(),
+        }),
+        ..Default::default()
+    };
+    let start = || {
+        let (mut app, rx) = app();
+        app.kept = runew::kept::Kept::new(dir.clone());
+        (app, rx)
+    };
+    let (mut first, _rx) = start();
+    first.session_id = "s-1".into();
+    typed(&mut first, "go");
+    key(&mut first, KeyCode::Enter);
+    first.on_event(Event::TurnStart);
+    for _ in 0..2 {
+        // said twice, kept once
+        first.on_event(Event::Tool(call("call-0", Some("a\nb\n"))));
+    }
+    first.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let open = |session: &str| {
+        let (mut app, rx) = start();
+        app.on_event(Event::History {
+            session_id: session.into(),
+            items: vec![
+                HistoryItem::User("go".into()),
+                HistoryItem::Tool(call("history-x", None)),
+            ],
+        });
+        let rows = app.transcript_rows(80);
+        (rows.iter().map(|l| l.text() + "\n").collect::<String>(), rx)
+    };
+    let (text, _rx) = open("s-1");
+    assert!(text.contains("+1 −2") && text.contains("- a"), "{text}");
+    let (text, _rx) = open("s-2");
+    assert!(text.contains("old text not known"), "{text}");
+    first.kept.forget("s-1");
+    let (text, _rx) = open("s-1");
+    assert!(text.contains("old text not known"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

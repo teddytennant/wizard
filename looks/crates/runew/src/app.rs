@@ -369,6 +369,7 @@ pub struct App {
     pub editor: Editor,
     pub menu: Option<Menu>,
     pub edits: edits::Edits,
+    pub kept: crate::kept::Kept,
     /// The user was shown the questions of the call that is running.
     asked: bool,
     /// Finds files for `@`, on its own thread.
@@ -567,6 +568,7 @@ impl App {
             editor: Editor::new(),
             menu: None,
             edits: edits::Edits::default(),
+            kept: crate::kept::Kept::default(),
             asked: false,
             finder: None,
             flash: None,
@@ -875,7 +877,8 @@ impl App {
                 } else {
                     let asked = matches!(self.hold, Some(Hold::Start | Hold::Switch));
                     self.begin_session(asked);
-                    self.replay(items);
+                    let kept = self.kept.of(&session_id, &items);
+                    self.replay(items, kept);
                 }
                 self.session_id = session_id;
             }
@@ -1139,8 +1142,14 @@ impl App {
             self.edits.start(&call, &self.cwd);
         }
         self.edits.fill(&mut call);
-        if finished {
+        let before = self.calls.get(&id).filter(|c| c.status == call.status);
+        if let Some(before) = before.filter(|_| finished) {
+            // said again: what it did was worked out when it happened
+            call.diff = before.diff.clone();
+        } else if finished {
             self.edits.finish(&mut call, &self.cwd);
+            let turn = self.user_turns.len();
+            self.kept.add(&self.session_id, turn, &call);
         }
         if let Some(parent) = call.parent_id.clone() {
             // a subagent's step: counted under its parent, never a row of its own
@@ -1640,7 +1649,7 @@ impl App {
     }
 
     /// A resumed session: everything it said, straight into the scrollback.
-    fn replay(&mut self, items: Vec<HistoryItem>) {
+    fn replay(&mut self, items: Vec<HistoryItem>, mut kept: crate::kept::Found) {
         for item in items {
             match item {
                 HistoryItem::User(t) => {
@@ -1659,7 +1668,11 @@ impl App {
                     self.last_reply = t;
                 }
                 HistoryItem::Thought(t) => self.log.push(LogEntry::Thought(t)),
-                HistoryItem::Tool(c) => {
+                HistoryItem::Tool(mut c) => {
+                    let turn = self.user_turns.len();
+                    let known = kept.take(turn, &c);
+                    let known = known.or_else(|| edits::rebuilt(&c, &self.cwd));
+                    c.diff = known.or(c.diff.take());
                     if c.parent_id.is_none() && is_question_call(&c) {
                         for row in unasked_rows(&c, false) {
                             self.note_answer(row);
@@ -1669,8 +1682,6 @@ impl App {
                         self.calls.insert(c.id.clone(), c);
                         continue;
                     }
-                    let mut c = c;
-                    c.diff = edits::rebuilt(&c, &self.cwd).or(c.diff.take());
                     self.commit_call(crate::piece::CallPiece {
                         call: c.clone(),
                         elapsed: None,
@@ -2373,6 +2384,7 @@ impl App {
             return;
         }
         self.land_payout();
+        self.kept.forget(&self.session_id);
         self.send(Request::Rewind {
             turn: r.turn,
             conversation,

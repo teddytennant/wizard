@@ -184,6 +184,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     if !o.mock || std::env::var_os("RUNEW_STATE_DIR").is_some() {
         if let Some(d) = state_dir() {
             app.load_history(d.join("history.jsonl"));
+            app.kept = runew::kept::Kept::new(d.join("edits"));
             app.feel = runew::app::FeelState::load(d.join("feel.json"));
         }
     }

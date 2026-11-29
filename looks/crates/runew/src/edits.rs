@@ -184,7 +184,7 @@ pub enum Partial {
 }
 
 /// The diff is only what the call was asked to swap.
-fn is_snippet(call: &ToolCall) -> bool {
+pub fn is_snippet(call: &ToolCall) -> bool {
     call.name == "edit_file"
         && call.diff.as_ref().is_some_and(|d| {
             d.old.as_deref() == Some(arg(&call.input, "old_string"))

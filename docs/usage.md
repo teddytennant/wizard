@@ -237,8 +237,12 @@ it edits it, or from what rune saw the last edit leave; after a command, a subag
 else that could have changed files, that is not used. What an edit replaced has to match the
 number of places and the line wizard reports. When something is not certain the row says so in
 place of its `+` and `−` (`old text not known`, `6 places`), and the total at the end of the turn
-leaves them out. A resumed session knows less: its edits are placed in the files as they are now,
-where they fit in only one way, and what an overwrite replaced is not known. An approval shows
+leaves them out. What rune knew of an edit it also shows when the session is resumed: the file's
+text before and after is kept in `~/.local/state/rune/edits`, which only you can read (edits up to
+256 KB, 2 MB a session, the last 20 sessions; delete it whenever you like). It is used only for a
+call with the same turn, input and result, and a rewind in rune deletes that session's. Any other
+edit in a resumed session is placed in the file as it is now, where it fits in only one way, and
+what an overwrite replaced is not known. An approval shows
 the change against the file as it is. Changed lines are on a red or green tint, with the words
 that changed on a stronger one, mixed from your terminal's own background, red and green. Where
 the terminal does not say what those are, the lines are red and green and the words underlined.
