@@ -2696,3 +2696,41 @@ fn what_an_edit_did_is_still_there_when_its_session_is_opened_again() {
     assert!(text.contains("old text not known"), "{text}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn how_a_call_ended_is_never_cut_off() {
+    use agent_core::{ToolCall, ToolKind, ToolStatus};
+    let (app, _rx) = app();
+    let ctx = runew::piece::Ctx {
+        caps: &app.caps,
+        cwd: &app.cwd,
+    };
+    let command = format!("echo {} > LAST.txt", "a long command ".repeat(12));
+    for word in ["denied", "stopped"] {
+        for cols in [24, 40, 80, 100] {
+            let piece = runew::piece::Piece::Call(Box::new(runew::piece::CallPiece {
+                call: ToolCall {
+                    name: "execute".into(),
+                    kind: ToolKind::Execute,
+                    status: ToolStatus::Failed,
+                    title: command.clone(),
+                    input: serde_json::json!({ "command": command }),
+                    ..Default::default()
+                },
+                elapsed: Some(std::time::Duration::from_secs(75)),
+                children: 0,
+                quiet: Some(word),
+            }));
+            let head = piece.render(cols, &ctx)[0].clone().truncate(cols).text();
+            assert!(head.trim_end().ends_with(word), "{cols}: {head:?}");
+        }
+    }
+    // one that was refused never had a diff, and still says what it was
+    let write = ToolCall {
+        name: "write_file".into(),
+        kind: ToolKind::Edit,
+        status: ToolStatus::Failed,
+        ..Default::default()
+    };
+    assert_eq!(runew::transcript::label(&write), "write");
+}

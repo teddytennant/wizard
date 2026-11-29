@@ -60,7 +60,7 @@ impl Piece {
                     &c.call, "●", c.elapsed, c.children, cols, ctx.caps, ctx.cwd,
                 );
                 if let Some(q) = c.quiet {
-                    transcript::mark_quiet(&mut head, q);
+                    transcript::mark_quiet(&mut head, q, cols);
                 }
                 let mut rows = vec![head];
                 // a refused call's output only says so again, and so does a stopped one's

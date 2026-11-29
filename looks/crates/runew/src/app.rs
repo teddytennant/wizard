@@ -2110,7 +2110,7 @@ impl App {
             let glyph = if running { "◐" } else { "●" };
             let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.caps, &self.cwd);
             if let Some(v) = self.quiet_calls.get(&c.id) {
-                transcript::mark_quiet(&mut head, v);
+                transcript::mark_quiet(&mut head, v, cols);
             }
             let mut rows = Vec::new();
             let cmd = crate::text::clean(&transcript::command(c));

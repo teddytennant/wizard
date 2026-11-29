@@ -80,6 +80,8 @@ pub fn label(call: &ToolCall) -> String {
         ToolKind::Read => "read".into(),
         ToolKind::Edit if overwrites(call) => "overwrite".into(),
         ToolKind::Edit if call.diff.as_ref().is_some_and(|d| d.old.is_none()) => "write".into(),
+        // refused or failed: there is no diff to tell by
+        ToolKind::Edit if call.name == "write_file" && call.diff.is_none() => "write".into(),
         ToolKind::Edit => "edit".into(),
         ToolKind::Search => "search".into(),
         ToolKind::Fetch => "fetch".into(),
@@ -361,7 +363,9 @@ pub fn state_glyph(status: ToolStatus, spin: &'static str) -> text::Span {
 }
 
 /// A header for a call the user stopped or refused: a dim square and the word, not a red cross.
-pub fn mark_quiet(head: &mut Line, word: &str) {
+pub fn mark_quiet(head: &mut Line, word: &str, cols: usize) {
+    // the word has its room before anything else does
+    *head = std::mem::take(head).truncate(cols.saturating_sub(word.len() + 2));
     if let Some(g) = head.spans.get_mut(1) {
         *g = span("◼", style::dim());
     }
