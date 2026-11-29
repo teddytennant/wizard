@@ -86,12 +86,20 @@ impl Motion {
         (self.last, self.heard) = (Work::Starting, now);
     }
 
+    /// A thought goes on until something else comes, or until it is waiting: past that it
+    /// cannot be told from silence. The clock that runs and the one it ends with are the same.
+    fn thought_for(&self, now: u64) -> Option<u64> {
+        let (first, last) = self.thought?;
+        Some(now.min(last + QUIET_THINKING).saturating_sub(first))
+    }
+
     fn end_thought(&mut self, now: u64) {
-        if let Some((first, last)) = self.thought.take() {
-            if last - first >= THOUGHT {
-                self.ended = Some((now, last - first));
+        if let Some(took) = self.thought_for(now) {
+            if took >= THOUGHT {
+                self.ended = Some((now, took));
             }
         }
+        self.thought = None;
     }
 
     /// How long nothing has come.
@@ -121,8 +129,7 @@ impl Motion {
         };
         match self.work(now, tools) {
             Work::Thinking => {
-                let first = self.thought.map_or(now, |(first, _)| first);
-                return timed("thinking", now.saturating_sub(first));
+                return timed("thinking", self.thought_for(now).unwrap_or(0));
             }
             Work::Waiting => return timed("waiting for the model", self.quiet(now)),
             _ => {}
@@ -287,13 +294,42 @@ mod tests {
         m.wrote(from + 29_000);
         let after = play(&mut m, from + 29_000, from + 31_900);
         assert_eq!(changes(&after), ["thought for", "writing"]);
-        assert_eq!(after[0].1, "thought for 28s");
+        // as long as the clock got to, not less
+        assert_eq!(after[0].1, "thought for 29s");
         // a short one is not worth a word
         let mut m = Motion::new(0);
         m.thought(0);
         m.thought(1_000);
         m.wrote(1_200);
         assert_eq!(m.label(1_300, false, true), "writing");
+    }
+
+    #[test]
+    fn a_thought_never_ends_shorter_than_it_was_said_to_be() {
+        let from = 60_000;
+        for quiet in [0, 1_500, 5_000, 9_900, 12_000, 40_000] {
+            let mut m = Motion::new(from);
+            m.thought(from);
+            m.thought(from + 10_000);
+            let end = from + 10_000 + quiet;
+            let secs = |l: &str| {
+                l.rsplit(' ')
+                    .next()
+                    .unwrap()
+                    .trim_end_matches('s')
+                    .parse()
+                    .ok()
+            };
+            let shown = play(&mut m, from, end + FRAME);
+            let shown = shown.iter().filter(|f| f.1.starts_with("thinking"));
+            let most: Option<u64> = shown.filter_map(|f| secs(&f.1)).max();
+            m.wrote(end);
+            let ended: Option<u64> = secs(&m.label(end, false, false));
+            assert!(
+                ended >= most && ended <= Some(20),
+                "{most:?} then {ended:?}, quiet {quiet}"
+            );
+        }
     }
 
     #[test]
