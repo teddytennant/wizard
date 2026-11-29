@@ -544,7 +544,12 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
             app.cols = screen.row_cols();
             app.rows = r as usize;
         }
-        TermEvent::FocusGained => app.focused = true,
+        TermEvent::FocusGained => {
+            app.focused = true;
+            // another window may show it now, with colors of its own, or the first one that
+            // can say what they are
+            termcap::emit(crate::tint::QUERY);
+        }
         TermEvent::FocusLost => app.focused = false,
         TermEvent::Msg(Msg::Backend(e)) => app.on_event(*e),
         TermEvent::Msg(Msg::Found(f)) => keys::on_found(app, f),
