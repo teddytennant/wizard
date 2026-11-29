@@ -216,6 +216,8 @@ const LOOK_EVERY: Duration = if cfg!(target_os = "linux") {
 } else {
     Duration::from_secs(5)
 };
+/// The least time between two cancels of one turn.
+const CANCEL_EVERY: Duration = Duration::from_millis(150);
 /// Between looks for something new to stop, until a turn that was cancelled ends: the agent
 /// may start its command again before it sees the cancel.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
@@ -349,6 +351,8 @@ struct Link {
     running: HashSet<String>,
     /// What wizard runs that is no tool's.
     background: tools::Background,
+    /// The model said or did something since this was last cleared.
+    heard: bool,
     /// A `TurnEnd` went out since this was last cleared.
     turn_ended: bool,
     /// Sent right after the next `Ready`, once the transcript replay has replaced the screen.
@@ -384,6 +388,10 @@ impl Link {
                     keep = false;
                 }
                 Action::Emit(e) => {
+                    self.heard |= matches!(
+                        e,
+                        Event::TextDelta(_) | Event::ThoughtDelta(_) | Event::Tool(_)
+                    );
                     match &e {
                         Event::Tool(call) => match call.status {
                             agent_core::ToolStatus::Pending | agent_core::ToolStatus::Running => {
@@ -441,6 +449,8 @@ struct Interrupt {
     killed: bool,
     /// When to look for more to stop.
     sweep: Instant,
+    /// When the cancel was last sent.
+    sent: Instant,
     /// The tools' processes, found when the cancel was sent: later their parent may be gone,
     /// and nothing would lead to them.
     found: Vec<tools::Proc>,
@@ -494,6 +504,58 @@ async fn all_tools(wizard: Option<u32>) -> (Vec<tools::Proc>, i32) {
     (all, tools::group_of(w))
 }
 
+/// How long a wizard can take to list its sessions: it reads every one of them.
+const LIST_WITHIN: Duration = Duration::from_secs(90);
+
+/// The sessions, from a wizard of its own. The one the session is in answers one request at a
+/// time, and a prompt or a cancel would wait behind this one. What it says besides comes too.
+async fn list_sessions(bin: OsString, cwd: PathBuf) -> Vec<Event> {
+    let failed = |why: String| Event::Notice {
+        level: agent_core::NoticeLevel::Error,
+        text: format!("Listing sessions failed: {why}"),
+    };
+    let mut p = match launch(&bin, &cwd) {
+        Ok(p) => p,
+        Err(e) => return vec![failed(format!("{e:#}"))],
+    };
+    let mut core = Core::listing(cwd.to_string_lossy().into_owned());
+    let mut said = Vec::new();
+    let listing = async {
+        let mut actions = core.start();
+        loop {
+            for a in actions {
+                match a {
+                    Action::Send(v) => {
+                        if let Some(tx) = &p.w_tx {
+                            let _ = tx.send(v.to_string());
+                        }
+                    }
+                    Action::CloseStdin => {}
+                    Action::Emit(Event::Fatal(why)) => return said.push(failed(why)),
+                    Action::Emit(e) => {
+                        let failed = matches!(&e, Event::Notice { level, .. }
+                            if *level == agent_core::NoticeLevel::Error);
+                        let last = failed || matches!(e, Event::Sessions(_));
+                        said.push(e);
+                        if last {
+                            return;
+                        }
+                    }
+                }
+            }
+            match p.lines.recv().await {
+                Some(Some(line)) => actions = core.on_line(&line),
+                _ => return said.push(failed("wizard acp closed its output".into())),
+            }
+        }
+    };
+    if tokio::time::timeout(LIST_WITHIN, listing).await.is_err() {
+        said.push(failed("wizard took too long".into()));
+    }
+    let _ = p.child.kill().await;
+    said
+}
+
 /// The processes of the tools that are running now.
 async fn running_tools(wizard: Option<u32>, link: &Link) -> Vec<tools::Proc> {
     match wizard.map(|w| w as i32) {
@@ -501,6 +563,22 @@ async fn running_tools(wizard: Option<u32>, link: &Link) -> Vec<tools::Proc> {
             tools::of_tools(&tools::tree(w).await, w, link.background.known())
         }
         _ => Vec::new(),
+    }
+}
+
+/// The wizard that lists the sessions. It ends with this.
+struct Lister(tokio::task::JoinHandle<Vec<Event>>);
+
+impl Drop for Lister {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn listed(lister: &mut Option<Lister>) -> Vec<Event> {
+    match lister {
+        Some(l) => (&mut l.0).await.unwrap_or_default(),
+        None => std::future::pending().await,
     }
 }
 
@@ -517,6 +595,8 @@ async fn serve(
     link: &mut Link,
     req_rx: &mut UnboundedReceiver<Request>,
     grace: Duration,
+    (bin, cwd): (&OsString, &PathBuf),
+    lister: &mut Option<Lister>,
 ) -> End {
     let actions = core.start();
     if !link.dispatch(p, actions) {
@@ -535,6 +615,15 @@ async fn serve(
         tokio::select! {
             r = req_rx.recv() => match r {
                 Some(Request::Shutdown) | None => return End::Shutdown,
+                // one at a time; whoever asked meanwhile gets its answer too
+                Some(Request::ListSessions) => {
+                    if lister.is_none() {
+                        *lister = Some(Lister(tokio::spawn(list_sessions(
+                            bin.clone(),
+                            cwd.clone(),
+                        ))));
+                    }
+                }
                 Some(Request::Cancel) => {
                     let active = core.turn_active();
                     let found = match &cancel {
@@ -551,6 +640,7 @@ async fn serve(
                                 at: Instant::now(),
                                 killed: false,
                                 sweep: Instant::now() + SWEEP_EVERY,
+                                sent: Instant::now(),
                                 found,
                                 ending: Vec::new(),
                             });
@@ -596,11 +686,28 @@ async fn serve(
                 }
                 Some(c) if c.at.elapsed() < grace => {
                     c.sweep = Instant::now() + SWEEP_EVERY;
+                    c.sent = Instant::now();
+                    let acts = core.cancel_again();
+                    if !link.dispatch(p, acts) {
+                        return End::Dead;
+                    }
                     c.stop(p.child.id(), link).await;
                 }
                 Some(_) => return End::Restart,
                 None => {}
             },
+            said = listed(lister) => {
+                *lister = None;
+                for e in said {
+                    if let Event::Sessions(s) = &e {
+                        core.know_sessions(s);
+                    }
+                    if link.ev_tx.send(e).is_err() {
+                        return End::Shutdown;
+                    }
+                }
+                continue;
+            }
             _ = sleep_until_opt(look) => {
                 look = None;
                 if let Some(w) = p.child.id().filter(|_| link.running.is_empty()) {
@@ -610,6 +717,17 @@ async fn serve(
                     }
                 }
                 continue;
+            }
+        }
+        // the turn goes on: it may have begun after the cancel was read
+        let goes_on = std::mem::take(&mut link.heard) && !link.turn_ended;
+        if let Some(c) = cancel.as_mut().filter(|_| goes_on) {
+            if c.sent.elapsed() >= CANCEL_EVERY {
+                c.sent = Instant::now();
+                let acts = core.cancel_again();
+                if !link.dispatch(p, acts) {
+                    return End::Dead;
+                }
             }
         }
         if link.turn_ended {
@@ -639,6 +757,7 @@ async fn run(
     let mut link = Link {
         ev_tx,
         running: HashSet::new(),
+        heard: false,
         background: tools::Background::default(),
         turn_ended: false,
         after_ready: None,
@@ -648,8 +767,19 @@ async fn run(
     let mut core = Core::new(cwd_s.clone(), resume, version.clone());
     core.set_asking(ask);
     core.set_answer_unknown(answer_unknown);
+    let mut lister: Option<Lister> = None;
     let graceful = loop {
-        match serve(&mut p, &mut core, &mut link, &mut req_rx, grace).await {
+        match serve(
+            &mut p,
+            &mut core,
+            &mut link,
+            &mut req_rx,
+            grace,
+            (&bin, &cwd),
+            &mut lister,
+        )
+        .await
+        {
             End::Shutdown => break true,
             End::Dead => break false,
             End::Restart => {

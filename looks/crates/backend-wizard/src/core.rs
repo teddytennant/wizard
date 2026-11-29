@@ -135,6 +135,8 @@ pub struct Core {
     replay: Option<Replay>,
     queue: VecDeque<String>,
     session_cwds: HashMap<String, String>,
+    /// This one only lists the sessions, and opens none.
+    lists: bool,
     /// Put wizard's questions to the frontend instead of answering them here.
     ask: bool,
     /// Questions waiting on the frontend: our id, then wizard's request id and its options.
@@ -175,6 +177,7 @@ impl Core {
             replay: None,
             queue: VecDeque::new(),
             session_cwds: HashMap::new(),
+            lists: false,
             ask: false,
             asks: HashMap::new(),
             prompts: Vec::new(),
@@ -280,6 +283,40 @@ impl Core {
         self.take()
     }
 
+    /// A core for a wizard that is asked for its sessions and nothing else.
+    pub fn listing(cwd: String) -> Core {
+        let mut core = Core::new(cwd, None, "wizard".into());
+        core.lists = true;
+        core
+    }
+
+    fn list_sessions(&mut self) {
+        let cwd = self.cwd.clone();
+        self.request(
+            "session/list",
+            json!({"cwd": cwd}),
+            Pending::List {
+                acc: Vec::new(),
+                pages: 0,
+            },
+        );
+    }
+
+    /// Sessions another wizard listed: where each one is, for opening it.
+    pub fn know_sessions(&mut self, sessions: &[SessionInfo]) {
+        for s in sessions {
+            self.session_cwds.insert(s.id.clone(), s.cwd.clone());
+        }
+    }
+
+    /// Cancel the turn again. Wizard forgets a cancel that it reads before the turn begins.
+    pub fn cancel_again(&mut self) -> Vec<Action> {
+        if let (Some(sid), true) = (self.session.clone(), self.turn.is_some()) {
+            self.notify("session/cancel", json!({"sessionId": sid}));
+        }
+        self.take()
+    }
+
     fn open_new(&mut self, startup: bool) {
         let cwd = self.cwd.clone();
         self.request(
@@ -375,17 +412,7 @@ impl Core {
                 }
                 self.open_load(id, false);
             }
-            Request::ListSessions => {
-                let cwd = self.cwd.clone();
-                self.request(
-                    "session/list",
-                    json!({"cwd": cwd}),
-                    Pending::List {
-                        acc: Vec::new(),
-                        pages: 0,
-                    },
-                );
-            }
+            Request::ListSessions => self.list_sessions(),
             Request::SetModel(v) => {
                 let v = self.resolve_model(&v);
                 self.set_option("model", v);
@@ -682,6 +709,9 @@ impl Core {
                     } else {
                         format!("wizard {v}")
                     };
+                }
+                if self.lists {
+                    return self.list_sessions();
                 }
                 match self.resume.take() {
                     Some(id) => self.open_load(id, true),

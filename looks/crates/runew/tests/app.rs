@@ -625,8 +625,8 @@ fn resume_waits_for_the_list_and_keeps_what_was_typed() {
         config: Default::default(),
     });
     assert!(
-        sent(&mut rx).contains(&Request::ListSessions),
-        "the list is asked for at startup"
+        !sent(&mut rx).contains(&Request::ListSessions),
+        "not at startup: wizard reads every session for it"
     );
     typed(&mut app, "/resume");
     key(&mut app, KeyCode::Enter);

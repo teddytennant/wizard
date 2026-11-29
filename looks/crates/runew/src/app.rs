@@ -365,7 +365,6 @@ pub struct App {
     /// Denials answered whose call has not reported its end yet.
     pub denials: usize,
     /// The session list has been asked for, and has come back.
-    pub sessions_asked: bool,
     pub sessions_loaded: bool,
     /// Drawn on the whole screen (the default) rather than inline.
     pub fullscreen: bool,
@@ -528,7 +527,6 @@ impl App {
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
-            sessions_asked: false,
             sessions_loaded: false,
             fullscreen: true,
             below: 0,
@@ -682,11 +680,6 @@ impl App {
                     self.end_turn(StopReason::Cancelled);
                 }
                 self.release();
-                // the session list can take seconds; ask once now so /resume is instant
-                if !self.sessions_asked {
-                    self.sessions_asked = true;
-                    self.send(Request::ListSessions);
-                }
             }
             Event::Commands(c) => {
                 self.commands = c;
@@ -906,6 +899,10 @@ impl App {
         if !matches!(level, NoticeLevel::Info) && self.turn.is_none() {
             // the one that was being made was refused, and the notice says why
             self.wanted.clear();
+        }
+        if text.starts_with("Listing sessions failed") {
+            // the list that is open has nothing to wait for
+            self.menu = self.menu.take().filter(|m| !m.loading);
         }
         self.show_notice(level, text);
         if refused {
