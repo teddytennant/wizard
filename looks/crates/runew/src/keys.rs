@@ -680,6 +680,9 @@ impl App {
 
     /// The question was answered: the turn goes on.
     pub fn after_answer(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.motion.resume(turn.ms());
+        }
         self.set_progress(crate::termcap::Progress::Busy);
     }
 

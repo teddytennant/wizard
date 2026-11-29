@@ -1254,7 +1254,7 @@ fn the_status_says_what_came_last_and_when_nothing_does() {
     );
     // the model is making the call, and nothing says how far it is
     let quiet = |app: &mut App, s| {
-        app.turn.as_mut().unwrap().heard -= std::time::Duration::from_secs(s);
+        app.turn.as_mut().unwrap().started -= std::time::Duration::from_secs(s);
         status(app)
     };
     let row = quiet(&mut app, 3);

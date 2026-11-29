@@ -239,11 +239,13 @@ goes back to it and answers nothing.
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
 selection, reflow and jump-to-prompt work on it and it stays after you quit.
 
-While a turn runs, a status row under the conversation turns a moon (`◐◓◑◒`), rolls a word for
-the turn, and shows the clock, an estimate of the tokens so far (`~`) and whether the model is
-thinking or writing. Wizard sends nothing while the model writes a tool call, so after two quiet
-seconds the row says `waiting for the model` and the word stops shining; the call's size is
-counted when it arrives. Scrolled back, the row is pinned above the composer and names what is
+While a turn runs, a status row under the conversation has a moon (`◐◓◑◒`), a word rolled for the
+turn, the clock, an estimate of the tokens so far (`~`) and what the model is doing. The moon
+moves by that: it turns quickly while the model writes and slower while a tool runs, and rocks
+while it thinks. `thinking` keeps its clock through the gaps in a thought and ends as `thought for
+22s`. Wizard sends nothing while the model writes a tool call, so when nothing has come for a few
+seconds (ten in a thought) the row says `waiting for the model`, with a clock, and the moon slows
+and fades the longer it lasts. The call's size is counted when it arrives. Scrolled back, the row is pinned above the composer and names what is
 running. When the turn ends, the moon lands on one glyph, on the same row, and the line says what
 happened: `✦ Tempered for 12s · 2 edits +12
 −3 · 3 runs`. `✦` is a turn that finished, `✕` one that left a check failing or failed itself, `◼`
@@ -283,7 +285,10 @@ attaches. `ctrl+v` attaches the image on the clipboard of the machine rune runs 
 command, shows its output as it comes, and hands it to the model with your next message. Esc or
 ctrl+c stops whatever started last, that command or the turn; a stopped command comes back to the
 composer, and one still running ends when rune does. `ctrl+r` searches what you
-have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `shift+tab` toggles plan mode (wizard cannot change it while a turn runs: the footer says
+have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, `/model`, `/effort` and `/mode` open lists. Picked during a turn, the new value is made when it
+ends, before your next message, and the footer shows `grok-4.7 → grok-4.6 after this turn` until
+wizard says that it is so. `/help` and `/status` open over the conversation at once. `shift+tab`
+toggles plan mode (wizard cannot change it while a turn runs: the footer says
 `plan after this turn` until then, and `plan` once wizard says it is on), `ctrl+g` writes the draft in
 `$EDITOR`.
 

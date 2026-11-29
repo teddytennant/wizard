@@ -72,9 +72,8 @@ pub struct Turn {
     /// it have ended too.
     pub order: Vec<String>,
     pub ended: HashMap<String, crate::piece::CallPiece>,
-    /// When the model was last heard from, and whether that was thinking.
-    pub heard: Instant,
-    pub thinking: bool,
+    /// How it moves, and what it says it is doing.
+    pub motion: crate::motion::Motion,
     pub tool_started: HashMap<String, Instant>,
     /// Steps a subagent has taken, by its call id, and the last one.
     pub children: HashMap<String, (usize, String)>,
@@ -116,8 +115,7 @@ impl Turn {
             running: Vec::new(),
             order: Vec::new(),
             ended: HashMap::new(),
-            heard: Instant::now(),
-            thinking: false,
+            motion: crate::motion::Motion::new(0),
             tool_started: HashMap::new(),
             children: HashMap::new(),
             streamed_chars: 0,
@@ -139,6 +137,11 @@ impl Turn {
 }
 
 impl Turn {
+    /// Milliseconds since it began.
+    pub fn ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
     fn file_changed(&mut self) {
         self.edited = Some(Instant::now());
         self.checks.edited();
@@ -749,7 +752,7 @@ impl App {
                     self.close_fold();
                 }
                 if let Some(turn) = &mut self.turn {
-                    (turn.heard, turn.thinking) = (Instant::now(), false);
+                    turn.motion.wrote(turn.ms());
                 }
                 if let Some(turn) = &mut self.turn {
                     turn.retry = None;
@@ -761,7 +764,7 @@ impl App {
             }
             Event::ThoughtDelta(t) => {
                 if let Some(turn) = &mut self.turn {
-                    (turn.heard, turn.thinking) = (Instant::now(), true);
+                    turn.motion.thought(turn.ms());
                     if turn.thought_started.is_none() {
                         turn.thought_started = Some(Instant::now());
                     }
@@ -1021,7 +1024,7 @@ impl App {
             }
         }
         if let Some(turn) = &mut self.turn {
-            turn.heard = Instant::now();
+            turn.motion.tool(turn.ms());
         }
         let was_running = self.turn.as_ref().is_some_and(|t| t.running.contains(&id));
         self.calls.insert(id.clone(), call.clone());
@@ -1580,6 +1583,7 @@ impl App {
         let mut t = Turn::new(&text, false, &self.usage, seed, verb);
         if let Some(old) = self.turn.take() {
             t.started = old.started;
+            t.motion = crate::motion::Motion::new(t.ms());
         }
         self.flush_text(true);
         self.turn = Some(t);

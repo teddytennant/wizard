@@ -143,7 +143,6 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         above = Block::Text;
     }
     let mut calls: Vec<Line> = Vec::new();
-    let spin = feel::spinner(ms, reduced);
     // what one running command can take: the screen, less the rows around it
     let room = app.rows.saturating_sub(bottom.len() + 6).max(3);
     if let Some(turn) = &app.turn {
@@ -170,6 +169,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 continue;
             }
             let elapsed = turn.tool_started.get(id).map(|t| t.elapsed());
+            let spin = crate::motion::tool_face(ms, calls.len() + going.len(), reduced);
             // a command is read while it can still be stopped: all of it, and it only joins the
             // row of routine calls once it has ended
             if call.kind == agent_core::ToolKind::Execute {
@@ -183,6 +183,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             calls.push(running_row(app, call, elapsed, spin));
         }
         // routine calls, ended and running, are one row
+        let spin = crate::motion::tool_face(ms, calls.len(), reduced);
         let last = going.iter().map(|g| g.1).max().unwrap_or_default();
         let going: Vec<_> = going.into_iter().map(|g| g.0).collect();
         let now = transcript::fold_text(&going, true, &app.cwd);
@@ -207,6 +208,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         }
     }
     for s in &app.shells {
+        let spin = crate::motion::tool_face(ms, calls.len(), reduced);
         let mut rows = transcript::command_rows(span(spin, style::accent()), "shell", &s.cmd, cols);
         cut_rows(&mut rows, room, cols);
         let said = match s.stopping {
@@ -335,9 +337,6 @@ fn running_row(
     }
 }
 
-/// How long the model can be silent before the status says so.
-const QUIET: Duration = Duration::from_secs(2);
-
 /// The reel line of a running turn: the glyph, the verb it rolled, the clock, the tokens, and
 /// what is in flight right now.
 fn status_row(app: &mut App, ms: u64) -> Option<Line> {
@@ -369,22 +368,26 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     }
     turn.tokens.step(reduced);
     let since = turn.started.elapsed();
+    let (at, tools) = (turn.ms(), !turn.running.is_empty());
+    turn.motion.step(at, tools);
     let (now, held) = feel::verb_at(turn.verb, turn.seed, since.as_millis() as u64, reduced);
     let mut l = Line::new(vec![plain(" ".repeat(INDENT))]);
     let glyph = if pending {
         "◌"
     } else {
-        feel::spinner(ms, reduced)
+        turn.motion.face(at, tools, reduced)
     };
-    l.push(span(glyph, style::accent_bright()));
+    let glow = match turn.motion.faded(at, tools) {
+        0 => style::accent_bright(),
+        1 => style::accent(),
+        _ => style::dim(),
+    };
+    l.push(span(glyph, glow));
     l.push(plain(" "));
     let word = format!("{now}…");
-    // the word only shines while something is happening
-    let busy = !turn.running.is_empty() || turn.heard.elapsed() < QUIET;
-    let band = if held && !pending && busy {
-        feel::shimmer(since.as_millis() as u64, word.chars().count(), reduced)
-    } else {
-        None
+    let band = match held && !pending {
+        true => turn.motion.band(at, tools, word.chars().count(), reduced),
+        false => None,
     };
     for (i, c) in word.chars().enumerate() {
         let lit = band.is_some_and(|b| i + 1 >= b && i <= b + 1);
@@ -429,7 +432,7 @@ fn doing(app: &App) -> String {
     if let Some(id) = turn.running.last() {
         // the rows right above say what is running, when they are on screen
         if app.below == 0 {
-            return String::new();
+            return turn.motion.label(turn.ms(), true);
         }
         if let Some(c) = app.calls.get(id) {
             let what = match c.kind {
@@ -450,25 +453,7 @@ fn doing(app: &App) -> String {
             };
         }
     }
-    // wizard sends nothing while the model writes a call, which can take a while: whether it
-    // is doing that, thinking out of sight or stuck cannot be told from here
-    let quiet = turn.heard.elapsed();
-    if quiet >= QUIET {
-        return match quiet.as_secs() {
-            0..=4 => "waiting for the model".into(),
-            s => format!(
-                "waiting for the model {}",
-                feel::duration(Duration::from_secs(s))
-            ),
-        };
-    }
-    if turn.thinking {
-        return "thinking".into();
-    }
-    if turn.streamed_chars > 0 && !turn.text.is_empty() {
-        return "writing".into();
-    }
-    String::new()
+    turn.motion.label(turn.ms(), false)
 }
 
 fn first_word(cmd: &str) -> String {

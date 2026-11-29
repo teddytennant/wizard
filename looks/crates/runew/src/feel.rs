@@ -262,20 +262,6 @@ pub fn past(idx: usize) -> &'static str {
     VERBS[idx % VERBS.len()].1
 }
 
-/// Which column of `len` the shimmer's bright band is centered on, or `None` between sweeps.
-pub fn shimmer(ms: u64, len: usize, reduced: bool) -> Option<usize> {
-    if reduced || len == 0 {
-        return None;
-    }
-    // one sweep across the word, then a rest as long as the sweep
-    let period = (len as u64 + 6) * 45;
-    let t = ms % (period * 2);
-    (t < period)
-        .then_some((t / 45) as usize)
-        .filter(|&c| c < len + 3)
-        .map(|c| c.saturating_sub(1))
-}
-
 /// A counter that rolls toward its target instead of jumping. Feed it the real value each
 /// frame; [`Odometer::shown`] is what to draw.
 #[derive(Clone, Debug, Default)]
