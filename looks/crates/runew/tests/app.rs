@@ -1407,7 +1407,7 @@ fn a_shell_command_is_shown_and_can_be_stopped() {
     let _in = rt.enter();
     let (mut app, mut rx) = app();
     let id = app.shell_started("sleep 5; echo done");
-    app.shells[0].push("one\ntwo\n");
+    app.shells[0].push("one\ntwo\n", 0);
     assert!(app.animating());
     assert_eq!(app.tab_status().state, agent_core::status::State::Working);
     let rows = shown(&mut app, &mut Vec::new());
@@ -1874,7 +1874,7 @@ fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over()
     app.on_event(Event::Tool(finished(step)));
     check(&app, "a step that ended after it");
     let id = app.shell_started("make");
-    app.shells[0].push("built\n");
+    app.shells[0].push("built\n", 0);
     check(&app, "a shell command");
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     app.shell_done(id, Some(0));

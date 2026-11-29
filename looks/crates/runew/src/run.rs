@@ -1,7 +1,7 @@
 //! The loop: terminal in, frames out, and the few things that take the terminal away for a
 //! moment (a pager, `$EDITOR`, ctrl+z).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_core::{Event, Request};
 use anyhow::{Context, Result};
@@ -14,6 +14,9 @@ use crate::screen::Screen;
 use crate::termcap::{self, Progress};
 use crate::text::{Encoding, Line};
 use crate::{feel, keys, live};
+
+/// How long events that are waiting are taken for before the next frame.
+const BURST: Duration = Duration::from_millis(10);
 
 pub enum Msg {
     Backend(Box<Event>),
@@ -30,6 +33,8 @@ pub enum Msg {
     ShellOutput {
         id: usize,
         text: String,
+        /// Bytes dropped so far.
+        cut: usize,
     },
     ShellDone {
         id: usize,
@@ -394,9 +399,10 @@ pub async fn run(
         };
         let Some(first) = first else { break };
         handle(app, &mut screen, first);
-        // take everything that is already waiting before drawing: a burst of deltas is one
-        // frame, not one frame each
-        while !app.quit {
+        // take what is already waiting before drawing: a burst of deltas is one frame, not one
+        // frame each. Not for long, or what comes faster than it is taken is never drawn
+        let began = Instant::now();
+        while !app.quit && began.elapsed() < BURST {
             match pump.next().now_or_never() {
                 Some(Some(e)) => handle(app, &mut screen, e),
                 Some(None) => {
@@ -540,9 +546,9 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
                 app.flash(why);
             }
         }
-        TermEvent::Msg(Msg::ShellOutput { id, text }) => {
+        TermEvent::Msg(Msg::ShellOutput { id, text, cut }) => {
             if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
-                s.push(&text);
+                s.push(&text, cut);
             }
         }
         TermEvent::Msg(Msg::ShellDone { id, code }) => app.shell_done(id, code),
