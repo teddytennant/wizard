@@ -457,12 +457,22 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
         body.replace("    line 37\n", "    line thirty-seven\n"),
     )
     .unwrap();
-    let d = agent_core::FileDiff {
-        path: "f.py".into(),
-        old: Some("line 37".into()),
-        new: "line thirty-seven".into(),
+    let swap = serde_json::json!({
+        "path": "f.py", "old_string": "line 37", "new_string": "line thirty-seven",
+    });
+    let call = agent_core::ToolCall {
+        name: "edit_file".into(),
+        status: agent_core::ToolStatus::Completed,
+        output: Some("Edited f.py: replaced 1 occurrence (line 37)".into()),
+        diff: Some(agent_core::FileDiff {
+            path: "f.py".into(),
+            old: Some("line 37".into()),
+            new: "line thirty-seven".into(),
+        }),
+        input: swap.clone(),
+        ..Default::default()
     };
-    let placed = runew::transcript::placed_diff(&d, &dir, true).expect("found in the file");
+    let placed = runew::edits::rebuilt(&call, &dir).expect("found in the file");
     let rows: Vec<String> = runew::transcript::diff_rows(&placed, 80, 20)
         .iter()
         .map(|l| l.text())
@@ -482,7 +492,8 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
     );
     // before the edit, for a permission prompt
     std::fs::write(dir.join("f.py"), &body).unwrap();
-    let placed = runew::transcript::placed_diff(&d, &dir, false).expect("found");
+    let placed = runew::edits::proposed("edit_file", &swap, &dir).0;
+    let placed = placed.expect("found");
     assert!(
         placed.new.contains("line thirty-seven") && placed.old.unwrap().contains("    line 37\n")
     );
@@ -2435,4 +2446,47 @@ fn a_folder_is_gone_into_and_a_path_with_spaces_goes_as_one() {
     let was = app.menu.as_ref().unwrap().selected().unwrap().value.clone();
     keys::on_found(&mut app, found("f", &["f.rs", "f0.rs", "f1.rs"], true));
     assert_eq!(app.menu.as_ref().unwrap().selected().unwrap().value, was);
+}
+
+#[test]
+fn what_is_not_known_of_an_edit_is_said_and_never_counted() {
+    use agent_core::{FileDiff, ToolCall, ToolKind, ToolStatus};
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnStart);
+    let call = |id: &str, name: &str, old: Option<&str>, output: &str| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        kind: ToolKind::Edit,
+        status: ToolStatus::Completed,
+        output: Some(output.into()),
+        input: serde_json::json!({
+            "path": "/no/such/f", "content": "new", "replace_all": true,
+            "old_string": "old", "new_string": "new",
+        }),
+        diff: Some(FileDiff {
+            path: "/no/such/f".into(),
+            old: old.map(Into::into),
+            new: "new".into(),
+        }),
+        ..Default::default()
+    };
+    let over = call("1", "write_file", None, "Overwrote /no/such/f (3 bytes)");
+    let six = "Edited /no/such/f: replaced 6 occurrences (first at line 12)";
+    let swap = call("2", "edit_file", Some("old"), six);
+    for (c, said) in [
+        (&over, ["overwrite", "old text not known"]),
+        (&swap, ["6 places", "12 - old"]),
+    ] {
+        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.caps, &app.cwd).text();
+        let body = runew::transcript::tool_body(c, 80, true);
+        let text: String = body.iter().map(|l| l.text() + "\n").collect();
+        assert!(!head.contains("+1") && !head.contains('−'), "{head}");
+        let all = format!("{head}\n{text}");
+        assert!(said.iter().all(|s| all.contains(s)), "{all}");
+    }
+    app.on_event(Event::Tool(over));
+    app.on_event(Event::Tool(swap));
+    assert!(app.turn.as_ref().unwrap().unsure);
 }

@@ -15,6 +15,7 @@ use agent_core::{
 use tokio::sync::mpsc::UnboundedSender;
 use tuikit::editor::Editor;
 
+use crate::edits;
 use crate::feel::{self, Odometer};
 use crate::menu::Menu;
 use crate::piece::Piece;
@@ -85,6 +86,8 @@ pub struct Turn {
     pub edits: usize,
     pub added: usize,
     pub removed: usize,
+    /// Not all that its edits did is known.
+    pub unsure: bool,
     pub runs: usize,
     /// What its tests, builds and linters say about the tree.
     pub checks: crate::checks::Ledger,
@@ -128,6 +131,7 @@ impl Turn {
             edits: 0,
             added: 0,
             removed: 0,
+            unsure: false,
             runs: 0,
             checks: Default::default(),
             edited: None,
@@ -238,6 +242,8 @@ pub struct Payout {
     pub edits: usize,
     pub added: usize,
     pub removed: usize,
+    /// Those two are not all of it.
+    pub unsure: bool,
     pub runs: usize,
     /// Commands whose last run failed.
     pub failed_runs: usize,
@@ -256,6 +262,8 @@ pub struct Payout {
 /// The prompt the model is holding for an answer.
 pub struct Pending {
     pub req: PermissionRequest,
+    /// It replaces a file whose text cannot be shown.
+    pub replaces: bool,
     /// When it arrived.
     pub since: Instant,
     /// When all of it came on screen, `None` while any of it is not. Keys answer only what
@@ -333,6 +341,7 @@ pub struct App {
     pub queue: Vec<String>,
     pub editor: Editor,
     pub menu: Option<Menu>,
+    pub edits: edits::Edits,
     /// Finds files for `@`, on its own thread.
     pub finder: Option<std::sync::mpsc::Sender<crate::finder::Ask>>,
     /// A short message on the status line that goes away by itself.
@@ -524,6 +533,7 @@ impl App {
             queue: Vec::new(),
             editor: Editor::new(),
             menu: None,
+            edits: edits::Edits::default(),
             finder: None,
             flash: None,
             quit_armed: None,
@@ -823,6 +833,7 @@ impl App {
                 self.session_id = session_id;
             }
             Event::TurnStart => {
+                self.edits.turn(&self.cwd);
                 if self.turn.is_none() {
                     let seed = self.next_seed();
                     let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
@@ -888,13 +899,8 @@ impl App {
             }
             Event::Permission(mut req) => {
                 self.flush_text(true);
-                if let Some(d) = req
-                    .diff
-                    .as_ref()
-                    .and_then(|d| transcript::placed_diff(d, &self.cwd, false))
-                {
-                    req.diff = Some(d);
-                }
+                let (diff, replaces) = edits::proposed(&req.tool, &req.input, &self.cwd);
+                req.diff = diff.or(req.diff.take());
                 if is_plan_request(&req) {
                     let plan = plan_text(&req);
                     if !plan.is_empty() {
@@ -913,6 +919,7 @@ impl App {
                     .collect();
                 let what = transcript::target_of_request(&req);
                 self.pending = Some(Pending {
+                    replaces,
                     req,
                     since: Instant::now(),
                     shown: None,
@@ -1070,10 +1077,21 @@ impl App {
         });
     }
 
-    fn on_tool(&mut self, call: ToolCall) {
+    fn on_tool(&mut self, mut call: ToolCall) {
         let id = call.id.clone();
         let known = self.calls.contains_key(&id);
         let finished = matches!(call.status, ToolStatus::Completed | ToolStatus::Failed);
+        if !self.shells.is_empty() {
+            // the user's own commands change files too
+            self.edits.disturbed();
+        }
+        if !known {
+            self.edits.start(&call, &self.cwd);
+        }
+        self.edits.fill(&mut call);
+        if finished {
+            self.edits.finish(&mut call, &self.cwd);
+        }
         if let Some(parent) = call.parent_id.clone() {
             // a subagent's step: counted under its parent, never a row of its own
             if let Some(turn) = &mut self.turn {
@@ -1130,18 +1148,6 @@ impl App {
     }
 
     fn finish_call(&mut self, call: &ToolCall) {
-        // place a snippet edit in its file while the file is as the edit left it
-        let mut placed = call.clone();
-        if call.status == ToolStatus::Completed {
-            if let Some(d) = call
-                .diff
-                .as_ref()
-                .and_then(|d| transcript::placed_diff(d, &self.cwd, true))
-            {
-                placed.diff = Some(d);
-            }
-        }
-        let call = &placed;
         let id = call.id.clone();
         let (elapsed, children) = match &mut self.turn {
             Some(turn) => {
@@ -1197,6 +1203,7 @@ impl App {
                     ToolKind::Edit if call.status == ToolStatus::Completed => {
                         turn.edits += 1;
                         turn.file_changed();
+                        turn.unsure |= edits::partial(call).is_some();
                         if let Some(d) = &call.diff {
                             let (a, r) = transcript::diff_counts(d);
                             turn.added += a;
@@ -1456,6 +1463,7 @@ impl App {
                 edits: turn.edits,
                 added: turn.added,
                 removed: turn.removed,
+                unsure: turn.unsure,
                 runs: turn.runs,
                 failed_runs: still_red,
                 went_green: turn.checks.green(),
@@ -1597,13 +1605,7 @@ impl App {
                         continue;
                     }
                     let mut c = c;
-                    if let Some(d) = c
-                        .diff
-                        .as_ref()
-                        .and_then(|d| transcript::placed_diff(d, &self.cwd, true))
-                    {
-                        c.diff = Some(d);
-                    }
+                    c.diff = edits::rebuilt(&c, &self.cwd).or(c.diff.take());
                     self.commit_call(crate::piece::CallPiece {
                         call: c.clone(),
                         elapsed: None,
@@ -1986,9 +1988,7 @@ impl App {
         {
             rows.push(crate::view::divider("waiting for your answer", cols));
             rows.extend(transcript::request_rows(&p.req, cols));
-            if let Some(d) = &p.req.diff {
-                rows.extend(transcript::diff_rows(d, cols, usize::MAX));
-            }
+            rows.extend(transcript::proposed_rows(p, cols, usize::MAX));
         }
         rows
     }

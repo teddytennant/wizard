@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod checks;
+pub mod edits;
 pub mod feel;
 pub mod files;
 pub mod finder;

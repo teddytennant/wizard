@@ -6,6 +6,7 @@ use std::path::Path;
 use agent_core::{FileDiff, PermissionRequest, ToolCall, ToolKind, ToolStatus};
 use ratatui::style::Style;
 
+use crate::edits::{self, Partial};
 use crate::style;
 use crate::termcap::Caps;
 use crate::text::{self, plain, span, wrap, Line};
@@ -59,6 +60,12 @@ pub fn user(text: &str, cols: usize, marks: bool) -> Vec<Line> {
     rows
 }
 
+/// It puts a whole new text in place of a file's.
+fn overwrites(call: &ToolCall) -> bool {
+    let known = call.diff.as_ref().is_some_and(|d| d.old.is_some());
+    call.name == "write_file" && (known || edits::partial(call) == Some(Partial::Overwrite))
+}
+
 /// What a tool is called on screen: a short verb, not the backend's function name.
 pub fn label(call: &ToolCall) -> String {
     if is_agent(call) {
@@ -70,6 +77,7 @@ pub fn label(call: &ToolCall) -> String {
     match call.kind {
         ToolKind::Execute => "run".into(),
         ToolKind::Read => "read".into(),
+        ToolKind::Edit if overwrites(call) => "overwrite".into(),
         ToolKind::Edit if call.diff.as_ref().is_some_and(|d| d.old.is_none()) => "write".into(),
         ToolKind::Edit => "edit".into(),
         ToolKind::Search => "search".into(),
@@ -223,48 +231,6 @@ fn path_target(call: &ToolCall) -> Option<String> {
     }
 }
 
-/// An edit's diff placed in its file. Wizard's edit tool sends only the replaced snippet
-/// (`old_string` to `new_string`), which numbers its lines from 1 and shows nothing around it;
-/// with the file on disk, the snippet is swapped back (`applied`, the edit has happened) or
-/// in (it has not yet) to get both whole files, so the lines carry the file's own numbers and
-/// the rows around the change are real. `None` when the file cannot be read or the snippet is
-/// not in it, and the snippet diff is all there is.
-pub fn placed_diff(d: &FileDiff, cwd: &Path, applied: bool) -> Option<FileDiff> {
-    let old = d.old.as_deref()?;
-    let p = Path::new(&d.path);
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        cwd.join(p)
-    };
-    let meta = std::fs::metadata(&abs).ok()?;
-    if meta.len() > 4 * 1024 * 1024 {
-        return None;
-    }
-    let file = std::fs::read_to_string(&abs).ok()?;
-    let (before, after) = if applied {
-        if d.new.is_empty() || !file.contains(&d.new) {
-            return None;
-        }
-        (file.replacen(&d.new, old, 1), file)
-    } else {
-        if old.is_empty() || !file.contains(old) {
-            return None;
-        }
-        let after = file.replacen(old, &d.new, 1);
-        (file, after)
-    };
-    // a snippet that is the whole file already has the right numbers
-    if before == old && after == d.new {
-        return None;
-    }
-    Some(FileDiff {
-        path: d.path.clone(),
-        old: Some(before),
-        new: after,
-    })
-}
-
 /// `+12 −3` for an edit.
 pub fn diff_counts(d: &FileDiff) -> (usize, usize) {
     let old = d.old.as_deref().unwrap_or("");
@@ -284,6 +250,17 @@ pub fn diff_counts(d: &FileDiff) -> (usize, usize) {
 /// The facts that go after a finished call's target: line counts, match counts, exit codes.
 fn facts(call: &ToolCall) -> Vec<text::Span> {
     let mut out = Vec::new();
+    if let Some(partial) = edits::partial(call) {
+        // any count of lines would be wrong
+        let said = match partial {
+            Partial::Places(Some(n)) => format!("{n} places"),
+            Partial::Places(None) => "every match".into(),
+            Partial::Overwrite => "old text not known".into(),
+            Partial::Unsaid => return out,
+        };
+        out.push(span(said, style::dim()));
+        return out;
+    }
     if let Some(d) = &call.diff {
         let (a, r) = diff_counts(d);
         out.push(span(format!("+{a}"), style::ok()));
@@ -651,8 +628,8 @@ pub fn fold_text(calls: &[ToolCall], now: bool, cwd: &Path) -> String {
 /// The rows that hang under a finished call in the scrollback: a few lines of output, or the
 /// diff. `full` shows everything (for the pop-out).
 pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
-    if let Some(d) = &call.diff {
-        return diff_rows(d, cols, if full { usize::MAX } else { DIFF_ROWS });
+    if call.diff.is_some() {
+        return change_rows(call, cols, if full { usize::MAX } else { DIFF_ROWS });
     }
     // what worked says so on its row; its output is in the pop-out
     let show_output = full || call.status == ToolStatus::Failed;
@@ -720,14 +697,41 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     rows
 }
 
-/// A line diff: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim
-/// as context, long unchanged runs folded.
+/// What an edit changed. What is not known of it is on its header.
+pub fn change_rows(call: &ToolCall, cols: usize, max: usize) -> Vec<Line> {
+    let diff = call.diff.as_ref();
+    diff.map(|d| diff_rows_at(d, cols, max, edits::first_line(call)))
+        .unwrap_or_default()
+}
+
+/// What a call that waits for an answer would change.
+pub fn proposed_rows(p: &crate::app::Pending, cols: usize, max: usize) -> Vec<Line> {
+    let note = "replaces a file that can't be shown";
+    let note = p.replaces.then(|| note_row(note.into(), cols));
+    let mut rows: Vec<Line> = note.into_iter().collect();
+    let max = max.saturating_sub(rows.len());
+    rows.extend(change_rows(&request_call(&p.req), cols, max));
+    rows
+}
+
+fn note_row(note: String, cols: usize) -> Line {
+    let lead = plain(" ".repeat(INDENT + 1));
+    Line::new(vec![lead, span(note, style::warn())]).truncate(cols)
+}
+
+/// A whole-file diff.
 pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
+    diff_rows_at(d, cols, max, Some(1))
+}
+
+/// A line diff that begins at line `from` of its file, or who knows where: a dim gutter of line numbers, `+`/`-` on the changed lines, unchanged lines dim
+/// as context, long unchanged runs folded.
+fn diff_rows_at(d: &FileDiff, cols: usize, max: usize, from: Option<usize>) -> Vec<Line> {
     let old = d.old.as_deref().unwrap_or("");
     let diff = similar::TextDiff::from_lines(old, &d.new);
     let mut rows = Vec::new();
     let mut hidden = 0usize;
-    let numw = (d.new.lines().count().max(old.lines().count()) + 1)
+    let numw = (d.new.lines().count().max(old.lines().count()) + from.unwrap_or(1))
         .to_string()
         .len()
         .max(2);
@@ -750,7 +754,8 @@ pub fn diff_rows(d: &FileDiff, cols: usize, max: usize) -> Vec<Line> {
                     hidden += 1;
                     continue;
                 }
-                let num = num.map(|n| (n + 1).to_string()).unwrap_or_default();
+                let num = num.zip(from).map(|(n, from)| (n + from).to_string());
+                let num = num.unwrap_or_default();
                 let body = text::clean(change.value().trim_end_matches('\n'));
                 let mut l = Line::new(vec![
                     plain(" ".repeat(INDENT + 1)),

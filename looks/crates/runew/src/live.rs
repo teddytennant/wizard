@@ -538,11 +538,13 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
         facts.push(vec![span(green, style::ok())]);
     }
     if p.edits > 1 {
-        facts.push(vec![
-            span(format!("{} edits ", p.edits), style::dim()),
-            span(format!("+{} ", p.added), style::ok()),
-            span(format!("−{}", p.removed), style::err()),
-        ]);
+        let mut fact = vec![span(format!("{} edits", p.edits), style::dim())];
+        // only when that is all they did
+        if !p.unsure {
+            fact.push(span(format!(" +{} ", p.added), style::ok()));
+            fact.push(span(format!("−{}", p.removed), style::err()));
+        }
+        facts.push(fact);
     }
     if let Some(c) = p.cost.filter(|c| *c >= 0.005) {
         facts.push(vec![span(format!("${c:.2}"), style::dim())]);
@@ -1103,14 +1105,12 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     }
     let room = room.saturating_sub(detail.len());
     rows.extend(detail);
-    if let Some(d) = &req.diff {
-        // one row of the room is for the count of what does not fit
-        rows.extend(transcript::diff_rows(
-            d,
-            cols,
-            room.saturating_sub(1).min(16),
-        ));
-    }
+    // one row of the room is for the count of what does not fit
+    rows.extend(transcript::proposed_rows(
+        p,
+        cols,
+        room.saturating_sub(1).min(16),
+    ));
     rows.extend(option_rows(p, app.held(), cols));
     rows.push(question_hint(
         app,
@@ -1372,6 +1372,7 @@ mod tests {
             edits: 2,
             added: 12,
             removed: 3,
+            unsure: false,
             runs: 3,
             failed_runs: 0,
             went_green: 0,
