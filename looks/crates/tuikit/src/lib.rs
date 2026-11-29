@@ -16,6 +16,8 @@
 
 pub mod ansi;
 pub mod border;
+#[cfg(unix)]
+mod crash;
 pub mod depth;
 pub mod dialog;
 pub mod diff;

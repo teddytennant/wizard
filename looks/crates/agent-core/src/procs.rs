@@ -76,6 +76,19 @@ pub fn descendant_groups() -> Vec<i32> {
     out
 }
 
+/// SIGKILL every registered group, from inside a signal: nothing is allocated, and if what was
+/// interrupted holds the list, it is left alone.
+pub fn kill_registered() {
+    if let Ok(groups) = GROUPS.try_lock() {
+        for p in groups.iter().filter(|p| **p > 1) {
+            // SAFETY: as in `kill_all`.
+            unsafe {
+                kill(-p, SIGKILL);
+            }
+        }
+    }
+}
+
 /// SIGKILL every registered group, and every group below this process. Safe to call from a
 /// signal-handling thread or a panic hook.
 pub fn kill_all() {

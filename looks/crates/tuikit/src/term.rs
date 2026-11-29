@@ -347,6 +347,19 @@ pub fn restore_terminal() {
     }
 }
 
+/// [`restore_terminal`] for a crash. `put` is given what writes the sequences, and puts them
+/// and the terminal's modes out by itself: stdout's lock may be held by what crashed.
+#[cfg(unix)]
+pub(crate) fn restore_crashed<W: Write>(put: impl FnOnce(&dyn Fn(&mut W))) {
+    LEAVING.store(true, Ordering::SeqCst);
+    let flags = ACTIVE.swap(0, Ordering::SeqCst);
+    if flags != 0 {
+        put(&|out| {
+            let _ = write_leave(out, flags);
+        });
+    }
+}
+
 /// Messages of panics on threads other than the one that owns the terminal, kept until the
 /// terminal is back: printing them over the alternate screen would only garble it.
 static HELD_PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -419,6 +432,8 @@ fn install_hooks() {
             }
         }));
         #[cfg(unix)]
+        crate::crash::install();
+        #[cfg(unix)]
         {
             use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
             use signal_hook::iterator::Signals;
@@ -459,6 +474,8 @@ pub struct TermGuard {
 impl TermGuard {
     pub fn enter(opts: TermOptions) -> io::Result<Self> {
         install_hooks();
+        #[cfg(unix)]
+        crate::crash::remember();
         enable_raw_mode()?;
         flag_set(F_RAW, true);
         let mut guard = Self {
