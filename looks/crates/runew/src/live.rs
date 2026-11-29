@@ -29,11 +29,23 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     // the status is where the line it lands as will be, right under the conversation, unless
     // that is scrolled out of sight
     let mut status = status_row(app, ms).filter(|_| app.pending.is_none());
+    if app.below == 0 || app.turn.is_some() {
+        app.missed = None;
+    }
     if status.is_none() {
-        status = app.payout.as_ref().map(|p| {
+        let landing = |p: &Payout| {
             let since = p.ended.elapsed().as_millis() as u64;
             payout_row(p, since, reduced, cols)
-        });
+        };
+        status = app.payout.as_ref().map(landing);
+        if app.below > 0 {
+            // what the turn came to stays where its status was, until it can be seen
+            app.missed = app.payout.clone().or(app.missed.take());
+        }
+        if let Some(p) = app.missed.as_ref().filter(|_| app.pending.is_none()) {
+            bottom.push(Line::blank());
+            bottom.push(landing(p));
+        }
     } else if app.below > 0 {
         bottom.push(Line::blank());
         bottom.extend(status.take());

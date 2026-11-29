@@ -1247,6 +1247,28 @@ fn the_summary_lands_on_the_row_of_the_status() {
     app.below = 9;
     let (rows, _, flow) = runew::live::build(&mut app);
     assert!(rows[flow..].iter().any(|l| l.text().contains('…')));
+    // and so is what it lands on, until the end is in sight or another turn starts
+    let pinned = |app: &mut App| {
+        let (rows, _, flow) = runew::live::build(app);
+        rows[flow..].iter().any(|l| l.text().contains(" for "))
+    };
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(pinned(&mut app), "as it lands");
+    app.land_payout();
+    assert!(pinned(&mut app), "and for good");
+    app.below = 0;
+    assert!(!pinned(&mut app));
+    app.below = 9;
+    assert!(!pinned(&mut app), "it was seen");
+    for what in ["again", "once more"] {
+        typed(&mut app, what);
+        key(&mut app, KeyCode::Enter);
+        app.below = 9;
+        assert!(!pinned(&mut app), "a turn has a status of its own");
+        app.on_event(Event::TurnEnd(StopReason::EndTurn));
+        assert!(pinned(&mut app));
+        app.land_payout();
+    }
 }
 
 #[test]

@@ -244,6 +244,7 @@ impl Block {
 }
 
 /// The line a finished turn leaves, while its glyph is still landing.
+#[derive(Clone)]
 pub struct Payout {
     pub ended: Instant,
     pub seed: u64,
@@ -440,6 +441,8 @@ pub struct App {
     pub sessions_loaded: bool,
     /// Drawn on the whole screen (the default) rather than inline.
     pub fullscreen: bool,
+    /// How the last turn ended, when that was out of sight and still is.
+    pub missed: Option<Payout>,
     /// Rows of the transcript below the window, when full screen is scrolled up.
     pub below: usize,
     /// How many sessions there were before this one.
@@ -608,6 +611,7 @@ impl App {
             denials: 0,
             sessions_loaded: false,
             fullscreen: true,
+            missed: None,
             below: 0,
             sessions_before: 0,
             start_over: false,
@@ -671,6 +675,7 @@ impl App {
     fn begin_session(&mut self, asked: bool) {
         self.sessions_before += 1;
         self.payout = None;
+        self.missed = None;
         self.usage = Usage::default();
         self.turn_usage_before = None;
         self.todos.clear();
