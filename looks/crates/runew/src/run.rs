@@ -182,6 +182,7 @@ pub async fn run(
     let mut guard =
         TermGuard::enter(options(app.fullscreen)).context("could not set up the terminal")?;
     guard.note_synchronized_output();
+    let _ = guard.match_widths();
 
     let (cols, rows) = term_size().unwrap_or((80, 24));
     let enc = Encoding {
@@ -333,6 +334,11 @@ pub async fn run(
                         // it returns, the shell has continued our group: take the terminal back
                         // before anything is drawn, and let the SIGCONT that woke us pass
                         libc::kill(0, libc::SIGSTOP);
+                        // `bg` continues us without the terminal, which is nothing we can do
+                        // anything with: stop again, and what we run stays stopped, until `fg`
+                        while libc::tcgetpgrp(libc::STDIN_FILENO) != libc::getpgrp() {
+                            libc::kill(0, libc::SIGSTOP);
+                        }
                         for g in &others {
                             libc::kill(-g, libc::SIGCONT);
                         }

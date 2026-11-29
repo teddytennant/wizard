@@ -164,13 +164,54 @@ fn parse_keyboard_replies(b: &[u8]) -> (bool, bool) {
     (da1, kbd)
 }
 
-/// Ask for the kitty keyboard flags and a DA1, and read until DA1 or `timeout`. Raw mode must
-/// be on and nothing else may be reading the terminal yet.
+/// Ask for the kitty keyboard flags.
 fn probe_keyboard(timeout: Duration) -> bool {
+    parse_keyboard_replies(&ask(b"\x1b[?u", timeout)).1
+}
+
+/// Text that terminals draw at one of two widths: as the one character it is, or as the
+/// characters it is made of.
+pub const WIDTH_SAMPLES: [&str; 4] = [
+    "\u{26a0}\u{fe0f}",
+    "\u{1f1fa}\u{1f1f8}",
+    "\u{1f44d}\u{1f3fd}",
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+];
+
+/// The columns in the cursor reports (`CSI row ; column R`) in `b`, in order.
+fn parse_columns(b: &[u8]) -> Vec<usize> {
+    let text = String::from_utf8_lossy(b);
+    let report = |part: &str| {
+        let (_, column) = part.split_once('R')?.0.split_once(';')?;
+        column.parse::<usize>().ok()
+    };
+    text.split("\x1b[").filter_map(report).collect()
+}
+
+/// Whether the samples were drawn as one character each, from the columns the cursor was at
+/// after them. `None` when that cannot be told.
+pub fn cluster_widths_of(columns: &[usize]) -> Option<bool> {
+    if columns.len() != WIDTH_SAMPLES.len() {
+        return None;
+    }
+    let drawn = |cluster: bool| {
+        let width = |g: &str| crate::width::grapheme_width_in(g, cluster);
+        let pairs = WIDTH_SAMPLES.iter().zip(columns);
+        pairs.filter(|(g, c)| width(g) + 1 == **c).count()
+    };
+    let (cluster, apart) = (drawn(true), drawn(false));
+    (cluster != apart).then_some(cluster > apart)
+}
+
+/// Write `query` and a DA1 query, and read until the answer to that, which every terminal that
+/// answers anything gives, or `timeout`. Raw mode must be on and nothing else may be reading
+/// the terminal yet.
+fn ask(query: &[u8], timeout: Duration) -> Vec<u8> {
     use std::os::fd::{FromRawFd, IntoRawFd};
     let mut out = io::stdout();
-    if out.write_all(b"\x1b[?u\x1b[c").is_err() || out.flush().is_err() {
-        return false;
+    let sent = out.write_all(query).and_then(|()| out.write_all(b"\x1b[c"));
+    if sent.is_err() || out.flush().is_err() {
+        return Vec::new();
     }
     let (fd, opened) = if unsafe { sys::isatty(0) } == 1 {
         (0, false)
@@ -181,20 +222,19 @@ fn probe_keyboard(timeout: Duration) -> bool {
             .open("/dev/tty")
         {
             Ok(f) => (f.into_raw_fd(), true),
-            Err(_) => return false,
+            Err(_) => return Vec::new(),
         }
     };
     let end = std::time::Instant::now() + timeout;
     let mut got = Vec::new();
     let mut buf = [0u8; 256];
-    let kbd = loop {
-        let (da1, kbd) = parse_keyboard_replies(&got);
-        if da1 {
-            break kbd;
+    loop {
+        if parse_keyboard_replies(&got).0 {
+            break;
         }
         let left = end.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            break false;
+            break;
         }
         let mut fds = [sys::PollFd {
             fd,
@@ -205,19 +245,19 @@ fn probe_keyboard(timeout: Duration) -> bool {
         // SAFETY: one valid pollfd, and a buffer of the length passed to read.
         let n = unsafe { sys::poll(fds.as_mut_ptr(), 1, ms) };
         if n <= 0 {
-            break false;
+            break;
         }
         let n = unsafe { sys::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n <= 0 {
-            break false;
+            break;
         }
         got.extend_from_slice(&buf[..n as usize]);
-    };
+    }
     if opened {
         // SAFETY: the descriptor was opened above and is not used again.
         drop(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
     }
-    kbd
+    got
 }
 static HOOKS: Once = Once::new();
 
@@ -510,6 +550,26 @@ impl TermGuard {
         flag_set(F_G2027, true);
         self.grapheme = true;
         Ok(())
+    }
+
+    /// Have the terminal draw a character made of several as one (mode 2027), see how wide it
+    /// then draws some, and measure text the same way. Terminals differ in this with or without
+    /// the mode, and a multiplexer has a way of its own, so it is measured and not asked. Call
+    /// it before anything is laid out and anything else reads the terminal. What it draws is
+    /// erased.
+    pub fn match_widths(&mut self) -> io::Result<()> {
+        self.enable_grapheme_clusters()?;
+        let mut query = b"\x1b[?25l".to_vec();
+        for g in WIDTH_SAMPLES {
+            query.extend_from_slice(format!("\r{g}\x1b[6n").as_bytes());
+        }
+        query.extend_from_slice(b"\r\x1b[K");
+        if let Some(cluster) = cluster_widths_of(&parse_columns(&ask(&query, PROBE_TIMEOUT))) {
+            crate::width::set_cluster_widths(cluster);
+        }
+        let mut out = io::stdout();
+        out.write_all(b"\x1b[?25h")?;
+        out.flush()
     }
 
     /// Record that the app wraps its frames in mode 2026 (synchronized output), so a signal or
@@ -1020,5 +1080,21 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         assert_eq!(co.push::<()>(CtEvent::Mouse(m)), vec![Event::Mouse(m)]);
+    }
+
+    #[test]
+    fn the_width_model_is_the_one_the_terminal_drew() {
+        let replies = |c: [usize; 4]| {
+            let row = |c: &usize| format!("\x1b[7;{c}R");
+            let all: String = c.iter().map(row).collect();
+            parse_columns(format!("{all}\x1b[?62;22c").as_bytes())
+        };
+        assert_eq!(replies([3, 3, 3, 3]), [3, 3, 3, 3]);
+        assert_eq!(cluster_widths_of(&replies([3, 3, 3, 3])), Some(true));
+        // what Rex answers without mode 2027
+        assert_eq!(cluster_widths_of(&replies([2, 5, 5, 7])), Some(false));
+        // no answer, or not all of it, says nothing
+        assert_eq!(cluster_widths_of(&parse_columns(b"\x1b[?62;22c")), None);
+        assert_eq!(cluster_widths_of(&[3, 3]), None);
     }
 }

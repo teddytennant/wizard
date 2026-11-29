@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
@@ -172,11 +171,18 @@ pub fn width(s: &str) -> usize {
     s.graphemes(true).map(grapheme_width).sum()
 }
 
+/// As everything else here measures it, and as the terminal draws it (`match_widths`).
 fn grapheme_width(g: &str) -> usize {
-    if g.chars().all(char::is_control) {
-        return 0;
-    }
-    UnicodeWidthStr::width(g)
+    tuikit::width::grapheme_width(g)
+}
+
+/// Terminals draw it at different widths. That includes flags, which are two letters that some
+/// draw at two columns each.
+fn is_ambiguous(g: &str) -> bool {
+    use tuikit::width::grapheme_width_in;
+    let flag = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    let differs = || grapheme_width_in(g, true) != grapheme_width_in(g, false);
+    !g.is_ascii() && (g.chars().any(flag) || differs())
 }
 
 /// The longest prefix of `s` that fits in `cols`.
@@ -432,6 +438,9 @@ pub fn encode(line: &Line, enc: Encoding) -> String {
     out.push_str(&line.raw);
     let mut cur_style = Style::default();
     let mut cur_link: Option<&Arc<str>> = None;
+    // what follows one that can be drawn wider or narrower is put at its column, so that the
+    // row is as it was laid out either way. A row begins at the first one
+    let (mut col, mut place) = (0, false);
     for s in &line.spans {
         if s.text.is_empty() {
             continue;
@@ -454,10 +463,13 @@ pub fn encode(line: &Line, enc: Encoding) -> String {
             out.push_str(&sgr(s.style, enc.color));
             cur_style = s.style;
         }
-        for c in s.text.chars() {
-            if !c.is_control() {
-                out.push(c);
+        for g in s.text.graphemes(true) {
+            if std::mem::take(&mut place) {
+                out.push_str(&format!("\x1b[{}G", col + 1));
             }
+            out.extend(g.chars().filter(|c| !c.is_control()));
+            col += grapheme_width(g);
+            place = is_ambiguous(g);
         }
     }
     if cur_style != Style::default() {
@@ -574,5 +586,29 @@ mod tests {
         let l = Line::new(vec![plain("a\x1b[2Jb\x07")]);
         assert_eq!(encode(&l, Encoding::default()), "a[2Jb");
         assert_eq!(clean("x\x1b[31mred\x1b[0m\ty"), "xred    y");
+    }
+
+    #[test]
+    fn a_row_is_as_it_was_laid_out_however_wide_a_character_is_drawn() {
+        let enc = Encoding {
+            color: false,
+            links: false,
+        };
+        let row = |t: &str| encode(&Line::new(vec![plain(t)]), enc);
+        assert_eq!(
+            row("plain 日本 text"),
+            "plain 日本 text",
+            "nothing to place"
+        );
+        let flag = "\u{1f1fa}\u{1f1f8}";
+        let at = width("│ ") + width(flag) + 1;
+        assert_eq!(
+            row(&format!("│ {flag} x │")),
+            format!("│ {flag}\x1b[{at}G x │")
+        );
+        // also when what follows is in another style, and not when nothing does
+        let line = Line::new(vec![plain(flag), span("x", Style::default())]);
+        assert!(encode(&line, enc).ends_with("Gx"));
+        assert_eq!(row(flag), flag);
     }
 }
