@@ -3,6 +3,7 @@
 pub mod app;
 pub mod checks;
 pub mod feel;
+pub mod files;
 pub mod full;
 pub mod keys;
 pub mod live;
@@ -10,6 +11,7 @@ pub mod menu;
 pub mod motion;
 pub mod paste;
 pub mod piece;
+pub mod pop;
 pub mod run;
 pub mod screen;
 pub mod select;

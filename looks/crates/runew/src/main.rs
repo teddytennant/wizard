@@ -56,6 +56,8 @@ fn resume_command(by_wizard: bool, session: &str) -> String {
 
 struct Opts {
     cwd: PathBuf,
+    /// Be the viewer of the rune that listens here.
+    follow: Option<PathBuf>,
     resume: Option<String>,
     model: Option<String>,
     prompt: Option<String>,
@@ -67,6 +69,7 @@ struct Opts {
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>, String> {
     let mut cwd = None;
+    let mut follow = None;
     let mut resume = None;
     let mut model = None;
     let mut inline_mode =
@@ -96,6 +99,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
             }
             "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
             "--inline" => inline_mode = true,
+            // not in the help: rune runs this in a Rex split
+            "--follow" => follow = Some(PathBuf::from(value("--follow")?)),
             "-r" | "--resume" => resume = Some(value("--resume")?),
             "-m" | "--model" => model = Some(value("--model")?),
             "--" => rest = true,
@@ -111,6 +116,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
     }
     Ok(Ok(Opts {
         cwd,
+        follow,
         resume,
         model,
         prompt: (!words.is_empty()).then(|| words.join(" ")),
@@ -149,11 +155,16 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let mut log = std::env::var_os("RUNEW_LOG")
         .filter(|p| !p.is_empty())
         .and_then(|p| {
-            std::fs::OpenOptions::new()
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
+                .mode(0o600)
                 .open(p)
-                .ok()
+                .ok()?;
+            // the whole session is in it, and one that was there can be open to others
+            f.set_permissions(PermissionsExt::from_mode(0o600)).ok()?;
+            Some(f)
         });
     let fwd = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
@@ -260,7 +271,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match rt.block_on(real_main(o)) {
+    let done = match &o.follow {
+        Some(socket) => rt.block_on(runew::pop::follow(socket)),
+        None => rt.block_on(real_main(o)),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wizard-ui-rune: {e:#}");

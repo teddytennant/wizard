@@ -267,7 +267,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 8 | file paths and the working directory are links |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | copies what you select, and `ctrl+y` copies the last reply |
-| Rex | `ctrl+o` opens the whole session, every call's output uncut, in a split beside the pane, wrapped to the split; the next one replaces it |
+| Rex | `ctrl+o` opens the whole session in a split beside the pane, and again closes it. It is live, laid out to the width of the split, has the keys of the transcript view, and ends with rune. It is fed over a private socket; none of the session is written to disk for it |
 
 Keys: `?` on an empty composer lists them. Enter sends, or queues while a turn runs; Enter on an
 empty composer sends the next queued message at once, and `↑` takes it back to edit. Esc stops

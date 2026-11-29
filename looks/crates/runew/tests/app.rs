@@ -1765,3 +1765,103 @@ fn esc_and_ctrl_c_never_cancel_runes_own_command() {
     key(&mut app, KeyCode::Esc);
     assert_eq!(sent(&mut rx), [Request::Cancel]);
 }
+
+#[tokio::test]
+async fn the_viewer_in_a_split_is_sent_only_what_changed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut app, _rx) = app();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let busy = std::sync::Arc::new(AtomicBool::new(false));
+    let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    app.pop_opened(tx, busy.clone());
+    app.feed_pop();
+    assert!(
+        sent.try_recv().is_err() && app.pop_due().is_none(),
+        "not before its width"
+    );
+    app.pop_cols(50);
+    app.feed_pop();
+    let first: serde_json::Value = serde_json::from_str(&sent.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        (first["keep"].as_u64(), first["cols"].as_u64()),
+        (Some(0), Some(50))
+    );
+    assert!(
+        first["running"] == true && app.pop_due().is_none(),
+        "nothing changed since"
+    );
+
+    let mut call = running("1", agent_core::ToolKind::Execute, "execute", "make");
+    call.output = Some("line 1\n".into());
+    app.on_event(Event::Tool(call.clone()));
+    let wait = std::time::Duration::from_millis(300);
+    tokio::time::sleep(wait).await;
+    // one it has not read yet is not followed by another
+    app.feed_pop();
+    assert!(sent.try_recv().is_err() && app.pop_due().is_some());
+    busy.store(false, Ordering::SeqCst);
+    app.feed_pop();
+    let next: serde_json::Value = serde_json::from_str(&sent.try_recv().unwrap()).unwrap();
+    assert!(next["keep"].as_u64() > Some(0), "{next}");
+    assert!(next["rows"].to_string().contains("line 1"), "{next}");
+    // a new width is all of it again
+    busy.store(false, Ordering::SeqCst);
+    app.pop_cols(30);
+    tokio::time::sleep(wait).await;
+    app.feed_pop();
+    let wide: serde_json::Value = serde_json::from_str(&sent.try_recv().unwrap()).unwrap();
+    assert_eq!(wide["cols"].as_u64(), Some(30));
+}
+
+#[test]
+fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over() {
+    let (mut app, _rx) = app();
+    (app.cols, app.rows) = (60, 20);
+    let mut rows = runew::app::Rows::default();
+    let mut check = |app: &App, what: &str| {
+        let before = rows.all.clone();
+        let keep = rows.update(app, 60);
+        assert_eq!(rows.all, app.transcript_rows(60), "after {what}");
+        assert_eq!(
+            rows.all[..keep],
+            before[..keep],
+            "what it keeps, after {what}"
+        );
+        (keep, rows.all.len())
+    };
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    let (_, sent) = check(&app, "the message");
+    app.on_event(Event::ThoughtDelta("let me see".into()));
+    let (keep, _) = check(&app, "a thought");
+    assert_eq!(keep, sent, "what is done stays");
+    app.on_event(Event::TextDelta("Working through item 1.".into()));
+    app.on_event(Event::TextDelta(" Working through item 2.".into()));
+    check(&app, "text");
+    let mut v = runew::view::View::default();
+    let frame = v.frame(&app, 20);
+    assert!(
+        frame.contains("let me see") && frame.contains("item 2."),
+        "{frame}"
+    );
+    app.on_event(Event::TextDelta(" Working through item 3.".into()));
+    assert!(v.frame(&app, 20).contains("item 3."), "it is live");
+    let call = running("a", agent_core::ToolKind::Other, "task", "look around");
+    app.on_event(Event::Tool(call.clone()));
+    check(&app, "a subagent");
+    let mut step = running("s", agent_core::ToolKind::Read, "read_file", "in.rs");
+    step.parent_id = Some("a".into());
+    app.on_event(Event::Tool(step.clone()));
+    check(&app, "its step");
+    app.on_event(Event::Tool(finished(call)));
+    check(&app, "its end");
+    app.on_event(Event::Tool(finished(step)));
+    check(&app, "a step that ended after it");
+    let id = app.shell_started("make");
+    app.shells[0].push("built\n");
+    check(&app, "a shell command");
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.shell_done(id, Some(0));
+    check(&app, "the end of both");
+}

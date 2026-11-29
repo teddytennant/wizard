@@ -30,6 +30,8 @@ pub struct View {
     pub note: String,
     pub select: Selector,
     window: Window,
+    /// The session here, for the view in rune itself.
+    session: crate::app::Rows,
 }
 
 /// Enter the alternate screen, with wheel scrolling sent as arrow keys (mode 1007) since rune
@@ -37,27 +39,80 @@ pub struct View {
 pub const ENTER: &str = "\x1b[?1049h\x1b[?1007h\x1b[H\x1b[2J";
 pub const LEAVE: &str = "\x1b[2J\x1b[?1007l\x1b[?1049l";
 
+/// What the session is doing, for the last row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub waiting: bool,
+    pub running: bool,
+}
+
+impl State {
+    pub fn of(app: &App) -> State {
+        State {
+            waiting: app.pending.is_some(),
+            running: app.turn.is_some(),
+        }
+    }
+}
+
 impl View {
     fn refresh(&mut self, app: &App) {
         let key = (app.transcript_stamp(), app.cols);
         if key != self.key || self.lines.is_empty() {
-            let (before, wide) = (self.lines.len(), self.key.1);
-            self.lines = app.transcript_rows(app.cols);
-            self.rows = self.lines.iter().map(|l| l.text().to_lowercase()).collect();
-            self.key = key;
-            if wide != app.cols {
-                // its rows are not these rows any more
-                self.select.clear();
-            } else if self.up > 0 {
-                // it grew below a reader who scrolled up: they stay where they are
-                self.up = (self.up + self.lines.len()).saturating_sub(before);
-            }
+            let keep = self.session.update(app, app.cols);
+            let rows = self.session.all[keep..].to_vec();
+            self.set(keep, rows, key);
         }
+    }
+
+    /// New rows after the first `keep`, and what they all are of and their width.
+    pub fn set(&mut self, keep: usize, lines: Vec<Line>, key: ((usize, usize, usize), usize)) {
+        let (before, wide) = (self.lines.len(), self.key.1);
+        self.lines.truncate(keep);
+        self.rows.truncate(keep);
+        self.rows
+            .extend(lines.iter().map(|l| l.text().to_lowercase()));
+        self.lines.extend(lines);
+        self.key = key;
+        if wide != key.1 {
+            // its rows are not these rows any more
+            self.select.clear();
+        } else if self.up > 0 {
+            // it grew below a reader who scrolled up: they stay where they are
+            self.up = (self.up + self.lines.len()).saturating_sub(before);
+        }
+    }
+
+    /// What the mouse did. The text to copy, when it selected some.
+    pub fn mouse(&mut self, m: crossterm::event::MouseEvent) -> Option<String> {
+        use crossterm::event::{MouseButton::Left, MouseEventKind as Kind};
+        let (row, col) = (m.row as usize, m.column as usize);
+        match m.kind {
+            Kind::ScrollUp => self.up += 3,
+            Kind::ScrollDown => self.up = self.up.saturating_sub(3),
+            Kind::Down(Left) if row < self.window.rows => self.select.down(self.window, row, col),
+            Kind::Drag(Left) => self.select.drag(self.window, row, col),
+            Kind::Up(Left) if self.select.up() => {
+                let text = self.selected();
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+                // nothing shows as selected, so Esc must not go to dropping it
+                self.select.clear();
+            }
+            _ => {}
+        }
+        None
     }
 
     /// The frame: the visible window of the transcript and one status row.
     pub fn frame(&mut self, app: &App, rows: usize) -> String {
         self.refresh(app);
+        self.draw(app.cols, rows, app.caps.no_color, State::of(app))
+    }
+
+    /// The frame of the rows there are.
+    pub fn draw(&mut self, cols: usize, rows: usize, no_color: bool, state: State) -> String {
         let body = rows.saturating_sub(1).max(1);
         let total = self.lines.len();
         let max_up = total.saturating_sub(body);
@@ -70,7 +125,7 @@ impl View {
             total,
         };
         let enc = Encoding {
-            color: !app.caps.no_color,
+            color: !no_color,
             links: true,
         };
         let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[H");
@@ -79,13 +134,13 @@ impl View {
             if let Some(l) = self.lines.get(start + i) {
                 let l = self.highlight(l.clone(), start + i);
                 let l = self.select.paint(start + i, l);
-                out.push_str(&encode(&l.truncate(app.cols), enc));
+                out.push_str(&encode(&l.truncate(cols), enc));
             }
             out.push_str("\r\n");
         }
         out.push_str("\x1b[K");
         out.push_str(&encode(
-            &self.status(app, start, end, total).truncate(app.cols),
+            &self.status(state, start, end, total).truncate(cols),
             enc,
         ));
         out.push_str("\x1b[?2026l");
@@ -124,7 +179,7 @@ impl View {
         l
     }
 
-    fn status(&self, app: &App, start: usize, end: usize, total: usize) -> Line {
+    fn status(&self, state: State, start: usize, end: usize, total: usize) -> Line {
         let mut l = Line::new(vec![span(" transcript ", style::accent())]);
         if let Some(t) = &self.typing {
             l.push(span(format!("/{t}"), style::bold()));
@@ -137,12 +192,12 @@ impl View {
             format!("{}-{end} of {total}", start + 1)
         };
         l.push(span(pos, style::dim()));
-        if app.pending.is_some() {
+        if state.waiting {
             l.push(span(
                 "  · wizard is waiting for your answer · q",
                 style::warn(),
             ));
-        } else if app.turn.is_some() {
+        } else if state.running {
             l.push(span("  · running, live", style::dim()));
         }
         if !self.note.is_empty() {

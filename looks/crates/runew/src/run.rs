@@ -1,7 +1,6 @@
 //! The loop: terminal in, frames out, and the few things that take the terminal away for a
 //! moment (a pager, `$EDITOR`, ctrl+z).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use agent_core::{Event, Request};
@@ -21,6 +20,13 @@ pub enum Msg {
     Files(Vec<String>),
     /// What was on the clipboard, for ctrl+v.
     Image(Option<std::path::PathBuf>),
+    /// The viewer in a Rex split connected, said how wide it is, or is gone, and why.
+    PopOpen(
+        UnboundedSender<String>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ),
+    PopCols(usize),
+    PopGone(Option<String>),
     ShellOutput {
         id: usize,
         text: String,
@@ -211,6 +217,7 @@ pub async fn run(
                 }
             }
             app.expire();
+            app.feed_pop();
             if app.progress_due().is_some_and(|d| d.is_zero()) {
                 app.send_progress();
             }
@@ -257,24 +264,14 @@ pub async fn run(
                 Effect::Redraw => {
                     termcap::emit(&screen.clear());
                 }
-                Effect::Pager { title, text } => {
-                    if app.caps.in_rex() {
-                        match rex_split(app, &title, &text) {
-                            Ok(id) => {
-                                app.popout_block = id;
-                                app.flash("opened beside this pane · q closes it");
-                            }
-                            Err(e) => app.flash(format!("rex split failed: {e}")),
+                Effect::PopOut => {
+                    let dir = crate::files::socket_dir("rune-view");
+                    match crate::pop::listen(&dir, msg_tx.clone()) {
+                        Ok(l) => {
+                            crate::pop::open(app, l.path(), msg_tx.clone());
+                            app.pop_listener = Some(l);
                         }
-                    } else {
-                        termcap::emit(&screen.clear());
-                        input_ctl.pause();
-                        guard.suspend();
-                        let _ = page(&text);
-                        let _ = guard.resume();
-                        app.send_progress();
-                        input_ctl.resume();
-                        screen.forget();
+                        Err(e) => app.flash(format!("{e:#}")),
                     }
                 }
                 Effect::EditDraft => {
@@ -374,7 +371,10 @@ pub async fn run(
         let wait = if app.animating() || edge != 0 {
             Some(feel::TICK)
         } else {
-            app.progress_due()
+            [app.progress_due(), app.pop_due()]
+                .into_iter()
+                .flatten()
+                .min()
         };
         let first = match wait {
             Some(d) => tokio::select! {
@@ -519,6 +519,14 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::Image(None)) => {
             app.flash("no image on the clipboard of the machine rune runs on")
         }
+        TermEvent::Msg(Msg::PopOpen(tx, busy)) => app.pop_opened(tx, busy),
+        TermEvent::Msg(Msg::PopCols(cols)) => app.pop_cols(cols),
+        TermEvent::Msg(Msg::PopGone(why)) => {
+            (app.pop, app.pop_listener) = (None, None);
+            if let Some(why) = why {
+                app.flash(why);
+            }
+        }
         TermEvent::Msg(Msg::ShellOutput { id, text }) => {
             if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
                 s.push(&text);
@@ -539,28 +547,13 @@ fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
     use crossterm::event::{MouseButton::Left, MouseEventKind as Kind};
     let Render::Full(f) = screen else { return };
     let (row, col) = (m.row as usize, m.column as usize);
-    let mut copied = None;
-    if let Some(v) = app.view.as_mut() {
-        match m.kind {
-            Kind::ScrollUp => v.up += 3,
-            Kind::ScrollDown => v.up = v.up.saturating_sub(3),
-            Kind::Down(Left) if row < v.window().rows => v.select.down(v.window(), row, col),
-            Kind::Drag(Left) => v.select.drag(v.window(), row, col),
-            Kind::Up(Left) if v.select.up() => {
-                let text = v.selected();
-                if text.trim().is_empty() {
-                    v.select.clear();
-                }
-                copied = Some(text);
-            }
-            _ => {}
+    if let Some(text) = app.view.as_mut().and_then(|v| v.mouse(m)) {
+        app.copy_selected(&text);
+        if let Some(v) = app.view.as_mut() {
+            v.note = crate::transcript::copied(&text);
         }
-        if let Some(text) = copied.filter(|t: &String| !t.trim().is_empty()) {
-            app.copy_selected(&text);
-            if let (Some(v), Some((said, _))) = (app.view.as_mut(), &app.flash) {
-                v.note = said.clone();
-            }
-        }
+    }
+    if app.view.is_some() {
         return;
     }
     match m.kind {
@@ -582,96 +575,4 @@ fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
         }
         _ => {}
     }
-}
-
-fn scratch_file(stem: &str, text: &str) -> Result<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("rune");
-    std::fs::create_dir_all(&dir)?;
-    let safe: String = stem
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .take(40)
-        .collect();
-    let path = dir.join(format!("{}-{safe}.txt", std::process::id()));
-    std::fs::write(&path, text)?;
-    Ok(path)
-}
-
-/// The text in a Rex split to the right of this pane. `q` closes it.
-/// The next pop-out replaces the last one rather than stacking another beside it. Returns
-/// the new block's id.
-fn rex_split(app: &App, title: &str, text: &str) -> Result<Option<String>> {
-    let path = scratch_file(title, text)?;
-    if let Some(old) = &app.popout_block {
-        let mut close = std::process::Command::new("rex");
-        close.args(["block", "close"]);
-        if let Some(s) = &app.caps.rex_session {
-            close.args(["-s", s]);
-        }
-        let _ = close
-            .arg(old)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    let mut cmd = std::process::Command::new("rex");
-    cmd.arg("split");
-    if let Some(s) = &app.caps.rex_session {
-        cmd.args(["-s", s]);
-    }
-    if let Some(b) = &app.caps.rex_block {
-        cmd.args(["-b", b]);
-    }
-    let label: String = title.chars().take(40).collect();
-    cmd.args([
-        "--split=right",
-        "--ratio",
-        "45",
-        "--json",
-        "--label",
-        &label,
-        "-c",
-    ])
-    .arg(&app.cwd)
-    .args(["--", "less", "-R", "-+F", "+G"])
-    .arg(&path)
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped());
-    let out = cmd.output().context("running rex")?;
-    if !out.status.success() {
-        let e = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("{}", e.lines().next().unwrap_or("failed"));
-    }
-    let id = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-        .ok()
-        .and_then(|v| v.get("block_ids")?.get(0)?.as_str().map(str::to_string));
-    Ok(id)
-}
-
-/// The text in `$PAGER` (or `less -R`), taking the terminal until it quits.
-fn page(text: &str) -> Result<()> {
-    let path = scratch_file("view", text)?;
-    let pager = std::env::var("PAGER")
-        .ok()
-        .filter(|p| !p.trim().is_empty() && !p.contains("cat"));
-    let status = match pager {
-        Some(p) => std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("{p} \"$1\""))
-            .arg("sh")
-            .arg(&path)
-            .status(),
-        None => std::process::Command::new("less")
-            .args(["-R", "-+F", "-+X", "+G"])
-            .arg(&path)
-            .status(),
-    };
-    let _ = std::fs::remove_file(&path);
-    status.context("running the pager")?;
-    Ok(())
 }

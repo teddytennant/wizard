@@ -101,6 +101,14 @@ pub fn is_listing(call: &ToolCall) -> bool {
     )
 }
 
+/// What copying `text` is said to have done.
+pub fn copied(text: &str) -> String {
+    match text.lines().count() {
+        1 => format!("copied {}", count(text.chars().count(), "char", "chars")),
+        n => format!("copied {n} lines"),
+    }
+}
+
 /// `1 line`, `3 lines`.
 pub fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {

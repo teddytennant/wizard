@@ -188,19 +188,8 @@ fn plain_path(image: &Path, dir: &Path) -> std::io::Result<PathBuf> {
 
 /// A new empty file in `dir` that only the user can read, `name` at its end.
 fn private_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    // in a shared /tmp it can be one somebody else made first, or a link to anywhere
-    let made = std::fs::symlink_metadata(dir)?;
-    // SAFETY: geteuid has no preconditions.
-    let ours = made.uid() == unsafe { libc::geteuid() };
-    if !made.is_dir() || !ours || made.mode() & 0o077 != 0 {
-        let text = format!("{} is open to other users", dir.display());
-        return Err(std::io::Error::other(text));
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::files::private_dir(dir)?;
     for n in 0..10_000 {
         let path = dir.join(format!("{}-{n}-{name}", std::process::id()));
         let new = std::fs::OpenOptions::new()
@@ -220,10 +209,7 @@ fn private_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 /// Where rune keeps images it had to write: wizard reads one when the message is sent, and a
 /// message can wait in the queue or come back later.
 pub fn image_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("rune-images")
+    crate::files::runtime_dir("rune-images")
 }
 
 /// The image on the clipboard of the machine rune runs on, written to a file in `dir`.

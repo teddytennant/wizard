@@ -27,8 +27,8 @@ use crate::transcript::{self, INDENT};
 /// the terminal away for a while.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    /// Show this text in a pager, or a Rex split beside us.
-    Pager { title: String, text: String },
+    /// Open the session in a Rex split beside us.
+    PopOut,
     /// Edit the draft in `$EDITOR`.
     EditDraft,
     /// Attach the image on the clipboard.
@@ -347,8 +347,9 @@ pub struct App {
     pub hold: Option<Hold>,
     /// When Esc was last pressed with nothing to stop, for Esc Esc.
     pub esc_at: Option<Instant>,
-    /// The Rex block a pop-out opened, replaced by the next one.
-    pub popout_block: Option<String>,
+    /// The viewer in a Rex split, and the socket it is fed over.
+    pub pop: Option<crate::pop::Pop>,
+    pub pop_listener: Option<crate::pop::Listener>,
     /// Everything finished this session, whole, for ctrl+o.
     pub log: Vec<LogEntry>,
     pub feel: FeelState,
@@ -435,14 +436,7 @@ impl FeelState {
             .map(|&i| feel::VERBS[i % feel::VERBS.len()].0)
             .collect();
         let body = serde_json::json!({ "verbs": words });
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // write and rename, so a kill mid-write leaves the old file
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, body.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
+        let _ = tuikit::private::write_replace(file, body.to_string().as_bytes());
     }
 }
 
@@ -518,7 +512,8 @@ impl App {
             rewinding: None,
             hold: None,
             esc_at: None,
-            popout_block: None,
+            pop: None,
+            pop_listener: None,
             log: Vec::new(),
             feel: FeelState::default(),
             quiet_queue: std::collections::VecDeque::new(),
@@ -1731,13 +1726,7 @@ impl App {
             return;
         }
         termcap::emit(&termcap::copy_seq(&self.caps, text));
-        self.flash(match text.lines().count() {
-            1 => format!(
-                "copied {}",
-                transcript::count(text.chars().count(), "char", "chars")
-            ),
-            n => format!("copied {n} lines"),
-        });
+        self.flash(transcript::copied(text));
     }
 
     /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a
@@ -1750,21 +1739,12 @@ impl App {
             return;
         }
         if self.caps.in_rex() {
-            // the split takes 45% of this pane, less its border
-            let width = (self.cols * 45 / 100).saturating_sub(2).max(30);
-            let enc = crate::text::Encoding {
-                color: !self.caps.no_color,
-                links: false,
-            };
-            let mut text = String::new();
-            for r in self.transcript_rows(width) {
-                text.push_str(&crate::text::encode(&r, enc));
-                text.push('\n');
+            // it is live, so there is one, and the same key closes it
+            if self.pop_listener.take().is_some() {
+                self.pop = None;
+            } else {
+                self.effects.push(Effect::PopOut);
             }
-            self.effects.push(Effect::Pager {
-                title: "transcript".into(),
-                text,
-            });
         } else {
             // the loop enters the alternate screen before it draws the first frame of it
             self.view = Some(crate::view::View::default());
@@ -1798,6 +1778,14 @@ impl App {
     /// subagent's steps, the thinking, and where a rewind cut the conversation. The scrollback
     /// keeps a few lines of each call; this is where the rest is.
     pub fn transcript_rows(&self, cols: usize) -> Vec<Line> {
+        let mut rows = self.logged_rows(cols);
+        rows.extend(self.live_rows(cols));
+        rows
+    }
+
+    /// The part that is done. It takes long to lay out in a long session, and only changes
+    /// when [`App::logged_stamp`] does.
+    pub fn logged_rows(&self, cols: usize) -> Vec<Line> {
         let mut rows: Vec<Line> = Vec::new();
         for entry in &self.log {
             match entry {
@@ -1811,14 +1799,7 @@ impl App {
                     rows.push(Line::blank());
                 }
                 LogEntry::Thought(t) => {
-                    for l in crate::text::clean(t).lines() {
-                        let row = Line::new(vec![
-                            plain(" ".repeat(INDENT)),
-                            span("∴ ", style::dim()),
-                            span(l.to_string(), style::italic_dim()),
-                        ]);
-                        rows.extend(crate::text::wrap(&row, cols, INDENT + 2));
-                    }
+                    rows.extend(thought_rows(t, cols));
                     rows.push(Line::blank());
                 }
                 LogEntry::Notice(level, t) => {
@@ -1832,8 +1813,23 @@ impl App {
                 LogEntry::Call(c) => rows.extend(self.call_rows(c, cols)),
             }
         }
-        // what is running goes last, with what it has printed and done so far
+        rows
+    }
+
+    /// The part that is still going on: what is being thought and written, what is running
+    /// and what it has printed and done so far, and what waits for an answer.
+    pub fn live_rows(&self, cols: usize) -> Vec<Line> {
+        let mut rows: Vec<Line> = Vec::new();
         if let Some(turn) = &self.turn {
+            let thought = &turn.thought[turn.thought_logged..];
+            if !thought.trim().is_empty() {
+                rows.extend(thought_rows(thought, cols));
+                rows.push(Line::blank());
+            }
+            if !turn.text.trim().is_empty() {
+                rows.extend(transcript::markdown(&turn.text, cols));
+                rows.push(Line::blank());
+            }
             for c in turn.running.iter().filter_map(|id| self.calls.get(id)) {
                 rows.extend(self.call_rows(c, cols));
             }
@@ -1860,16 +1856,30 @@ impl App {
 
     /// Changes whenever `transcript_rows` does.
     pub fn transcript_stamp(&self) -> (usize, usize, usize) {
-        let size = |c: &ToolCall| {
-            let input = c.title.len() + c.diff.as_ref().map_or(0, |d| d.new.len());
-            input + c.output.as_ref().map_or(0, String::len) + c.status as usize
-        };
-        let running = self.turn.as_ref().map_or(0, |t| t.running.len());
+        let turn = self.turn.as_ref();
+        let running = turn.map_or(0, |t| t.running.len());
+        let said = turn.map_or(0, |t| t.text.len() + t.thought.len());
         let shells: usize = self.shells.iter().map(|s| 1 + s.output.len()).sum();
         (
             self.log.len() + usize::from(self.pending.is_some()),
-            self.calls.values().map(size).sum::<usize>() + shells,
+            self.calls.values().map(call_size).sum::<usize>() + shells + said,
             self.calls.len() * 64 + running,
+        )
+    }
+
+    /// Changes whenever `logged_rows` does: with an entry, or a step of a subagent that is in
+    /// one.
+    pub fn logged_stamp(&self) -> (usize, usize, usize) {
+        let running = self.turn.as_ref().map_or(&[][..], |t| &t.running);
+        let steps = self.calls.values().filter(|c| {
+            let parent = c.parent_id.as_ref();
+            parent.is_some_and(|p| !running.contains(p))
+        });
+        let steps = steps.fold((0, 0), |(n, size), c| (n + 1, size + call_size(c)));
+        (
+            self.log.len(),
+            steps.1,
+            steps.0 * 64 + self.quiet_calls.len(),
         )
     }
 
@@ -2233,18 +2243,9 @@ impl App {
         let Some(file) = &self.history_file else {
             return;
         };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let line = serde_json::json!({"text": text, "cwd": self.cwd.display().to_string()});
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file)
-        {
-            let _ = writeln!(f, "{line}");
-        }
+        // every message is in it, and what was pasted
+        let _ = tuikit::private::append(file, format!("{line}\n").as_bytes());
     }
 
     pub fn load_history(&mut self, file: PathBuf) {
@@ -2258,6 +2259,55 @@ impl App {
             self.editor.set_history(entries.into_iter().skip(skip));
         }
         self.history_file = Some(file);
+    }
+}
+
+/// Grows with what a call shows.
+fn call_size(c: &ToolCall) -> usize {
+    let input = c.title.len() + c.diff.as_ref().map_or(0, |d| d.new.len());
+    input + c.output.as_ref().map_or(0, String::len) + c.status as usize
+}
+
+fn thought_rows(text: &str, cols: usize) -> Vec<Line> {
+    let row = |l: &str| {
+        Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span("∴ ", style::dim()),
+            span(l.to_string(), style::italic_dim()),
+        ])
+    };
+    let text = crate::text::clean(text);
+    let rows = text.lines().map(row);
+    rows.flat_map(|r| crate::text::wrap(&r, cols, INDENT + 2))
+        .collect()
+}
+
+/// The rows of the session at one width, kept up to date without laying out again what is
+/// done.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub all: Vec<Line>,
+    /// How many of them are of what is done, and what they are of.
+    done: usize,
+    of: Option<((usize, usize, usize), usize)>,
+}
+
+impl Rows {
+    /// Bring it up to date. The first row that is different.
+    pub fn update(&mut self, app: &App, cols: usize) -> usize {
+        let same = |a: &[Line], b: &[Line]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        let of = Some((app.logged_stamp(), cols));
+        let mut new = Vec::new();
+        let mut from = self.done;
+        if self.of != of {
+            new = app.logged_rows(cols);
+            (from, self.done, self.of) = (0, new.len(), of);
+        }
+        new.extend(app.live_rows(cols));
+        let keep = same(&self.all[from..], &new);
+        self.all.truncate(from + keep);
+        self.all.extend(new.drain(keep..));
+        from + keep
     }
 }
 
