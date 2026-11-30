@@ -562,8 +562,18 @@ fn skipped_mcp_line(pending: &[String]) -> Option<String> {
     ))
 }
 
-/// One completion review. `Some(prompt)` is the rework turn it asked for;
-/// `None` means the run may finish.
+/// What one completion review found.
+enum Reviewed {
+    /// Nothing to fix, or the reviewer had nothing to say.
+    Pass,
+    /// Something is wrong. `rework` is the turn that may fix it, while this
+    /// claim still has a round left.
+    Fail { why: String, rework: Option<String> },
+    /// The reviewer could not run, so nothing is known either way.
+    NotRun,
+}
+
+/// One completion review.
 ///
 /// A reviewer that could not run at all does not fail the run. Nothing about
 /// the work is known either way at that point, and ending a run that may be
@@ -576,7 +586,7 @@ async fn run_completion_review(
     rounds_used: u32,
     budget: Option<Duration>,
     events: &mpsc::Sender<AgentEvent>,
-) -> Option<String> {
+) -> Reviewed {
     let notice = |message: String| async move {
         let _ = events.send(AgentEvent::Notice(message)).await;
     };
@@ -588,24 +598,17 @@ async fn run_completion_review(
                 "review could not run ({err:#}); the claim of done was not checked"
             ))
             .await;
-            return None;
+            return Reviewed::NotRun;
         }
     };
     notice(format!("review: {}", verdict.summary())).await;
-    match critic::plan_after_review(claim, &verdict, rounds_used) {
+    let rework = match critic::plan_after_review(claim, &verdict, rounds_used) {
         critic::ReviewAction::Rework(prompt) => Some(prompt),
-        critic::ReviewAction::Accept => {
-            // Out of rounds with the review still unhappy. The work lands
-            // because arguing costs more than it finds, but the run must not
-            // go quiet about it.
-            if let critic::ReviewVerdict::Fail(why) = &verdict {
-                notice(format!(
-                    "review still failing after its rework round: {why}"
-                ))
-                .await;
-            }
-            None
-        }
+        critic::ReviewAction::Accept => None,
+    };
+    match verdict {
+        critic::ReviewVerdict::Fail(why) => Reviewed::Fail { why, rework },
+        critic::ReviewVerdict::Pass | critic::ReviewVerdict::Unclear => Reviewed::Pass,
     }
 }
 
@@ -1042,6 +1045,11 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Reviews spent on the claim currently being judged. Reset when one lands,
     // so a continuous mission gets a review per cycle rather than one ever.
     let mut review_rounds: u32 = 0;
+    // A one-shot run's review that said FAIL and has not been answered by a
+    // later PASS: the effect count when it failed, and what it found. Still
+    // set at the end, the run does not exit 0. A continuous run has its goal
+    // critic for the second look, and no exit code to speak of.
+    let mut review_failed: Option<(u64, String)> = None;
     // Effect count (files written, commands run) as of the last claim that
     // landed. A turn that only read and then said it was finished has nothing
     // for a reviewer to look at.
@@ -1258,45 +1266,90 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                     critic::last_reply(agent.history()).unwrap_or_default();
                                 let claim =
                                     critic::Claim::for_run(config.continuous, &goal, &report);
-                                let rework = match critic::plan_review(
-                                    review_on,
-                                    agent.effects().saturating_sub(effects_mark),
-                                    review_rounds,
-                                    secs_left(deadline),
-                                ) {
-                                    Err(_)
-                                        if critic::plan_self_check(
-                                            self_check_on,
-                                            agent.effects().saturating_sub(effects_mark),
-                                            review_rounds,
-                                            turn_began.elapsed().as_secs(),
-                                        ) =>
+                                let failed_at = review_failed.as_ref().map(|(at, _)| *at);
+                                let rework = if let Some(failed_at) = failed_at {
+                                    // The rework a failed review asked for is
+                                    // over. "Fixed" is the claim that already
+                                    // failed once, so the machine is read once
+                                    // more when the turn changed anything, and
+                                    // that verdict is final. An unchanged tree
+                                    // has its answer already.
+                                    if critic::plan_review(
+                                        review_on,
+                                        agent.effects().saturating_sub(failed_at),
+                                        0,
+                                        secs_left(deadline),
+                                    )
+                                    .is_ok()
                                     {
-                                        review_rounds = review_rounds.saturating_add(1);
-                                        Some(critic::SELF_CHECK_PROMPT.to_string())
-                                    }
-                                    Err(skip) => {
-                                        tracing::debug!(
-                                            "completion review skipped: {}",
-                                            skip.summary()
-                                        );
-                                        None
-                                    }
-                                    Ok(()) => {
-                                        review_rounds = review_rounds.saturating_add(1);
-                                        stamp(
-                                            mission_state.as_mut(),
-                                            &project_root,
-                                            format!("cycle {iteration}: reviewing the claim"),
-                                        );
-                                        run_completion_review(
+                                        match run_completion_review(
                                             &agent,
                                             claim,
-                                            review_rounds,
+                                            critic::REVIEW_MAX_ROUNDS + 1,
                                             secs_left(deadline).map(Duration::from_secs),
                                             &tx,
                                         )
                                         .await
+                                        {
+                                            Reviewed::Pass => review_failed = None,
+                                            Reviewed::Fail { why, .. } => {
+                                                review_failed = Some((agent.effects(), why));
+                                            }
+                                            Reviewed::NotRun => {}
+                                        }
+                                    }
+                                    None
+                                } else {
+                                    match critic::plan_review(
+                                        review_on,
+                                        agent.effects().saturating_sub(effects_mark),
+                                        review_rounds,
+                                        secs_left(deadline),
+                                    ) {
+                                        Err(_)
+                                            if critic::plan_self_check(
+                                                self_check_on,
+                                                agent.effects().saturating_sub(effects_mark),
+                                                review_rounds,
+                                                turn_began.elapsed().as_secs(),
+                                            ) =>
+                                        {
+                                            review_rounds = review_rounds.saturating_add(1);
+                                            Some(critic::SELF_CHECK_PROMPT.to_string())
+                                        }
+                                        Err(skip) => {
+                                            tracing::debug!(
+                                                "completion review skipped: {}",
+                                                skip.summary()
+                                            );
+                                            None
+                                        }
+                                        Ok(()) => {
+                                            review_rounds = review_rounds.saturating_add(1);
+                                            stamp(
+                                                mission_state.as_mut(),
+                                                &project_root,
+                                                format!("cycle {iteration}: reviewing the claim"),
+                                            );
+                                            match run_completion_review(
+                                                &agent,
+                                                claim,
+                                                review_rounds,
+                                                secs_left(deadline).map(Duration::from_secs),
+                                                &tx,
+                                            )
+                                            .await
+                                            {
+                                                Reviewed::Fail { why, rework } => {
+                                                    if !config.continuous {
+                                                        review_failed =
+                                                            Some((agent.effects(), why));
+                                                    }
+                                                    rework
+                                                }
+                                                Reviewed::Pass | Reviewed::NotRun => None,
+                                            }
+                                        }
                                     }
                                 };
                                 if let Some(prompt) = rework {
@@ -1591,6 +1644,14 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         }
     }
 
+    if let Some((_, why)) = &review_failed {
+        let line = format!("review still failing after its rework round: {why}");
+        let _ = tx.send(AgentEvent::Notice(line.clone())).await;
+        if !text_mode {
+            crate::output::eprint_line(&format!("wizard: {line}"));
+        }
+    }
+
     // Last stamp of the run, so a mission file left behind says how it ended
     // rather than freezing on whatever the final cycle was doing.
     if let Some(mission) = mission_state.as_mut() {
@@ -1754,8 +1815,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
     // Gates outrank the loop's own reason for stopping: a caller scripting
     // `wizard … && deploy` is asking whether the work is verified, not why the
-    // loop exited.
-    Ok(crate::gates::exit_code(final_reason, gates.as_ref()))
+    // loop exited. A review that still fails is the same answer for a run
+    // that would otherwise report success.
+    match crate::gates::exit_code(final_reason, gates.as_ref()) {
+        0 if review_failed.is_some() => Ok(critic::EXIT_REVIEW_FAILED),
+        code => Ok(code),
+    }
 }
 
 #[cfg(test)]

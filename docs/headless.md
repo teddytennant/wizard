@@ -92,7 +92,12 @@ request and the machine, checks that what the request named exists and is not
 empty, runs the request's own acceptance command when it states one, and returns
 `PASS` or `FAIL`. A `FAIL` goes back to the agent as one more turn, with what is
 wrong; the rework turn does not consume `--loop`, which is the budget for the
-work itself. The review's own bound is one round.
+work itself. The review's own bound is one round of feedback.
+
+A `FAIL` is not cleared by the agent saying "fixed". When the rework turn of a
+one-shot run changed anything, the reviewer looks once more, and that verdict is
+final. If it fails again, or the rework changed nothing, the run ends with
+`review still failing after its rework round: ...` and exit code 6.
 
 The review is skipped when the turn wrote nothing and ran nothing, when the claim
 has already had its round, and in the last minute of `--max-hours`. The verdict arrives as a notice, so it

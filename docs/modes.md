@@ -162,6 +162,7 @@ Reaching a limit is not success. The exit code says whether the work is verified
 |------|---------|
 | `0` | The run finished and every gate passed (or none was configured) |
 | `5` | A gate was failing when the run ended, however it ended: attempts spent, `--max-hours`, or an operator stop |
+| `6` | No gate was failing, but the [completion review](#completion-review) said `FAIL` and no later review passed |
 | `2` / `3` / `4` | The usual step-budget / breaker / time-limit codes, for runs that never reached a gate check |
 
 The failing gate is named on the last line of output (on stderr under
@@ -198,7 +199,10 @@ tools plus `execute`, so it can run the check; it has no tool that writes a file
 so it cannot quietly finish the work itself.
 
 Then `PASS` and the run finishes, or `FAIL` and what is wrong goes back as one
-more turn. One more, not a conversation. A second reviewer over the first, or a
+more turn. In a one-shot run that changed something in its rework turn, the
+reviewer then looks once more and that verdict is final: a second `FAIL`, or a
+rework that changed nothing, ends the run with exit code 6 instead of 0. One
+round of feedback, not a conversation. A second reviewer over the first, or a
 third round of "it is done" / "no it is not", costs a model call each and finds
 less than the first pass did; whatever survives one round of specific feedback
 is not going to fall to another round of the same prompt.
