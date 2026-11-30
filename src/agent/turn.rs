@@ -1280,21 +1280,15 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 
 /// How full the next call's prompt is, from the numbers this run has.
 async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
-    let last_prompt = host.last_prompt();
-    context::pressure(context::Measured {
-        tokens: last_prompt.unwrap_or_else(|| crate::llm::estimate_history_tokens(host.history())),
-        window: context::effective_window(
+    context::measure(
+        host.history(),
+        host.last_prompt(),
+        context::effective_window(
             host.client().context_window(&policy.model).await,
             policy.max_context_tokens,
         ),
-        bytes: host
-            .history()
-            .iter()
-            .map(|message| message.text().len())
-            .sum(),
-        byte_threshold: policy.byte_threshold,
-        last_prompt,
-    })
+        policy.byte_threshold,
+    )
 }
 
 /// Push the ephemeral notes the next completion rides with — how full the

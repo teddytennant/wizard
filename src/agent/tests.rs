@@ -2544,9 +2544,10 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
     for i in 0..13 {
         agent.history.push(ChatMessage::user(format!("filler {i}")));
     }
-    // Threshold just above the current size: crossed only once the 5k
-    // tool result lands, so the compaction must happen mid-turn.
-    let base: usize = agent.history.iter().map(|m| m.text().len()).sum();
+    // Threshold just above the current size (the system prompt is not part
+    // of the measure): crossed only once the 5k tool result lands, so the
+    // compaction must happen mid-turn.
+    let base: usize = agent.history[1..].iter().map(|m| m.text().len()).sum();
     agent.config.compact_threshold_bytes = base + 1_000;
 
     let (tx, _rx) = mpsc::channel(256);

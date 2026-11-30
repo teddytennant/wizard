@@ -1352,8 +1352,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_profile: Option<String>,
     /// When the provider's context window is unknown and the serialized chat
-    /// history exceeds this many bytes, compact older messages into a summary.
-    /// With a known window, the reported prompt size governs instead.
+    /// history (not counting the system prompt, which no pass can cut) exceeds
+    /// this many bytes, compact older messages into a summary. With a known
+    /// window, the reported prompt size governs instead.
     pub compact_threshold_bytes: usize,
     /// Compact a full context before the next request. `false` is Claude
     /// Code's `autoCompactEnabled: false` and `DISABLE_AUTO_COMPACT`: the

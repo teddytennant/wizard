@@ -1321,16 +1321,15 @@ impl Agent {
     /// by [`context::pressure`] — the same reading a subagent takes of its own
     /// history, from the same numbers.
     pub async fn context_pressure(&self) -> ContextPressure {
-        context::pressure(context::Measured {
-            tokens: self.context_tokens(),
-            window: context::effective_window(
+        context::measure(
+            &self.history,
+            self.usage.last_prompt_tokens(),
+            context::effective_window(
                 self.client.context_window(&self.model).await,
                 self.config.max_context_tokens,
             ),
-            bytes: self.history.iter().map(|msg| msg.text().len()).sum(),
-            byte_threshold: self.config.compact_threshold_bytes,
-            last_prompt: self.usage.last_prompt_tokens(),
-        })
+            self.config.compact_threshold_bytes,
+        )
     }
 
     /// Session this agent persists to.

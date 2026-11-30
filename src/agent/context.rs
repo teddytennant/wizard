@@ -351,6 +351,45 @@ pub fn pressure(measured: Measured) -> ContextPressure {
     }
 }
 
+/// [`pressure`] for `history`, from what its owner knows: the last prompt size
+/// the backend reported (`None` after a compaction, a resume or a `/clear`),
+/// the window, and the byte ceiling that stands in for one.
+///
+/// A reported size is the size of the *previous* request. The reply to it and
+/// every tool result since are in the next request and in no report, so they
+/// are added at the estimate. Without them a step that added 29k tokens read
+/// 100k against a 102k trigger and sent 130k into a 128k window.
+///
+/// The byte measure leaves the system prompt out. No pass can cut it, and on
+/// the default profile it is larger than the default ceiling on its own, so
+/// counting it made every step of a run with an unknown window read critical
+/// before and after every pass: 37 summary calls in 42 steps.
+pub fn measure(
+    history: &[ChatMessage],
+    reported: Option<u64>,
+    window: Option<u32>,
+    byte_threshold: usize,
+) -> ContextPressure {
+    let last_prompt = reported.map(|prompt| {
+        let since = history
+            .iter()
+            .rposition(|message| message.role == Role::Assistant)
+            .unwrap_or(history.len());
+        prompt.saturating_add(crate::llm::estimate_history_tokens(&history[since..]))
+    });
+    pressure(Measured {
+        tokens: last_prompt.unwrap_or_else(|| crate::llm::estimate_history_tokens(history)),
+        window,
+        bytes: history
+            .iter()
+            .skip(1)
+            .map(|message| message.text().len())
+            .sum(),
+        byte_threshold,
+        last_prompt,
+    })
+}
+
 /// The size a compaction pass cuts *to*, gathered by whoever owns the
 /// history.
 ///
@@ -2390,6 +2429,51 @@ mod tests {
             .level,
             PressureLevel::Critical,
             "with no window the byte proxy is the gate"
+        );
+    }
+
+    /// A reported prompt is the previous request's size. What was added since
+    /// (the reply and its tool results) is in the next request, so it counts.
+    #[test]
+    fn a_reading_counts_what_was_added_since_the_last_report() {
+        let mut history = vec![
+            ChatMessage::system("you are wizard"),
+            ChatMessage::user("go"),
+        ];
+        let before = measure(&history, Some(70_000), Some(100_000), 48_000);
+        assert_eq!(before.tokens, 70_000);
+        assert_eq!(before.level, PressureLevel::High);
+
+        history.push(ChatMessage::assistant("running it"));
+        history.push(ChatMessage::tool_result(
+            "id",
+            "execute",
+            "x".repeat(60_000),
+        ));
+        let after = measure(&history, Some(70_000), Some(100_000), 48_000);
+        assert!(after.tokens > 85_000, "{}", after.tokens);
+        assert_eq!(
+            after.level,
+            PressureLevel::Critical,
+            "70k reported plus 15k of new tool output is over the 80k trigger"
+        );
+    }
+
+    /// With no window the byte ceiling is the gate, and the system prompt is
+    /// not part of what it measures: no pass can cut it, so a prompt larger
+    /// than the ceiling used to read critical on every step.
+    #[test]
+    fn the_byte_measure_leaves_the_system_prompt_out() {
+        let mut history = vec![
+            ChatMessage::system("s".repeat(50_000)),
+            ChatMessage::user("go"),
+        ];
+        let reading = measure(&history, None, None, 48_000);
+        assert_eq!(reading.level, PressureLevel::Ok, "{reading:?}");
+        history.push(ChatMessage::user("x".repeat(48_001)));
+        assert_eq!(
+            measure(&history, None, None, 48_000).level,
+            PressureLevel::Critical
         );
     }
 }
