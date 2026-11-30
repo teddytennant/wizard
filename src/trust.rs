@@ -864,7 +864,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::platform::paths;
+    use crate::platform::paths::{self, rust_sources};
 
     /// Temp directory tree removed on drop.
     struct TempDir(PathBuf);
@@ -1744,22 +1744,5 @@ mod tests {
              code, and without gateway/setup a first-run gateway is back to reading \
              its own chat id out of a refusal in the journal"
         );
-    }
-
-    /// Every `.rs` file under `dir`, recursively.
-    fn rust_sources(dir: &Path) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return found;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                found.extend(rust_sources(&path));
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                found.push(path);
-            }
-        }
-        found
     }
 }

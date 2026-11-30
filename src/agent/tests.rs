@@ -9,6 +9,7 @@ use crate::config::StepBudget;
 use crate::headless::rollback_failed_cycle;
 use crate::hooks::{HookDef, HookEvent};
 use crate::llm::{CacheTokens, ChatChunk, ChatStream};
+use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
 /// Temp project dir removed on drop.
@@ -4061,23 +4062,6 @@ fn only_one_function_composes_a_sessions_tool_registry() {
         "a surface is composing its own registry again; every tool added to \
          `build_tool_registry` now has to be remembered there too"
     );
-}
-
-/// Every `.rs` file under `dir`, recursively.
-fn rust_sources(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(rust_sources(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push(path);
-        }
-    }
-    found
 }
 
 // -- code mode (`run_code`) -------------------------------------------------

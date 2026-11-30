@@ -135,6 +135,25 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 // would have been a platform decision extracted from no call site, which is
 // the failure mode this module was written to end rather than to commit.
 
+/// Every `.rs` file under `dir`, recursively. For the tests that scan the
+/// source tree for something that must not be there.
+#[cfg(test)]
+pub(crate) fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(rust_sources(&path));
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            found.push(path);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

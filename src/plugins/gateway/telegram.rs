@@ -1206,6 +1206,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::platform::secrets::mode_of;
 
     /// A stand-in for the Telegram API that counts every request it is sent
     /// and answers each one with `{"ok":false}`. Returns the base URL and the
@@ -1395,16 +1397,6 @@ mod tests {
             .expect("an allowed photo still becomes an inbound");
         assert_eq!(inbound.text, "look at this");
         assert_eq!(hits.load(Ordering::SeqCst), 2, "the getFile call");
-    }
-
-    #[cfg(unix)]
-    fn mode_of(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .unwrap_or_else(|err| panic!("stat {}: {err}", path.display()))
-            .permissions()
-            .mode()
-            & 0o777
     }
 
     /// The production download path, end to end against a loopback API. The

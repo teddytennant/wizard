@@ -549,19 +549,21 @@ fn unsupported() -> std::io::Error {
     )
 }
 
+/// The permission bits of `path`, for the tests that check what a file or
+/// directory was created with.
+#[cfg(all(test, unix))]
+pub(crate) fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .unwrap_or_else(|err| panic!("stat {}: {err}", path.display()))
+        .permissions()
+        .mode()
+        & 0o777
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    fn mode_of(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .unwrap_or_else(|err| panic!("stat {}: {err}", path.display()))
-            .permissions()
-            .mode()
-            & 0o777
-    }
 
     #[cfg(unix)]
     #[test]
