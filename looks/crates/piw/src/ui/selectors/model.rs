@@ -130,11 +130,11 @@ impl ModelSelector {
                     return SelOut::SetModel(m.id.clone());
                 }
             }
+            // what Enter picks is the default as well
             _ if is_ctrl(&key, 's') => {
-                return SelOut::Warning(
-                    "wizard keeps its default model in ~/.wizard/config.toml; edit it there."
-                        .into(),
-                )
+                if let Some(m) = self.shown.get(self.sel) {
+                    return SelOut::SetModel(m.id.clone());
+                }
             }
             _ => {
                 if self.input.key(key) {

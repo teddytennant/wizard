@@ -160,6 +160,49 @@ fn bare_model_tag_prefers_the_current_provider() {
     assert_eq!(run.sent.last().unwrap()["params"]["value"], "xai/grok-4.6");
 }
 
+/// A pick asks wizard to save it, and so does the prompt a `/provider use` goes out as. A flag,
+/// or a model put back on a session, does not.
+#[test]
+fn only_a_pick_is_saved_as_the_default() {
+    let mut run = ready();
+    let save = json!({"wizard": {"saveDefault": true}});
+    for (request, meta) in [
+        (Request::SetModel("xai/grok-4.6".into()), &save),
+        (Request::UseModel("xai/grok-4.6".into()), &json!(null)),
+        (Request::SetEffort("low".into()), &save),
+        (Request::UseEffort("low".into()), &json!(null)),
+        (Request::SetMode("chat".into()), &json!(null)),
+    ] {
+        run.request(request.clone());
+        let params = &run.sent.last().unwrap()["params"];
+        assert_eq!(&params["_meta"], meta, "{request:?}");
+        let id = last_id(&run, "session/set_config_option");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{}}));
+    }
+    run.request(Request::Prompt("/provider use xai".into()));
+    assert_eq!(run.sent.last().unwrap()["params"]["_meta"], save);
+    let turn = last_id(&run, "session/prompt");
+
+    // a pick that waits for the turn is still one when it is put back on the session meanwhile
+    run.request(Request::SetEffort("high".into()));
+    run.request(Request::UseEffort("high".into()));
+    run.line(&json!({"jsonrpc":"2.0","id":turn,"result":{"stopReason":"end_turn"}}));
+    let id = last_id(&run, "session/set_config_option");
+    let set = run.sent.iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(set["params"]["value"], "high");
+    assert_eq!(set["params"]["_meta"], save);
+
+    // one that could not be saved says so, and not that the change was refused
+    drain(&mut run);
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{
+        "configOptions":[],"_meta":{"wizard":{"saveError":"disk full"}}}}));
+    let said = Event::Notice {
+        level: NoticeLevel::Error,
+        text: "Not saved as your default: disk full".into(),
+    };
+    assert!(drain(&mut run).contains(&said));
+}
+
 #[test]
 fn model_ids_split_at_the_first_slash_only() {
     let run = ready();

@@ -918,7 +918,7 @@ impl App {
                 self.send(Request::ListSessions);
                 if let Some(m) = self.opts.model.take() {
                     match commands::find_model(self, &m).map(|o| o.id.clone()) {
-                        Some(id) => self.send(Request::SetModel(id)),
+                        Some(id) => self.send(Request::UseModel(id)),
                         None => {
                             self.fail_startup(format!(
                                 "model \"{m}\" not found; /model lists the ones wizard has"
@@ -935,7 +935,7 @@ impl App {
                         ));
                         return;
                     }
-                    self.send(Request::SetEffort(t));
+                    self.send(Request::UseEffort(t));
                 }
                 if self.pick_pending {
                     self.pick_pending = false;
@@ -1408,7 +1408,7 @@ impl App {
         }
         match commands::find_model(self, arg).map(|m| (m.id.clone(), m.name.clone())) {
             Some((id, name)) => {
-                self.send(Request::SetModel(id));
+                self.pick_model(id);
                 self.status(format!("Model: {name}"));
             }
             None => commands::open_model_selector(self, arg),
@@ -1424,8 +1424,15 @@ impl App {
         self.open_selector(sel);
     }
 
+    /// Every pick is wizard's default from here on, not only one made with ctrl+s.
+    fn pick_model(&mut self, id: String) {
+        self.default_model = Some(id.clone());
+        self.send(Request::SetModel(id));
+    }
+
     fn set_effort(&mut self, level: String) {
         self.config.effort = level.clone();
+        self.default_effort = Some(level.clone());
         self.send(Request::SetEffort(level.clone()));
         self.status(format!("Thinking level: {level}"));
     }
@@ -1470,7 +1477,7 @@ impl App {
             (at + n - 1) % n
         }];
         let (id, name) = (next.id.clone(), next.name.clone());
-        self.send(Request::SetModel(id));
+        self.pick_model(id);
         let lvl = self.thinking_level().to_string();
         self.status(format!("Switched to {name} (thinking: {lvl})"));
     }
@@ -2021,7 +2028,7 @@ impl App {
                     .iter()
                     .find(|m| m.id == id)
                     .map_or(id.clone(), |m| m.name.clone());
-                self.send(Request::SetModel(id));
+                self.pick_model(id);
                 self.close_selector();
                 self.status(format!("Model: {name}"));
             }
@@ -2033,9 +2040,6 @@ impl App {
                 self.close_selector();
                 self.after_history = Some(After::Resumed);
                 self.send(Request::LoadSession(id));
-            }
-            SelOut::Warning(t) => {
-                self.warn(t);
             }
             SelOut::Settings(s) => self.apply_settings(*s),
             SelOut::Theme(name) => {

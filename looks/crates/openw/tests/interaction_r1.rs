@@ -169,7 +169,7 @@ fn f5_rename_is_on_ctrl_r() {
 }
 
 #[test]
-fn f7_the_model_picked_last_time_comes_back() {
+fn f7_a_model_flag_stays_on_every_session_and_is_never_the_default() {
     let mut cfg = agent_core::mock::config();
     let other = cfg
         .models
@@ -179,14 +179,6 @@ fn f7_the_model_picked_last_time_comes_back() {
         .id
         .clone();
     let default = cfg.model.clone();
-    let dir = std::env::temp_dir().join(format!("openw-r1-model-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let prefs = openw::ui::dialogs::prefs::Prefs {
-        recent: vec![other.clone()],
-        ..Default::default()
-    };
-    prefs.save(&dir).unwrap();
     let mut h = Harness::with(
         120,
         36,
@@ -194,27 +186,31 @@ fn f7_the_model_picked_last_time_comes_back() {
             cwd: "/home/me/proj".into(),
             mock: true,
             seed: 2,
-            config_dir: Some(dir.clone()),
+            model: Some(other.clone()),
             ..Default::default()
         },
     );
     // the harness already delivered `Ready` with wizard's default
-    assert!(h.sent().contains(&Request::SetModel(other.clone())));
-    // a session switch resets wizard's model to its default; the choice is made again
+    let sent = h.sent();
+    assert!(sent.contains(&Request::UseModel(other.clone())));
+    // a session switch resets wizard's model to its default; the flag's goes back on
     cfg.model = default;
     h.event(Event::Ready {
         session_id: "ses_2".into(),
         config: Config { ..cfg.clone() },
     });
-    assert!(h.sent().contains(&Request::SetModel(other.clone())));
+    let again = h.sent();
+    assert!(again.contains(&Request::UseModel(other.clone())));
     // already on it: nothing to send
     cfg.model = other.clone();
     h.event(Event::Ready {
         session_id: "ses_3".into(),
         config: cfg,
     });
-    assert!(!h.sent().iter().any(|r| matches!(r, Request::SetModel(_))));
-    let _ = std::fs::remove_dir_all(&dir);
+    let model = |r: &Request| matches!(r, Request::SetModel(_) | Request::UseModel(_));
+    assert!(!h.sent().iter().any(model));
+    let pick = |r: &Request| matches!(r, Request::SetModel(_));
+    assert!(!sent.iter().chain(&again).any(pick));
 }
 
 #[test]
@@ -236,7 +232,7 @@ fn a_model_switched_on_wizards_side_survives_a_new_session() {
         session_id: "ses_2".into(),
         config: cfg,
     });
-    assert!(h.sent().contains(&Request::SetModel(other)));
+    assert!(h.sent().contains(&Request::UseModel(other)));
 }
 
 #[test]
@@ -278,12 +274,14 @@ fn a_typed_plan_moves_the_agent_badge() {
 }
 
 #[test]
-fn f7_a_recent_model_wizard_no_longer_offers_is_ignored() {
+fn f7_wizards_default_wins_over_the_models_picked_here_before() {
     let dir = std::env::temp_dir().join(format!("openw-r1-model2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let cfg = agent_core::mock::config();
+    let other = cfg.models.iter().find(|m| m.id != cfg.model).unwrap();
     let prefs = openw::ui::dialogs::prefs::Prefs {
-        recent: vec!["gone/model".into()],
+        recent: vec![other.id.clone()],
         ..Default::default()
     };
     prefs.save(&dir).unwrap();
@@ -298,7 +296,8 @@ fn f7_a_recent_model_wizard_no_longer_offers_is_ignored() {
             ..Default::default()
         },
     );
-    assert!(!h.sent().iter().any(|r| matches!(r, Request::SetModel(_))));
+    let model = |r: &Request| matches!(r, Request::SetModel(_) | Request::UseModel(_));
+    assert!(!h.sent().iter().any(model));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

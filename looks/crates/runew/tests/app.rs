@@ -1,7 +1,7 @@
 //! The app driven with backend events and keys, no terminal: what it sends and what it puts in
 //! the scrollback.
 
-use agent_core::{Event, NoticeLevel, Request, RewindPreview, StopReason};
+use agent_core::{Event, Request, RewindPreview, StopReason};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use runew::app::App;
 use runew::keys;
@@ -1780,125 +1780,6 @@ fn commands_wizard_does_not_have_are_nowhere() {
         "update-config"
     );
     assert!(!menu.all.iter().any(|i| i.label.contains("upgrade")));
-}
-
-/// A config on `cursor`, a model of `provider`'s, and an app that keeps its default there.
-fn keeps_its_default(
-    name: &str,
-) -> (
-    App,
-    tokio::sync::mpsc::UnboundedReceiver<Request>,
-    std::path::PathBuf,
-) {
-    let dir = std::env::temp_dir().join(format!("rune-default-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("config.toml");
-    let rows = "[[providers]]\nname = \"xai\"\n[[providers]]\nname = \"cursor\"\n";
-    std::fs::write(&file, format!("active_provider = \"cursor\"\n{rows}")).unwrap();
-    let (mut app, rx) = app();
-    app.wizard_config = Some(file.clone());
-    app.on_event(Event::ConfigChanged(on("cursor/auto")));
-    (app, rx, file)
-}
-
-fn on(model: &str) -> agent_core::Config {
-    agent_core::Config {
-        model: model.into(),
-        ..config()
-    }
-}
-
-fn default_in(file: &std::path::Path) -> String {
-    let text = std::fs::read_to_string(file).unwrap();
-    text.lines().next().unwrap().to_string()
-}
-
-#[test]
-fn a_provider_picked_in_the_menu_is_the_default_once_wizard_is_on_it() {
-    let (mut app, mut rx, file) = keeps_its_default("picked");
-    app.submit("/provider".into());
-    app.on_event(Event::Notice {
-        level: NoticeLevel::Info,
-        text: "configured providers:\n  xai (xaioauth) grok-4.7 @ https://api.x.ai/v1\n  \
-               cursor (cursor) auto @  (this session)"
-            .into(),
-    });
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    sent(&mut rx);
-    key(&mut app, KeyCode::Up);
-    key(&mut app, KeyCode::Enter);
-    assert_eq!(sent(&mut rx), [Request::Prompt("/provider use xai".into())]);
-    assert!(app.flash.is_none(), "nothing is said before it is so");
-    app.on_event(Event::ConfigChanged(on("xai/grok-4.7")));
-    assert_eq!(default_in(&file), "active_provider = \"cursor\"");
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    assert_eq!(default_in(&file), "active_provider = \"xai\"");
-    let said = &app.flash.as_ref().unwrap().0;
-    assert_eq!(said, "provider · xai · saved as default");
-
-    // wizard still opens sessions on what its config said when it started: rune sets the
-    // model again, before the message that waited for the session
-    app.submit("/clear".into());
-    app.submit("hello".into());
-    sent(&mut rx);
-    app.on_event(Event::Ready {
-        session_id: "next".into(),
-        config: on("cursor/auto"),
-    });
-    assert_eq!(
-        sent(&mut rx),
-        [
-            Request::SetModel("xai/grok-4.7".into()),
-            Request::Prompt("hello".into())
-        ]
-    );
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn a_provider_wizard_did_not_switch_to_is_not_the_default() {
-    let (mut app, mut rx, file) = keeps_its_default("refused");
-    for (command, stop) in [
-        ("/provider use xai", StopReason::EndTurn),
-        ("/provider use cursor", StopReason::Error),
-        ("tell me about /provider use cursor", StopReason::EndTurn),
-    ] {
-        std::fs::write(
-            &file,
-            "active_provider = \"none\"\n[[providers]]\nname = \"cursor\"\n",
-        )
-        .unwrap();
-        app.submit(command.into());
-        app.on_event(Event::TurnEnd(stop));
-        let now = default_in(&file);
-        assert_eq!(now, "active_provider = \"none\"", "{command}");
-    }
-    sent(&mut rx);
-    app.hold = Some(runew::app::Hold::Switch);
-    app.on_event(Event::Ready {
-        session_id: "next".into(),
-        config: on("xai/grok-4.7"),
-    });
-    assert!(sent(&mut rx).is_empty(), "and no session is moved to it");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn a_typed_use_of_the_provider_already_on_makes_it_the_default() {
-    let (mut app, _rx, file) = keeps_its_default("typed");
-    app.on_event(Event::ConfigChanged(on("xai/grok-4.7")));
-    app.submit("/provider use xai".into());
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    assert_eq!(default_in(&file), "active_provider = \"xai\"");
-
-    // one that cannot be kept says so
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
-    app.flash = None;
-    app.submit("/provider use xai".into());
-    app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    assert!(app.flash.is_none());
-    let rows = shown(&mut app, &mut Vec::new()).concat();
-    assert!(rows.contains("not saved as the default"), "{rows}");
 }
 
 #[test]

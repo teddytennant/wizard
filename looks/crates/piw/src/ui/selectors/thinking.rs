@@ -80,11 +80,12 @@ impl ThinkingSelector {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> SelOut {
+        // what Enter picks is the default as well
         if is_ctrl(&key, 's') {
-            return SelOut::Warning(
-                "wizard keeps its default thinking level in ~/.wizard/config.toml; edit it there."
-                    .into(),
-            );
+            return match self.list.current() {
+                Some(r) => SelOut::SetThinking(r.value.clone()),
+                None => SelOut::None,
+            };
         }
         if is_cancel(&key) {
             return SelOut::Close;

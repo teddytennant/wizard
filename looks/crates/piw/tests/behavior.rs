@@ -202,7 +202,7 @@ fn model_command_opens_the_selector_or_switches_on_an_exact_match() {
     assert!(h
         .text()
         .contains("Enter to select · Ctrl+S to set as default"));
-    h.press(KeyCode::Enter);
+    h.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(h
         .sent()
         .contains(&Request::SetModel("fake/fake-model".into())));

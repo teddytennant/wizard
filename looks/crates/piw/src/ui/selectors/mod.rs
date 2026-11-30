@@ -45,8 +45,6 @@ pub enum SelOut {
     SetThinking(String),
     /// Close and load this session (`Request::LoadSession`).
     Resume(String),
-    /// A `Warning:` line for the transcript; the selector stays open.
-    Warning(String),
     /// A settings value changed: apply it live and write `settings.json`.
     Settings(Box<Settings>),
     /// Show this theme now (preview, or restoring the one before the preview). Not persisted.

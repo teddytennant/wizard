@@ -325,8 +325,15 @@ pub enum Request {
     NewSession,
     LoadSession(String),
     ListSessions,
+    /// The user picked this model. wizard also saves it, with its provider, as the default.
     SetModel(String),
+    /// The user picked this effort. wizard also saves it as the default.
     SetEffort(String),
+    /// This model for this session only: a `--model` flag, or a session put back on the model
+    /// the one before it had.
+    UseModel(String),
+    /// This effort for this session only.
+    UseEffort(String),
     SetMode(String),
     /// Change wizard's permission mode; only offered while permissions are on.
     SetPermissionMode(String),

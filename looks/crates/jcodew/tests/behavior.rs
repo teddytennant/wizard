@@ -216,7 +216,7 @@ fn a_new_session_keeps_the_model_wizard_switched_to() {
         session_id: "s2".into(),
         config: c,
     });
-    assert_eq!(h.sent(), [Request::SetModel("beta/b".into())]);
+    assert_eq!(h.sent(), [Request::UseModel("beta/b".into())]);
 }
 
 #[test]

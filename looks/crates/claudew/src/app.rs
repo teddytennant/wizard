@@ -257,8 +257,10 @@ pub struct Busy {
 pub enum ModeStep {
     Plan,
     Mode(String),
-    Model(String),
-    Effort(String),
+    /// With `true`, the user's pick, which wizard keeps as the default. Otherwise a flag, or
+    /// what the session before this one ran on.
+    Model(String, bool),
+    Effort(String, bool),
     /// `/omakase`, sent silently like the plan toggle; it turns plan mode on with it.
     Omakase,
 }
@@ -928,7 +930,8 @@ impl App {
                 self.loading = false;
                 self.no_session = false;
                 self.silent = 0;
-                self.mode_steps.clear();
+                // picks wizard has not been sent yet are still picks
+                let steps = std::mem::take(&mut self.mode_steps);
                 self.mode_waiting = None;
                 self.mode_target = None;
                 self.mode_retries = 0;
@@ -941,10 +944,12 @@ impl App {
                 // a model switch rebuilds wizard's agent, so it goes before mode and plan
                 let model = model.map(|m| self.model_id(&m));
                 if let Some(m) = model.filter(|m| !m.is_empty() && *m != self.cfg.model) {
-                    self.mode_steps.push_back(ModeStep::Model(m));
+                    let pick = steps.contains(&ModeStep::Model(m.clone(), true));
+                    self.mode_steps.push_back(ModeStep::Model(m, pick));
                 }
                 if let Some(e) = effort.filter(|e| !e.is_empty() && *e != self.cfg.effort) {
-                    self.mode_steps.push_back(ModeStep::Effort(e));
+                    let pick = steps.contains(&ModeStep::Effort(e.clone(), true));
+                    self.mode_steps.push_back(ModeStep::Effort(e, pick));
                 }
                 if omakase {
                     // `/omakase` turns plan mode on itself
@@ -984,8 +989,8 @@ impl App {
                 // only the change asked for answers the wait, not some other config update
                 let answered = match &self.mode_waiting {
                     Some(ModeStep::Mode(m)) => *m == self.current_mode(),
-                    Some(ModeStep::Model(m)) => *m == self.cfg.model,
-                    Some(ModeStep::Effort(e)) => *e == self.cfg.effort,
+                    Some(ModeStep::Model(m, _)) => *m == self.cfg.model,
+                    Some(ModeStep::Effort(e, _)) => *e == self.cfg.effort,
                     _ => false,
                 };
                 if answered {
@@ -1139,8 +1144,8 @@ impl App {
                 // a model or effort carried into a session that will not take it is skipped;
                 // the mode and plan steps after it still go
                 let what = match self.mode_waiting.take() {
-                    Some(ModeStep::Model(_)) => Some("Model"),
-                    Some(ModeStep::Effort(_)) => Some("Effort"),
+                    Some(ModeStep::Model(..)) => Some("Model"),
+                    Some(ModeStep::Effort(..)) => Some("Effort"),
                     other => {
                         self.mode_waiting = other;
                         None
@@ -2238,7 +2243,7 @@ impl App {
     fn waiting_on_option(&self) -> bool {
         matches!(
             self.mode_waiting,
-            Some(ModeStep::Mode(_) | ModeStep::Model(_) | ModeStep::Effort(_))
+            Some(ModeStep::Mode(_) | ModeStep::Model(..) | ModeStep::Effort(..))
         )
     }
 
@@ -2280,13 +2285,21 @@ impl App {
                 self.silent += 1;
                 self.send(Request::Prompt("/omakase".into()));
             }
-            Some(ModeStep::Model(m)) => {
-                self.mode_waiting = Some(ModeStep::Model(m.clone()));
-                self.send(Request::SetModel(m));
+            Some(ModeStep::Model(m, pick)) => {
+                self.mode_waiting = Some(ModeStep::Model(m.clone(), pick));
+                self.send(if pick {
+                    Request::SetModel(m)
+                } else {
+                    Request::UseModel(m)
+                });
             }
-            Some(ModeStep::Effort(e)) => {
-                self.mode_waiting = Some(ModeStep::Effort(e.clone()));
-                self.send(Request::SetEffort(e));
+            Some(ModeStep::Effort(e, pick)) => {
+                self.mode_waiting = Some(ModeStep::Effort(e.clone(), pick));
+                self.send(if pick {
+                    Request::SetEffort(e)
+                } else {
+                    Request::UseEffort(e)
+                });
             }
             None => {
                 self.mode_target = None;
@@ -3000,17 +3013,16 @@ impl App {
         self.apply_model(i, "/model ".into());
     }
 
-    /// Effort for this session, through the same queue as a mode change, so a refusal while
-    /// wizard is busy is retried and a prompt sent next waits for it.
+    /// Effort, through the same queue as a mode change, so a refusal while wizard is busy is
+    /// retried and a prompt sent next waits for it. Sent even when it is so now: that may be a
+    /// flag's, and not the default yet.
     fn set_effort(&mut self, e: String) {
-        if e != self.cfg.effort {
-            self.mode_steps.push_back(ModeStep::Effort(e.clone()));
-            self.cfg.effort = e.clone();
-            self.pump_modes();
-        }
+        self.mode_steps.push_back(ModeStep::Effort(e.clone(), true));
+        self.cfg.effort = e.clone();
+        self.pump_modes();
         self.show_effort_notice();
         self.output(
-            format!("Set effort level to {e} for this session only"),
+            format!("Set effort level to {e} (saved as your default for new sessions)"),
             String::new(),
         );
     }
@@ -3035,16 +3047,18 @@ impl App {
         }
         // queued like a mode change: retried while wizard is busy, and a prompt waits for it
         if m.id != self.cfg.model {
-            self.mode_steps.push_back(ModeStep::Model(m.id.clone()));
+            self.mode_steps
+                .push_back(ModeStep::Model(m.id.clone(), true));
             self.cfg.model = m.id;
         }
-        let mut text = format!("Set model to {name} for this session only");
+        let mut text = format!("Set model to {name}");
         if let Some(e) = effort {
-            self.mode_steps.push_back(ModeStep::Effort(e.clone()));
+            self.mode_steps.push_back(ModeStep::Effort(e.clone(), true));
             self.cfg.effort = e.clone();
             self.show_effort_notice();
             text.push_str(&format!(" with {e} effort"));
         }
+        text.push_str(" and saved as your default for new sessions");
         self.output(text, name);
         self.pump_modes();
     }

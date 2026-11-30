@@ -89,11 +89,11 @@ impl Player {
                 });
                 Got::Other
             }
-            Request::SetModel(m) => {
+            Request::SetModel(m) | Request::UseModel(m) => {
                 self.config.model = m;
                 self.changed()
             }
-            Request::SetEffort(e) => {
+            Request::SetEffort(e) | Request::UseEffort(e) => {
                 self.config.effort = e;
                 self.changed()
             }

@@ -8,6 +8,10 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Changed
+
+- A provider, model or effort picked in any full look is your default for new sessions, as it already was in the house UI. Before, only rune's `/provider` kept its pick, and the rest lasted for one session. A look's `--model` and `--effort` flags are not saved. The `opencode` look starts on that default instead of the last model picked in it, and Ctrl+S in `pi`'s model and thinking lists picks the way Enter does. ACP clients can ask for the same with `_meta.wizard.saveDefault` ([docs/acp.md](docs/acp.md)).
+
 ## [2026.11.27] - 2026-11-27
 
 ### Added

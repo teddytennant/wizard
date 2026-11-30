@@ -916,7 +916,7 @@ impl App {
                 }
                 if let Some(m) = self.opts.model.take() {
                     self.wanted_model = Some(m.clone());
-                    self.send(Request::SetModel(m));
+                    self.send(Request::UseModel(m));
                 } else {
                     self.restore_model();
                 }
@@ -1091,22 +1091,16 @@ impl App {
         }
     }
 
-    /// opencode starts on the model you last picked, wizard starts on its own default and goes
-    /// back to it on every session switch. Pick again whenever they differ, as long as the
-    /// model is one wizard offers.
+    /// wizard opens every session on its default, which is the model last picked, here or in
+    /// another look. One that is not the default, like `--model`'s, is put back on each session
+    /// as long as wizard offers it.
     fn restore_model(&mut self) {
-        // `/ui` from another look hands over the model that session was on
-        let handed_off = std::env::var_os("WIZARD_HANDOFF").is_some();
-        let want = match self.wanted_model.clone() {
-            Some(m) => Some(m),
-            None if handed_off => None,
-            None => self.prefs.recent.first().cloned(),
+        let Some(want) = self.wanted_model.clone() else {
+            return;
         };
-        let Some(want) = want else { return };
         let known = self.config.models.iter().any(|m| m.id == want);
         if known && self.config.model != want {
-            self.wanted_model = Some(want.clone());
-            self.send(Request::SetModel(want));
+            self.send(Request::UseModel(want));
         }
     }
 

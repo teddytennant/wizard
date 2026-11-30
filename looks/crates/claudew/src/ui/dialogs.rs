@@ -352,7 +352,8 @@ fn model(app: &App, sel: usize, w: usize, h: usize) -> Panel {
     let models = &app.cfg.models;
     let mut top = vec![Row::of("   ", Style::new())
         .with("Select model", th.fg(th.title).add_modifier(Modifier::BOLD))];
-    let about = "Switch between Wizard models. Your pick applies to this session only. For \
+    let about =
+        "Switch between Wizard models. Your pick becomes the default for new sessions. For \
                  other/previous model names, specify with /model <name>.";
     for r in wrap_str(about, th.dim(), w.saturating_sub(6)) {
         top.push(indent(r, 3));

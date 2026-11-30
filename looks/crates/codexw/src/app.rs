@@ -520,7 +520,7 @@ impl<W: Write> App<W> {
         if let Some(m) = self.opts.model.take() {
             if m != self.config.model {
                 self.config.model = m.clone();
-                let _ = self.tx.send(Request::SetModel(m));
+                let _ = self.tx.send(Request::UseModel(m));
             }
         }
         if let Some(cmd) = self.handed_plan.take() {

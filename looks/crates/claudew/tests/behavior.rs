@@ -542,7 +542,7 @@ fn effort_arrows_only_preview_until_the_pick_is_confirmed() {
     assert!(hn.sent().contains(&Request::SetEffort("high".into())));
     let screen = hn.render().plain();
     assert!(
-        screen.contains("for this session only with high effort"),
+        screen.contains("with high effort and saved as your default"),
         "{screen}"
     );
 }
@@ -958,6 +958,20 @@ fn ui_tab_completes_the_looks() {
     assert_eq!(hn.app.editor.text(), "/ui pi");
 }
 
+/// The effort it is on may have come from `--effort`: picking it is what makes it the default.
+#[test]
+fn picking_the_effort_it_is_on_still_saves_it() {
+    let mut hn = harness();
+    hn.app.cfg.efforts = vec!["low".into(), "high".into()];
+    hn.app.cfg.effort = "high".into();
+    hn.app.submit("/effort high".into());
+    assert_eq!(hn.sent(), [Request::SetEffort("high".into())]);
+    let cfg = hn.app.cfg.clone();
+    hn.event(Event::ConfigChanged(cfg));
+    hn.app.submit("hello".into());
+    assert_eq!(hn.sent(), [Request::Prompt("hello".into())]);
+}
+
 /// Wizard opens a loaded or rewound session on its config's defaults: the look puts the picked
 /// model and plan mode back, and a prompt sent meanwhile waits for both.
 #[test]
@@ -977,7 +991,7 @@ fn a_reloaded_session_gets_its_model_and_plan_back_before_a_prompt() {
         session_id: "some-session".into(),
         config: defaults,
     });
-    assert_eq!(hn.sent(), [Request::SetModel(picked.clone())]);
+    assert_eq!(hn.sent(), [Request::UseModel(picked.clone())]);
     assert!(
         hn.render().plain().contains("plan mode on"),
         "the footer keeps plan mode"

@@ -699,10 +699,10 @@ impl App {
     /// After a session load wizard is back on its default model and effort: put the user's back.
     pub fn reapply_choices(&mut self) {
         if let Some(m) = self.chosen_model.clone() {
-            self.send(Request::SetModel(m));
+            self.send(Request::UseModel(m));
         }
         if let Some(e) = self.chosen_effort.clone() {
-            self.send(Request::SetEffort(e));
+            self.send(Request::UseEffort(e));
         }
     }
 
@@ -710,11 +710,11 @@ impl App {
     fn boot(&mut self) {
         if let Some(m) = self.opts.model.clone() {
             self.chosen_model = Some(m.clone());
-            self.send(Request::SetModel(m));
+            self.send(Request::UseModel(m));
         }
         if let Some(e) = self.opts.effort.clone() {
             self.chosen_effort = Some(e.clone());
-            self.send(Request::SetEffort(e));
+            self.send(Request::UseEffort(e));
         }
         // plan mode (or omakase) also comes over from the look `/ui` left
         let handed = agent_core::handed_plan();

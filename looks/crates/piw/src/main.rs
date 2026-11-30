@@ -121,7 +121,7 @@ async fn print_mode(opts: AppOpts) -> Result<()> {
             Event::Ready { .. } if !ready => {
                 ready = true;
                 if let Some(m) = &opts.model {
-                    let _ = tx.send(Request::SetModel(m.clone()));
+                    let _ = tx.send(Request::UseModel(m.clone()));
                 }
                 match prompts.next() {
                     Some(p) => {

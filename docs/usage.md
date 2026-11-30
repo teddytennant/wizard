@@ -59,6 +59,16 @@ Your own commands (markdown files that expand into prompts) sit alongside
 these; see [commands.md](commands.md), which also covers `@path` file
 references.
 
+### Defaults
+
+The provider, model or effort you pick is also your default: it is saved to
+`~/.wizard/config.toml`, and every session after that starts on it, in the
+house UI, the full looks and `wizard -p`. Sessions that are already open keep
+theirs. A model you pick is pinned (`model_pinned = true`), so an xAI provider
+stops following the newest Grok. A full look's `--model` and
+`--effort` flags are for one run and are not saved. In Wizard GUI, editors and the messaging gateway a
+pick is for its own session ([acp.md](acp.md)).
+
 ### Agent-run slash commands
 
 The agent can run these same commands itself with the native `run_command`
@@ -324,8 +334,8 @@ attaches. `ctrl+v` attaches the image on the clipboard of the machine rune runs 
 command, shows its output as it comes (the first megabyte is kept, and the rest counted), and hands it to the model with your next message. Esc or
 ctrl+c stops whatever started last, that command or the turn; a stopped command comes back to the
 composer, and one still running ends when rune does. `ctrl+r` searches what you
-have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between and saves the one you pick as your default
-(`active_provider` in `config.toml`; `/provider use <name>` does too), `/model`, `/effort` and `/mode` open lists. Picked during a turn, the new value is made when it
+have sent, `alt+p` switches model, `/provider` opens wizard's providers as a list to switch between, and `/model`, `/effort` and `/mode` open lists.
+A provider, model or effort you pick is your default for new sessions too (see [Defaults](#defaults)). Picked during a turn, the new value is made when it
 ends, before your next message, and the footer shows `grok-4.7 → grok-4.6 after this turn` until
 wizard says that it is so. `/help` and `/status` open over the conversation at once. `shift+tab`
 toggles plan mode (wizard cannot change it while a turn runs: the footer says

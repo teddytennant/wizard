@@ -187,11 +187,11 @@ fn a_session_switch_puts_the_chosen_model_back() {
     });
     let sent = h.sent();
     assert!(
-        matches!(&sent[0], Request::SetModel(m) if m == "xai/grok-4.6"),
+        matches!(&sent[0], Request::UseModel(m) if m == "xai/grok-4.6"),
         "{sent:?}"
     );
     assert!(
-        matches!(&sent[1], Request::SetEffort(e) if e == "low"),
+        matches!(&sent[1], Request::UseEffort(e) if e == "low"),
         "{sent:?}"
     );
 }

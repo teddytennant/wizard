@@ -776,8 +776,8 @@ impl Driver {
                     .unwrap_or_default();
                 self.emit(Event::Sessions(list));
             }
-            Request::SetModel(m) => self.set_model(m).await,
-            Request::SetEffort(e) => self.set_effort(e).await,
+            Request::SetModel(m) | Request::UseModel(m) => self.set_model(m).await,
+            Request::SetEffort(e) | Request::UseEffort(e) => self.set_effort(e).await,
             Request::SetMode(m) => self.set_mode(m).await,
             Request::SetPermissionMode(_) => {}
             Request::Refresh => self.refresh().await,

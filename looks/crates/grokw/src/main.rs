@@ -187,10 +187,10 @@ async fn single_mode(opts: AppOpts, prompt: String) -> Result<()> {
             Event::Ready { .. } if !sent => {
                 sent = true;
                 if let Some(m) = &opts.model {
-                    let _ = tx.send(Request::SetModel(m.clone()));
+                    let _ = tx.send(Request::UseModel(m.clone()));
                 }
                 if let Some(e) = &opts.effort {
-                    let _ = tx.send(Request::SetEffort(e.clone()));
+                    let _ = tx.send(Request::UseEffort(e.clone()));
                 }
                 let _ = tx.send(Request::Prompt(prompt.clone()));
             }

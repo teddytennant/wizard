@@ -27,6 +27,18 @@ pub enum Action {
     CloseStdin,
 }
 
+/// A setting to change, once nothing runs. With `save` it becomes the default too.
+struct Choice {
+    id: &'static str,
+    value: String,
+    save: bool,
+}
+
+/// The `_meta` that has wizard save the provider, model or effort a request picks.
+fn save_default() -> Value {
+    json!({"wizard": {"saveDefault": true}})
+}
+
 enum Pending {
     Initialize,
     NewSession {
@@ -148,7 +160,7 @@ pub struct Core {
     /// Wizard's own turn number for a user message, from the last preview.
     rewind_turns: HashMap<usize, u64>,
     /// Settings to change once nothing runs, as wizard's option id and the value.
-    settings: VecDeque<(String, String)>,
+    settings: VecDeque<Choice>,
     /// What a rewind did to files, to say once the cut session is loaded.
     rewound: Option<String>,
     out: Vec<Action>,
@@ -415,11 +427,16 @@ impl Core {
             Request::ListSessions => self.list_sessions(),
             Request::SetModel(v) => {
                 let v = self.resolve_model(&v);
-                self.set_option("model", v);
+                self.set_option("model", v, true);
             }
-            Request::SetEffort(v) => self.set_option("thought_level", v),
-            Request::SetMode(v) => self.set_option("wizard_mode", v),
-            Request::SetPermissionMode(v) => self.set_option("permission_mode", v),
+            Request::UseModel(v) => {
+                let v = self.resolve_model(&v);
+                self.set_option("model", v, false);
+            }
+            Request::SetEffort(v) => self.set_option("thought_level", v, true),
+            Request::UseEffort(v) => self.set_option("thought_level", v, false),
+            Request::SetMode(v) => self.set_option("wizard_mode", v, false),
+            Request::SetPermissionMode(v) => self.set_option("permission_mode", v, false),
             Request::Refresh => {
                 if !self.commands.is_empty() {
                     let c = self.commands.clone();
@@ -503,11 +520,16 @@ impl Core {
         }
     }
 
-    fn set_option(&mut self, id: &str, value: String) {
+    /// With `save`, wizard makes the value the default too.
+    fn set_option(&mut self, id: &'static str, value: String, mut save: bool) {
         // wizard changes nothing while a turn runs, its hidden probe included. The choice waits
         // for the end, the last one of each kind, and is made before the next message
-        self.settings.retain(|(set, _)| set != id);
-        self.settings.push_back((id.to_string(), value));
+        self.settings.retain(|c| {
+            // a pick put back on a session before it was made is still a pick
+            save |= c.id == id && c.value == value && c.save;
+            c.id != id
+        });
+        self.settings.push_back(Choice { id, value, save });
         self.pump();
     }
 
@@ -515,13 +537,13 @@ impl Core {
         if !self.idle() {
             return;
         }
-        if let Some((id, value)) = self.settings.pop_front() {
+        if let Some(Choice { id, value, save }) = self.settings.pop_front() {
             let sid = self.session.clone();
-            self.request(
-                "session/set_config_option",
-                json!({"sessionId": sid, "configId": id, "value": value}),
-                Pending::SetConfig,
-            );
+            let mut params = json!({"sessionId": sid, "configId": id, "value": value});
+            if save {
+                params["_meta"] = save_default();
+            }
+            self.request("session/set_config_option", params, Pending::SetConfig);
             return;
         }
         if let Some(target) = self.switch_after_probe.take() {
@@ -577,7 +599,12 @@ impl Core {
         });
         self.request(
             "session/prompt",
-            json!({"sessionId": sid, "prompt": [{"type": "text", "text": text}]}),
+            // for the `/provider use`, `/model` or `/effort` it may be
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": text}],
+                "_meta": save_default(),
+            }),
             Pending::Prompt,
         );
         self.emit(Event::TurnStart);
@@ -862,6 +889,12 @@ impl Core {
                 }
                 let c = self.config();
                 self.emit(Event::ConfigChanged(c));
+                if let Some(e) = result["_meta"]["wizard"]["saveError"].as_str() {
+                    self.notice(
+                        NoticeLevel::Error,
+                        format!("Not saved as your default: {e}"),
+                    );
+                }
                 self.pump();
             }
             Pending::Prompt => self.end_turn(err, &result),

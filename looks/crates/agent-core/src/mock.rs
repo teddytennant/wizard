@@ -325,11 +325,11 @@ impl MockBackend {
                     Request::ListSessions => {
                         let _ = ev_tx.send(Event::Sessions(sessions(&cwd)));
                     }
-                    Request::SetModel(m) => {
+                    Request::SetModel(m) | Request::UseModel(m) => {
                         cfg.model = m;
                         let _ = ev_tx.send(Event::ConfigChanged(cfg.clone()));
                     }
-                    Request::SetEffort(e) => {
+                    Request::SetEffort(e) | Request::UseEffort(e) => {
                         cfg.effort = e;
                         let _ = ev_tx.send(Event::ConfigChanged(cfg.clone()));
                     }
