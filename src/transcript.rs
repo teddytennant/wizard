@@ -618,6 +618,7 @@ impl TranscriptModel {
             // own pane (which is a transcript of its own, fed by its own
             // model). None of them are things that were said.
             AgentEvent::StepCompleted { .. }
+            | AgentEvent::ToolDenied { .. }
             | AgentEvent::Usage { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::TodoUpdated(_)

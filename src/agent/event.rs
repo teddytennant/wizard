@@ -74,6 +74,12 @@ pub enum AgentEvent {
     /// produced, as base64; the [`AgentEvent::Images`] that follows says where
     /// they landed on disk, which is what a renderer wants.
     ToolFinished { name: String, output: ToolOutput },
+    /// A tool call that policy refused: a deny rule, a hook's veto, or an ask
+    /// nobody was there to answer. Sent after the call's
+    /// [`AgentEvent::ToolStarted`] and before the [`AgentEvent::ToolFinished`]
+    /// that carries the refusal back to the model. The headless result's
+    /// `permission_denials` is built from these.
+    ToolDenied { name: String, args: Value },
     /// Images produced during this turn — by a tool, or by the model itself —
     /// and written to the session's image directory
     /// (`~/.wizard/images/<session>/`).
@@ -369,6 +375,7 @@ impl AgentEvent {
             | Self::ThinkingDelta(_)
             | Self::ToolStarted { .. }
             | Self::ToolFinished { .. }
+            | Self::ToolDenied { .. }
             | Self::Images { .. }
             | Self::StepCompleted { .. }
             | Self::Error(_)

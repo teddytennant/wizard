@@ -817,6 +817,9 @@ pub struct Agent {
     dispatcher: Dispatcher,
     /// Lifecycle hooks; the dispatcher and the subagent spawner share it.
     hooks: Arc<HookEngine>,
+    /// Each MCP server this agent's tools were built from and whether it
+    /// connected, for the headless init line.
+    mcp_servers: Vec<(String, bool)>,
     config: Config,
     mode: Mode,
     /// Full conversation including the system prompt at index 0.
@@ -1129,6 +1132,7 @@ impl Agent {
                 Arc::clone(&plan_mode),
             ),
             hooks,
+            mcp_servers: Vec::new(),
             mode: config.mode,
             decisions: crate::decisions::from_config(config.decisions.as_ref()),
             routing: None,
@@ -1478,14 +1482,32 @@ impl Agent {
         &self.hooks
     }
 
-    /// Names of the tools this agent can call, for the stream-json init line.
+    /// Names of the tools this agent can call, for the stream-json init line:
+    /// the ones every request carries, then the ones only named in the system
+    /// prompt, which `tool_search` or a plain call loads on demand. Claude
+    /// Code's init lists its deferred tools the same way.
     pub fn tool_names(&self) -> Vec<String> {
-        self.dispatcher
-            .registry()
-            .specs()
+        let registry = self.dispatcher.registry();
+        let mut names: Vec<String> = registry
+            .advertised_specs()
             .into_iter()
             .map(|spec| spec.function.name)
-            .collect()
+            .collect();
+        for name in registry.deferrable_names() {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// The MCP servers this agent was built with, and whether each connected.
+    pub fn mcp_servers(&self) -> &[(String, bool)] {
+        &self.mcp_servers
+    }
+
+    pub(crate) fn set_mcp_servers(&mut self, servers: Vec<(String, bool)>) {
+        self.mcp_servers = servers;
     }
 
     /// Fire the `session_start` hooks. Hook stdout is appended to the
@@ -2691,6 +2713,7 @@ async fn build_headless_agent_inner(
         hooks,
     )?;
     agent.bind_subagent_model(subagent_model);
+    agent.set_mcp_servers(manager.server_status());
     Ok(agent)
 }
 

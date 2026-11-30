@@ -26,5 +26,6 @@ mod cloud_equivalents;
 mod headless_shapes;
 #[cfg(feature = "mesh")]
 mod mesh_quic;
+mod print_streams;
 mod recorded_provider;
 mod workflow;

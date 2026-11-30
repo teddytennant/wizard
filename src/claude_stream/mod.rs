@@ -465,6 +465,21 @@ impl ClaudeRun {
                 self.flush_blocks(&mut frames);
                 self.tool_use(&mut frames, name, args, None);
             }
+            AgentEvent::ToolDenied { name, args } => {
+                // The call was announced just before, so its id is the last
+                // pending one under this name.
+                let id = self
+                    .pending
+                    .iter()
+                    .rev()
+                    .find(|(pending, _, parent)| pending == name && parent.is_none())
+                    .map_or_else(|| short_id("toolu"), |(_, id, _)| id.clone());
+                self.denials.push(json!({
+                    "tool_name": toolmap::claude_name(name),
+                    "tool_use_id": id,
+                    "tool_input": toolmap::to_claude_input(name, args),
+                }));
+            }
             AgentEvent::ToolFinished { name, output } => {
                 self.tool_result(&mut frames, name, &output.content, output.is_error, None);
             }
@@ -618,15 +633,6 @@ impl ClaudeRun {
         self.all_text.clear();
         self.errors.clear();
         self.denials.clear();
-    }
-
-    /// Record a tool refused by policy, for `permission_denials`.
-    pub fn deny(&mut self, tool: &str, input: Value) {
-        self.denials.push(json!({
-            "tool_name": toolmap::claude_name(tool),
-            "tool_use_id": short_id("toolu"),
-            "tool_input": input,
-        }));
     }
 
     /// The `errors` array: what went wrong during the run, then the sentence

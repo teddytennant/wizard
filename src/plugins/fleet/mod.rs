@@ -1047,6 +1047,7 @@ impl TurnText {
             // a new event has to be decided about here instead of disappearing
             // into a wildcard.
             AgentEvent::ThinkingDelta(_)
+            | AgentEvent::ToolDenied { .. }
             | AgentEvent::Images { .. }
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }

@@ -1498,7 +1498,8 @@ impl Translator {
             // what an ACP client renders. Spelled out rather than caught by a
             // wildcard: a new event must break this match, so somebody decides
             // what an editor does with it instead of it vanishing here.
-            AgentEvent::Images { .. }
+            AgentEvent::ToolDenied { .. }
+            | AgentEvent::Images { .. }
             | AgentEvent::StepCompleted { .. }
             | AgentEvent::HookFired { .. }
             | AgentEvent::OmakaseProceeding { .. }

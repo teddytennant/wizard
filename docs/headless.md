@@ -1,20 +1,36 @@
 # Headless output formats and exit codes
 
-A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a terminal) prints to stdout. `--output-format` selects how:
+A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a terminal) reports on stdout and stderr. `--output-format` selects how:
 
 ## `text` (default)
 
-The human-readable stream you get today: assistant deltas as they arrive, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure), a busy spinner on terminals, a `[turn done: Completed]` line per turn, and a trailer:
+stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer.
+
+Everything else goes to stderr as it happens, so a log that captures both streams (`2>&1`, a service's journal) still shows a long run's progress live:
 
 ```
+wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build
+Let me look at the failing test.
+→ execute {"command":"cargo test"}
+← execute [ok]
+[turn done: Completed]
+~ review: pass
 [run finished: Completed — 1200 prompt + 240 completion tokens]
 ```
 
-The reason there is the Rust variant name (`Completed`, `MaxSteps`, `TimeLimit`, `Stopped`, `CircuitBreaker`), not the snake_case spelling the structured formats use, and the token clause is dropped when both counters are zero.
+That is the banner, the model's text before each tool call, dimmed reasoning, `→ tool {args}` / `← tool [ok]` one-liners (`[error]` on a failure, `[denied]` when a permission rule or hook refused the call), notices such as the completion review's verdict, retries, a `[turn done: Completed]` line per turn, the trailer above, a busy spinner on terminals, and warnings such as project hooks or MCP servers that were skipped because the project is not trusted. ANSI codes appear only when stderr is a terminal and `NO_COLOR` is unset.
 
-A subagent's tool calls print inline under the subagent's name (`→ researcher ▸ web_fetch {…}` / `← researcher ▸ web_fetch [ok]`); the TUI puts them on its [subagent rail](usage.md#the-subagent-rail) instead. The structured formats below label them the same way in their `name` fields.
+When a run produces no answer (a failed call, a run stopped at a step limit after a tool call), stdout is empty and the exit code says why. A reply that a retry throws away is dropped, never printed. A reply cut short by a stop or a limit is still written, as far as it got. A run that ends in a hard error writes the reply it was holding to stderr instead. A closed stdout (`| head -1`) does not stop the run or change its exit code.
 
-Both structured formats follow Claude Code's headless shapes (captured from 2.1.314; the details and the differences are in [claude-code-parity.md](claude-code-parity.md#headless-output)). Wizard's own fields ride along on the `result` object.
+With `--loop` or `--continuous` the same rule holds: each turn's closing text is held until something else happens. A later turn (a rework after a review, the next cycle) moves it to stderr as progress, so stdout carries only the final turn's answer, at the end of the run.
+
+The reason in the trailer is the Rust variant name (`Completed`, `MaxSteps`, `TimeLimit`, `Stopped`, `CircuitBreaker`), not the snake_case spelling the structured formats use, and the token clause is dropped when both counters are zero.
+
+A subagent's tool calls print inline on stderr under the subagent's name (`→ researcher ▸ web_fetch {…}` / `← researcher ▸ web_fetch [ok]`); the TUI puts them on its [subagent rail](usage.md#the-subagent-rail) instead. The structured formats below label them the same way in their `name` fields.
+
+A malformed stream (the server sends data that is not JSON and then ends the reply without a finish marker) is tried three times in all, then the run fails with `giving up after 3 attempts`. A reply that is only cut off, or an HTTP error, keeps the full retry ladder. A 429 or 503 that carries `Retry-After` is waited at least that long, and the retry notice says what the server asked for.
+
+Both structured formats follow Claude Code's headless shapes (captured from 2.1.314, which is the version `claude_code_version` reports; the details and the differences are in [claude-code-parity.md](claude-code-parity.md#headless-output)). Wizard's own fields ride along on the `result` object.
 
 ## `json`
 
@@ -36,6 +52,8 @@ Silent until the run ends, then exactly one JSON object on stdout. It carries Cl
 
 `images` collects, in order, every image the run announced (`generate_image`, an image-carrying tool result, a subagent's), as a reference to where it was written — so a script consuming the summary can pick the files up.
 
+`permission_denials` lists each tool call that policy refused (a deny rule, a hook's veto, or an ask nobody was there to answer), as Claude Code does: `{"tool_name": "Bash", "tool_use_id": "toolu_...", "tool_input": {...}}`, with the id of the matching `tool_use` block. In the text format such a call shows as `← execute [denied]`.
+
 `reason` is one of `completed | max_steps | time_limit | stopped | circuit_breaker`. `max_steps` only appears when the config caps the turn with a positive `max_steps`; the default budget (`max_steps = 0`) has no ceiling to hit.
 
 ## `stream-json`
@@ -49,6 +67,8 @@ One JSON object per line (JSONL) as events arrive, in Claude Code's shapes, endi
 {"type":"assistant","message":{"content":[{"type":"text","text":"All tests pass."}],...}}
 {"type":"result","subtype":"success","is_error":false,"result":"All tests pass.","reason":"completed","num_turns":2,"total_cost_usd":0.0003,"usage":{"input_tokens":2400,"output_tokens":240,"prompt_tokens":2400,"completion_tokens":240},...}
 ```
+
+The `init` line's `tools` names every tool the model can call: the ones each request carries and the ones that are only named in the prompt and load on demand (as Claude Code's does for its deferred tools). `mcp_servers` has one entry per server the run configured, with `status` `connected` or `failed`, plus a project's `.mcp.json` servers that are waiting for approval as `pending`; those are not started. `claude_code_version` is the Claude Code release whose message shapes these follow (2.1.314), not Wizard's version, which is `wizard_version`.
 
 Each content block is its own `assistant` message, as in Claude Code. `--include-partial-messages` adds the `stream_event` lines (`message_start`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`) and a `system` `status` line before each model call. `--include-hook-events` writes hook activity as `system` `hook_response` lines instead of Wizard's `hook` lines. `--replay-user-messages` echoes user input lines back (with `isReplay`) when reading `--input-format stream-json`.
 

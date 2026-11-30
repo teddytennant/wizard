@@ -1242,6 +1242,13 @@ impl McpClient for Connections {
         self.connections.len()
     }
 
+    fn server_names(&self) -> Vec<String> {
+        self.connections
+            .iter()
+            .map(|connection| connection.name().to_string())
+            .collect()
+    }
+
     /// Close every connection.
     ///
     /// Through the shared reference rather than by consuming `self`, because

@@ -171,20 +171,30 @@ impl TurnSpinner {
         self.bar.set_draw_target(ProgressDrawTarget::hidden());
     }
 
-    /// Print a full line to stdout without tearing a visible spinner.
+    /// Print a full line to stderr without tearing a visible spinner.
     ///
-    /// Through [`crate::output::print_line`] rather than `println!` because
+    /// Stderr, because everything a headless text run narrates (the banner,
+    /// tool lines, notices, status) is progress, and stdout is left for the
+    /// answer alone; see [`crate::output::TextSink`].
+    ///
+    /// Through [`crate::output::eprint_line`] rather than `eprintln!` because
     /// this is the one call every headless narration line goes through, and it
-    /// runs on the printer task. A `println!` here panics the moment the
-    /// reader hangs up — `wizard -p "…" | head` — which kills the printer,
-    /// drops the event receiver, and turns a perfectly ordinary shell pipeline
-    /// into a run that stopped for no visible reason.
+    /// runs on the printer task. `eprintln!` panics the moment the reader
+    /// hangs up (`wizard -p "…" 2>&1 | head`), which kills the printer, drops
+    /// the event receiver, and turns an ordinary pipeline into a run that
+    /// stopped for no visible reason.
     pub fn println(&self, line: &str) {
         if self.visible.load(Ordering::SeqCst) {
-            self.bar.suspend(|| crate::output::print_line(line));
+            self.bar.suspend(|| crate::output::eprint_line(line));
         } else {
-            crate::output::print_line(line);
+            crate::output::eprint_line(line);
         }
+    }
+
+    /// Whether progress written to stderr may carry ANSI codes: stderr is a
+    /// terminal and `NO_COLOR` is unset or empty (the convention).
+    pub fn color(&self) -> bool {
+        self.enabled && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
     }
 
     /// Clear the spinner for good at the end of a run.

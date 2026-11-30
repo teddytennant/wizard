@@ -227,6 +227,43 @@ fn partial_messages_bracket_each_block_like_claude() {
 }
 
 #[test]
+fn a_refused_call_is_listed_in_permission_denials_with_its_tool_use_id() {
+    let mut run = ClaudeRun::new(info(false));
+    let args = json!({"command": "rm -rf build"});
+    let out = frames(
+        &mut run,
+        &[
+            AgentEvent::ToolStarted {
+                name: "execute".into(),
+                args: args.clone(),
+            },
+            AgentEvent::ToolDenied {
+                name: "execute".into(),
+                args,
+            },
+            AgentEvent::ToolFinished {
+                name: "execute".into(),
+                output: ToolOutput::error("denied"),
+            },
+            AgentEvent::StepCompleted { step: 1 },
+        ],
+    );
+    let tool_use_id = out[0]["message"]["content"][0]["id"].clone();
+    let result = run.result("completed", Map::new());
+    assert_eq!(
+        result["permission_denials"],
+        json!([{
+            "tool_name": "Bash",
+            "tool_use_id": tool_use_id,
+            "tool_input": {"command": "rm -rf build"},
+        }])
+    );
+    // A run nothing refused still reports an empty list.
+    let clean = ClaudeRun::new(info(false)).result("completed", Map::new());
+    assert_eq!(clean["permission_denials"], json!([]));
+}
+
+#[test]
 fn a_retried_stream_drops_the_partial_text() {
     let mut run = ClaudeRun::new(info(false));
     let out = frames(

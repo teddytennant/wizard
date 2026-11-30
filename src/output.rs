@@ -4,8 +4,10 @@
 //! them to one
 //! [`EventSink`] selected by `--output-format`:
 //!
-//! - `text` (default) — the human-readable stream: deltas as they arrive,
-//!   tool one-liners, a spinner on terminals.
+//! - `text` (default) — stdout is the model's answer, once, when the run ends,
+//!   the way `claude -p` prints it. Everything else (banner, tool one-liners,
+//!   what the model said between tool calls, status, a spinner on terminals)
+//!   goes to stderr as it happens.
 //! - `json` — silent until the run ends, then one JSON object: Claude Code's
 //!   `result` keys plus Wizard's steps, usage, and tool calls.
 //! - `stream-json` — one JSON object per line as events arrive, in Claude
@@ -60,12 +62,13 @@ pub fn print_str(text: &str) {
     write_chunk(&mut std::io::stdout().lock(), text, false);
 }
 
-/// [`print_str`] with a trailing newline — the non-panicking `println!`.
-pub fn print_line(line: &str) {
-    write_chunk(&mut std::io::stdout().lock(), line, true);
+/// [`print_str`] for stderr, for text that does not end its line — the
+/// non-panicking `eprint!`.
+pub fn eprint_str(text: &str) {
+    write_chunk(&mut std::io::stderr().lock(), text, false);
 }
 
-/// [`print_line`] for stderr — the non-panicking `eprintln!`.
+/// A line on stderr — the non-panicking `eprintln!`.
 ///
 /// stderr gets the same treatment because it is redirected as readily as
 /// stdout (`2>&1 | head`, a log collector that restarts, a supervisor closing
@@ -75,7 +78,7 @@ pub fn eprint_line(line: &str) {
     write_chunk(&mut std::io::stderr().lock(), line, true);
 }
 
-/// The shared body of the three helpers above, generic over the destination so
+/// The shared body of the helpers above, generic over the destination so
 /// the "a failed write is not fatal" contract can be tested against a stream
 /// that always fails — which is exactly what stdout becomes the moment the
 /// process on the other side of the pipe exits.
@@ -213,9 +216,19 @@ impl EventSink for BudgetSink {
 // text
 // ---------------------------------------------------------------------------
 
-/// The default human-readable printer: streams deltas, prints tool
-/// one-liners, auto-approves plans, and shares the run's busy spinner so
-/// lines never tear it.
+/// The default printer. stdout gets the model's answer and nothing else, so
+/// `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold exactly
+/// what `claude -p` would hold. Everything else is progress and goes to stderr
+/// as it happens: the banner, tool one-liners, what the model said before a
+/// tool call, reasoning, notices, turn and run status. It auto-approves plans
+/// and shares the run's busy spinner so lines never tear it.
+///
+/// The answer is the text of the last model reply, held back until the run
+/// ends because nothing before that says it is the last. A reply followed by a
+/// tool call, by a review that sent the run back, or by the next cycle was
+/// narration, and is written to stderr at that point instead. A reply that a
+/// retry throws away is dropped, so it can neither be printed twice nor reach
+/// stdout half-finished.
 pub struct TextSink {
     spinner: Arc<TurnSpinner>,
     prompt_tokens: u64,
@@ -224,6 +237,15 @@ pub struct TextSink {
     /// printed as `<name> ▸ <tool>`. The TUI routes these into the run's pane
     /// instead; headless has no rail, so it keeps the inline log.
     subagents: HashMap<u64, String>,
+    /// The model reply in flight, or the last one of a finished turn.
+    reply: String,
+    /// The turn that produced `reply` has ended, so it is the answer unless
+    /// something new starts before the run does.
+    turn_over: bool,
+    /// Reasoning was written to stderr and its last line is still open.
+    mid_line: bool,
+    /// The tool call in flight was refused by policy, not run.
+    denied: bool,
 }
 
 impl TextSink {
@@ -233,6 +255,10 @@ impl TextSink {
             prompt_tokens: 0,
             completion_tokens: 0,
             subagents: HashMap::new(),
+            reply: String::new(),
+            turn_over: false,
+            mid_line: false,
+            denied: false,
         }
     }
 
@@ -245,27 +271,72 @@ impl TextSink {
             .map(String::as_str)
             .unwrap_or("subagent")
     }
+
+    /// The model is about to say or do something new. A reply held over from
+    /// a turn that already ended was not the last word after all.
+    fn model_active(&mut self) {
+        if std::mem::take(&mut self.turn_over) {
+            self.narrate();
+        }
+    }
+
+    /// Move the held reply to stderr, where progress goes.
+    fn narrate(&mut self) {
+        let text = std::mem::take(&mut self.reply);
+        if !text.trim().is_empty() {
+            self.spinner.println(text.trim_end_matches('\n'));
+        }
+    }
+}
+
+impl Drop for TextSink {
+    /// A run that dies before `finish` (a hard error) still shows what the
+    /// model had said, on stderr: it is no answer, but it is not nothing.
+    fn drop(&mut self) {
+        self.narrate();
+    }
 }
 
 impl EventSink for TextSink {
     fn event(&mut self, event: AgentEvent) {
+        if self.mid_line && !matches!(event, AgentEvent::ThinkingDelta(_)) {
+            eprint_str("\n");
+            self.mid_line = false;
+        }
         match event {
             AgentEvent::TextDelta(delta) => {
-                self.spinner.hide();
-                print_str(&delta);
+                self.model_active();
+                self.reply.push_str(&delta);
             }
             AgentEvent::ThinkingDelta(delta) => {
-                // ANSI faint so reasoning reads as background noise.
+                self.model_active();
                 self.spinner.hide();
-                print_str(&format!("\x1b[2m{delta}\x1b[0m"));
+                self.mid_line = !delta.ends_with('\n');
+                // ANSI faint so reasoning reads as background noise, on a
+                // terminal only.
+                if self.spinner.color() {
+                    eprint_str(&format!("\x1b[2m{delta}\x1b[0m"));
+                } else {
+                    eprint_str(&delta);
+                }
             }
             AgentEvent::ToolStarted { name, args } => {
-                self.spinner.println(&format!("\n→ {name} {args}"));
+                self.model_active();
+                // Said before a tool call: narration, not the answer.
+                self.narrate();
+                self.spinner.println(&format!("→ {name} {args}"));
                 // The tool may run for a while: keep the verb spinning.
                 self.spinner.show();
             }
+            AgentEvent::ToolDenied { .. } => self.denied = true,
             AgentEvent::ToolFinished { name, output } => {
-                let status = if output.is_error { "error" } else { "ok" };
+                let status = if std::mem::take(&mut self.denied) {
+                    "denied"
+                } else if output.is_error {
+                    "error"
+                } else {
+                    "ok"
+                };
                 self.spinner.println(&format!("← {name} [{status}]"));
                 // Back to the model: it is thinking about the result.
                 self.spinner.show();
@@ -290,7 +361,7 @@ impl EventSink for TextSink {
             }
             AgentEvent::SubagentRunToolStarted { run, name, args } => {
                 let who = self.subagent_name(run);
-                self.spinner.println(&format!("\n→ {who} ▸ {name} {args}"));
+                self.spinner.println(&format!("→ {who} ▸ {name} {args}"));
                 self.spinner.show();
             }
             AgentEvent::SubagentRunToolFinished { run, name, output } => {
@@ -310,10 +381,9 @@ impl EventSink for TextSink {
                 tracing::debug!("step {step} completed");
             }
             AgentEvent::StreamRetrying => {
-                // Text already printed can't be unprinted; mark the cut so
-                // the re-generated response below isn't read as a duplicate.
-                self.spinner.hide();
-                print_line("\x1b[2m\n… stream interrupted — the response restarts below …\x1b[0m");
+                // The response restarts from the top. Nothing of the failed
+                // attempt was written to stdout, so dropping it is enough.
+                self.reply.clear();
             }
             AgentEvent::Error(message) => {
                 self.spinner.hide();
@@ -426,19 +496,27 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleClosed { .. } => {}
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
-                print_line(&format!("\n[turn done: {reason:?}]"));
+                self.spinner.println(&format!("[turn done: {reason:?}]"));
+                self.turn_over = true;
             }
         }
     }
 
     fn finish(&mut self, reason: DoneReason) {
+        let mut answer = std::mem::take(&mut self.reply);
+        if !answer.trim().is_empty() {
+            if !answer.ends_with('\n') {
+                answer.push('\n');
+            }
+            print_str(&answer);
+        }
         if self.prompt_tokens > 0 || self.completion_tokens > 0 {
-            print_line(&format!(
+            eprint_line(&format!(
                 "[run finished: {reason:?} — {} prompt + {} completion tokens]",
                 self.prompt_tokens, self.completion_tokens
             ));
         } else {
-            print_line(&format!("[run finished: {reason:?}]"));
+            eprint_line(&format!("[run finished: {reason:?}]"));
         }
     }
 }
@@ -692,6 +770,61 @@ pub(crate) mod tests {
     }
 
     // --- text ---
+
+    fn held_after(events: Vec<AgentEvent>) -> String {
+        let mut sink = TextSink::new(Arc::new(TurnSpinner::new()));
+        for event in events {
+            sink.event(event);
+        }
+        std::mem::take(&mut sink.reply)
+    }
+
+    #[test]
+    fn the_answer_is_the_last_reply_not_what_came_before_a_tool_call() {
+        let held = held_after(vec![
+            AgentEvent::TextDelta("looking around. ".to_string()),
+            AgentEvent::ToolStarted {
+                name: "execute".to_string(),
+                args: json!({"command": "ls"}),
+            },
+            AgentEvent::ToolFinished {
+                name: "execute".to_string(),
+                output: crate::tools::ToolOutput::ok("a"),
+            },
+            AgentEvent::TextDelta("the ".to_string()),
+            AgentEvent::TextDelta("answer".to_string()),
+            AgentEvent::Done {
+                reason: DoneReason::Completed,
+            },
+        ]);
+        assert_eq!(held, "the answer");
+    }
+
+    #[test]
+    fn a_retried_reply_replaces_the_partial_one() {
+        let held = held_after(vec![
+            AgentEvent::TextDelta("half an ans".to_string()),
+            AgentEvent::StreamRetrying,
+            AgentEvent::TextDelta("the answer".to_string()),
+        ]);
+        assert_eq!(held, "the answer");
+    }
+
+    #[test]
+    fn a_later_turn_supersedes_the_reply_of_one_a_review_sent_back() {
+        let held = held_after(vec![
+            AgentEvent::TextDelta("done, I think".to_string()),
+            AgentEvent::Done {
+                reason: DoneReason::Completed,
+            },
+            AgentEvent::Notice("review: it is not".to_string()),
+            AgentEvent::TextDelta("now it is done".to_string()),
+            AgentEvent::Done {
+                reason: DoneReason::Completed,
+            },
+        ]);
+        assert_eq!(held, "now it is done");
+    }
 
     #[test]
     fn text_sink_accumulates_usage_and_approves_plans() {

@@ -1503,6 +1503,7 @@ impl ReplyCollector {
             // than silently dropped by a wildcard.
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolFinished { .. }
+            | AgentEvent::ToolDenied { .. }
             | AgentEvent::Images { .. }
             | AgentEvent::Notice(_)
             | AgentEvent::HookFired { .. }

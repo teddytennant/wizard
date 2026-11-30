@@ -105,6 +105,7 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         &project_root,
         &agent.session().id,
         &agent.tool_names(),
+        agent.mcp_servers(),
         crate::claude_stream::info::StreamFlags::from_flags(&cli.claude),
     );
     let mut sink = Some(StreamJsonSink::stdout().with_info(info, Some(agent.cancel_handle())));

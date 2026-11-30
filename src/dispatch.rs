@@ -398,7 +398,7 @@ impl Dispatcher {
             }
             Before::Blocked(message) => {
                 let output = ToolOutput::error(message);
-                if !sink.tool_started(&name, &args).await {
+                if !sink.tool_started(&name, &args).await || !sink.tool_denied(&name, &args).await {
                     return DispatchOutcome::stopped();
                 }
                 // A fault: the call did not happen, so nothing in the machine's

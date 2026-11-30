@@ -36,11 +36,13 @@ impl StreamFlags {
 
 /// Build the init details for a run. `tools` are Wizard's tool names; they are
 /// listed under their Claude Code names, the ones the `tool_use` blocks carry.
+/// `mcp` is each server the agent was built with and whether it connected.
 pub fn describe(
     config: &Config,
     project_root: &Path,
     session_id: &str,
     tools: &[String],
+    mcp: &[(String, bool)],
     flags: StreamFlags,
 ) -> RunInfo {
     let active = config.active();
@@ -73,15 +75,18 @@ pub fn describe(
             })
         })
         .collect();
-    let mcp_servers = Config::mcp_config_path()
-        .and_then(|path| crate::mcp::McpConfig::load(&path))
-        .map(|mcp| {
-            mcp.servers
-                .iter()
-                .map(|server| json!({"name": server.name, "status": "configured"}))
-                .collect()
-        })
-        .unwrap_or_default();
+    // What the agent actually connected, then the project's `.mcp.json`
+    // servers that are waiting for approval and so were not started.
+    let mcp_servers = mcp
+        .iter()
+        .map(|(name, up)| json!({"name": name, "status": if *up { "connected" } else { "failed" }}))
+        .chain(
+            crate::claude_dir::mcp::discover(project_root)
+                .pending
+                .into_iter()
+                .map(|name| json!({"name": name, "status": "pending"})),
+        )
+        .collect();
     let mode = config
         .run_permissions
         .mode

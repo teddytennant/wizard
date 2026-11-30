@@ -649,9 +649,10 @@ on its final stream chunk.
   `/compact`. It is *not* a session-lifetime sum (those double-count multi-step
   history and stay inflated after a clear). `/cost` still prints the full
   session prompt/completion breakdown.
-- **Headless**: the final summary line includes the run's totals:
+- **Headless**: the final summary line, on stderr, includes the run's totals:
   `[run finished: Completed — 1234 prompt + 567 completion tokens]` (a run that
-  reported no tokens at all prints just `[run finished: Completed]`).
+  reported no tokens at all prints just `[run finished: Completed]`). stdout
+  holds only the answer ([headless.md](headless.md)).
 - **Log**: every turn appends one JSON line to `~/.wizard/usage.jsonl`:
 
   ```json

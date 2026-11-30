@@ -108,6 +108,9 @@ pub trait McpClient: Send + Sync {
     /// is normal and is what the TUI's "connected 2 of 3" reports.
     fn connection_count(&self) -> usize;
 
+    /// The names of the servers that completed the handshake.
+    fn server_names(&self) -> Vec<String>;
+
     /// Close every connection.
     async fn disconnect(&self);
 }
@@ -243,13 +246,15 @@ pub async fn probe(server: &McpServerConfig) -> Result<String> {
 #[derive(Default)]
 pub struct McpManager {
     client: Option<Box<dyn McpClient>>,
+    /// Every server the last connect was asked for, up or not.
+    configured: Vec<String>,
 }
 
 impl McpManager {
     /// No servers connected. The state every surface starts in, and the state
     /// a build with no MCP plugin stays in.
     pub fn empty() -> Self {
-        Self { client: None }
+        Self::default()
     }
 
     /// Connect every server in `config`.
@@ -268,6 +273,20 @@ impl McpManager {
         self.client
             .as_ref()
             .map_or(0, |client| client.connection_count())
+    }
+
+    /// Each server the last connect was asked for, in configuration order,
+    /// and whether it answered.
+    pub fn server_status(&self) -> Vec<(String, bool)> {
+        let up = self
+            .client
+            .as_ref()
+            .map(|client| client.server_names())
+            .unwrap_or_default();
+        self.configured
+            .iter()
+            .map(|name| (name.clone(), up.contains(name)))
+            .collect()
     }
 
     /// Every connected server's tools, ready for the registry.
@@ -295,6 +314,12 @@ impl McpManager {
         // them running behind a handle nobody holds any more.
         if let Some(client) = self.client.take() {
             client.disconnect().await;
+        }
+        self.configured.clear();
+        for server in &config.servers {
+            if !self.configured.contains(&server.name) {
+                self.configured.push(server.name.clone());
+            }
         }
         if config.servers.is_empty() {
             return Ok(());

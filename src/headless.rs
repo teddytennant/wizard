@@ -521,6 +521,33 @@ fn stamp(mission: Option<&mut mission::Mission>, project_root: &Path, phase: imp
     }
 }
 
+/// The stderr line for a project's `.mcp.json` servers that this run does not
+/// start because nobody has approved them. `None` when there are none.
+///
+/// The two ways in that exist are named: the environment opt-in, which covers
+/// one run, and `enabledMcpjsonServers` in the project's local Claude settings
+/// (`crate::claude_dir::mcp::Approvals`), which is per server and stays.
+/// `wizard mcp list` says to run `wizard`, which only asks when the project
+/// also ships hooks, so that is not offered here.
+fn skipped_mcp_line(pending: &[String]) -> Option<String> {
+    if pending.is_empty() {
+        return None;
+    }
+    let noun = if pending.len() == 1 {
+        "server"
+    } else {
+        "servers"
+    };
+    Some(format!(
+        "wizard: skipped {} project MCP {noun} from .mcp.json ({}): the project is not trusted. \
+         Set {}=1 to start them for this run, or list them under enabledMcpjsonServers \
+         in .claude/settings.local.json.",
+        pending.len(),
+        pending.join(", "),
+        crate::trust::TRUST_ENV,
+    ))
+}
+
 /// One completion review. `Some(prompt)` is the rework turn it asked for;
 /// `None` means the run may finish.
 ///
@@ -727,15 +754,21 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // both ends and this process in the foreground, so `echo x | wizard -p`,
     // a systemd unit, and a CI job all refuse without blocking on a pipe.
     //
-    // The structured output formats are excluded on purpose: their stdout is
-    // a machine-readable stream and a prompt would be the first thing in it.
-    // Those runs take the ordinary unattended path (refuse, log, and name
-    // WIZARD_TRUST_PROJECT as the way through).
-    if cli.output_format == crate::output::OutputFormat::Text
-        && let Some(why) = crate::trust::preflight(&project_root)
-    {
-        // Before the spinner and the sink exist, so stderr is still plain.
+    // The structured output formats never ask: their stdout is a
+    // machine-readable stream and a prompt would be the first thing in it.
+    // Those runs take the ordinary unattended path (refuse, say so on stderr,
+    // and name WIZARD_TRUST_PROJECT as the way through).
+    let refusal = if cli.output_format == crate::output::OutputFormat::Text {
+        crate::trust::preflight(&project_root)
+    } else {
+        crate::trust::unattended_refusal(&project_root)
+    };
+    // Before the spinner and the sink exist, so stderr is still plain.
+    if let Some(why) = refusal {
         crate::output::eprint_line(&format!("wizard: {why}"));
+    }
+    if let Some(line) = skipped_mcp_line(&crate::claude_dir::mcp::discover(&project_root).pending) {
+        crate::output::eprint_line(&line);
     }
 
     let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
@@ -872,6 +905,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             &project_root,
             &agent.session().id,
             &agent.tool_names(),
+            agent.mcp_servers(),
             crate::claude_stream::info::StreamFlags::from_flags(&cli.claude),
         )
     };
@@ -913,12 +947,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     });
 
     if text_mode {
-        crate::output::print_line(&format!(
+        crate::output::eprint_line(&format!(
             "wizard {} — model {model} @ {endpoint} — task: {goal}",
             config.mode
         ));
         if let Some(gates) = gates.as_ref() {
-            crate::output::print_line(&format!(
+            crate::output::eprint_line(&format!(
                 "gates (all must exit 0 before this run may finish): {}",
                 gates
                     .commands()
@@ -1642,11 +1676,14 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 let exe =
                     std::env::current_exe().context("locating current executable for re-exec")?;
                 if text_mode {
-                    crate::output::print_line(&format!(
+                    crate::output::eprint_line(&format!(
                         "[re-exec into evolved binary {}]",
                         exe.display()
                     ));
                 }
+                // `exec` skips destructors; dropping the sink first is what
+                // moves a reply it still holds to stderr instead of losing it.
+                drop(sink.take());
                 let err = std::process::Command::new(exe).args(&args).exec(); // never returns on success
                 return Err(anyhow::anyhow!("re-exec after evolve failed: {err}"));
             }
@@ -1655,7 +1692,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 // the next launch picks it up. Relaunching now would only
                 // rebuild an agent for a deadline that has already passed.
                 if text_mode {
-                    crate::output::print_line(
+                    crate::output::eprint_line(
                         "[skipping re-exec: the run's time limit has run out]",
                     );
                 }

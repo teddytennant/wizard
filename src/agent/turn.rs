@@ -173,6 +173,17 @@ impl Sink {
         }
     }
 
+    /// A tool call that policy refused, between its start and its answer.
+    /// A sub-run's refusals stay in its own pane: nothing there has a shape
+    /// for them.
+    pub(crate) async fn tool_denied(&self, name: &str, args: &Value) -> bool {
+        self.turn_event(AgentEvent::ToolDenied {
+            name: name.to_string(),
+            args: args.clone(),
+        })
+        .await
+    }
+
     /// A tool call answered.
     pub(crate) async fn tool_finished(&self, name: &str, output: &ToolOutput) -> bool {
         match self {

@@ -4573,6 +4573,7 @@ impl App {
             | AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolStarted { .. }
             | AgentEvent::ToolFinished { .. }
+            | AgentEvent::ToolDenied { .. }
             | AgentEvent::Images { .. }
             | AgentEvent::Error(_)
             | AgentEvent::Notice(_)
