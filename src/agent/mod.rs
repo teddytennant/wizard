@@ -1413,8 +1413,9 @@ impl Agent {
         self.time_budget = budget;
     }
 
-    /// Mark this as a run nobody is watching, whose process ends with it:
-    /// the headless runner's, as opposed to a chat somebody is reading.
+    /// Mark this as a headless run nobody is watching: sovereign mode, a
+    /// continuous mission, or any run given a deadline. Not a plain
+    /// `--print`, and not a chat somebody is reading.
     ///
     /// Two things follow. A provider outage is waited out the way a
     /// continuous mission waits (bounded by the deadline and by the ladder's

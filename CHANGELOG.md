@@ -33,7 +33,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 - `--provider claude` uses the model saved on your `claude-code` provider. Before, it always ran `sonnet`.
 - Ctrl-C and SIGTERM stop a headless run within a few seconds whatever it is doing. With a request pending they did nothing for as long as the provider stayed silent. The command in flight is killed with everything it started, its call is saved with a result, and a one-shot run exits 130 or 143. A second Ctrl-C exits at once.
 - `--max-hours` is enforced inside a command, a subagent and a retry wait, not only between steps. A subagent stopped by a deadline hands back the last thing it reported.
-- A headless run waits out a provider outage or a rate limit, up to `--max-hours` or 12 hours, instead of ending after six retries. A bad key, an unknown model and a bad request still fail at once, and so does a chat.
+- A headless sovereign run, or any headless run given `--max-hours`, waits out a provider outage or a rate limit, up to the deadline or 12 hours, instead of ending after six retries. A bad key, an unknown model and a bad request still fail at once. A plain `--print` and a chat give up as before.
 - A tripped tool breaker no longer ends every later cycle of a `--continuous` run on its first failing command.
 - A model that returns nothing is an error (exit 1), not a completed run.
 - A completion review that said `FAIL` is looked at once more after the rework. If it still fails, or the rework changed nothing, a one-shot run exits 6 instead of 0.

@@ -143,6 +143,15 @@ impl Mock {
         Self { port, bodies }
     }
 
+    /// How many of the requests came from a completion reviewer.
+    fn reviews(&self) -> usize {
+        let marker = "You are reviewing a finished autonomous run";
+        self.requests()
+            .iter()
+            .filter(|body| body.contains(marker))
+            .count()
+    }
+
     fn requests(&self) -> Vec<String> {
         self.bodies.lock().expect("bodies").clone()
     }
@@ -164,6 +173,10 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(mock: &Mock) -> Self {
+        Self::in_mode(mock, "sovereign")
+    }
+
+    fn in_mode(mock: &Mock, mode: &str) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wizard-longrun-{}-{seq}", std::process::id()));
@@ -171,7 +184,7 @@ impl Home {
         std::fs::write(
             dir.join(".wizard").join("config.toml"),
             format!(
-                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"sovereign\"\n\
+                "model = \"fake-model\"\nactive_provider = \"fake\"\nmode = \"{mode}\"\n\
                  retry_base_secs = 1\nretry_max_secs = 1\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
@@ -388,6 +401,18 @@ fn an_unattended_run_waits_out_a_rate_limit() {
     assert_eq!(log, "one\ntwo\n", "each step ran exactly once");
 }
 
+/// A plain `--print` is one answer somebody is waiting for. It keeps the
+/// retry limit it always had and ends with the provider's error.
+#[test]
+fn a_plain_print_run_still_gives_up_on_an_outage() {
+    let mock = Mock::start(|_| Reply::Status(429));
+    let home = Home::in_mode(&mock, "genie");
+    let mut child = home.spawn(&["--print"]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
+    assert_eq!(exit, Some(1));
+    assert_eq!(mock.requests().len(), 7, "the first try and six retries");
+}
+
 /// Waiting is for outages. A bad key ends the run on the first answer.
 #[test]
 fn an_unattended_run_fails_fast_on_a_bad_key() {
@@ -440,6 +465,38 @@ fn a_failed_review_that_is_never_answered_does_not_exit_zero() {
     let mut child = home.spawn(&[]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
     assert_eq!(exit, Some(6));
+    assert_eq!(mock.reviews(), 1, "an unchanged tree is not reviewed again");
+}
+
+/// A rework that does change something gets its one second look, and when
+/// that fails too the run is over: no third review, no second rework.
+#[test]
+fn a_review_that_fails_twice_ends_the_run_after_one_extra_review() {
+    let mock = Mock::start(|asked| match (asked.reviewer, asked.nth) {
+        (true, _) => Reply::Text("FAIL\nreport.txt does not exist; the run said it was written."),
+        (false, 1 | 3) => Reply::Call("execute", json!({"command": "echo tried >> log.txt"})),
+        (false, _) => Reply::Text("Fixed. report.txt is written."),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&[]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
+    assert_eq!(exit, Some(6));
+    assert_eq!(mock.reviews(), 2);
+}
+
+/// A review that passes is the only one the run gets.
+#[test]
+fn a_review_that_passes_is_not_repeated() {
+    let mock = Mock::start(|asked| match (asked.reviewer, asked.nth) {
+        (true, _) => Reply::Text("PASS\nlog.txt exists and is not empty."),
+        (false, 1) => Reply::Call("execute", json!({"command": "echo done >> log.txt"})),
+        (false, _) => Reply::Text("log.txt is written."),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&[]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
+    assert_eq!(exit, Some(0));
+    assert_eq!(mock.reviews(), 1);
 }
 
 /// The same review, but the rework does the work and the second look passes.
@@ -459,6 +516,11 @@ fn a_failed_review_that_the_rework_fixes_exits_zero() {
     let mut child = home.spawn(&[]);
     let (exit, _) = exit_within(&mut child, Duration::from_secs(60));
     assert_eq!(exit, Some(0));
+    assert_eq!(
+        mock.reviews(),
+        2,
+        "the first review and its one second look"
+    );
 }
 
 /// A background command left running at the finish: the model is told, and
