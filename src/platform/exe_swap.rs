@@ -184,37 +184,10 @@ pub fn clear_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `path` is a file this platform would execute: any execute bit on
-/// Unix, an executable extension on Windows.
-///
-/// Used to find `llama-server` on `PATH` and to decide which files in an
-/// unpacked release keep their execute bit; both are questions about the OS,
-/// not about the file's contents.
-pub fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        // PATHEXT is the real answer; this is the subset every install has.
-        let executable_extension =
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    ["exe", "bat", "cmd", "com"]
-                        .iter()
-                        .any(|known| ext.eq_ignore_ascii_case(known))
-                });
-        path.is_file() && executable_extension
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::host::is_executable;
 
     /// Suffix used by the tests only; the real ones live in `crate::update`.
     const TEST_SUFFIX: &str = "bak";

@@ -305,7 +305,7 @@ impl PowerShellTool {
         let inner = registry.get("execute")?;
         let program = ["pwsh", "powershell", "powershell.exe"]
             .into_iter()
-            .find(|name| super::lsp::on_path(name))?;
+            .find(|name| crate::platform::host::on_path(name))?;
         Some(Self {
             inner: Arc::clone(inner),
             program,

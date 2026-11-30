@@ -366,7 +366,7 @@ mod tests {
         let path = std::path::Path::new(path);
         assert!(path.is_absolute(), "{shebang}");
         assert!(
-            crate::platform::exe_swap::is_executable(path),
+            crate::platform::host::is_executable(path),
             "{shebang} is not an executable file on this host"
         );
         assert_eq!(

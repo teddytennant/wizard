@@ -14,6 +14,7 @@
 //! plugin's "is this my machine to pull a model onto" check, neither of which
 //! has anything to do with which local runtime is compiled in.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 /// True when running under [Termux](https://termux.dev) on Android.
@@ -73,14 +74,39 @@ pub fn termux_prebuilt_hint() -> Option<&'static str> {
 /// True when `name` resolves to an executable on `PATH`.
 ///
 /// Asked about `ollama` by onboarding, about `vulkaninfo` by llama.cpp's
-/// installer when it is deciding whether a Vulkan build would run here, and
-/// about `llama-server` itself by the spawner. A host question, so it is here
-/// rather than with any one of the three.
+/// installer when it is deciding whether a Vulkan build would run here, about
+/// `llama-server` itself by the spawner, and about a language server by the
+/// LSP tools. A host question, so it is here rather than with any one of them.
+/// A path is accepted too; see [`on_path_in`].
 pub fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .any(|candidate| is_executable(&candidate))
+    on_path_in(name, std::env::var_os("PATH").as_deref())
+}
+
+/// Whether `program` can be spawned: a path (with `~` expanded) to an
+/// executable file, or a bare name that is one in a directory of `path`. On
+/// Windows a bare name also matches with each `PATHEXT` suffix, as the shell
+/// would find it. `None` is no `PATH` at all, so only a path can match.
+pub fn on_path_in(program: &str, path: Option<&OsStr>) -> bool {
+    let program = shellexpand::tilde(program);
+    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
+        return is_executable(Path::new(program.as_ref()));
+    }
+    let Some(path) = path else {
+        return false;
+    };
+    let suffixes: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_default()
+            .split(';')
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::env::split_paths(path).any(|dir| {
+        std::iter::once(String::new())
+            .chain(suffixes.iter().cloned())
+            .any(|suffix| is_executable(&dir.join(format!("{program}{suffix}"))))
     })
 }
 
@@ -92,10 +118,20 @@ pub fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// True when `path` is a file. Windows has no execute bit to consult.
+/// True when `path` is a file Windows would run: it has no execute bit, so an
+/// executable extension stands in. `PATHEXT` is the real answer; this is the
+/// subset every install has.
 #[cfg(not(unix))]
 pub fn is_executable(path: &Path) -> bool {
     path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["exe", "bat", "cmd", "com"]
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
 }
 
 /// The port of `base_url` when that URL names *this* machine, [`None`] when it
@@ -177,5 +213,29 @@ mod tests {
     fn on_path_answers_for_a_program_every_host_has_and_for_one_no_host_does() {
         assert!(on_path("sh") || on_path("cmd.exe"), "no shell on PATH?");
         assert!(!on_path("wizard-no-such-program-9f3c1a"));
+    }
+
+    /// A file that exists but cannot be executed is not a program, whether it
+    /// is found through `PATH` or named by path.
+    #[cfg(unix)]
+    #[test]
+    fn on_path_in_wants_the_execute_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, b"#!/bin/sh\n").expect("write");
+        let path = std::env::join_paths([dir.path()]).expect("join");
+
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(!on_path_in("tool", Some(&path)));
+        assert!(!on_path_in(tool.to_str().unwrap(), None));
+
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(on_path_in("tool", Some(&path)));
+        assert!(on_path_in(tool.to_str().unwrap(), None));
+        assert!(
+            !on_path_in("tool", None),
+            "no PATH at all finds no bare name"
+        );
     }
 }

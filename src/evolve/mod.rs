@@ -2812,7 +2812,11 @@ mod tests {
             panic!("expected ScriptedToolAdded");
         };
         let script = path.with_file_name("swappable.script");
-        assert!(exe_swap::is_executable(&script), "{}", script.display());
+        assert!(
+            crate::platform::host::is_executable(&script),
+            "{}",
+            script.display()
+        );
 
         evolver
             .add_scripted_tool(ScriptedToolProposal {
@@ -2827,7 +2831,7 @@ mod tests {
             })
             .expect("write the lua tool");
         assert!(
-            !exe_swap::is_executable(&script),
+            !crate::platform::host::is_executable(&script),
             "a Lua tool must not keep the execute bit of the tool it replaced"
         );
         // What exactly `clear_executable` leaves behind is that function's
@@ -3060,7 +3064,7 @@ mod tests {
         // must never be able to leave the user with no binary at that path at
         // all.
         assert!(
-            exe_swap::is_executable(&binary),
+            crate::platform::host::is_executable(&binary),
             "the restored binary is executable"
         );
 

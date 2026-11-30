@@ -64,6 +64,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::platform::host::on_path_in;
 use crate::tools::Tool;
 
 /// The service name the MCP plugin registers its connector under, and the one
@@ -380,33 +381,6 @@ impl McpConfig {
     }
 }
 
-/// Whether `program` can be spawned: a path (with `~` expanded) that exists,
-/// or a bare name found in one of `path`'s directories. On Windows a bare name
-/// also matches with each `PATHEXT` suffix, as the shell would find it.
-pub fn on_path(program: &str, path: Option<&OsStr>) -> bool {
-    let program = shellexpand::tilde(program).into_owned();
-    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
-        return Path::new(&program).is_file();
-    }
-    let Some(path) = path else {
-        return false;
-    };
-    let suffixes: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_default()
-            .split(';')
-            .map(str::to_string)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    std::env::split_paths(path).any(|dir| {
-        std::iter::once(String::new())
-            .chain(suffixes.iter().cloned())
-            .any(|suffix| dir.join(format!("{program}{suffix}")).is_file())
-    })
-}
-
 /// Transport used to reach an MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -448,7 +422,7 @@ impl McpServerConfig {
     /// command at all, which the connect reports on its own terms.
     pub fn missing_command(&self, path: Option<&OsStr>) -> Option<&str> {
         match (self.transport, self.command.as_deref()) {
-            (McpTransport::Stdio, Some(command)) if !on_path(command, path) => Some(command),
+            (McpTransport::Stdio, Some(command)) if !on_path_in(command, path) => Some(command),
             _ => None,
         }
     }
@@ -470,28 +444,44 @@ mod tests {
         }
     }
 
+    /// An empty executable `name` in `dir`; Windows spells that `name.exe`.
+    fn executable(dir: &Path, name: &str) -> std::path::PathBuf {
+        let file = dir.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        file
+    }
+
     #[test]
     fn a_command_is_on_path_when_a_directory_there_holds_it() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        std::fs::write(bin.join("npx"), "").unwrap();
+        let npx = executable(&bin, "npx");
         let path = std::env::join_paths([dir.path().to_path_buf(), bin.clone()]).unwrap();
 
-        assert!(on_path("npx", Some(&path)));
-        assert!(!on_path("uvx", Some(&path)));
-        assert!(!on_path("npx", None), "no PATH at all finds nothing");
+        assert!(on_path_in("npx", Some(&path)));
+        assert!(!on_path_in("uvx", Some(&path)));
+        assert!(!on_path_in("npx", None), "no PATH at all finds nothing");
         assert!(
-            on_path(bin.join("npx").to_str().unwrap(), None),
+            on_path_in(npx.to_str().unwrap(), None),
             "a path is checked as one"
         );
-        assert!(!on_path(bin.join("uvx").to_str().unwrap(), Some(&path)));
+        assert!(!on_path_in(bin.join("uvx").to_str().unwrap(), Some(&path)));
     }
 
     #[test]
     fn split_missing_keeps_what_can_be_dialed_and_names_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("here"), "").unwrap();
+        executable(dir.path(), "here");
         let path = std::env::join_paths([dir.path()]).unwrap();
         let mut http = stdio("remote", "unused");
         http.transport = McpTransport::Http;
