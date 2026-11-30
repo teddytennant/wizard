@@ -10,7 +10,9 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::kernel::manifest::{Capability, PluginManifest, PluginSource};
-use crate::kernel::testing::{RecordingHost, TempDir, TestPlugin, kernel_in, kernel_with_host};
+use crate::kernel::testing::{
+    RecordingHost, TempDir, TestPlugin, call, kernel_in, kernel_with_host,
+};
 use crate::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
 
 use super::load_source;
@@ -33,16 +35,6 @@ async fn load(
         None,
     )
     .await
-}
-
-/// Call a plugin-registered tool.
-async fn call(kernel: &Kernel, tool: &str, args: serde_json::Value) -> String {
-    let tool = kernel.tool(tool).expect("the tool is registered");
-    let ctx = crate::tools::ToolContext::new(kernel.project_root());
-    tool.execute(args, &ctx)
-        .await
-        .expect("the tool ran")
-        .content
 }
 
 // ---------------------------------------------------------------------------

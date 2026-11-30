@@ -980,20 +980,27 @@ impl Tool for LuaTool {
                 source,
             })?;
 
-        let (content, declared) = tool_result(value);
-        // The `error:` convention scripted tools already use, so a plugin tool
-        // and a scripted tool report a soft failure the same way. It is the
-        // *fallback*: a plugin that said which it was gets what it said.
-        let is_error = declared.unwrap_or_else(|| {
-            let trimmed = content.trim_start();
-            trimmed.starts_with("error:") || trimmed.starts_with("Error:")
-        });
-        let content = truncate_output(content, MAX_OUTPUT_BYTES);
-        Ok(if is_error {
-            ToolOutput::error(content)
-        } else {
-            ToolOutput::ok(content)
-        })
+        Ok(tool_output(value))
+    }
+}
+
+/// A tool body's return value as the [`ToolOutput`] the registry hands the
+/// model. The Lua and JavaScript hosts share it, so a tool ported between the
+/// two languages keeps its contract.
+pub(in crate::kernel) fn tool_output(value: Value) -> ToolOutput {
+    let (content, declared) = tool_result(value);
+    // The `error:` convention scripted tools already use, so a plugin tool
+    // and a scripted tool report a soft failure the same way. It is the
+    // *fallback*: a plugin that said which it was gets what it said.
+    let is_error = declared.unwrap_or_else(|| {
+        let trimmed = content.trim_start();
+        trimmed.starts_with("error:") || trimmed.starts_with("Error:")
+    });
+    let content = truncate_output(content, MAX_OUTPUT_BYTES);
+    if is_error {
+        ToolOutput::error(content)
+    } else {
+        ToolOutput::ok(content)
     }
 }
 
@@ -1002,7 +1009,7 @@ impl Tool for LuaTool {
 /// Three shapes, and the third is the reason this is a function.
 ///
 /// - a string is the content;
-/// - `nil` is empty content;
+/// - `nil` (`null` or `undefined` in JavaScript) is empty content;
 /// - `{ content = "...", is_error = true }` is a [`ToolOutput`] spelled out.
 ///
 /// Without the third, the only way for a Lua tool to report a failure is the
@@ -1085,7 +1092,9 @@ impl EventHandler for LuaEventHandler {
     }
 }
 
-fn verdict_of(answer: Value) -> Verdict {
+/// Read an event handler's return value as a [`Verdict`]; see
+/// [`LuaEventHandler`] for the protocol. Shared with the JavaScript host.
+pub(in crate::kernel) fn verdict_of(answer: Value) -> Verdict {
     let Value::Object(map) = &answer else {
         return Verdict::Continue;
     };

@@ -16,6 +16,16 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 use super::manifest::{Capability, PluginManifest};
 use super::{Ctx, HostBridge, Kernel, KernelOptions, Plugin};
 
+/// Call a plugin-registered tool.
+pub(crate) async fn call(kernel: &Kernel, tool: &str, args: serde_json::Value) -> String {
+    let tool = kernel.tool(tool).expect("the tool is registered");
+    let ctx = crate::tools::ToolContext::new(kernel.project_root());
+    tool.execute(args, &ctx)
+        .await
+        .expect("the tool ran")
+        .content
+}
+
 /// The body of a [`TestPlugin`]'s `apply`.
 type ApplyFn = dyn Fn(&Ctx) -> anyhow::Result<()> + Send + Sync;
 

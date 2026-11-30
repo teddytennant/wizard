@@ -86,7 +86,8 @@ use crate::tools::{
 };
 
 use super::super::Ctx;
-use super::super::bus::{Event, EventHandler, HandlerFuture, Verdict};
+use super::super::bus::{Event, EventHandler, HandlerFuture};
+use super::super::lua::host::{tool_output, verdict_of};
 use super::super::manifest::{Capability, CapabilitySet, PluginSource};
 use super::super::services::Service;
 use super::convert::{js_to_json, json_to_js};
@@ -1214,43 +1215,7 @@ impl Tool for JsTool {
                 source,
             })?;
 
-        let (content, declared) = tool_result(value);
-        // The `error:` convention scripted tools already use, so a plugin tool
-        // and a scripted tool report a soft failure the same way. It is the
-        // *fallback*: a plugin that said which it was gets what it said.
-        let is_error = declared.unwrap_or_else(|| {
-            let trimmed = content.trim_start();
-            trimmed.starts_with("error:") || trimmed.starts_with("Error:")
-        });
-        let content = truncate_output(content, MAX_OUTPUT_BYTES);
-        Ok(if is_error {
-            ToolOutput::error(content)
-        } else {
-            ToolOutput::ok(content)
-        })
-    }
-}
-
-/// What a tool body returned: the text, and whether it said it was a failure.
-///
-/// The Lua backend's three shapes, unchanged, so a tool ported between the two
-/// languages keeps its contract: a string is the content, `null`/`undefined`
-/// is empty content, and `{ content, is_error }` is a [`ToolOutput`] spelled
-/// out. Anything else is JSON, so a plugin returning structured data is
-/// unaffected unless it happens to have a string `content` key.
-fn tool_result(value: Value) -> (String, Option<bool>) {
-    match value {
-        Value::Null => (String::new(), None),
-        Value::String(text) => (text, None),
-        Value::Object(map) if map.get("content").is_some_and(Value::is_string) => {
-            let content = map
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            (content, map.get("is_error").and_then(Value::as_bool))
-        }
-        other => (other.to_string(), None),
+        Ok(tool_output(value))
     }
 }
 
@@ -1297,18 +1262,5 @@ impl EventHandler for JsEventHandler {
                 .await?;
             Ok(verdict_of(answer))
         })
-    }
-}
-
-fn verdict_of(answer: Value) -> Verdict {
-    let Value::Object(map) = &answer else {
-        return Verdict::Continue;
-    };
-    if let Some(Value::String(reason)) = map.get("veto") {
-        return Verdict::Veto(reason.clone());
-    }
-    match map.get("payload") {
-        Some(payload) => Verdict::Rewrite(payload.clone()),
-        None => Verdict::Continue,
     }
 }

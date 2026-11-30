@@ -427,7 +427,7 @@ impl EventBus {
                     });
                 }
                 Err(panic) => {
-                    let message = panic_message(&panic);
+                    let message = crate::text::panic_message(&*panic);
                     tracing::error!(
                         event = event.name(),
                         plugin = %plugin,
@@ -445,20 +445,6 @@ impl EventBus {
         }
 
         dispatch
-    }
-}
-
-/// Best effort at the text a panic carried. `Box<dyn Any>` is almost always a
-/// `&str` or a `String`; anything else is reported as such rather than as an
-/// empty message, because "a plugin panicked with nothing to say" is still
-/// worth a line naming the plugin.
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
-    if let Some(text) = panic.downcast_ref::<&'static str>() {
-        (*text).to_string()
-    } else if let Some(text) = panic.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "panicked with a non-string payload".to_string()
     }
 }
 
