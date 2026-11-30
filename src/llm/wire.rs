@@ -818,7 +818,7 @@ struct StreamError {
 /// the honest reading of "the thing behind the gateway broke", and it is
 /// transient, which is the answer that matters.
 fn stream_error_status(error: &StreamError) -> u16 {
-    error
+    let stated = error
         .code
         .as_ref()
         .and_then(|code| match code {
@@ -830,8 +830,15 @@ fn stream_error_status(error: &StreamError) -> u16 {
             _ => None,
         })
         .and_then(|code| u16::try_from(code).ok())
-        .filter(|&code| (400..600).contains(&code))
-        .unwrap_or(502)
+        .filter(|&code| (400..600).contains(&code));
+    match stated {
+        Some(status) => status,
+        // The one in-band error that *is* about the request: the prompt does
+        // not fit. As a 502 the same prompt was sent six more times; as the
+        // 400 it would have been up front, the loop compacts and asks again.
+        None if crate::llm::says_context_overflow(&stream_error_message(error)) => 400,
+        None => 502,
+    }
 }
 
 /// The user-facing message for an in-band [`StreamError`].
@@ -841,7 +848,14 @@ fn stream_error_message(error: &StreamError) -> String {
         .clone()
         .or_else(|| error.kind.clone())
         .unwrap_or_else(|| "no detail given".to_string());
-    format!("the response stream reported an error mid-generation: {detail}")
+    // A symbolic code says what kind of failure this was when the message does
+    // not ("context_length_exceeded" beside "Please reduce the length").
+    match &error.code {
+        Some(Value::String(code)) if code.parse::<u64>().is_err() => {
+            format!("the response stream reported an error mid-generation: {detail} ({code})")
+        }
+        _ => format!("the response stream reported an error mid-generation: {detail}"),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -2683,6 +2697,18 @@ mod tests {
             stream_error_message(&parse(r#"{"error":{"type":"server_error"}}"#))
                 .contains("server_error")
         );
+        // An overflow has no status on it, and is a bad request all the same:
+        // typed 400 so the loop compacts instead of retrying the same prompt.
+        for raw in [
+            r#"{"error":{"code":"context_length_exceeded","message":"Please reduce the length of the messages or completion."}}"#,
+            r#"{"error":{"message":"This endpoint's maximum context length is 8192 tokens. However, you requested about 9000 tokens"}}"#,
+        ] {
+            let error = parse(raw);
+            let err =
+                ProviderError::http(stream_error_status(&error), stream_error_message(&error));
+            assert!(err.is_context_overflow(), "{raw}");
+            assert!(!err.is_transient(), "{raw}");
+        }
         // A 400 relayed in-band stays permanent: the request really was bad.
         assert!(
             !ProviderError::http(

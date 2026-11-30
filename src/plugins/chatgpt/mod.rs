@@ -1027,12 +1027,24 @@ where
                         state.terminated = true;
                     }
                     Event::Failed { response } => {
-                        let error = response.error;
-                        let message = error
-                            .as_ref()
-                            .and_then(|e| e.message.clone())
-                            .or_else(|| error.as_ref().and_then(|e| e.code.clone()))
-                            .unwrap_or_else(|| "the response failed".to_string());
+                        // Both halves when both are there: the code names the
+                        // failure ("context_length_exceeded") and the message
+                        // explains it.
+                        let message = match response.error {
+                            Some(FailedError {
+                                message: Some(message),
+                                code: Some(code),
+                            }) => format!("{message} ({code})"),
+                            Some(FailedError {
+                                message: Some(text),
+                                code: None,
+                            })
+                            | Some(FailedError {
+                                message: None,
+                                code: Some(text),
+                            }) => text,
+                            _ => "the response failed".to_string(),
+                        };
                         state.failure = Some(message);
                         state.done = true;
                         state.terminated = true;
@@ -1042,7 +1054,16 @@ where
             }
             if state.done {
                 if let Some(message) = state.failure.take() {
-                    return Err(anyhow!(ProviderError::http(502, message)));
+                    // A failed response is the server's fault and worth a
+                    // retry, except the one that says the prompt does not fit:
+                    // that is the 400 it would have been up front, which the
+                    // loop answers by compacting.
+                    let status = if crate::llm::says_context_overflow(&message) {
+                        400
+                    } else {
+                        502
+                    };
+                    return Err(anyhow!(ProviderError::http(status, message)));
                 }
                 if !state.terminated {
                     return Err(state.unreadable.cut("the ChatGPT stream"));
@@ -1919,6 +1940,25 @@ mod tests {
         assert_eq!(latest.plan_type.as_deref(), Some("plus"));
         assert_eq!(latest.primary.expect("primary").used_percent, 9.0);
         assert_eq!(latest.secondary, None);
+    }
+
+    /// The Responses API reports a prompt that does not fit as a failed
+    /// response inside a 200 stream. It has to reach the loop as an overflow,
+    /// not as a server error to retry.
+    #[tokio::test]
+    async fn a_failed_response_that_says_overflow_is_a_context_overflow() {
+        let parts: Vec<Result<Vec<u8>>> = vec![Ok(
+            b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model. Please adjust your input and try again.\"}}}\n\n".to_vec(),
+        )];
+        let mut out = decode_sse(stream::iter(parts).boxed());
+        let mut overflow = false;
+        while let Some(chunk) = out.next().await {
+            if let Err(err) = chunk {
+                overflow = crate::llm::error_is_context_overflow(&err);
+                assert!(!crate::agent::error_is_transient(&err), "{err:#}");
+            }
+        }
+        assert!(overflow);
     }
 
     #[tokio::test]
