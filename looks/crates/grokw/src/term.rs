@@ -590,10 +590,6 @@ impl TermGuard {
         }
         Ok(())
     }
-
-    pub fn keyboard_enhanced(&self) -> bool {
-        KITTY.load(Ordering::SeqCst)
-    }
 }
 
 impl Drop for TermGuard {

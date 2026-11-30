@@ -6,7 +6,7 @@ use agent_core::commands::{help_text, menu, resolve, Command, Shared};
 use agent_core::transcript::{Part, Role};
 use agent_core::{Request, SlashCommand};
 
-use crate::app::{App, Screen};
+use crate::app::App;
 use crate::ui::composer::PopupItem;
 
 /// grokw's own commands, on top of wizard's and the shared ones.
@@ -533,11 +533,6 @@ fn cmd_copy(app: &mut App) {
         }
         None => say(app, "No assistant messages to copy"),
     }
-}
-
-/// Screen the command ran from, for the palette later.
-pub fn from_home(app: &App) -> bool {
-    app.screen == Screen::Home
 }
 
 #[cfg(test)]

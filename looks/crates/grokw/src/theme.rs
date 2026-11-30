@@ -723,11 +723,6 @@ impl Theme {
         }
     }
 
-    /// A name or alias; anything unknown is groknight.
-    pub fn by_name(name: &str) -> Theme {
-        Kind::parse(name).map_or_else(Theme::groknight, Theme::of)
-    }
-
     pub fn syntax(&self) -> Syntax {
         self.kind.syntax()
     }
@@ -772,10 +767,6 @@ impl Theme {
     /// Thinking body: markdown text blended 30% to the background.
     pub fn thinking_text(&self) -> Color {
         blend(self.bg_base, self.md_text, 0.7)
-    }
-
-    pub fn row_hover_bg(&self) -> Color {
-        blend(self.bg_base, self.bg_dark, 0.5)
     }
 
     /// Context counter colour for a fill percentage: `text_primary`, `accent_user` at 50 to 65,
