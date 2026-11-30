@@ -453,52 +453,53 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 ///
 /// So the first signal is treated as exactly what `.wizard/loop-control` calls
 /// `stop`: cancel the turn in flight (the agent unwinds it to
-/// [`DoneReason::Stopped`], synthesizing results for the tool calls it skips)
-/// and refuse to start another cycle. The run then ends through its ordinary
-/// path and everything downstream of the loop still happens.
+/// [`DoneReason::Stopped`], answering the tool call it interrupts and the ones
+/// it skips) and refuse to start another cycle. The run then ends through its
+/// ordinary path and everything downstream of the loop still happens.
 ///
-/// The second signal is left to the default handler. A graceful stop still has
-/// to wait for the current tool call to return, and a run wedged on one would
-/// otherwise be unkillable by the very key the user reaches for first; two
-/// Ctrl-Cs must always end it.
-fn install_shutdown_signals(cancel: crate::agent::CancelHandle) {
+/// The second signal exits at once. Stopping gracefully still means waiting
+/// for whatever the first one interrupted to unwind, and a run wedged there
+/// would otherwise be unkillable by the very key the user reaches for first.
+/// It has to be done by hand: once tokio listens for a signal its default
+/// disposition never comes back, so the "left to the default handler" this
+/// used to promise meant a second Ctrl-C did nothing at all.
+fn install_shutdown_signals(agent: &Agent) {
     #[cfg(unix)]
     {
+        let cancel = agent.cancel_handle();
+        let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
         tokio::spawn(async move {
             use tokio::signal::unix::{SignalKind, signal};
             // A failure to register is not worth ending the run over: it costs
-            // the graceful path, not the run, and the default disposition still
-            // stops the process.
-            let mut term = match signal(SignalKind::terminate()) {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::warn!("could not listen for SIGTERM: {err}");
-                    return;
-                }
+            // the graceful path, not the run.
+            let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+                signal(SignalKind::hangup()),
+            ) else {
+                tracing::warn!("could not listen for shutdown signals");
+                return;
             };
-            let mut hup = match signal(SignalKind::hangup()) {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::warn!("could not listen for SIGHUP: {err}");
-                    return;
+            loop {
+                let signo = tokio::select! {
+                    _ = int.recv() => libc::SIGINT,
+                    _ = term.recv() => libc::SIGTERM,
+                    _ = hup.recv() => libc::SIGHUP,
+                };
+                if SHUTDOWN.swap(true, Ordering::SeqCst) {
+                    std::process::exit(128 + signo);
                 }
-            };
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = hup.recv() => {}
-                result = tokio::signal::ctrl_c() => {
-                    if let Err(err) = result {
-                        tracing::warn!("could not listen for SIGINT: {err}");
-                        return;
-                    }
-                }
+                SIGNAL.store(signo, Ordering::SeqCst);
+                cancel.cancel();
+                // Background work goes now, not at the end of the run: a
+                // second signal would exit before the end got to it.
+                tasks.kill_all();
+                subagents.kill_all();
             }
-            SHUTDOWN.store(true, Ordering::SeqCst);
-            cancel.cancel();
         });
     }
     #[cfg(not(unix))]
-    let _ = cancel;
+    let _ = agent;
 }
 
 /// Raised once a shutdown signal has been seen. Process-global because the
@@ -507,6 +508,19 @@ fn install_shutdown_signals(cancel: crate::agent::CancelHandle) {
 /// signature that exists for testing the *timing* logic, not the signal.
 /// Tests never set it, so it reads false throughout them.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+/// Which signal raised [`SHUTDOWN`], for the exit code of a one-shot run.
+static SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Exit code of a run a signal ended: `128 + signal`, which is what a shell
+/// reports for a process the signal killed (130 for Ctrl-C, 143 for SIGTERM).
+///
+/// A continuous run keeps the code it had. Its stop was always graceful, and
+/// a service manager that stopped a mission should not read that as a failure.
+fn signal_exit_code(continuous: bool) -> Option<i32> {
+    let signo = SIGNAL.load(Ordering::SeqCst);
+    (signo != 0 && !continuous).then_some(128 + signo)
+}
 
 /// Whether a shutdown signal has been received.
 fn shutdown_requested() -> bool {
@@ -1040,7 +1054,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // flight, so this is read at the boundary to stop the *next* cycle from
     // starting — a signal that lands between cycles has no turn to cancel, and
     // the cancel flag resets itself at the start of the next turn.
-    install_shutdown_signals(agent.cancel_handle());
+    install_shutdown_signals(&agent);
 
     loop {
         iteration += 1;
@@ -1188,7 +1202,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                         // too, where acting on it means recording a completed
                         // cycle and moving the mission on.
                         let decision = match gates.as_mut() {
-                            Some(gates) => gates.check(deadline, &tx).await,
+                            Some(gates) => {
+                                // A signal ends a gate too. Dropping the check
+                                // kills the gate's whole process tree.
+                                let cancel = agent.cancel_handle();
+                                tokio::select! {
+                                    decision = gates.check(deadline, &tx) => decision,
+                                    () = cancel.cancelled() => {
+                                        crate::gates::GateDecision::GiveUp
+                                    }
+                                }
+                            }
                             None => crate::gates::GateDecision::Finish,
                         };
                         match decision {
@@ -1209,6 +1233,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 // the gate verdict (see `gates::exit_code`).
                                 if deadline_passed(deadline, Instant::now()) {
                                     final_reason = DoneReason::TimeLimit;
+                                } else if shutdown_requested() {
+                                    final_reason = DoneReason::Stopped;
                                 }
                                 break;
                             }
@@ -1718,6 +1744,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
     if schema_failed {
         return Ok(1);
+    }
+    if let Some(code) = signal_exit_code(config.continuous) {
+        return Ok(code);
     }
     // Gates outrank the loop's own reason for stopping: a caller scripting
     // `wizard … && deploy` is asking whether the work is verified, not why the

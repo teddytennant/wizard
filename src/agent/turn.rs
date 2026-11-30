@@ -626,6 +626,10 @@ pub(super) trait Host: Send {
     /// an interrupt can still say how far the run got after the future is
     /// dropped. A turn has no such caller; the default does nothing.
     fn note_step(&self, _step: u32) {}
+
+    /// Publish what the model just said on its way to calling a tool, for the
+    /// same reason: a stopped sub-run can still hand back what it had found.
+    fn note_text(&self, _text: &str) {}
 }
 
 /// Claude Code's `StopFailure` matcher value for an error message.
@@ -943,6 +947,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         stop_continuations = 0;
         if !content.trim().is_empty() {
             last_text = content.clone();
+            host.note_text(&content);
             // What the model said on its way to calling something, for a pane
             // that renders whole messages. Nothing to render when it said
             // nothing.
@@ -983,12 +988,26 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     &tool_calls[index..],
                     "(not executed — interrupted by user)",
                 );
-                ended = Some(DoneReason::Stopped);
+                ended = Some(cancelled_reason(policy));
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
                 Some(outcome) => outcome,
-                None => CallOutcome::dispatched(host.dispatch(call, sink).await),
+                None => {
+                    let dispatched =
+                        until_interrupted(policy.cancel.as_ref(), host.dispatch(call, sink)).await;
+                    match dispatched {
+                        Some(dispatched) => CallOutcome::dispatched(dispatched),
+                        None => {
+                            let cut = ToolOutput::error(super::session::INTERRUPTED_TOOL_RESULT);
+                            sink.tool_finished(&call.function.name, &cut).await;
+                            CallOutcome {
+                                failed: true,
+                                ..CallOutcome::ended(cut.content, cancelled_reason(policy))
+                            }
+                        }
+                    }
+                }
             };
             if call.function.name == "read_file"
                 && outcome.images.is_empty()
@@ -1142,7 +1161,8 @@ pub(super) async fn honor_loop_control(
                 };
                 match woke {
                     Wake::Poll => {}
-                    Wake::Cancelled => return Some(DoneReason::Stopped),
+                    // The deadline raises the cancel handle too.
+                    Wake::Cancelled => return Some(cancelled_reason(policy)),
                     Wake::Deadline => return Some(DoneReason::TimeLimit),
                 }
             }
@@ -1157,6 +1177,28 @@ pub(super) async fn honor_loop_control(
             None => return None,
         }
     }
+}
+
+/// How long a tool call may keep running once its turn is interrupted.
+///
+/// Longer than the 1.5 s the TUI and the gateway wait before they abort a
+/// turn outright, so their own rule still decides there.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+
+/// Run one tool call, but not far past an interrupt. A tool that watches the
+/// cancel handle returns at once with its own result. Any other gets
+/// [`INTERRUPT_GRACE`] to finish (a file write does) and is then dropped,
+/// which is `None`.
+async fn until_interrupted<T>(
+    cancel: Option<&super::CancelHandle>,
+    call: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(call);
+    tokio::select! {
+        done = &mut call => return Some(done),
+        () = super::cancelled(cancel) => {}
+    }
+    tokio::time::timeout(INTERRUPT_GRACE, call).await.ok()
 }
 
 /// Which of the three things a paused run is waiting on woke it.
@@ -1463,10 +1505,14 @@ async fn stream(
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
         return Ok(None);
     }
-    let mut stream = client
-        .chat_stream(request)
-        .await
-        .context("starting chat completion")?;
+    // Raced from the first byte of the request, not the first byte of the
+    // reply: a provider that accepts the connection and then says nothing
+    // used to hold the run here, out of reach of Ctrl-C and SIGTERM alike.
+    let mut stream = tokio::select! {
+        biased;
+        () = super::cancelled(cancel) => return Ok(None),
+        started = client.chat_stream(request) => started.context("starting chat completion")?,
+    };
 
     let mut streamed = Streamed::default();
     let mut gate = (!policy.native_tools).then(CallGate::default);
@@ -1474,13 +1520,10 @@ async fn stream(
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {
             biased;
+            // The deadline lands here too: it raises this same handle (see
+            // [`Agent::turn_inner`]), so a reply still streaming when
+            // `--max-hours` runs out is dropped rather than finished and acted on.
             () = super::cancelled(cancel) => return Ok(None),
-            // The deadline, mid-stream. Without this arm `--max-hours` could
-            // only be noticed between steps, so a run cut off during a long
-            // reply went on streaming it, ran every tool call it asked for,
-            // and only then looked at the clock — minutes of work, and writes
-            // to the workspace, after the run was over.
-            () = sleep_until_deadline(policy.deadline) => return Ok(None),
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
                 // raise it as a transport failure so the ladder redials
@@ -2184,7 +2227,22 @@ impl Agent {
         let policy = Policy::turn(self);
         let sink = Sink::Turn(events.clone());
         let mut host = TurnHost { agent: self };
-        match run(&mut host, &policy, &sink).await {
+        // One interrupt for everything in flight. Ctrl-C, SIGTERM and the
+        // deadline all raise the turn's cancel handle, and the model call, the
+        // backoff sleeps, the tools and the foreground subagents all watch
+        // that. [`cancelled_reason`] tells the deadline apart afterwards.
+        let alarm = async {
+            sleep_until_deadline(policy.deadline).await;
+            if let Some(cancel) = &policy.cancel {
+                cancel.cancel();
+            }
+            std::future::pending::<std::convert::Infallible>().await
+        };
+        let ran = tokio::select! {
+            ran = run(&mut host, &policy, &sink) => ran,
+            never = alarm => match never {},
+        };
+        match ran {
             Ok(ran) => Ok(ran.reason),
             // Endpoint breaker open: end the turn as a circuit breaker (rolled
             // back and clean in sovereign) rather than a hard error.

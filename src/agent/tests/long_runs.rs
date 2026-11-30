@@ -112,3 +112,119 @@ async fn a_tripped_tool_breaker_does_not_carry_into_the_next_turn() {
     );
 }
 
+/// `--max-hours` was checked between steps, so a tool that outlived the
+/// deadline held the run until it returned.
+#[tokio::test]
+async fn the_deadline_interrupts_a_tool_call_in_flight() {
+    let tmp = TempDir::new();
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![vec![tool_call_chunk("slow", json!({}))]],
+        Vec::new(),
+        registry_of(Arc::new(SlowTool)),
+    );
+    agent.set_time_budget(budget_of(Duration::from_millis(200)));
+
+    let (tx, _rx) = mpsc::channel(256);
+    let started = Instant::now();
+    let reason = agent.run_turn("go", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::TimeLimit);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the run outlived its deadline by {:?}",
+        started.elapsed()
+    );
+    assert!(
+        calls_are_paired(agent.history()),
+        "the interrupted call still has to be answered"
+    );
+    let results: Vec<&str> = agent
+        .history()
+        .iter()
+        .flat_map(|message| message.tool_results())
+        .map(|result| result.content.as_str())
+        .collect();
+    assert!(
+        results
+            .last()
+            .is_some_and(|last| last.contains("may have run partly or fully")),
+        "the model must not be told the call never ran: {results:?}"
+    );
+}
+
+/// A provider that accepts the request and never answers it.
+#[derive(Debug)]
+struct SilentProvider;
+
+#[async_trait::async_trait]
+impl LlmProvider for SilentProvider {
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+        Ok(true)
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
+        std::future::pending().await
+    }
+    async fn context_window(&self, _model: &str) -> Option<u32> {
+        None
+    }
+    fn label(&self) -> String {
+        "silent:test".to_string()
+    }
+}
+
+/// Ctrl-C and SIGTERM raise the cancel handle. A request the provider had
+/// not started answering was awaited with nothing watching it.
+#[tokio::test]
+async fn an_interrupt_ends_a_model_request_that_has_not_been_answered() {
+    let tmp = TempDir::new();
+    let mut agent = agent_with(&tmp, Arc::new(SilentProvider), Config::default());
+    let cancel = agent.cancel_handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    });
+
+    let (tx, _rx) = mpsc::channel(64);
+    let reason = tokio::time::timeout(Duration::from_secs(5), agent.run_turn("hi", tx))
+        .await
+        .expect("the interrupt has to end the pending request")
+        .expect("turn ok");
+    assert_eq!(reason, DoneReason::Stopped);
+}
+
+/// The backoff between retries watched the interrupt and not the clock, so a
+/// run could overrun `--max-hours` by a whole `retry_max_secs`.
+#[tokio::test]
+async fn the_deadline_ends_a_backoff_sleep() {
+    let tmp = TempDir::new();
+    let provider = Arc::new(FailingProvider {
+        calls: Mutex::new(0),
+    });
+    let mut agent = agent_with(
+        &tmp,
+        provider,
+        Config {
+            retry_base_secs: 30,
+            retry_max_secs: 30,
+            ..Config::default()
+        },
+    );
+    agent.set_time_budget(budget_of(Duration::from_millis(200)));
+
+    let (tx, _rx) = mpsc::channel(64);
+    let started = Instant::now();
+    let reason = agent.run_turn("go", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::TimeLimit);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the backoff was slept out: {:?}",
+        started.elapsed()
+    );
+}
+

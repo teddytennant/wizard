@@ -114,7 +114,7 @@ The process exit code encodes why the run ended:
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault — a tool that could not be run at all — reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. Exit 0 also covers a user interrupt, not only `.wizard/loop-control`.
+A one-shot run exits `128 + signal`. A `--continuous` run stops the same way and exits 0, with `mission.toml` stamped, so a service manager stopping a mission does not read it as a failure.
 
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":
 

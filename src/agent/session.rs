@@ -689,7 +689,12 @@ fn read_header_cwd(path: &Path) -> Option<String> {
 
 /// Placeholder result content synthesized for a tool call whose real result
 /// never landed (crash or interrupt mid-batch).
-pub(crate) const INTERRUPTED_TOOL_RESULT: &str = "(not executed — interrupted)";
+///
+/// It used to say "not executed", which Wizard cannot know: the call was in
+/// flight, and after a SIGKILL its command may still be running. A model told
+/// it never ran runs it again, on top of the first one.
+pub(crate) const INTERRUPTED_TOOL_RESULT: &str = "(interrupted: the run stopped while this call \
+    was in flight, so it may have run partly or fully. Check before you repeat it.)";
 
 /// Answer every assistant tool call that has no tool result with a
 /// synthesized placeholder, in place, matched by call id.

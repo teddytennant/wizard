@@ -629,6 +629,9 @@ pub async fn spawn(
     // interrupt can still say how far the run got. Zero means the run never
     // reached a step, not that the counter was thrown away.
     let steps = Arc::new(AtomicU32::new(0));
+    // Likewise the last thing it said, so a run that is stopped hands back
+    // what it had found instead of nothing.
+    let said = Arc::new(std::sync::Mutex::new(String::new()));
     let stop = tokio::select! {
         biased;
         () = cancelled(options.cancel.as_ref()) => SubagentStop::Cancelled {
@@ -651,6 +654,7 @@ pub async fn spawn(
             hooks,
             ctx,
             Arc::clone(&steps),
+            Arc::clone(&said),
         ) => return result,
     };
 
@@ -658,8 +662,21 @@ pub async fn spawn(
     // own terminal event. Close the pane out here or it sits at "running" for
     // the rest of the session. The count is in `steps`, which outlived the drop.
     close_pane(&ctx.events, run, stop.steps_used(), &stop.to_string()).await;
-    Err(anyhow::Error::new(stop))
+    let said = said.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if said.trim().is_empty() {
+        return Err(anyhow::Error::new(stop));
+    }
+    // The stop stays the error's own type, which callers downcast to; the
+    // partial report rides behind it as the cause.
+    let tail = said.len().saturating_sub(PARTIAL_REPORT_BYTES);
+    let tail = (tail..=said.len())
+        .find(|at| said.is_char_boundary(*at))
+        .unwrap_or(said.len());
+    Err(anyhow::anyhow!("the last thing it reported was:\n{}", &said[tail..]).context(stop))
 }
+
+/// How much of a stopped run's last message goes back to its parent.
+const PARTIAL_REPORT_BYTES: usize = 2_000;
 
 /// Emit the terminal `SubagentRunDone` for a run that ended badly.
 ///
@@ -709,6 +726,8 @@ struct SubRun<'a> {
     /// Steps entered so far. Outlives this future, so [`spawn`]'s deadline
     /// and cancel arms can read it after the loop is dropped.
     steps: Arc<AtomicU32>,
+    /// The last text the model produced, kept for the same reason.
+    said: Arc<std::sync::Mutex<String>>,
     /// This run's tool pipeline, over its scoped registry. The same
     /// [`Dispatcher`] a turn uses, built for a sub-run.
     dispatcher: Dispatcher,
@@ -758,6 +777,12 @@ impl Host for SubRun<'_> {
 
     fn note_step(&self, step: u32) {
         self.steps.store(step, Ordering::Relaxed);
+    }
+
+    fn note_text(&self, text: &str) {
+        if let Ok(mut said) = self.said.lock() {
+            text.clone_into(&mut said);
+        }
     }
 
     async fn stop_feedback(
@@ -914,6 +939,7 @@ async fn run_loop(
     hooks: &Arc<HookEngine>,
     ctx: &ToolContext,
     steps: Arc<AtomicU32>,
+    said: Arc<std::sync::Mutex<String>>,
 ) -> Result<SubagentResult> {
     let loaded = Config::load().unwrap_or_default();
     let model = options
@@ -990,6 +1016,10 @@ async fn run_loop(
     let ctx = ToolContext {
         todos,
         events: None,
+        // The run's tools watch the interrupt the run itself is under and no
+        // other. A background run has none, so the parent's Esc (or a flag
+        // left raised by its last turn) must not reach its commands.
+        cancel: options.cancel.clone(),
         // A child's shell tasks are its own. Sharing the parent's registry
         // is how a backgrounded execute landed in the parent's transcript:
         // the parent drains that registry directly, and `events: None` does
@@ -1057,6 +1087,7 @@ async fn run_loop(
         dispatcher: Dispatcher::sub_run(scoped, Arc::clone(hooks)),
         ctx,
         steps: Arc::clone(&steps),
+        said,
         history,
         model,
         agent_name: config.name.clone(),
@@ -3001,6 +3032,146 @@ mod tests {
         let closed = done_events(&mut rx);
         assert_eq!(closed.len(), 1);
         assert!(closed[0].contains("timed out"), "{}", closed[0]);
+    }
+
+    /// A tool that never returns.
+    struct HangingTool;
+
+    #[async_trait]
+    impl Tool for HangingTool {
+        fn name(&self) -> &str {
+            "wait"
+        }
+        fn description(&self) -> &str {
+            "Never returns (test tool)."
+        }
+        fn parameters(&self) -> serde_json::Value {
+            json!({ "type": "object", "properties": {} })
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ToolOutput, ToolError> {
+            std::future::pending().await
+        }
+    }
+
+    /// A run stopped at its deadline used to hand back "timed out" and
+    /// nothing else, however much it had found by then.
+    #[tokio::test]
+    async fn a_stopped_run_hands_back_the_last_thing_it_reported() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let client: Arc<dyn LlmProvider> = ScriptedProvider::new(vec![vec![tool_call_chunk(
+            "wait",
+            "The leak is in cache.rs; confirming it now.",
+        )]]);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(HangingTool));
+
+        let err = spawn(
+            next_run_id(),
+            &worker(),
+            "find the leak",
+            &SpawnOptions {
+                deadline: Some(Duration::from_millis(300)),
+                ..SpawnOptions::default()
+            },
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ctx,
+        )
+        .await
+        .expect_err("a deadline is a stop");
+
+        assert!(
+            matches!(
+                err.downcast_ref::<SubagentStop>(),
+                Some(SubagentStop::DeadlineExceeded { steps_used: 1, .. })
+            ),
+            "callers still downcast to the stop: {err:#}"
+        );
+        let text = format!("{err:#}");
+        assert!(text.starts_with("timed out after"), "{text}");
+        assert!(text.contains("The leak is in cache.rs"), "{text}");
+    }
+
+    /// A background run does not watch the parent turn's Esc. It is stopped
+    /// through its registry: `kill` (the `kill_subagent` tool) and `kill_all`,
+    /// which is what quitting Wizard and the end of a headless run call. Both
+    /// have to take the command the run is in the middle of, and whatever
+    /// that command forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stopping_a_background_run_stops_the_commands_it_started() {
+        for quit in [false, true] {
+            let tmp = TempDir::new();
+            let ctx = ToolContext::new(&tmp.0);
+            let client: Arc<dyn LlmProvider> = ScriptedProvider::new(vec![vec![tool_call_with(
+                "execute",
+                json!({ "command": "sleep 300 & echo $! > child.pid; wait", "timeout_secs": 600 }),
+            )]]);
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(crate::tools::shell::ExecuteTool));
+            let hooks = test_hooks(&tmp);
+            let registry = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
+            let run_ctx = ctx.clone();
+            let id = registry.spawn("worker", "run the build", async move {
+                let ran = spawn(
+                    next_run_id(),
+                    &worker(),
+                    "run the build",
+                    &SpawnOptions::default(),
+                    &client,
+                    &tools,
+                    &hooks,
+                    &run_ctx,
+                )
+                .await;
+                SubagentRunResult {
+                    completed: ran.is_ok(),
+                    output: String::new(),
+                    steps_used: 0,
+                    error: None,
+                }
+            });
+
+            let pid_file = tmp.0.join("child.pid");
+            let mut child = None;
+            for _ in 0..500 {
+                child = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<i32>().ok());
+                if child.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let child = child.expect("the run started its command");
+            let running = |pid: i32| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+            };
+            assert!(running(child));
+
+            if quit {
+                registry.kill_all();
+            } else {
+                assert!(registry.kill(id));
+            }
+            for _ in 0..300 {
+                if !running(child) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                !running(child),
+                "quit={quit}: the forked sleep is still running"
+            );
+        }
     }
 
     /// A deadline drops the loop future. The step count has to survive that

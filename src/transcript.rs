@@ -970,6 +970,7 @@ pub fn looks_like_failure(content: &str) -> bool {
         || head.starts_with("invalid arguments")
         || head.starts_with("blocked by")
         || head.starts_with("(not executed")
+        || head.starts_with("(interrupted")
 }
 
 /// A message's images as the references a surface renders from.
