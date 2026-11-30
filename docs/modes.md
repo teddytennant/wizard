@@ -53,7 +53,11 @@ Sovereign mode is the autonomous, proactive agent. It runs headless for a single
 - Auto-approves all tool calls (no per-action y/n)
 - Temperature: 0.6 (tighter tool-call formatting)
 - Loop limit: none by default; a `max_steps` capped below 100 is raised to 100, since nobody is at the prompt to say "continue"
-- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn — at 3 the model is nudged to change approach first — or 8 consecutive failures of one tool whatever the arguments
+- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn — at 3 the model is nudged to change approach first — or 8 consecutive failures of one tool whatever the arguments. The counts start again with each turn, so a trip in one `--continuous` cycle does not end the next cycle on its first failure
+- Repeats: a call that keeps returning the same result (the same file read again and again, a failing command alternated with one that succeeds) is pointed out to the model at 5, 10, 20, ... repeats, and from the 11th each further one is held back, a second at first and a minute at most. It never ends the run, because waiting on a build or a deploy looks the same. A new edit or a new command that succeeds starts the counts again
+- Outages: a headless run waits out a provider that is down or rate limiting, as a continuous run does, up to `--max-hours` or 12 hours. A bad key, an unknown model and a bad request still fail at once. `--mode chat -p` and the TUI give up after six retries
+- `--max-hours` is enforced inside a model call, a retry wait, a command, a foreground subagent and a gate, not only between steps. The command in flight is killed with everything it started
+- Background work: a reply that finishes while a background command or subagent is still running is sent back once, since the run ends them when it ends. Start a service that has to outlive the run with `nohup <cmd> > log 2>&1 &`
 - Best for: long-running refactors, test suites, multi-file features, CI/scripted runs
 
 ### Flags
