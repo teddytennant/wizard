@@ -1162,6 +1162,8 @@ struct SseState<S> {
     failure: Option<StreamError>,
     /// The synthesized `done: true` chunk has been emitted.
     emitted_final: bool,
+    /// Payloads that were not JSON, for the error a cut stream raises.
+    unreadable: crate::llm::Unreadable,
 }
 
 /// Build the final `done: true` chunk from accumulated tool-call fragments.
@@ -1268,6 +1270,7 @@ where
         terminated: false,
         failure: None,
         emitted_final: false,
+        unreadable: crate::llm::Unreadable::default(),
     };
     stream::try_unfold(state, |mut state| async move {
         loop {
@@ -1293,8 +1296,13 @@ where
                 }
                 let chunk: StreamChunk = match serde_json::from_str(payload) {
                     Ok(chunk) => chunk,
-                    // Ignore keep-alives and anything we cannot parse.
-                    Err(_) => continue,
+                    // Keep-alives and anything else we cannot parse are
+                    // skipped, but counted: a stream that then ends with no
+                    // finish marker is malformed, not just cut.
+                    Err(_) => {
+                        state.unreadable.note(payload);
+                        continue;
+                    }
                 };
                 if let Some(error) = chunk.error {
                     // Stop reading the socket, but finish draining what is
@@ -1384,7 +1392,7 @@ where
                     ));
                 }
                 if !state.terminated {
-                    return Err(crate::llm::stream_ended_early("the response stream"));
+                    return Err(state.unreadable.cut("the response stream"));
                 }
                 state.emitted_final = true;
                 let final_chunk = build_final(&state);
@@ -2701,6 +2709,52 @@ mod tests {
         assert_eq!(first.message.expect("message").text(), "ok");
         assert!(chunks.next().await.expect("final").expect("ok").done);
         assert!(chunks.next().await.is_none());
+    }
+
+    /// A stream that ends with no finish marker and unreadable data in it is a
+    /// malformed stream, which the retry ladder gives up on after a few tries;
+    /// one that is only cut is not, and keeps the whole ladder.
+    #[tokio::test]
+    async fn a_cut_stream_with_unreadable_data_is_malformed() {
+        let parts: Vec<Result<Vec<u8>>> = vec![
+            Ok(b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n".to_vec()),
+            Ok(b"data: {\"choices\":[{\"delta\":{\"conte\n\n".to_vec()),
+            Ok(b"data: }}}not json\n\n".to_vec()),
+        ];
+        let mut chunks = decode_sse(stream::iter(parts));
+        assert_eq!(
+            chunks
+                .next()
+                .await
+                .expect("text")
+                .expect("ok")
+                .message
+                .expect("message")
+                .text(),
+            "par"
+        );
+        let err = chunks.next().await.expect("an item").expect_err("cut");
+        let provider = err.downcast_ref::<ProviderError>().expect("typed");
+        assert!(provider.is_malformed_stream(), "{err:#}");
+        assert!(provider.is_transient(), "still worth a few more tries");
+        assert!(provider.message.contains("2 lines"), "{err:#}");
+        assert!(
+            provider.message.contains("conte"),
+            "the first one is quoted: {err:#}"
+        );
+
+        let parts: Vec<Result<Vec<u8>>> = vec![Ok(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n".to_vec(),
+        )];
+        let mut chunks = decode_sse(stream::iter(parts));
+        chunks.next().await.expect("text").expect("ok");
+        let err = chunks.next().await.expect("an item").expect_err("cut");
+        assert!(
+            !err.downcast_ref::<ProviderError>()
+                .expect("typed")
+                .is_malformed_stream(),
+            "a plain cut keeps the whole ladder: {err:#}"
+        );
     }
 
     /// A provider pointed at a one-shot fixture server that answers the next

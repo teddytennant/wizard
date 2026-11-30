@@ -96,11 +96,9 @@ impl OllamaError {
         match self {
             OllamaError::Unreachable { .. } => true,
             OllamaError::ModelMissing(_) => false,
-            OllamaError::Api { status, .. } => ProviderError {
-                status: Some(status.as_u16()),
-                message: String::new(),
+            OllamaError::Api { status, .. } => {
+                ProviderError::http(status.as_u16(), String::new()).is_transient()
             }
-            .is_transient(),
         }
     }
 }
@@ -134,6 +132,7 @@ fn typed_with_retry_after(err: OllamaError, retry_after: Option<Duration>) -> an
     let provider = ProviderError {
         status,
         message: err.to_string(),
+        malformed: false,
     };
     match retry_after {
         Some(delay) => anyhow::Error::new(crate::llm::RetryAfter(delay))

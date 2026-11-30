@@ -566,6 +566,9 @@ pub struct ProviderError {
     /// Human-readable error, including a snippet of the API's response body
     /// so users see the real API message.
     pub message: String,
+    /// The stream ended early *and* carried data that was not JSON; see
+    /// [`ProviderError::malformed_stream`].
+    pub malformed: bool,
 }
 
 impl ProviderError {
@@ -574,6 +577,7 @@ impl ProviderError {
         Self {
             status: Some(status),
             message: message.into(),
+            malformed: false,
         }
     }
 
@@ -582,7 +586,23 @@ impl ProviderError {
         Self {
             status: None,
             message: message.into(),
+            malformed: false,
         }
+    }
+
+    /// A transport failure whose stream held data lines that did not parse.
+    /// Still transient, so it is retried, but only [`MALFORMED_STREAM_TRIES`]
+    /// times.
+    pub fn malformed_stream(message: impl Into<String>) -> Self {
+        Self {
+            malformed: true,
+            ..Self::transport(message)
+        }
+    }
+
+    /// Whether this is a [`ProviderError::malformed_stream`].
+    pub fn is_malformed_stream(&self) -> bool {
+        self.malformed
     }
 
     /// Whether a retry after backoff may succeed: transport failures
@@ -674,6 +694,47 @@ pub(crate) fn stream_ended_early(what: &str) -> anyhow::Error {
         "{what} ended before the model finished (no completion marker); \
          the connection was cut mid-response"
     )))
+}
+
+/// How many times in all (the first attempt included) a call may get a
+/// malformed stream ([`ProviderError::is_malformed_stream`]) before it is
+/// reported instead of retried. A dropped connection is worth waiting out; a
+/// server that answers with garbage is not going to get better because the
+/// same request was sent again and again.
+pub const MALFORMED_STREAM_TRIES: u32 = 3;
+
+/// The `data:` payloads of one response stream that did not parse. A decoder
+/// keeps one, calls [`Unreadable::note`] where it used to skip such a line
+/// silently, and asks it for the error when the stream ends with no finish
+/// marker.
+#[derive(Debug, Default)]
+pub(crate) struct Unreadable {
+    count: usize,
+    first: String,
+}
+
+impl Unreadable {
+    pub(crate) fn note(&mut self, payload: &str) {
+        if payload.is_empty() {
+            return;
+        }
+        self.count += 1;
+        if self.first.is_empty() {
+            self.first = payload.chars().take(48).collect();
+        }
+    }
+
+    /// The error for a stream that ended without saying the reply was over.
+    pub(crate) fn cut(&self, what: &str) -> anyhow::Error {
+        if self.count == 0 {
+            return stream_ended_early(what);
+        }
+        let lines = if self.count == 1 { "line" } else { "lines" };
+        anyhow::Error::new(ProviderError::malformed_stream(format!(
+            "{what} sent {} {lines} that could not be read (first: {:?}) and ended before the model finished",
+            self.count, self.first
+        )))
+    }
 }
 
 /// Message role on the Ollama `/api/chat` wire.

@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::llm::{RetryAfter, TruncatedToolCall, retry_delay};
+use crate::llm::{
+    MALFORMED_STREAM_TRIES, ProviderError, RetryAfter, TruncatedToolCall, retry_delay,
+};
 
 use super::turn::Sink;
 use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
@@ -148,13 +150,20 @@ impl Ladder<'_> {
             .await;
     }
 
-    /// About to sleep `delay` before attempt number `attempt`.
-    async fn waiting(&self, err: &anyhow::Error, delay: Duration, attempt: u32, stated: bool) {
+    /// About to sleep `delay` before attempt number `attempt`. `asked` is what
+    /// the server's `Retry-After` said: the wait is at least that, and longer
+    /// when our own ladder is, so the two numbers can differ.
+    async fn waiting(
+        &self,
+        err: &anyhow::Error,
+        delay: Duration,
+        attempt: u32,
+        asked: Option<Duration>,
+    ) {
         let secs = delay.as_secs_f64();
-        let source = if stated {
-            " (server-stated Retry-After)"
-        } else {
-            ""
+        let source = match asked {
+            Some(asked) => format!(" (the server asked for {}s)", asked.as_secs_f64()),
+            None => String::new(),
         };
         // The retry re-generates the response from the top; tell consumers to
         // drop any partial text this attempt streamed.
@@ -207,6 +216,8 @@ impl Ladder<'_> {
         // bounds is [`OUTAGE_PATIENCE`]; a climb that is not waiting outages out
         // is bounded by its budget long before this matters.
         let mut waited = Duration::ZERO;
+        // Streams that ended early with garbage in them, this climb.
+        let mut malformed: u32 = 0;
         loop {
             // Whether an open breaker is still something to sit out, or whether
             // this climb has now spent as long in front of a silent endpoint as
@@ -266,6 +277,20 @@ impl Ladder<'_> {
                     if self.budget.is_some_and(|budget| attempt >= budget) {
                         return Err(err);
                     }
+                    // A server that answers with unreadable data does not get
+                    // the full ladder, and a run that waits outages out does
+                    // not wait this one out: it is not an outage.
+                    if err
+                        .downcast_ref::<ProviderError>()
+                        .is_some_and(ProviderError::is_malformed_stream)
+                    {
+                        malformed += 1;
+                        if malformed >= MALFORMED_STREAM_TRIES {
+                            return Err(err.context(format!(
+                                "giving up after {malformed} attempts that each ended in unreadable data"
+                            )));
+                        }
+                    }
                     // If that failure just tripped the breaker, stop climbing
                     // the ladder now rather than sleeping a full backoff before
                     // the next `check` would catch it. For a budgeted climb
@@ -291,8 +316,7 @@ impl Ladder<'_> {
                     // endpoint together.
                     let retry_after = err.downcast_ref::<RetryAfter>().map(|hint| hint.0);
                     let delay = retry_delay(attempt, self.base_secs, self.max_secs, retry_after);
-                    self.waiting(&err, delay, attempt + 1, retry_after.is_some())
-                        .await;
+                    self.waiting(&err, delay, attempt + 1, retry_after).await;
                     waited += delay;
                     tokio::select! {
                         biased;
@@ -540,6 +564,77 @@ mod tests {
             "it stopped near the deadline, not at the patience ceiling: {:?}",
             started.elapsed()
         );
+    }
+
+    /// A server that answers with unreadable data is not an outage. Every
+    /// climb, a continuous run's included, stops after
+    /// [`MALFORMED_STREAM_TRIES`] such answers and says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_malformed_stream_gets_a_fixed_number_of_tries() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let malformed =
+            || anyhow::Error::new(ProviderError::malformed_stream("the stream was junk"));
+        for climber in [ladder(&breaker, None, &sink), perpetual(&breaker, &sink)] {
+            let calls = Mutex::new(0u32);
+            let err = climber
+                .climb(|| async {
+                    *calls.lock().unwrap() += 1;
+                    Err::<Climbed<()>, _>(malformed())
+                })
+                .await
+                .expect_err("the climb gives up");
+            assert_eq!(*calls.lock().unwrap(), MALFORMED_STREAM_TRIES);
+            let text = format!("{err:#}");
+            assert!(text.contains("giving up after 3 attempts"), "{text}");
+            assert!(text.contains("the stream was junk"), "{text}");
+        }
+    }
+
+    /// The stated wait is a floor and never a ceiling: with a ladder that has
+    /// not climbed yet the server's two seconds win, and with a longer ladder
+    /// the ladder does, but the sleep is never under what the server asked
+    /// and the message says what the server asked rather than calling the
+    /// whole wait the server's.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_is_a_floor_and_the_message_says_so() {
+        use tokio::sync::mpsc;
+        let breaker = breaker::LlmBreaker::new();
+        let (events, mut seen) = mpsc::channel(8);
+        let sink = Sink::Turn(events);
+        let calls = Mutex::new(0u32);
+        let started = tokio::time::Instant::now();
+        let ladder = Ladder {
+            base_secs: 5,
+            max_secs: 5,
+            ..ladder(&breaker, Some(1), &sink)
+        };
+        let err = ladder
+            .climb(|| async {
+                *calls.lock().unwrap() += 1;
+                Err::<Climbed<()>, _>(crate::llm::http_error_with_retry_after(
+                    429,
+                    "slow down",
+                    Some(Duration::from_secs(2)),
+                ))
+            })
+            .await
+            .expect_err("the budget ends the climb");
+        assert!(format!("{err:#}").contains("slow down"));
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert!(
+            started.elapsed() >= Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let mut notice = String::new();
+        while let Ok(event) = seen.try_recv() {
+            if let AgentEvent::Error(text) = event {
+                notice = text;
+            }
+        }
+        assert!(notice.contains("the server asked for 2s"), "{notice}");
+        assert!(!notice.contains("server-stated"), "{notice}");
     }
 
     /// A cancelled call is the user's decision, not the provider's, so it

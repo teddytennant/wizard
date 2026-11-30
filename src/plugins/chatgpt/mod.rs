@@ -898,6 +898,8 @@ struct SseState<S> {
     done_reason: Option<String>,
     emitted_final: bool,
     failure: Option<String>,
+    /// Payloads that were not JSON, for the error a cut stream raises.
+    unreadable: crate::llm::Unreadable,
 }
 
 /// Decode a Responses SSE byte stream into a [`ChatStream`]: text and reasoning
@@ -922,6 +924,7 @@ where
         done_reason: None,
         emitted_final: false,
         failure: None,
+        unreadable: crate::llm::Unreadable::default(),
     };
     stream::try_unfold(state, |mut state| async move {
         loop {
@@ -955,7 +958,10 @@ where
                 }
                 let event: Event = match serde_json::from_str(payload) {
                     Ok(event) => event,
-                    Err(_) => continue,
+                    Err(_) => {
+                        state.unreadable.note(payload);
+                        continue;
+                    }
                 };
                 match event {
                     Event::TextDelta { delta } if !delta.is_empty() => {
@@ -1039,7 +1045,7 @@ where
                     return Err(anyhow!(ProviderError::http(502, message)));
                 }
                 if !state.terminated {
-                    return Err(crate::llm::stream_ended_early("the ChatGPT stream"));
+                    return Err(state.unreadable.cut("the ChatGPT stream"));
                 }
                 state.emitted_final = true;
                 return Ok(Some((build_final(&mut state), state)));
@@ -1665,6 +1671,21 @@ mod tests {
         let mut out = decode_sse(stream::iter(parts).boxed());
         let final_chunk = out.next().await.expect("final").expect("ok");
         assert_eq!(final_chunk.done_reason.as_deref(), Some("stop"));
+    }
+
+    /// Unreadable data in a stream that then stops early marks the error as a
+    /// malformed stream, so the retry ladder does not climb the whole way.
+    #[tokio::test]
+    async fn a_cut_stream_with_unreadable_data_is_malformed() {
+        let parts: Vec<Result<Vec<u8>>> = vec![
+            Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\n".to_vec()),
+            Ok(b"data: }}}not json\n\n".to_vec()),
+        ];
+        let mut out = decode_sse(stream::iter(parts).boxed());
+        out.next().await.expect("text").expect("ok");
+        let err = out.next().await.expect("an item").expect_err("cut");
+        let provider = err.downcast_ref::<ProviderError>().expect("typed");
+        assert!(provider.is_malformed_stream(), "{err:#}");
     }
 
     /// The cached share of the prompt has to leave the adapter, because this

@@ -1109,6 +1109,8 @@ struct SseState<S> {
     /// drained so the text that preceded it still reaches the agent.
     failure: Option<StreamError>,
     emitted_final: bool,
+    /// Payloads that were not JSON, for the error a cut stream raises.
+    unreadable: crate::llm::Unreadable,
 }
 
 /// Build the final `done: true` chunk from the accumulated `thinking` and
@@ -1206,6 +1208,7 @@ where
         terminated: false,
         failure: None,
         emitted_final: false,
+        unreadable: crate::llm::Unreadable::default(),
     };
     stream::try_unfold(state, |mut state| async move {
         loop {
@@ -1222,7 +1225,10 @@ where
                 let payload = payload.trim();
                 let event: Event = match serde_json::from_str(payload) {
                     Ok(event) => event,
-                    Err(_) => continue,
+                    Err(_) => {
+                        state.unreadable.note(payload);
+                        continue;
+                    }
                 };
                 match event {
                     Event::MessageStart { message } => {
@@ -1335,7 +1341,7 @@ where
                     ));
                 }
                 if !state.terminated {
-                    return Err(crate::llm::stream_ended_early("the Anthropic stream"));
+                    return Err(state.unreadable.cut("the Anthropic stream"));
                 }
                 state.emitted_final = true;
                 let final_chunk = build_final(&state);
@@ -2628,6 +2634,22 @@ mod tests {
         assert_eq!(first.message.expect("message").text(), "ok");
         assert!(chunks.next().await.expect("final").expect("ok").done);
         assert!(chunks.next().await.is_none());
+    }
+
+    /// Unreadable data in a stream that then stops early marks the error as a
+    /// malformed stream, so the retry ladder does not climb the whole way.
+    #[tokio::test]
+    async fn a_cut_stream_with_unreadable_data_is_malformed() {
+        let parts: Vec<Result<Vec<u8>>> = vec![
+            Ok(b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"par\"}}\n\n".to_vec()),
+            Ok(b"data: }}}not json\n\n".to_vec()),
+        ];
+        let mut chunks = decode_sse(stream::iter(parts));
+        chunks.next().await.expect("text").expect("ok");
+        let err = chunks.next().await.expect("an item").expect_err("cut");
+        let provider = err.downcast_ref::<ProviderError>().expect("typed");
+        assert!(provider.is_malformed_stream(), "{err:#}");
+        assert!(provider.is_transient());
     }
 
     /// A stream that stops before the API says the message is over is a
