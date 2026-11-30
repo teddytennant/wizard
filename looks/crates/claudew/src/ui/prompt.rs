@@ -685,10 +685,6 @@ fn window(n: usize, sel: usize, entry: impl Fn(usize) -> Vec<Row>) -> Vec<Row> {
     }
 }
 
-pub fn color_or(c: Option<Color>, d: Color) -> Color {
-    c.unwrap_or(d)
-}
-
 /// The argument hint a command takes, drawn after it once it is completed with nothing typed
 /// after it: `/model  [model]`.
 fn arg_hint<'a>(app: &'a App, text: &str) -> Option<&'a str> {
