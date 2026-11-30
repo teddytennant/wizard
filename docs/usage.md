@@ -857,8 +857,10 @@ the whole fan-out, not just the main loop.
 ## Token-aware compaction
 
 History compaction triggers on **either** the byte threshold
-(`compact_threshold_bytes`, default 48 kB) **or** the last prompt exceeding
-~80% of the model's context window, when the window is known. The window is
+(`compact_threshold_bytes`, default 48 kB, measured without the system prompt)
+**or** the next prompt exceeding ~80% of the model's context window, when the
+window is known. The next prompt is the last size the provider reported plus
+an estimate of the reply and tool results added since. The window is
 first capped at `max_context_tokens` (default 150k), so the trigger lands at
 120k tokens on a model that claims more: 80% of a 500k window is 400k tokens,
 which a real session never reaches, and a 100k-token prompt costs prefill on
@@ -876,9 +878,53 @@ Compaction also runs *between steps inside a turn*, so a long tool loop
 cannot overflow the window mid-turn. The newest messages that fit 40% of the
 window stay verbatim (capped at ten), and the cut is allowed to land on an
 assistant turn so an in-flight tool loop is actually folded instead of
-walking back to the user prompt and summarizing one earlier note. The
-summary is instructed to carry over the todo list state and the plan file
-path (`.wizard/plan.md`).
+walking back to the user prompt and summarizing one earlier note.
+
+Everything older becomes one note. Three parts of it do not depend on what
+the summarizer chose to write:
+
+- **What you said.** Your messages are repeated word for word: the first one
+  always, then the newest that fit a quarter of the kept budget. A message
+  longer than half of that is cut to its head and tail with a line giving its
+  full length, and a line marks any that were left out. Tool output is never
+  kept this way, including under the JSON tool protocol where it has the user
+  role.
+- **The todo list**, restated from the agent's own copy.
+- **A failed summary.** The summary call is tried again on a 429, a 5xx or a
+  dropped connection (three retries, the same backoff as any model call). If
+  it still fails, the older messages are dropped as before, and the note says
+  how many and why.
+
+The summary is one model call when the span fits half the window, and a
+rolling summary in window-sized pieces when it does not. The summarizer sees
+each tool call's name and subject, and the head and tail of each result.
+
+### When the provider says the prompt is too long
+
+The window is often a guess from the model's name, and a resumed or forked
+session has no reported size yet, so a request can still be refused (HTTP 400
+`context_length_exceeded`, "prompt is too long", a 413, or the same reported
+inside the stream). Wizard then compacts and sends the step again, up to
+three times, aiming for half the refused size each time and cutting the
+newest tool results to excerpts if cutting whole messages is not enough. This
+happens in chat, `-p`, sovereign, continuous and subagent runs, and shows as
+the usual one-line compaction notice.
+
+If a pass cannot make the prompt smaller (the system prompt and tool list
+alone are over the window, say), the run stops with the provider's message
+and "compaction could not make it smaller". The session file is untouched, so
+it can be resumed on a model with a larger window. Any other 400 is reported
+as before, with no compaction.
+
+### Resume after a compaction
+
+`--resume`, `/resume`, `/rewind` and `--fork-session` load the conversation
+from the last compaction: the note, the messages it kept, and everything
+since. The session file is append-only and keeps every message, so the
+transcript a surface replays on resume is still the whole conversation, with
+the note shown as its summary. Rewinding to a turn before a compaction removes the note
+with the turn it was written in, and the older messages load in full again.
+A session written by an older Wizard loads whole, as it always did.
 
 ### Old tool results stop being re-sent
 
@@ -939,7 +985,7 @@ via a block in its system prompt, to steward that window deliberately:
 
 | Situation | What the agent should do |
 |-----------|--------------------------|
-| Long investigation, finished sub-goal, or older tool dumps drowning the current task | Call the native `compact` tool (mid-turn on every surface: TUI, GUI, headless, gateway). Summarizes older history into a progress note; recent tail stays verbatim. The note is also appended to the session JSONL so resume sees the breadcrumb |
+| Long investigation, finished sub-goal, or older tool dumps drowning the current task | Call the native `compact` tool (mid-turn on every surface: TUI, GUI, headless, gateway). Summarizes older history into a progress note; recent tail stays verbatim. The note is also appended to the session JSONL, and a resume starts from it |
 | Pressure signal `elevated` / `high` / `critical` | Compact soon (`elevated`) or before more tool work (`high`/`critical`). Auto-compact still fires at the hard threshold |
 | User pivots to an unrelated task | Save durable facts with `memory`, rewrite the todo list, then `compact`. Full prior transcript remains on disk as the session JSONL |
 | New task must not see the old work at all | Ask the user for `/clear` (agent cannot run it). `/clear` rotates to a fresh session file; the previous JSONL is kept under `~/.wizard/sessions/` |

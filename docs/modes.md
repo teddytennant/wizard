@@ -324,7 +324,11 @@ below keep it safe.
   older history is summarized into a compact progress note so a run can continue
   indefinitely without overflowing the model's context window. The mission itself is
   pinned verbatim in the system prompt, which compaction never summarizes, so its
-  exact wording survives every pass. Well before that,
+  exact wording survives every pass. In a one-shot run the prompt and the todo
+  list are repeated word for word in the note instead. If the provider refuses a
+  prompt as too long anyway, the step is compacted and sent again rather than
+  failing the cycle, and a resumed run starts from its last compaction
+  ([Token-aware compaction](usage.md#token-aware-compaction)). Well before that,
   past `prune_after_tokens`, old tool results stop being re-sent whole; that pass
   costs no model call. The agent is also
   taught to compact deliberately (and to save durable facts with `memory` when the
@@ -380,7 +384,7 @@ to `~/.wizard/evolution.jsonl`.
 | `idle_backoff_secs` | `60` | After a cycle that did not change git, wait this long before the next one (then double each idle cycle). `0` disables |
 | `idle_backoff_max_secs` | `900` | Cap on the idle backoff ladder |
 | `max_consecutive_failures` | `5` | Failed cycles in a row before a continuous run gives up; `0` disables the bound |
-| `compact_threshold_bytes` | `48000` | History size that triggers compaction |
+| `compact_threshold_bytes` | `48000` | History size, without the system prompt, that triggers compaction when the model's window is unknown |
 | `max_context_tokens` | `150000` | Cap on the window compaction measures against; `0` uses the whole window |
 | `prune_after_tokens` | `0` | Prompt size past which old tool results are cut down between compactions; `0`, the default, disables |
 | `time_wrap_up_at` | `0.6` | Fraction of a timed run spent before the per-step line asks for the deliverable on disk; `1.0` turns the stage off |

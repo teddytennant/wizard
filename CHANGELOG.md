@@ -29,6 +29,11 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- A full context no longer ends a run. When the provider refuses a prompt as too long, Wizard compacts and sends the step again, up to three times, and stops with a clear error only if compaction cannot make the prompt smaller. Before, the run died on the HTTP 400, `--resume` hit the same error, and `--continuous` gave up after five failed cycles. Overflows reported inside a response stream are recognized too, where they used to be retried six times as server errors.
+- Compaction keeps what you asked for. Your messages are repeated word for word in the note (within a size limit, with a mark where something was cut), the todo list is restated, and a summary call that fails is retried and then replaced by a line saying how many messages were dropped. Before, one 429 on the summary call silently erased the task and the todo list.
+- `--resume` continues from the last compaction instead of loading everything compaction had removed. The session file still holds every message; compaction notes gain a `keeps` count that older versions ignore.
+- A model with an unknown context window no longer compacts on every step: the byte threshold stopped counting the system prompt, which was larger than the threshold by itself.
+- One compaction pass is one summary call when the span fits half the window, where it took a call per 20,000 characters.
 - A signed-out Claude Code or a rejected key ends the run with the reason. Before, Wizard kept retrying it like an outage.
 - `--provider claude` uses the model saved on your `claude-code` provider. Before, it always ran `sonnet`.
 - Ctrl-C and SIGTERM stop a headless run within a few seconds whatever it is doing. With a request pending they did nothing for as long as the provider stayed silent. The command in flight is killed with everything it started, its call is saved with a result, and a one-shot run exits 130 or 143. A second Ctrl-C exits at once.
