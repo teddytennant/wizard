@@ -846,8 +846,10 @@ async fn empty_completions_are_retried_three_times() {
     assert_eq!(provider.requests.lock().unwrap().len(), 4);
 }
 
+/// A reply with nothing in it is not a finished task. It used to end the turn
+/// as `Completed`, and a headless run exited 0 on no answer at all.
 #[tokio::test]
-async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
+async fn an_empty_completion_that_stays_empty_fails_the_turn() {
     let (mut agent, provider, _tmp) = test_agent(vec![
         vec![final_chunk("")],
         vec![final_chunk("")],
@@ -856,14 +858,21 @@ async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
     ]);
 
     let (tx, mut rx) = mpsc::channel(64);
-    let reason = agent.run_turn("hi", tx).await.expect("turn ok");
-    assert_eq!(reason, DoneReason::Completed);
+    let err = agent
+        .run_turn("hi", tx)
+        .await
+        .expect_err("no answer is not an answer");
+    assert!(format!("{err:#}").contains("empty response"), "{err:#}");
 
     let (text, errors, _notices) = drain_events(&mut rx);
     assert!(text.is_empty());
-    assert!(
-        errors.iter().any(|e| e.contains("empty response")),
-        "visible notice emitted: {errors:?}"
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("empty response"))
+            .count(),
+        1,
+        "said once: {errors:?}"
     );
 
     assert_eq!(

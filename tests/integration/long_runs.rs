@@ -411,3 +411,16 @@ fn a_signal_ends_the_wait_for_a_provider() {
     assert_eq!(exit, Some(143));
 }
 
+/// A model that answers with nothing used to end the run as completed, exit 0.
+#[test]
+fn a_reply_with_nothing_in_it_is_an_error_not_a_finished_run() {
+    let mock = Mock::start(|asked| match asked.nth {
+        1 => Reply::Call("execute", json!({"command": "echo one >> log.txt"})),
+        _ => Reply::Text(""),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(30));
+    assert_eq!(exit, Some(1));
+}
+

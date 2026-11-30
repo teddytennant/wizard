@@ -863,6 +863,15 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             ..
         } = streamed;
         if images.is_empty() && completion_is_empty(&content, &tool_calls) {
+            // A sub-run that ends on nothing is reported to its parent as
+            // having no final text. A turn has nobody above it to say so, and
+            // "Completed" here was a headless run exiting 0 on no answer.
+            if matches!(sink, Sink::Turn(_)) {
+                anyhow::bail!(
+                    "the model returned an empty response {} times in a row",
+                    EMPTY_RETRY_LIMIT + 1
+                );
+            }
             sink.error("model returned an empty response".to_string())
                 .await;
             return Ok(Ran::ended(DoneReason::Completed, steps_used, last_text));
