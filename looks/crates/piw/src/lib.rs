@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod commands;
+pub mod guard;
 pub mod keys;
 pub mod mock;
 pub mod pump;

@@ -1,20 +1,19 @@
-//! The guard: a small process that sits between openc and `claude` and owns the whole tool
+//! The guard: a small process that sits between piw and a `!cmd` shell and owns the whole tool
 //! tree.
 //!
-//! claude's Bash tool starts every command in its own session, so a signal to claude's process
-//! group never reaches a build or a `sleep` it started, and `PR_SET_PDEATHSIG` on claude only
-//! kills claude itself (with SIGKILL, so it cannot clean up after itself either). Nothing in
-//! openc can run when openc is SIGKILLed. So the cleanup lives here, in a process that does not
-//! die with openc:
+//! A command can start its own sessions, so a signal to the shell's process group never reaches
+//! a build or a `sleep` it started, and `PR_SET_PDEATHSIG` on the shell only kills the shell
+//! itself (with SIGKILL, so it cannot clean up after itself either). Nothing in piw can run when
+//! piw is SIGKILLed. So the cleanup lives here, in a process that does not die with piw:
 //!
-//! * It is a child subreaper, so when claude dies or a tool's parent exits, the orphans come to
-//!   it instead of to init. Every descendant stays reachable through `/proc`.
-//! * openc holds the write end of a pipe (fd 3 here). End of file on it means openc is gone, by
-//!   any route: quit, signal, SIGKILL, closed pty.
-//! * claude exiting on its own, or a SIGTERM or SIGUSR1 from openc, end the same way.
+//! * It is a child subreaper, so when the shell dies or a tool's parent exits, the orphans come
+//!   to it instead of to init. Every descendant stays reachable through `/proc`.
+//! * piw holds the write end of a pipe (fd 3 here). End of file on it means piw is gone, by any
+//!   route: quit, signal, SIGKILL, closed pty.
+//! * The shell exiting on its own, or a SIGTERM or SIGUSR1 from piw, end the same way.
 //!
-//! The end is: SIGTERM to every descendant, a short wait, SIGKILL to what is left, exit with
-//! claude's status. Started as `openc --guard <bin> <args...>`.
+//! The end is: SIGTERM to every descendant, a short wait, SIGKILL to what is left, exit with the
+//! shell's status. Started as `piw --guard <bin> <args...>`.
 
 use std::os::fd::RawFd;
 #[cfg(target_os = "linux")]
@@ -30,22 +29,22 @@ pub const CTL_FD: RawFd = 3;
 const TERM_GRACE: Duration = Duration::from_millis(1500);
 
 enum Why {
-    /// openc closed the pipe, or asked politely with SIGTERM.
+    /// piw closed the pipe, or asked politely with SIGTERM.
     Gone,
-    /// openc asked for no grace (SIGUSR1).
+    /// piw asked for no grace (SIGUSR1).
     Kill,
-    /// claude exited with this status.
+    /// The shell exited with this status.
     Exited(i32),
 }
 
-/// Entry point for `openc --guard`. `args` is `<bin> <claude args...>`. Returns the exit code.
+/// Entry point for `piw --guard`. `args` is `<bin> <args...>`. Returns the exit code.
 pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
     let mut it = args.into_iter();
     let Some(bin) = it.next() else {
-        eprintln!("openc --guard: no command");
+        eprintln!("piw --guard: no command");
         return 2;
     };
-    // A name `pkill openc` does not match, so a user killing openc cannot take the guard down
+    // A name `pkill -x piw` does not match, so a user killing piw cannot take the guard down
     // before it has cleaned up.
     unsafe {
         // Subreaper, pdeathsig and prctl(PR_SET_NAME) are Linux. On other unix the
@@ -55,14 +54,14 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
         {
             libc::prctl(
                 libc::PR_SET_NAME,
-                c"openc-guard".as_ptr() as libc::c_ulong,
+                c"piw-guard".as_ptr() as libc::c_ulong,
                 0,
                 0,
                 0,
             );
             libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong, 0, 0, 0);
         }
-        // Not inherited by claude or its tools: fd 3 means something else to them.
+        // Not inherited by the shell or its tools: fd 3 means something else to them.
         let fl = libc::fcntl(CTL_FD, libc::F_GETFD);
         if fl >= 0 {
             libc::fcntl(CTL_FD, libc::F_SETFD, fl | libc::FD_CLOEXEC);
@@ -70,7 +69,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
     }
     let (tx, rx) = mpsc::channel::<Why>();
 
-    // Signals first, so none is lost between spawning claude and listening.
+    // Signals first, so none is lost between spawning the shell and listening.
     match signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGUSR1,
@@ -93,7 +92,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
             });
         }
         Err(e) => {
-            eprintln!("openc --guard: signals: {e}");
+            eprintln!("piw --guard: signals: {e}");
             return 1;
         }
     }
@@ -103,7 +102,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    // If the guard is killed outright, claude still goes. The guard's main thread never exits
+    // If the guard is killed outright, the shell still goes. The guard's main thread never exits
     // before the guard does, so the "parent thread died" gotcha of this flag does not apply.
     // macOS has no PR_SET_PDEATHSIG; the process group is the fallback there.
     #[cfg(target_os = "linux")]
@@ -145,7 +144,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
             }
         });
     }
-    // claude exiting by itself. This thread owns the Child, so it cannot be reaped twice.
+    // The shell exiting by itself. This thread owns the Child, so it cannot be reaped twice.
     let (code_tx, code_rx) = mpsc::channel::<i32>();
     {
         let tx = tx.clone();
@@ -166,12 +165,12 @@ pub fn run(args: Vec<std::ffi::OsString>) -> i32 {
     };
     let grace = match why {
         Why::Kill => Duration::ZERO,
-        // claude is gone already; only tools it left behind are, and they get no long wait.
+        // The shell is gone already; only tools it left behind are, and they get no long wait.
         Why::Exited(_) => Duration::from_millis(300),
         Why::Gone => TERM_GRACE,
     };
     reap_all(grace);
-    // Report claude's own status when it exited by itself, or what it did when we ended it.
+    // Report the shell's own status when it exited by itself, or what it did when we ended it.
     code_rx
         .recv_timeout(Duration::from_millis(200))
         .unwrap_or(exit)

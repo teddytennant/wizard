@@ -193,8 +193,6 @@ pub struct SelectDialog<T> {
     pub style: SelectStyle,
     /// What the title row shows on the right. opencode puts `esc` there.
     pub title_hint: String,
-    /// Draw the footer as `key label` with the key in bold, the order openc uses everywhere.
-    pub key_first: bool,
     /// A glyph drawn in `accent` in front of the filter input, so the row reads as a field.
     pub filter_bar: Option<&'static str>,
     /// Index into the focusable footer actions that tab moved to, if any.
@@ -213,7 +211,6 @@ impl<T> SelectDialog<T> {
             footer: Vec::new(),
             style: SelectStyle::default(),
             title_hint: "esc".into(),
-            key_first: false,
             filter_bar: None,
             focus: None,
             list_area: Rect::default(),
@@ -376,24 +373,6 @@ impl<T> SelectDialog<T> {
             if on || h.bold {
                 ts = ts.add_modifier(Modifier::BOLD);
             }
-            if self.key_first {
-                // `enter run`: the key is the thing to press, so it leads and is bold.
-                let ks = Style::new()
-                    .fg(if on { sel_fg } else { theme.text })
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD);
-                let x = put_str(buf, x, area.y, &h.key, ks, area);
-                return put_str(
-                    buf,
-                    x,
-                    area.y,
-                    &format!(" {}", h.title),
-                    Style::new()
-                        .fg(if on { sel_fg } else { theme.text_muted })
-                        .bg(bg),
-                    area,
-                );
-            }
             let x = put_str(buf, x, area.y, &h.title, ts, area);
             put_str(
                 buf,
@@ -406,7 +385,7 @@ impl<T> SelectDialog<T> {
         };
         let mut x = area.x;
         for (i, h) in self.footer.iter().enumerate().filter(|(_, h)| !h.right) {
-            x = draw(buf, x, i, h).saturating_add(if self.key_first { 3 } else { 2 });
+            x = draw(buf, x, i, h).saturating_add(2);
         }
         let right: Vec<(usize, &FooterHint)> = self
             .footer

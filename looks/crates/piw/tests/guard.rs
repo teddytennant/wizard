@@ -1,7 +1,7 @@
-//! The guard owns claude's whole tool tree. claude's Bash tool starts each command in its own
-//! session, so these tests start the stand-in tool with `setsid` the same way and then take
-//! openc away: control pipe closed (what any death of openc looks like), claude exiting by
-//! itself, and the polite and the immediate signal from openc.
+//! The guard owns a `!cmd`'s whole process tree. A command can start tools in sessions of their
+//! own, so these tests start the stand-in tool with `setsid` and then take piw away: the control
+//! pipe closed, its writer SIGKILLed, the shell exiting by itself, and the polite and the
+//! immediate signal from piw.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -32,13 +32,16 @@ fn wait_dead(pid: u32, within: Duration) -> bool {
 struct Rig {
     guard: Child,
     pids: Vec<u32>,
+    /// The process holding the pipe's write end, when the rig has one apart from the test.
+    writer: Option<u32>,
 }
 
-/// Start `openc --guard sh -c <script>` with its stdin as the control pipe (fd 3 is a copy of
-/// it), where the script records the pids of the two tools it starts.
-fn rig(script_tail: &str) -> Rig {
+/// Start `piw --guard sh -c <script>` with its stdin as the control pipe (fd 3 is a copy of
+/// it), where the script records the pids of the two tools it starts. With `own_writer`, a
+/// separate process holds the pipe's write end instead of the test, as piw does.
+fn rig(script_tail: &str, own_writer: bool) -> Rig {
     let dir = std::env::temp_dir().join(format!(
-        "openc-guard-{}-{}",
+        "piw-guard-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -47,14 +50,23 @@ fn rig(script_tail: &str) -> Rig {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let pidfile: PathBuf = dir.join("pids");
+    let writerfile: PathBuf = dir.join("writer");
     let script = format!(
         "setsid sleep 3987 & echo $! >> {p}; sleep 3986 & echo $! >> {p}; {script_tail}",
         p = pidfile.display()
     );
+    let launch = if own_writer {
+        format!(
+            r#"sh -c 'echo $$ > {w}; exec sleep 3985' | "$0" --guard sh -c "$1" 3<&0"#,
+            w = writerfile.display()
+        )
+    } else {
+        r#"exec "$0" --guard sh -c "$1" 3<&0"#.to_string()
+    };
     let guard = Command::new("sh")
         .arg("-c")
-        .arg(r#"exec "$0" --guard sh -c "$1" 3<&0"#)
-        .arg(env!("CARGO_BIN_EXE_openc"))
+        .arg(launch)
+        .arg(env!("CARGO_BIN_EXE_piw"))
         .arg(script)
         .stdin(Stdio::piped())
         .spawn()
@@ -69,13 +81,24 @@ fn rig(script_tail: &str) -> Rig {
         assert!(t.elapsed() < Duration::from_secs(5), "tools never started");
         std::thread::sleep(Duration::from_millis(20));
     };
-    Rig { guard, pids }
+    let writer = own_writer.then(|| {
+        std::fs::read_to_string(&writerfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    });
+    Rig {
+        guard,
+        pids,
+        writer,
+    }
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = self.guard.kill();
-        for p in &self.pids {
+        for p in self.pids.iter().chain(&self.writer) {
             unsafe {
                 libc_kill(*p as i32, 9);
             }
@@ -90,11 +113,11 @@ extern "C" {
 
 #[test]
 fn closed_control_pipe_kills_tools_in_other_sessions() {
-    let mut r = rig("wait");
+    let mut r = rig("wait", false);
     for p in &r.pids {
         assert!(alive(*p), "tool {p} should be running");
     }
-    // What a SIGKILLed openc looks like to the guard: the write end of the pipe closes.
+    // What any exit of piw looks like to the guard: the write end of the pipe closes.
     drop(r.guard.stdin.take());
     for p in r.pids.clone() {
         assert!(wait_dead(p, Duration::from_secs(5)), "tool {p} survived");
@@ -103,22 +126,43 @@ fn closed_control_pipe_kills_tools_in_other_sessions() {
 }
 
 #[test]
-fn claude_exiting_takes_its_orphans_with_it_and_keeps_its_status() {
-    // The script ends by itself, leaving both tools running.
-    let mut r = rig("sleep 0.3; exit 7");
-    // `wait` closes a child's stdin first, which here is the control pipe.
-    let _ctl = r.guard.stdin.take();
-    let st = r.guard.wait().unwrap();
-    assert_eq!(st.code(), Some(7), "the guard reports claude's own status");
+fn a_sigkilled_writer_of_the_control_pipe_kills_tools_in_other_sessions() {
+    let r = rig("wait", true);
+    for p in &r.pids {
+        assert!(alive(*p), "tool {p} should be running");
+    }
+    // Nothing of piw runs after SIGKILL, so the guard has only the pipe closing to go on.
+    let writer = r.writer.unwrap();
+    unsafe {
+        libc_kill(writer as i32, 9);
+    }
+    assert!(wait_dead(writer, Duration::from_secs(5)), "writer survived");
     for p in r.pids.clone() {
         assert!(wait_dead(p, Duration::from_secs(5)), "tool {p} survived");
     }
 }
 
 #[test]
-fn sigterm_and_sigusr1_from_openc_end_the_tree() {
+fn the_shell_exiting_takes_its_orphans_with_it_and_keeps_its_status() {
+    // The script ends by itself, leaving both tools running.
+    let mut r = rig("sleep 0.3; exit 7", false);
+    // `wait` closes a child's stdin first, which here is the control pipe.
+    let _ctl = r.guard.stdin.take();
+    let st = r.guard.wait().unwrap();
+    assert_eq!(
+        st.code(),
+        Some(7),
+        "the guard reports the shell's own status"
+    );
+    for p in r.pids.clone() {
+        assert!(wait_dead(p, Duration::from_secs(5)), "tool {p} survived");
+    }
+}
+
+#[test]
+fn sigterm_and_sigusr1_from_piw_end_the_tree() {
     for sig in ["TERM", "USR1"] {
-        let r = rig("wait");
+        let r = rig("wait", false);
         let pid = r.guard.id();
         Command::new("kill")
             .args([&format!("-{sig}"), &pid.to_string()])
@@ -135,8 +179,8 @@ fn sigterm_and_sigusr1_from_openc_end_the_tree() {
 
 #[test]
 fn a_missing_binary_is_an_exit_code_not_a_hang() {
-    let out = Command::new(env!("CARGO_BIN_EXE_openc"))
-        .args(["--guard", "/nonexistent/claude-for-test"])
+    let out = Command::new(env!("CARGO_BIN_EXE_piw"))
+        .args(["--guard", "/nonexistent/shell-for-test"])
         .stdin(Stdio::null())
         .output()
         .unwrap();

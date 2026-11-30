@@ -4,7 +4,7 @@
 //!
 //! `wizard acp` never sends either: wizard's `genie` mode approves tool calls without asking and
 //! it declines the `interview` tool over ACP. [`Event::Permission`] exists for backends that do
-//! (the scripted mock backend's `perm` scenario, and `openc`); the question prompt has no event
+//! (the scripted mock backend's `perm` scenario); the question prompt has no event
 //! at all in `agent-core`, so it is built from [`QuestionInfo`] by whoever has questions to ask
 //! and answers through [`AskOutcome::Answer`].
 

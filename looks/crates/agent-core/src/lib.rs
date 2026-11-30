@@ -1,9 +1,8 @@
 //! Backend-neutral model of an agent session.
 //!
-//! A frontend (`openw`, `openc`) talks to a [`Backend`] only through
+//! A frontend (the looks) talks to a [`Backend`] only through
 //! [`Request`] going in and [`Event`] coming out. `backend-wizard` maps
-//! `wizard acp` onto this; `backend-claude` maps `claude -p` stream-json onto it.
-//! Frontends never see protocol JSON.
+//! `wizard acp` onto this. Frontends never see protocol JSON.
 
 pub mod commands;
 pub mod export;

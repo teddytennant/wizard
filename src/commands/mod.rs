@@ -3461,7 +3461,7 @@ mod look_hints {
         "openw", "codexw", "grokw", "piw", "jcodew", "claudew", "runew",
     ];
     /// Path segments that read like a command inside a string.
-    const PATHS: &[&str] = &["tmp"];
+    const PATHS: &[&str] = &["proc", "tmp"];
 
     fn crates() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("looks/crates")

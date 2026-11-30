@@ -70,18 +70,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "backend-claude"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "libc",
- "serde_json",
- "signal-hook",
- "tokio",
-]
-
-[[package]]
 name = "backend-wizard"
 version = "0.1.0"
 dependencies = [
@@ -989,25 +977,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openc"
-version = "0.1.0"
-dependencies = [
- "agent-core",
- "anyhow",
- "backend-claude",
- "crossterm",
- "futures-util",
- "pulldown-cmark",
- "ratatui",
- "serde_json",
- "similar",
- "tokio",
- "tuikit",
- "unicode-segmentation",
- "unicode-width 0.2.2",
-]
-
-[[package]]
 name = "openw"
 version = "0.1.0"
 dependencies = [
@@ -1197,7 +1166,6 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "anyhow",
- "backend-claude",
  "backend-wizard",
  "crossterm",
  "fancy-regex 0.16.2",

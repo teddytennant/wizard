@@ -3,8 +3,7 @@
 //! The wrapping core works on a flat list of [`Cell`]s (one per grapheme) so the plain-string,
 //! styled-span and editor paths all break lines the same way.
 
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -225,33 +224,15 @@ pub fn normalize_newlines(s: &str) -> Cow<'_, str> {
     Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-thread_local! {
-    static ASCII_ELLIPSIS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Draw truncation as `...` instead of `…` on this thread, for a terminal that cannot show the
-/// one-cell character. The UI draws on one thread, so a per-thread switch is enough and keeps
-/// tests that set it apart.
-pub fn set_ascii_ellipsis(on: bool) {
-    ASCII_ELLIPSIS.with(|c| c.set(on));
-}
-
 /// What a cut string ends in and how many cells that takes.
-fn ellipsis() -> (&'static str, usize) {
-    if ASCII_ELLIPSIS.with(std::cell::Cell::get) {
-        ("...", 3)
-    } else {
-        ("…", 1)
-    }
-}
+const ELLIPSIS: (&str, usize) = ("…", 1);
 
-/// Truncate to `max` cells, ending with `…` (or `...`, see [`set_ascii_ellipsis`]) when
-/// something was cut.
+/// Truncate to `max` cells, ending with `…` when something was cut.
 pub fn truncate(s: &str, max: usize) -> String {
     if display_width(s) <= max {
         return s.to_string();
     }
-    let (dots, dw) = ellipsis();
+    let (dots, dw) = ELLIPSIS;
     if max <= dw {
         // Not even room for the marker and a letter: the marker, cut to fit.
         return dots.chars().take(max).collect();
@@ -276,7 +257,7 @@ pub fn truncate_left(s: &str, max: usize) -> String {
     if display_width(s) <= max {
         return s.to_string();
     }
-    let (dots, dw) = ellipsis();
+    let (dots, dw) = ELLIPSIS;
     if max <= dw {
         return dots.chars().take(max).collect();
     }
@@ -300,7 +281,7 @@ pub fn truncate_middle(s: &str, max: usize) -> String {
     if display_width(s) <= max {
         return s.to_string();
     }
-    let (dots, dw) = ellipsis();
+    let (dots, dw) = ELLIPSIS;
     if max <= dw + 1 {
         return truncate(s, max);
     }
@@ -742,46 +723,10 @@ pub fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| display_width(&s.content)).sum()
 }
 
-/// Truncate a styled line to `max` cells with an ellipsis (taking the style of the last span
-/// that survives).
-pub fn truncate_line(line: &Line<'static>, max: usize) -> Line<'static> {
-    if spans_width(&line.spans) <= max {
-        return line.clone();
-    }
-    let (dots, dw) = ellipsis();
-    if max <= dw {
-        return Line::from(dots.chars().take(max).collect::<String>()).style(line.style);
-    }
-    let budget = max - dw;
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut w = 0;
-    let mut last_style = Style::default();
-    'outer: for sp in &line.spans {
-        let mut piece = String::new();
-        for g in sp.content.graphemes(true) {
-            let gw = grapheme_width(g);
-            if w + gw > budget {
-                if !piece.is_empty() {
-                    out.push(Span::styled(piece, sp.style));
-                }
-                last_style = sp.style;
-                break 'outer;
-            }
-            piece.push_str(g);
-            w += gw;
-        }
-        last_style = sp.style;
-        if !piece.is_empty() {
-            out.push(Span::styled(piece, sp.style));
-        }
-    }
-    out.push(Span::styled(dots, last_style));
-    Line::from(out).style(line.style)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Style;
 
     #[test]
     fn width_handles_wide_combining_and_controls() {
@@ -1073,17 +1018,6 @@ mod tests {
         assert_eq!(display_width("a\r\nb"), 2);
     }
 
-    #[test]
-    fn truncate_line_adds_ellipsis_in_last_style() {
-        let line = Line::from(vec![
-            Span::raw("hello "),
-            Span::styled("world", Style::new().bold()),
-        ]);
-        let t = truncate_line(&line, 8);
-        let text: String = t.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(text, "hello w…");
-    }
-
     /// Finding 11: the scan for the end of a token ran to the end of an unbroken blob once per
     /// row it cut, so 400 KB took 0.7 s and 5 MB did not finish.
     #[test]
@@ -1109,33 +1043,6 @@ mod tests {
     fn a_long_word_hard_breaks_the_way_it_did() {
         assert_eq!(wrap("ab cdefghij", 5), ["ab", "cdefg", "hij"]);
         assert_eq!(wrap("abcdefgh-ij", 5), ["abcde", "fgh-i", "j"]);
-    }
-
-    #[test]
-    fn the_ascii_ellipsis_is_three_cells_and_every_truncator_uses_it() {
-        set_ascii_ellipsis(true);
-        assert_eq!(truncate("abcdefghij", 6), "abc...");
-        assert_eq!(truncate_left("abcdefghij", 6), "...hij");
-        assert_eq!(truncate_middle("abcdefghij", 7), "ab...ij");
-        assert_eq!(truncate("abcdefghij", 2), "..");
-        for s in [
-            truncate("日本語のテキスト", 7),
-            truncate_left("日本語のテキスト", 7),
-            truncate_middle("日本語のテキスト", 7),
-        ] {
-            assert!(display_width(&s) <= 7 && !s.contains('…'), "{s}");
-        }
-        let line = Line::from(vec![Span::raw("abcdefghij")]);
-        assert_eq!(
-            truncate_line(&line, 6)
-                .spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>(),
-            "abc..."
-        );
-        set_ascii_ellipsis(false);
-        assert_eq!(truncate("abcdefghij", 6), "abcde…");
     }
 
     #[test]

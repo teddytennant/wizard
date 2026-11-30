@@ -106,13 +106,6 @@ fn keyboard_enhancement_supported() -> bool {
     *KBD_SUPPORTED.get_or_init(|| probe_keyboard(PROBE_TIMEOUT))
 }
 
-/// Tell the toolkit what a startup probe already learned (the kitty keyboard protocol is
-/// supported or not), so [`TermGuard::enter`] does not ask a second time. Call before `enter`;
-/// the first answer, from here or from the toolkit's own query, is kept.
-pub fn set_keyboard_enhancement_supported(supported: bool) {
-    let _ = KBD_SUPPORTED.set(supported);
-}
-
 /// How long the startup probe waits for the terminal. crossterm's own probe waits two seconds,
 /// which is what a terminal that never answers (a serial console, some multiplexers, a pipe in
 /// the middle) cost at every start, with whatever was typed meanwhile thrown away.
@@ -616,18 +609,6 @@ impl TermGuard {
         Ok(())
     }
 
-    /// Ask the terminal to report light and dark scheme changes (mode 2031) and for the current
-    /// scheme. Reports arrive as `Event::ColorScheme` from [`crate::input::Input`]. Terminals
-    /// that do not know the mode ignore both.
-    pub fn enable_scheme_reports(&mut self) -> io::Result<()> {
-        let mut out = io::stdout();
-        out.write_all(b"\x1b[?2031h\x1b[?996n")?;
-        out.flush()?;
-        flag_set(F_SCHEME, true);
-        self.scheme = true;
-        Ok(())
-    }
-
     /// Mode 2031 alone, without asking for the current scheme: the terminal tells us when it
     /// switches, which is all a program that re-queries its colours then needs. Pi sends exactly
     /// this.
@@ -638,10 +619,6 @@ impl TermGuard {
         flag_set(F_SCHEME, true);
         self.scheme = true;
         Ok(())
-    }
-
-    pub fn mouse_enabled(&self) -> bool {
-        self.mouse_on
     }
 
     /// Whether the kitty keyboard protocol was negotiated.

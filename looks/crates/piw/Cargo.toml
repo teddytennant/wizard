@@ -15,7 +15,6 @@ path = "src/lib.rs"
 agent-core.workspace = true
 tuikit.workspace = true
 backend-wizard.workspace = true
-backend-claude.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 serde.workspace = true

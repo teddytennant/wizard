@@ -97,33 +97,6 @@ impl Prepared {
         qi == self.qf.len()
     }
 
-    /// Best of the whole `path` and its last component, which starts at byte `name_start`, the
-    /// component's score raised by `name_bonus`. One decode of the path serves both, and nothing
-    /// is allocated per call. `None` when neither holds the query.
-    pub fn score_path_only(&self, path: &str, name_start: usize, name_bonus: i32) -> Option<i32> {
-        SCRATCH.with(|s| {
-            let mut guard = s.borrow_mut();
-            let Scratch {
-                t,
-                tf,
-                cells,
-                row_start,
-            } = &mut *guard;
-            t.clear();
-            t.extend(path.chars());
-            tf.clear();
-            tf.extend(t.iter().map(|&c| fold(c, self.cs)));
-            let full = table_on(cells, row_start, &self.qf, t, tf).map(|(s, _)| s);
-            let at = path[..name_start.min(path.len())].chars().count();
-            let name = table_on(cells, row_start, &self.qf, &t[at..], &tf[at..])
-                .map(|(s, _)| s + name_bonus);
-            match (full, name) {
-                (Some(f), Some(n)) => Some(n.max(f)),
-                (f, n) => f.or(n),
-            }
-        })
-    }
-
     /// The score [`score`] would give, without the match positions: no allocation per call,
     /// which is what ranking a long list wants. `None` when the query is not a subsequence.
     pub fn score_only(&self, text: &str) -> Option<i32> {

@@ -460,7 +460,6 @@ impl Core {
                     self.answer_permission(rpc, pick, &note);
                 }
             }
-            // Added to agent-core for openc; wizard has no steering yet.
             // wizard cannot add to a running turn: stop it, then send the text as the next one
             Request::Steer(text) => {
                 let mut out = self.on_request(Request::Cancel);

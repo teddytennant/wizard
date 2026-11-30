@@ -242,7 +242,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
 fn main() -> ExitCode {
     // `piw --guard sh -c <line>` owns the process tree of a `!cmd`; it never touches the terminal
     if std::env::args_os().nth(1).is_some_and(|a| a == "--guard") {
-        let code = backend_claude::guard::run(std::env::args_os().skip(2).collect());
+        let code = piw::guard::run(std::env::args_os().skip(2).collect());
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
     // the shared wizard backend reads OPENW_WIZARD_BIN

@@ -1,4 +1,4 @@
-//! Shared full-screen rendering toolkit for the `openw` and `openc` frontends.
+//! Shared full-screen rendering toolkit for the looks.
 //!
 //! Everything draws through ratatui `Buffer`s and bounds-checks its rects, so zero-size areas,
 //! wide characters and stray control bytes never panic. Colours come from [`Theme`], which
