@@ -14,7 +14,6 @@ use ratatui::style::{Modifier, Style};
 
 pub const MEDIUM: u16 = 60;
 pub const LARGE: u16 = 88;
-pub const XLARGE: u16 = 116;
 
 /// Darken every cell the way the black overlay does (`theme.overlay_alpha`), foreground and
 /// background both, so what is behind the dialog stays readable but recedes.
