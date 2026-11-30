@@ -1990,6 +1990,10 @@ impl Agent {
         // Arm cancellation for this turn; a stale request from a previous
         // turn must not kill this one.
         self.cancel.clear();
+        // The tool breakers judge one turn. Left tripped, the eight failures
+        // that ended a continuous run's cycle ended every later cycle on its
+        // first failing command.
+        self.dispatcher.reset_failures();
         self.usage.begin_turn();
         self.turn_routing = None;
         // Republish to the plugin host bridge now that the turn's event

@@ -1410,20 +1410,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                         // a designed-in thirty-second outage into a permanent
                         // one, and contradicted what `docs/modes.md` promised.
                         //
-                        // One caveat this loop cannot fix from here: the *tool*
-                        // failure counters in `crate::dispatch` are the
-                        // agent's, they survive the end of a turn, and nothing
-                        // outside `Agent::clear` / `Agent::rewind_to` clears
-                        // them. When the trip came from a tool rather than the
-                        // provider, the recovery cycle starts with the counter
-                        // still at its threshold, so it survives only until its
-                        // first tool error. That is why the recovery prompt
-                        // insists on a materially different approach — a cycle
-                        // whose first tool call succeeds resets the counter,
-                        // and one that repeats the failing call does not
-                        // deserve to continue anyway. An `Agent` method to
-                        // clear them outright is requested; see the branch
-                        // notes.
                         failure_streak += 1;
                         let detail = "the circuit breaker opened — the provider failed \
                                       repeatedly, or one tool failed the same way over and over";

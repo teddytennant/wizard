@@ -12,6 +12,8 @@ use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
+mod long_runs;
+
 /// Temp project dir removed on drop.
 struct TempDir(PathBuf);
 
