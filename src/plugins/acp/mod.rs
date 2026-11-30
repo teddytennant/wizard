@@ -717,7 +717,9 @@ async fn load_session(
     let session = Session::open_by_id(&sessions_dir, &id)
         .map_err(internal)?
         .ok_or_else(|| acp::Error::resource_not_found(Some(id.clone())))?;
-    let history = session.load_history().map_err(internal)?;
+    // The whole conversation, for the replay below. The agent loads its own
+    // context, which starts at the last compaction.
+    let history = session.load_full_history().map_err(internal)?;
 
     // Loading a session that is already live on this connection rebuilds it;
     // a turn still holding the old agent keeps it until the turn ends. It

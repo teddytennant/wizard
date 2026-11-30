@@ -1009,6 +1009,7 @@ mod tests {
             timestamp: chrono::Utc::now(),
             message,
             system_note: false,
+            keeps: None,
         })
     }
 

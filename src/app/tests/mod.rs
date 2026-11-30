@@ -24,6 +24,7 @@ fn records(messages: Vec<crate::llm::ChatMessage>) -> Vec<crate::agent::session:
                 timestamp: chrono::Utc::now(),
                 message,
                 system_note: false,
+                keeps: None,
             })
         })
         .collect()
@@ -4258,6 +4259,7 @@ fn themed_fixture() -> App {
             timestamp: chrono::Utc::now(),
             message: ChatMessage::user("show me the theme"),
             system_note: false,
+            keeps: None,
         }),
     ]);
 

@@ -25,6 +25,16 @@ pub struct SessionRecord {
     /// (no field) default to false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub system_note: bool,
+    /// Set on a compaction note: how many of the messages before it were
+    /// still in context when it was written. The note stands for everything
+    /// older, so [`Session::load_history`] starts from the last record that
+    /// has this. The older records stay in the file for the transcript.
+    ///
+    /// A count and not a copy of those messages, because they are already in
+    /// the file and some carry images. An older Wizard ignores the field and
+    /// loads the whole file, as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<usize>,
 }
 
 /// Format version written into every new [`SessionHeader`].
@@ -446,21 +456,35 @@ impl Session {
 
     /// Append one message as a JSONL record.
     pub fn append(&self, message: &ChatMessage) -> Result<()> {
-        self.append_record(message, false)
+        self.append_record(message, false, None)
     }
 
     /// Append an injected system message (background-task note, subagent
     /// report, hook output) flagged so [`Session::load_history`] replays it
     /// on resume instead of dropping it like a stale system prompt.
     pub fn append_system_note(&self, message: &ChatMessage) -> Result<()> {
-        self.append_record(message, true)
+        self.append_record(message, true, None)
     }
 
-    fn append_record(&self, message: &ChatMessage, system_note: bool) -> Result<()> {
+    /// Append a compaction note that left the last `keeps` messages in
+    /// context ([`SessionRecord::keeps`]). One record, so a kill mid-write
+    /// leaves a torn line that load skips and the session loads as it was
+    /// before the pass.
+    pub fn append_compaction(&self, note: &ChatMessage, keeps: usize) -> Result<()> {
+        self.append_record(note, true, Some(keeps))
+    }
+
+    fn append_record(
+        &self,
+        message: &ChatMessage,
+        system_note: bool,
+        keeps: Option<usize>,
+    ) -> Result<()> {
         let record = SessionRecord {
             timestamp: Utc::now(),
             message: message.clone(),
             system_note,
+            keeps,
         };
         let mut file = self.open_for_append()?;
         let line = serde_json::to_string(&record).context("serializing session record")?;
@@ -551,12 +575,26 @@ impl Session {
         Ok(messages)
     }
 
-    /// Load messages ready to replay into an agent context: system-note
-    /// records replay as System messages, plain System records (stale system
-    /// prompts persisted by old versions) are dropped, and assistant tool
-    /// calls left without results (crash, interrupt) are answered with
-    /// synthesized placeholders so providers accept the history.
+    /// Load the context a resumed agent continues from: the last compaction
+    /// note, the messages it kept, and everything written since. A session
+    /// that never compacted (or was written before notes recorded what they
+    /// kept) is the whole file.
+    ///
+    /// System-note records replay as System messages, plain System records
+    /// (stale system prompts persisted by old versions) are dropped, and
+    /// assistant tool calls left without results (crash, interrupt) are
+    /// answered with synthesized placeholders so providers accept the history.
     pub fn load_history(&self) -> Result<Vec<ChatMessage>> {
+        self.load(true)
+    }
+
+    /// [`Session::load_history`] without the cut at the last compaction:
+    /// every message of the conversation, for a surface that replays it.
+    pub fn load_full_history(&self) -> Result<Vec<ChatMessage>> {
+        self.load(false)
+    }
+
+    fn load(&self, from_last_compaction: bool) -> Result<Vec<ChatMessage>> {
         let file = std::fs::File::open(&self.path)
             .with_context(|| format!("opening {}", self.path.display()))?;
         let mut messages = Vec::new();
@@ -566,11 +604,15 @@ impl Session {
                 continue;
             }
             match serde_json::from_str::<SessionLine>(&line) {
-                Ok(SessionLine::Message(record)) => {
-                    if record.message.role != Role::System || record.system_note {
+                Ok(SessionLine::Message(record)) => match record.keeps {
+                    Some(keeps) if from_last_compaction => {
+                        messages = compacted(messages, record.message, keeps);
+                    }
+                    _ if record.message.role != Role::System || record.system_note => {
                         messages.push(record.message);
                     }
-                }
+                    _ => {}
+                },
                 Ok(SessionLine::Marker(_) | SessionLine::Header(_)) => {}
                 Err(err) => tracing::warn!("skipping corrupt session line: {err}"),
             }
@@ -636,6 +678,27 @@ impl Session {
             .with_context(|| format!("replacing {}", self.path.display()))?;
         Ok(true)
     }
+}
+
+/// The context a compaction left: `note`, then the last `keeps` of the
+/// `messages` loaded before it.
+///
+/// The count was taken from the history in memory, and the file can disagree
+/// with that by a message: a placeholder a load synthesized for a call a crash
+/// left unanswered, a record that failed to write, a line torn by a kill,
+/// `/ultra` guidance that is never written. The tail is then a message longer
+/// or shorter than it was, which is harmless except when it opens on a tool
+/// result whose call was cut away. Providers reject that, so leading tool
+/// results are dropped.
+///
+/// Dangling calls are not repaired here but at the end of the load, as always:
+/// the `compact` tool writes its note while its own batch is unanswered, and
+/// those results are the next record in the file.
+fn compacted(mut messages: Vec<ChatMessage>, note: ChatMessage, keeps: usize) -> Vec<ChatMessage> {
+    let tail = messages.split_off(messages.len().saturating_sub(keeps));
+    let mut context = vec![note];
+    context.extend(tail.into_iter().skip_while(|m| m.role == Role::Tool));
+    context
 }
 
 /// The lines of `file`, with bytes that are not UTF-8 replaced rather than
@@ -1547,5 +1610,244 @@ mod tests {
             &entries[3],
             SessionEntry::Message(record) if record.message.role == Role::Assistant
         ));
+    }
+
+    fn texts(messages: &[ChatMessage]) -> Vec<String> {
+        messages.iter().map(ChatMessage::text).collect()
+    }
+
+    /// A call and the message that answers it.
+    fn step(name: &str) -> (ChatMessage, ChatMessage) {
+        let call = ToolCall::new("execute", json!({ "command": name }));
+        let result = ChatMessage::tool_result(&call.id, "execute", format!("{name} ran"));
+        let mut assistant = ChatMessage::assistant(name);
+        assistant.push_tool_call(call);
+        (assistant, result)
+    }
+
+    /// A resume starts from the last compaction: the note, the messages it
+    /// kept, and what was written since. The file keeps every record, and the
+    /// transcript loaders still read all of them.
+    #[test]
+    fn load_history_starts_at_the_last_compaction() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        for name in ["one", "two", "three"] {
+            let (call, result) = step(name);
+            session.append(&call).unwrap();
+            session.append(&result).unwrap();
+        }
+        // The first pass kept the last step.
+        let note = ChatMessage::user("[Compacted progress summary]\nfirst note");
+        session.append_compaction(&note, 2).unwrap();
+        assert_eq!(
+            texts(&session.load_history().unwrap()),
+            [
+                "[Compacted progress summary]\nfirst note",
+                "three",
+                "three ran"
+            ]
+        );
+
+        // More work, then a second pass that kept the first pass's tail and
+        // everything after it. The count is in terms of what a load holds at
+        // that point: the first note sits ahead of those four and is replaced.
+        let (call, result) = step("four");
+        session.append(&call).unwrap();
+        session.append(&result).unwrap();
+        let second = ChatMessage::system("[Compacted progress summary]\nsecond note");
+        session.append_compaction(&second, 4).unwrap();
+        session.append(&ChatMessage::user("and then")).unwrap();
+        assert_eq!(
+            texts(&session.load_history().unwrap()),
+            [
+                "[Compacted progress summary]\nsecond note",
+                "three",
+                "three ran",
+                "four",
+                "four ran",
+                "and then"
+            ]
+        );
+
+        // Nothing left the file.
+        assert_eq!(session.load_messages().unwrap().len(), 12);
+        let full = texts(&session.load_full_history().unwrap());
+        assert_eq!(full.len(), 12);
+        assert_eq!(full[0], "the task");
+        assert_eq!(full[7], "[Compacted progress summary]\nfirst note");
+    }
+
+    /// The record an older Wizard reads: the same note it always wrote, with
+    /// one field it does not know and ignores. It loads the whole file.
+    #[test]
+    fn a_compaction_record_is_a_plain_note_to_a_reader_without_the_field() {
+        #[derive(Deserialize)]
+        struct OldRecord {
+            #[allow(dead_code)]
+            timestamp: DateTime<Utc>,
+            message: ChatMessage,
+            #[serde(default)]
+            system_note: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OldLine {
+            #[allow(dead_code)]
+            Marker(TurnMarker),
+            #[allow(dead_code)]
+            Header(SessionHeader),
+            Message(OldRecord),
+        }
+
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        let note = ChatMessage::new(
+            Role::System,
+            vec![
+                crate::llm::ContentBlock::text("[Compacted progress summary]\nnote"),
+                crate::llm::ContentBlock::text("\n\n[User message, word for word]\nthe task"),
+            ],
+        );
+        session.append_compaction(&note, 0).unwrap();
+
+        let raw = std::fs::read_to_string(session.path()).unwrap();
+        let last = raw.lines().last().unwrap();
+        assert!(last.contains(r#""system_note":true,"keeps":0"#), "{last}");
+        let OldLine::Message(old) = serde_json::from_str::<OldLine>(last).unwrap() else {
+            panic!("an old reader takes the record for a message");
+        };
+        assert!(old.system_note);
+        assert_eq!(old.message.text(), note.text());
+        // And a plain record still serializes without the field.
+        assert!(!raw.lines().nth(1).unwrap().contains("keeps"));
+    }
+
+    /// A call a crash left unanswered is answered by a placeholder at load, in
+    /// memory only, so a later note's count includes a message the file does
+    /// not have. The tail then reaches one message further back, and the call
+    /// is still answered exactly once.
+    #[test]
+    fn a_tail_holding_a_call_a_crash_left_unanswered_still_loads_paired() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        let (call, _never_written) = step("killed");
+        session.append(&call).unwrap();
+        // Resumed: memory was [task, call, placeholder, "go on"], and the pass
+        // kept the last three.
+        session.append(&ChatMessage::user("go on")).unwrap();
+        let note = ChatMessage::system("[Compacted progress summary]\nnote");
+        session.append_compaction(&note, 3).unwrap();
+
+        let history = session.load_history().unwrap();
+        assert_eq!(
+            texts(&history[1..]),
+            ["the task", "killed", INTERRUPTED_TOOL_RESULT, "go on"]
+        );
+    }
+
+    /// The `compact` tool writes its note while the batch it was called in is
+    /// still unanswered; the results are the next record. The call must come
+    /// back with those results and no placeholder beside them.
+    #[test]
+    fn a_note_written_mid_batch_keeps_the_call_and_its_real_result() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        let (call, result) = step("compact");
+        session.append(&call).unwrap();
+        let note = ChatMessage::user("[Compacted progress summary]\nnote");
+        session.append_compaction(&note, 1).unwrap();
+        session.append(&result).unwrap();
+
+        let history = session.load_history().unwrap();
+        assert_eq!(texts(&history[1..]), ["compact", "compact ran"]);
+        assert_eq!(history[2].tool_results().len(), 1);
+    }
+
+    /// A count that is off by one (a record that failed to write) can start
+    /// the tail on a tool result whose call was cut away. No provider accepts
+    /// that, so the orphan goes.
+    #[test]
+    fn a_tail_never_opens_on_a_tool_result() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        let (call, result) = step("one");
+        session.append(&call).unwrap();
+        session.append(&result).unwrap();
+        session.append(&ChatMessage::assistant("done")).unwrap();
+        let note = ChatMessage::user("[Compacted progress summary]\nnote");
+        session.append_compaction(&note, 2).unwrap();
+
+        assert_eq!(
+            texts(&session.load_history().unwrap()),
+            ["[Compacted progress summary]\nnote", "done"]
+        );
+        // A count larger than what is loaded keeps all of it.
+        session.append_compaction(&note, 99).unwrap();
+        assert_eq!(session.load_history().unwrap().len(), 3);
+    }
+
+    /// `/rewind` to a turn before a compaction cuts the note off with the turn
+    /// it was written in, so the older history loads whole again. To a turn
+    /// after it, the note stays and so does the cut.
+    #[test]
+    fn truncating_before_a_compaction_brings_the_older_history_back() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append_marker(1, "one").unwrap();
+        session.append(&ChatMessage::user("one")).unwrap();
+        session.append(&ChatMessage::assistant("first")).unwrap();
+        session.append_marker(2, "two").unwrap();
+        session.append(&ChatMessage::user("two")).unwrap();
+        let note = ChatMessage::system("[Compacted progress summary]\nnote");
+        session.append_compaction(&note, 1).unwrap();
+        session.append(&ChatMessage::assistant("second")).unwrap();
+        session.append_marker(3, "three").unwrap();
+        session.append(&ChatMessage::user("three")).unwrap();
+
+        assert!(session.truncate_after(3).unwrap());
+        assert_eq!(
+            texts(&session.load_history().unwrap()),
+            ["[Compacted progress summary]\nnote", "two", "second"]
+        );
+        assert!(session.truncate_after(2).unwrap());
+        assert_eq!(texts(&session.load_history().unwrap()), ["one", "first"]);
+    }
+
+    /// A kill while the compaction record is being written leaves part of a
+    /// line. Load skips it, so the session is what it was before the pass, and
+    /// the next record lands on its own line.
+    #[test]
+    fn a_torn_compaction_record_is_skipped() {
+        let tmp = TempDir::new();
+        let session = Session::create(&tmp.0).unwrap();
+        session.append(&ChatMessage::user("the task")).unwrap();
+        session.append(&ChatMessage::assistant("working")).unwrap();
+        let before = std::fs::read(session.path()).unwrap();
+        let note = ChatMessage::system("[Compacted progress summary]\nnote");
+        session.append_compaction(&note, 0).unwrap();
+        let after = std::fs::read(session.path()).unwrap();
+
+        // Every cut point inside the new record. (One that only lost its
+        // newline is whole, and is read.)
+        for cut in before.len() + 1..after.len() - 1 {
+            std::fs::write(session.path(), &after[..cut]).unwrap();
+            assert_eq!(
+                texts(&session.load_history().unwrap()),
+                ["the task", "working"],
+                "cut at byte {cut}"
+            );
+        }
+        std::fs::write(session.path(), &after[..after.len() - 20]).unwrap();
+        session.append(&ChatMessage::user("next")).unwrap();
+        assert_eq!(
+            texts(&session.load_history().unwrap()),
+            ["the task", "working", "next"]
+        );
     }
 }
