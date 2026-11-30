@@ -823,6 +823,10 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         });
     let deadline = time_budget.as_ref().map(|budget| budget.deadline());
     agent.set_time_budget(time_budget);
+    // Headless is the surface nobody is watching, which is the same line the
+    // completion review draws below. Chat mode is on the other side of it
+    // there too: one question, answered or not, with somebody waiting.
+    agent.set_unattended(config.mode != crate::config::Mode::Chat);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::gates`] for why a run that

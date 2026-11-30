@@ -846,6 +846,9 @@ pub struct Agent {
     /// The same deadline with what the model is told about it: how much is
     /// left, and which of the task's named outputs are still not on disk.
     time_budget: Option<budget::TimeBudget>,
+    /// Nobody is watching this run and the process ends when it does
+    /// ([`Self::set_unattended`]).
+    unattended: bool,
     /// Warning from session resume (corrupt/unreadable file), emitted on
     /// the next turn so the UI can surface it.
     load_warning: Option<String>,
@@ -1147,6 +1150,7 @@ impl Agent {
             memory_index,
             deadline: None,
             time_budget: None,
+            unattended: false,
             load_warning,
             plan_mode,
             plan_prompt_on: false,
@@ -1404,6 +1408,18 @@ impl Agent {
     pub fn set_time_budget(&mut self, budget: Option<budget::TimeBudget>) {
         self.deadline = budget.as_ref().map(budget::TimeBudget::deadline);
         self.time_budget = budget;
+    }
+
+    /// Mark this as a run nobody is watching, whose process ends with it:
+    /// the headless runner's, as opposed to a chat somebody is reading.
+    ///
+    /// Two things follow. A provider outage is waited out the way a
+    /// continuous mission waits (bounded by the deadline and by the ladder's
+    /// own patience) instead of ending the run after six retries. And a reply
+    /// that finishes over background work still running is sent back once,
+    /// because that work dies with the process.
+    pub fn set_unattended(&mut self, unattended: bool) {
+        self.unattended = unattended;
     }
 
     /// `/clear`: drop everything but the system prompt and start a fresh

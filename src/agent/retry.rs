@@ -65,9 +65,10 @@ pub(super) struct Ladder<'a> {
     /// This is the difference between a session and a standing mission. A turn
     /// someone is watching wants to hear that the provider is down, right away,
     /// so they can go and do something else; ending the climb is the honest
-    /// answer. A continuous run has nobody watching and nothing else to do, and
-    /// its whole promise is to keep working through exactly this — so for it,
-    /// the breaker's job is to stop the *hammering*, not to stop the *run*.
+    /// answer. A continuous run, or a one-shot run started by a timer, has
+    /// nobody watching and nothing else to do, and its whole promise is to
+    /// keep working through exactly this — so for it, the breaker's job is to
+    /// stop the *hammering*, not to stop the *run*.
     ///
     /// It used to stop the run. Eight consecutive failures spaced by the
     /// default ladder (5s doubling to a 300s cap) is about ten minutes, so any
@@ -130,7 +131,7 @@ impl Ladder<'_> {
         self.sink
             .error(format!(
                 "LLM circuit breaker open; provider unavailable — waiting {secs}s then probing \
-                 again (continuous run)"
+                 again"
             ))
             .await;
     }
@@ -145,7 +146,7 @@ impl Ladder<'_> {
         self.sink
             .error(format!(
                 "LLM circuit breaker open; the provider has not answered in {minutes} minutes of \
-                 waiting — giving up on this cycle"
+                 waiting — giving up"
             ))
             .await;
     }

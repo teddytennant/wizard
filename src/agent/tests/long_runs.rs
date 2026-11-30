@@ -228,3 +228,94 @@ async fn the_deadline_ends_a_backoff_sleep() {
     );
 }
 
+/// A one-shot run nobody is watching waits a provider outage out, like a
+/// continuous one, and is still bounded by the ladder's patience.
+#[tokio::test(start_paused = true)]
+async fn an_unattended_one_shot_run_waits_a_down_provider_out() {
+    let tmp = TempDir::new();
+    let provider = Arc::new(FailingProvider {
+        calls: Mutex::new(0),
+    });
+    let mut agent = agent_with(
+        &tmp,
+        provider.clone(),
+        Config {
+            continuous: false,
+            retry_base_secs: 0,
+            retry_max_secs: 0,
+            ..Config::default()
+        },
+    );
+    agent.set_unattended(true);
+
+    let started = tokio::time::Instant::now();
+    let (tx, _rx) = mpsc::channel(256);
+    let reason = agent
+        .run_turn("do something", tx)
+        .await
+        .expect("the turn resolves rather than hanging");
+    assert_eq!(reason, DoneReason::CircuitBreaker);
+    assert!(
+        started.elapsed() > Duration::from_secs(60 * 60),
+        "it gave up after {:?}",
+        started.elapsed()
+    );
+    assert!(
+        *provider.calls.lock().unwrap() > crate::agent::turn::RETRY_ATTEMPTS + 1,
+        "more than the watched turn's budget"
+    );
+}
+
+/// Provider whose every call is refused the way a bad key is.
+#[derive(Debug)]
+struct RefusingProvider {
+    status: u16,
+    calls: Mutex<u32>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for RefusingProvider {
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+        Ok(true)
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
+        *self.calls.lock().unwrap() += 1;
+        Err(crate::llm::ProviderError::http(self.status, "refused").into())
+    }
+    async fn context_window(&self, _model: &str) -> Option<u32> {
+        None
+    }
+    fn label(&self) -> String {
+        "refusing:test".to_string()
+    }
+}
+
+/// Waiting is for errors that can fix themselves. A bad key, an unknown model
+/// and a bad request end an unattended run on the first answer.
+#[tokio::test(start_paused = true)]
+async fn an_unattended_run_does_not_wait_on_an_error_that_cannot_fix_itself() {
+    for status in [400, 401, 403, 404] {
+        let tmp = TempDir::new();
+        let provider = Arc::new(RefusingProvider {
+            status,
+            calls: Mutex::new(0),
+        });
+        let mut agent = agent_with(&tmp, provider.clone(), Config::default());
+        agent.set_unattended(true);
+
+        let (tx, _rx) = mpsc::channel(64);
+        let err = agent
+            .run_turn("do something", tx)
+            .await
+            .expect_err("a permanent error fails the turn");
+        assert!(format!("{err:#}").contains("refused"), "{err:#}");
+        assert_eq!(*provider.calls.lock().unwrap(), 1, "HTTP {status}");
+    }
+}
+

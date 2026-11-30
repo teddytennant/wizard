@@ -370,3 +370,44 @@ fn a_second_interrupt_exits_at_once() {
     kill(home.pid("hook.pid"), libc::SIGKILL);
 }
 
+/// Seven 429s in a row ended a one-shot run, however long it had been going.
+/// An unattended run waits them out.
+#[test]
+fn an_unattended_run_waits_out_a_rate_limit() {
+    let mock = Mock::start(|asked| match asked.nth {
+        1 => Reply::Call("execute", json!({"command": "echo one >> log.txt"})),
+        2..=8 => Reply::Status(429),
+        9 => Reply::Call("execute", json!({"command": "echo two >> log.txt"})),
+        _ => Reply::Text("Both steps are in log.txt."),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(120));
+    assert_eq!(exit, Some(0));
+    let log = std::fs::read_to_string(home.0.join("log.txt")).expect("log");
+    assert_eq!(log, "one\ntwo\n", "each step ran exactly once");
+}
+
+/// Waiting is for outages. A bad key ends the run on the first answer.
+#[test]
+fn an_unattended_run_fails_fast_on_a_bad_key() {
+    let mock = Mock::start(|_| Reply::Status(401));
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(1));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+/// The wait can be cancelled: a signal during the backoff ends it.
+#[test]
+fn a_signal_ends_the_wait_for_a_provider() {
+    let mock = Mock::start(|_| Reply::Status(429));
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    mock.asked(2);
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143));
+}
+

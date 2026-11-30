@@ -372,17 +372,20 @@ impl Policy {
                 .map(|effort| effort.as_str().to_string()),
             breaker: agent.llm_breaker.clone(),
             // In continuous mode the breaker is the *only* thing that shapes
-            // the ladder, which is why the budget is `None` there.
-            retry_budget: if agent.config.continuous {
+            // the ladder, which is why the budget is `None` there. The same
+            // goes for any other run nobody is watching.
+            retry_budget: if agent.config.continuous || agent.unattended {
                 None
             } else {
                 Some(RETRY_ATTEMPTS)
             },
             // A standing mission outlives any one outage: the breaker's job
-            // there is to space the retries out, not to end the run. An
-            // interactive turn does the opposite — somebody is waiting, and
-            // being told the provider is down beats a silent quarter-hour.
-            wait_out_outage: agent.config.continuous,
+            // there is to space the retries out, not to end the run. So does
+            // a one-shot run started by a timer or a script, which used to
+            // lose hours of work to a seven-minute rate limit. An interactive
+            // turn does the opposite — somebody is waiting, and being told
+            // the provider is down beats a silent quarter-hour.
+            wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
             // it is positioned to try again, and in sovereign mode the failure
             // is the end of the run.
