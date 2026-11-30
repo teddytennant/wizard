@@ -21,25 +21,7 @@ use futures_util::FutureExt;
 use tokio::sync::mpsc;
 
 use crate::event::Event;
-
-/// Best-effort human-readable text out of a panic payload.
-///
-/// `catch_unwind` hands back a `Box<dyn Any>`, and the two shapes that carry
-/// anything useful are the ones `panic!` itself produces: a `&'static str` for
-/// a literal message and a `String` for a formatted one. Anything else is a
-/// payload from a `panic_any` somewhere and has no printable form, so it gets
-/// a placeholder rather than nothing — the point of the message is to make the
-/// transcript line say *which* thing broke, and "a panic with no message" is
-/// still an answer to that.
-pub(super) fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&'static str>() {
-        (*message).to_string()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "panicked with no message".to_string()
-    }
-}
+use crate::text::panic_message;
 
 /// Spawn a background task that cannot fail to answer the main loop.
 ///
@@ -301,23 +283,6 @@ pub(super) fn rebuild_recovery(slot_filled: bool, consecutive_failures: u32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_panic_payload_still_names_what_broke() {
-        let literal = std::panic::catch_unwind(|| panic!("index out of bounds"))
-            .expect_err("the closure panicked");
-        assert_eq!(panic_message(&*literal), "index out of bounds");
-
-        let formatted = std::panic::catch_unwind(|| panic!("row {} of {}", 9, 4))
-            .expect_err("the closure panicked");
-        assert_eq!(panic_message(&*formatted), "row 9 of 4");
-
-        // A `panic_any` payload has no text at all; the caller still needs a
-        // string it can put in the transcript.
-        let opaque = std::panic::catch_unwind(|| std::panic::panic_any(7u8))
-            .expect_err("the closure panicked");
-        assert_eq!(panic_message(&*opaque), "panicked with no message");
-    }
 
     #[tokio::test]
     async fn a_background_task_that_panics_still_releases_its_latch() {

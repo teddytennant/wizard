@@ -33,7 +33,6 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pulldown_cmark::{
     Alignment as MdAlignment, CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd,
@@ -60,6 +59,7 @@ use crate::images::ImageRef;
 use crate::session_registry::SessionState;
 use crate::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
 use crate::transcript::{ToolItem, TranscriptItem};
+use crate::usage::unix_now;
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
 // `src/lib.rs`. This line used to be `pub use crate::theme;` as well, a
 // re-export that kept the historical `crate::ui::theme` path resolving while
@@ -2937,13 +2937,6 @@ fn dash_bullet(text: &str, style: Style) -> Line<'static> {
     Line::from(Span::styled(format!("· {text}"), style))
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Compact "how long ago" label: `12s`, `4m`, `2h`, `3d`.
 fn fmt_age(secs: u64) -> String {
     if secs < 60 {
@@ -3003,7 +2996,7 @@ pub(super) fn draw_dashboard(frame: &mut Frame, app: &App) {
         Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(body_area);
     let width = inner.width as usize;
 
-    let now = now_unix();
+    let now = unix_now();
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     if app.sessions.is_empty() {

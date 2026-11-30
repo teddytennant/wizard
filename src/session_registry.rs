@@ -8,11 +8,12 @@
 //! its own file, and a crash ages out.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::usage::unix_now;
 
 /// A non-terminal session whose heartbeat is older than this is considered
 /// gone (its process died without cleaning up).
@@ -92,13 +93,6 @@ pub fn running_dir() -> Option<PathBuf> {
     Config::wizard_dir().ok().map(|dir| dir.join("running"))
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Write (or refresh) `record`'s heartbeat, stamping `updated_unix` to now.
 /// Best-effort: a registry write failure must never take down the session, so
 /// errors are logged and dropped.
@@ -114,7 +108,7 @@ pub(crate) fn write_to(dir: &Path, record: &SessionRecord) {
         return;
     }
     let record = SessionRecord {
-        updated_unix: now_unix(),
+        updated_unix: unix_now(),
         ..record.clone()
     };
     let path = dir.join(format!("{}.json", record.id));
@@ -157,7 +151,7 @@ pub(crate) fn list_from(dir: &Path) -> Vec<SessionRecord> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let now = now_unix();
+    let now = unix_now();
     let mut records: Vec<SessionRecord> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -515,7 +509,7 @@ mod tests {
             state,
             activity: "testing".to_string(),
             pid: 4242,
-            started_unix: now_unix(),
+            started_unix: unix_now(),
             updated_unix: 0,
         }
     }
@@ -558,11 +552,11 @@ mod tests {
         // Backdate a working record beyond STALE_SECS (crashed process) and a
         // completed record inside RETAIN_SECS (finished background run).
         let stale = SessionRecord {
-            updated_unix: now_unix() - STALE_SECS - 5,
+            updated_unix: unix_now() - STALE_SECS - 5,
             ..record("crashed", SessionState::Working)
         };
         let finished = SessionRecord {
-            updated_unix: now_unix() - STALE_SECS - 5,
+            updated_unix: unix_now() - STALE_SECS - 5,
             ..record("done", SessionState::Completed)
         };
         for rec in [&stale, &finished] {
@@ -585,7 +579,7 @@ mod tests {
     #[test]
     fn list_sorts_needs_input_first_then_recency_and_skips_junk() {
         let tmp = TempDir::new();
-        let now = now_unix();
+        let now = unix_now();
         for (id, state, age) in [
             ("idle", SessionState::Idle, 2),
             ("blocked", SessionState::NeedsInput, 4),
@@ -620,7 +614,7 @@ mod tests {
     fn terminal_records_age_out_after_the_retention_window() {
         let tmp = TempDir::new();
         let ancient = SessionRecord {
-            updated_unix: now_unix() - RETAIN_SECS - 5,
+            updated_unix: unix_now() - RETAIN_SECS - 5,
             ..record("ancient", SessionState::Completed)
         };
         std::fs::write(

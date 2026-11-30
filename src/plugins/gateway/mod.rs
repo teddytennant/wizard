@@ -49,6 +49,7 @@ use crate::agent::{
 };
 use crate::cli::GatewayCmd;
 use crate::config::{Config, GatewayKind, Mode};
+use crate::text::panic_message;
 
 /// Telegram's hard cap is 4096 UTF-16 code units; stay well under it.
 const MAX_MESSAGE_CHARS: usize = 4000;
@@ -717,22 +718,6 @@ where
         .catch_unwind()
         .await
         .map_err(|payload| panic_message(payload.as_ref()))
-}
-
-/// The message a caught panic carries.
-///
-/// `panic!("...")` and `unwrap`/`expect` all produce a `String` or a `&str`;
-/// anything else is opaque, and says so rather than inventing a description.
-/// This text goes into a chat message, so an honest "no message" is better than
-/// a plausible-looking guess at what went wrong.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        return (*text).to_string();
-    }
-    if let Some(text) = payload.downcast_ref::<String>() {
-        return text.clone();
-    }
-    "panicked with no message".to_string()
 }
 
 /// One agent turn, with a panic inside it turned into the answer rather than

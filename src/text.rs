@@ -17,6 +17,10 @@
 //!
 //! Nothing about the table changed in the move. What is invisible is a property
 //! of Unicode, not of the mesh.
+//!
+//! [`panic_message`] and [`hex_lower`] live here too: two small text helpers
+//! that three modules each carried a copy of, and that must be compiled
+//! whichever plugin features are on.
 
 /// Whether a conforming renderer is entitled to draw `ch` as nothing at all.
 ///
@@ -141,9 +145,60 @@ fn is_noncharacter(ch: char) -> bool {
     matches!(ch, '\u{fdd0}'..='\u{fdef}') || matches!(u32::from(ch) & 0xffff, 0xfffe | 0xffff)
 }
 
+/// Best-effort text out of a panic payload.
+///
+/// `catch_unwind` hands back a `Box<dyn Any>`, and the two shapes that carry
+/// anything useful are the ones `panic!` itself produces: a `&'static str` for
+/// a literal message and a `String` for a formatted one. Anything else comes
+/// from a `panic_any` and has no printable form, so it gets a placeholder
+/// rather than nothing: the line it ends up on still has to say which thing
+/// broke. Pass `&*boxed`; `&boxed` would hand over the `Box` itself.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&'static str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "panicked with no message".to_string()
+    }
+}
+
+/// Lowercase hex encoding of a byte slice (no `hex` dependency).
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_payload_still_names_what_broke() {
+        let literal = std::panic::catch_unwind(|| panic!("index out of bounds"))
+            .expect_err("the closure panicked");
+        assert_eq!(panic_message(&*literal), "index out of bounds");
+
+        let formatted = std::panic::catch_unwind(|| panic!("row {} of {}", 9, 4))
+            .expect_err("the closure panicked");
+        assert_eq!(panic_message(&*formatted), "row 9 of 4");
+
+        // A `panic_any` payload has no text at all; the caller still needs a
+        // string it can put in the transcript.
+        let opaque = std::panic::catch_unwind(|| std::panic::panic_any(7u8))
+            .expect_err("the closure panicked");
+        assert_eq!(panic_message(&*opaque), "panicked with no message");
+    }
+
+    #[test]
+    fn hex_is_lowercase_and_zero_padded() {
+        assert_eq!(hex_lower(&[0x00, 0x0a, 0xff]), "000aff");
+        assert_eq!(hex_lower(&[]), "");
+    }
 
     /// The trojan-source set, verified against the hand-written table rather
     /// than against the `Cf` block that also happens to cover it. Lives here

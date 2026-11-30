@@ -44,6 +44,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 
 use crate::platform::secrets;
+use crate::text::hex_lower;
 
 /// Environment override for the spill root, for a box where the temp dir is
 /// tiny, noexec-mounted, or shared in a way the user would rather avoid.
@@ -242,16 +243,6 @@ fn random_hex(n: usize) -> Result<String> {
     let mut bytes = vec![0u8; n];
     getrandom::fill(&mut bytes).context("gathering randomness for a spill file name")?;
     Ok(hex_lower(&bytes))
-}
-
-/// Lowercase hex encoding of a byte slice (small helper; no `hex` dependency).
-fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// Exclusive, test-only hold on the process-wide sink slot.

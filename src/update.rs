@@ -58,7 +58,7 @@
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -70,6 +70,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, UpdateConfig};
 use crate::platform::exe_swap;
 use crate::platform::paths;
+use crate::text::hex_lower;
+use crate::usage::unix_now;
 
 /// GitHub repo serving Wizard releases. `[update].repo` overrides this for the
 /// passive startup check and auto-update only; `wizard update` always uses it.
@@ -409,16 +411,6 @@ fn parse_checksums(text: &str, asset: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Lowercase hex encoding of a byte slice (small helper; no `hex` dependency).
-fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// sha256 of a byte slice, lowercase hex. Shared with `crate::sync`, which
@@ -1786,13 +1778,6 @@ fn write_cache(cache: &UpdateCache) {
     }
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Fire-and-forget passive update check, spawned so it never delays the TUI.
 /// Governed entirely by `[update]` config; swallows every error. When `auto`
 /// is set and the binary is writable without escalation it installs in the
@@ -1810,7 +1795,7 @@ pub async fn maybe_check_on_startup(cfg: &UpdateConfig) {
 
 async fn check_and_maybe_apply(cfg: UpdateConfig) -> Result<()> {
     let interval_secs = cfg.interval_hours.saturating_mul(3600);
-    let now = now_unix();
+    let now = unix_now();
     let cached = read_cache();
 
     let due = match &cached {
@@ -2693,7 +2678,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         assert_eq!(backup, tmp.0.join("wizard.bak"));
         assert_eq!(std::fs::read(&backup).unwrap(), b"old binary");
         assert!(
-            exe_swap::is_executable(&dest),
+            crate::platform::host::is_executable(&dest),
             "the installed binary is executable"
         );
         // No scratch file survives a successful install.
