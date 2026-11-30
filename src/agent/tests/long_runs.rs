@@ -374,3 +374,58 @@ async fn a_watched_turn_may_finish_over_background_work() {
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
 }
 
+/// A resumed session gets its todo list back from the last `todo` write in
+/// its history.
+#[tokio::test]
+async fn a_resumed_session_keeps_its_todo_list() {
+    let tmp = TempDir::new();
+    let items = json!([
+        { "content": "write a.txt", "status": "completed" },
+        { "content": "run the slow build", "status": "in_progress" },
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tools::todo::TodoTool));
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk(
+                "todo",
+                json!({ "action": "write", "items": items }),
+            )],
+            vec![final_chunk("Planned.")],
+        ],
+        Vec::new(),
+        registry,
+    );
+    let (tx, _rx) = mpsc::channel(64);
+    agent.run_turn("plan it", tx).await.expect("turn ok");
+    drop(agent);
+
+    let session = Session::open_latest(&tmp.0)
+        .expect("readable")
+        .expect("the session just written");
+    let resumed = agent_with_session(&tmp, session);
+    let todos = resumed.todos();
+    assert_eq!(todos.len(), 2, "{todos:?}");
+    assert_eq!(todos[1].content, "run the slow build");
+    assert_eq!(todos[1].status, crate::tools::todo::TodoStatus::InProgress);
+}
+
+fn agent_with_session(tmp: &TempDir, session: Session) -> Agent {
+    let hooks = Arc::new(HookEngine::new(
+        Vec::new(),
+        tmp.0.clone(),
+        session.id.clone(),
+    ));
+    Agent::new(
+        ScriptedProvider::new(Vec::new()),
+        ToolRegistry::new(),
+        Config::default(),
+        Vec::new(),
+        tmp.0.clone(),
+        session,
+        true,
+        hooks,
+    )
+    .expect("build agent")
+}

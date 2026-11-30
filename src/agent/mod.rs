@@ -1110,6 +1110,9 @@ impl Agent {
             .with_checkpoints(Arc::clone(&checkpoints))
             .with_usage(Arc::clone(&usage))
             .with_cancel(cancel.clone());
+        if let Ok(mut todos) = ctx.todos.lock() {
+            *todos = crate::tools::todo::last_written(&prior);
+        }
         if let Some(images) = open_image_store(&session.id) {
             ctx = ctx.with_images(images);
         }
