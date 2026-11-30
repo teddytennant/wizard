@@ -241,8 +241,6 @@ pub mod env {
     /// The built-in tools `--tools` leaves available, one per [`SEP`]. Set but
     /// empty means none.
     pub const TOOLS: &str = "WIZARD_TOOLS";
-    /// The hook events `--include-hook-events` asks the stream to carry.
-    pub const INCLUDE_HOOK_EVENTS: &str = "WIZARD_INCLUDE_HOOK_EVENTS";
 }
 
 /// Separator between values in the list-valued variables. A control

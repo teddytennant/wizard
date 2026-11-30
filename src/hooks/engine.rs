@@ -102,13 +102,6 @@ impl Outcome {
     pub fn context_text(&self) -> Option<String> {
         (!self.context.is_empty()).then(|| self.context.join("\n"))
     }
-
-    /// First value of `key` found in any hook's `hookSpecificOutput`.
-    pub fn specific_str(&self, key: &str) -> Option<String> {
-        self.specific
-            .iter()
-            .find_map(|v| v.get(key).and_then(Value::as_str).map(str::to_string))
-    }
 }
 
 /// One event about to be fired.

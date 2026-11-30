@@ -72,10 +72,6 @@ use crate::agent::{AgentEvent, ImageSource, SESSION_START_HOOK_NOTE};
 use crate::images::ImageRef;
 use crate::llm::{ChatMessage, Image, Role};
 
-/// Cap on a tool summary line. The GUI renders it muted next to the tool name,
-/// so it must stay short.
-const SUMMARY_CHARS: usize = 100;
-
 /// How the agent labels the user-role message it rides a tool's images back to
 /// the model on (`Agent::run_tool`). It is the one thing that tells that
 /// message apart from a person attaching an image to a prompt of their own,
@@ -349,24 +345,6 @@ impl TranscriptModel {
             SessionEntry::Marker(marker) => self.turn_marker(marker.turn, marker.prompt.clone()),
             SessionEntry::Message(record) => self.fold_message(&record.message),
         }
-    }
-
-    /// Replay a stored session that has already been reduced to its messages,
-    /// for a caller holding
-    /// [`Session::load_messages`](crate::agent::session::Session::load_messages)
-    /// rather than entries. Identical to [`TranscriptModel::seed`] except that
-    /// there are no turn markers to place.
-    ///
-    /// Both entry points read a message the same way, on purpose: the moment a
-    /// rule here consulted something only one of them has (the record's
-    /// `system_note` flag, say) the two would start disagreeing, which is the
-    /// bug this whole module exists to remove.
-    pub fn seed_messages(messages: &[ChatMessage]) -> Self {
-        let mut model = Self::new();
-        for message in messages {
-            model.fold_message(message);
-        }
-        model.seeded()
     }
 
     /// A whole conversation arriving at once is not an incremental change: the
@@ -1014,89 +992,6 @@ fn image_refs(images: &[&Image]) -> Vec<ImageRef> {
         .collect()
 }
 
-/// One short human line describing a finished tool call: file paths and counts
-/// where the tool has an obvious subject, otherwise the first line of its
-/// output. Shared by the GUI's live `tool_finished` frames and by every
-/// transcript replay.
-pub fn summarize_tool(name: &str, args: &Value, output: &str) -> String {
-    let arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim);
-    let first_line = output
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let lines = output
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .count();
-
-    let summary = match name {
-        "read_file" => {
-            arg("path").map(|path| format!("{path} ({})", count(lines, "line", "lines")))
-        }
-        "write_file" | "edit_file" => arg("path").map(str::to_string),
-        "apply_patch" => crate::tools::patch::label(args),
-        "list_files" | "search_files" => {
-            let counted = if name == "list_files" {
-                count(lines, "file", "files")
-            } else {
-                count(lines, "match", "matches")
-            };
-            Some(match arg("pattern").or_else(|| arg("path")) {
-                Some(subject) => format!("{subject}: {counted}"),
-                None => counted,
-            })
-        }
-        "execute" => arg("command").map(|command| first_of(command).to_string()),
-        "web_fetch" => arg("url").map(str::to_string),
-        "web_search" | "x_search" => {
-            arg("query").map(|query| format!("{query}: {}", count(lines, "result", "results")))
-        }
-        // The parameter is `subagent`, not `name`: see
-        // [`SpawnSubagentTool`](crate::agent::subagent::SpawnSubagentTool)'s
-        // schema. Reading the wrong key here fell through to `task`, so the
-        // GUI's card said which tool ran but never which subagent, and on a
-        // spawn with no task text it fell through again to the output line.
-        "spawn_subagent" => arg("subagent")
-            .or_else(|| arg("task"))
-            .map(|subject| first_of(subject).to_string()),
-        _ => None,
-    };
-
-    let summary = summary.unwrap_or_else(|| {
-        if first_line.is_empty() {
-            "(no output)".to_string()
-        } else {
-            first_line.to_string()
-        }
-    });
-    truncate_chars(&summary, SUMMARY_CHARS)
-}
-
-/// `3 lines`, `1 file`, and so on: a count with the right noun form.
-fn count(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {plural}")
-    }
-}
-
-/// First line of `text`, trimmed.
-fn first_of(text: &str) -> &str {
-    text.lines().next().unwrap_or("").trim()
-}
-
-/// Clip to `max` characters with an ellipsis.
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut clipped: String = text.chars().take(max.saturating_sub(1)).collect();
-    clipped.push('…');
-    clipped
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1663,89 +1558,6 @@ mod tests {
                 images: Vec::new(),
             }]
         );
-    }
-
-    /// `spawn_subagent`'s parameter is `subagent`. The GUI read `name`, which
-    /// never matched, so its card fell through to the task text and, for a
-    /// background spawn, to the acknowledgement line: it never said which
-    /// subagent was running.
-    #[test]
-    fn the_subagent_summary_names_the_subagent() {
-        assert_eq!(
-            summarize_tool(
-                "spawn_subagent",
-                &json!({ "subagent": "researcher", "task": "read the docs" }),
-                "started subagent #3 'researcher' in the background"
-            ),
-            "researcher"
-        );
-        // With no subagent named at all (an old transcript, a malformed call),
-        // the task is still a better line than the acknowledgement.
-        assert_eq!(
-            summarize_tool(
-                "spawn_subagent",
-                &json!({ "task": "read the docs" }),
-                "started subagent #3"
-            ),
-            "read the docs"
-        );
-    }
-
-    #[test]
-    fn summaries_name_the_subject_and_count_output() {
-        assert_eq!(
-            summarize_tool(
-                "apply_patch",
-                &json!({ "patch": "*** Update File: src/app.rs\n-a\n+b\n" }),
-                "Edited src/app.rs: 1 hunk (line 1)"
-            ),
-            "src/app.rs"
-        );
-        assert_eq!(
-            summarize_tool("read_file", &json!({ "path": "src/app.rs" }), "a\nb\nc"),
-            "src/app.rs (3 lines)"
-        );
-        assert_eq!(
-            summarize_tool(
-                "write_file",
-                &json!({ "path": "src/gui/mod.rs" }),
-                "wrote it"
-            ),
-            "src/gui/mod.rs"
-        );
-        assert_eq!(
-            summarize_tool(
-                "execute",
-                &json!({ "command": "git status --short\n# extra" }),
-                "clean"
-            ),
-            "git status --short"
-        );
-        assert_eq!(
-            summarize_tool(
-                "search_files",
-                &json!({ "pattern": "TODO" }),
-                "a.rs:1\nb.rs:9"
-            ),
-            "TODO: 2 matches"
-        );
-        assert_eq!(
-            summarize_tool(
-                "git_status",
-                &json!({}),
-                "On branch main\nnothing to commit"
-            ),
-            "On branch main"
-        );
-        assert_eq!(summarize_tool("todo", &json!({}), ""), "(no output)");
-    }
-
-    #[test]
-    fn summaries_are_clipped() {
-        let long = "x".repeat(400);
-        let summary = summarize_tool("execute", &json!({ "command": long }), "");
-        assert_eq!(summary.chars().count(), SUMMARY_CHARS);
-        assert!(summary.ends_with('…'));
     }
 
     /// The hazard the change signal exists for.

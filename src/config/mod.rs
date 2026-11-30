@@ -1895,17 +1895,6 @@ impl Config {
         })
     }
 
-    /// Build a [`FusionProvider`](crate::llm::fusion::FusionProvider) from the
-    /// effective fusion config, resolving panel/synthesizer names against
-    /// `providers`. Errors when no fusion config is resolvable or a referenced
-    /// provider name is unknown.
-    pub fn build_fusion(&self) -> Result<crate::llm::fusion::FusionProvider> {
-        let fusion = self
-            .effective_fusion()
-            .context("no [fusion] config and no providers to derive one from")?;
-        self.build_fusion_from(&fusion)
-    }
-
     /// Build a [`FusionProvider`](crate::llm::fusion::FusionProvider) from a
     /// specific fusion config (used by `/fusion config` before persisting).
     pub fn build_fusion_from(
