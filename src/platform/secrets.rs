@@ -267,11 +267,20 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     write_atomic_with(path, data, Visibility::Umask, STALE_SCRATCH_AGE)
 }
 
-/// Whether an atomic write produces an owner-only file or an ordinary one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// [`write_atomic`] for replacing a file whose permissions should stay as they
+/// are, `mode`. The scratch file is owner-only until it has them, so the
+/// contents are never open to more people than before.
+pub fn write_atomic_as(path: &Path, data: &[u8], mode: std::fs::Permissions) -> Result<()> {
+    write_atomic_with(path, data, Visibility::Like(mode), STALE_SCRATCH_AGE)
+}
+
+/// Who can read the file an atomic write produces: its owner, whoever the
+/// umask lets, or whoever could read the file it replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Visibility {
     Private,
     Umask,
+    Like(std::fs::Permissions),
 }
 
 /// [`write_private_atomic`] with the scratch-file janitor's threshold
@@ -293,6 +302,9 @@ fn write_atomic_with(
     match visibility {
         Visibility::Private => create_private_dir_strict(dir)?,
         Visibility::Umask => create_private_dir(dir)?,
+        // The file is there already, so its directory is too, and that may be
+        // one a link led to rather than one of ours to tighten.
+        Visibility::Like(_) => {}
     }
 
     // Hidden, pid-tagged and serial-tagged. The pid keeps two processes apart
@@ -321,7 +333,7 @@ fn write_atomic_with(
     let write = || -> Result<()> {
         use std::io::Write;
         let mut file = match visibility {
-            Visibility::Private => create_private_file(&tmp)?,
+            Visibility::Private | Visibility::Like(_) => create_private_file(&tmp)?,
             // `create_new`, like the private variant, so a symlink planted at
             // this name is refused rather than followed.
             Visibility::Umask => std::fs::File::create_new(&tmp)
@@ -329,6 +341,10 @@ fn write_atomic_with(
         };
         file.write_all(data)
             .with_context(|| format!("writing {}", tmp.display()))?;
+        if let Visibility::Like(mode) = &visibility {
+            file.set_permissions(mode.clone())
+                .with_context(|| format!("setting permissions on {}", tmp.display()))?;
+        }
         file.sync_all()
             .with_context(|| format!("syncing {}", tmp.display()))?;
         Ok(())

@@ -27,6 +27,7 @@ use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface,
 };
 use crate::commands::{ProviderAction, ServerAction};
+use crate::config::defaults::DefaultPick;
 use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
 use crate::llm::provider::{LlmProvider, probe_native_tools};
 use crate::mcp::McpManager;
@@ -130,6 +131,9 @@ pub(super) struct AcpSurface<'a> {
     pub fusion: bool,
     /// A `/model` switch waiting on a rebuild.
     pub model_change: Option<(String, String)>,
+    /// The provider, model or effort the command picked, which is the default
+    /// too when the client asks for that. Void if `model_change` fails.
+    pub pick: Option<DefaultPick>,
     /// The user's config after `/provider add` or `remove`, already saved,
     /// for the parent to serve later sessions and the model menu from.
     pub base_change: Option<Config>,
@@ -280,6 +284,10 @@ impl CommandSurface for AcpSurface<'_> {
     async fn set_model(&mut self, tag: String) {
         let change = models::parse_model_id(&tag, self.base)
             .unwrap_or_else(|| (self.selection.provider.clone(), tag));
+        self.pick = Some(DefaultPick::Model {
+            provider: change.0.clone(),
+            model: change.1.clone(),
+        });
         self.model_change = Some(change);
     }
 
@@ -292,6 +300,7 @@ impl CommandSurface for AcpSurface<'_> {
     async fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
         self.agent.set_reasoning_effort(effort);
         self.selection.effort = effort;
+        self.pick = Some(DefaultPick::Effort(effort));
         true
     }
 
@@ -512,7 +521,10 @@ impl CommandSurface for AcpSurface<'_> {
             ProviderAction::List | ProviderAction::Menu => self.provider_list(),
             ProviderAction::Use(name) => {
                 match self.base.providers.iter().find(|p| p.name == name) {
-                    Some(provider) => self.model_change = Some((name, provider.model.clone())),
+                    Some(provider) => {
+                        self.pick = Some(DefaultPick::Provider(name.clone()));
+                        self.model_change = Some((name, provider.model.clone()));
+                    }
                     None => self.say(format!("no provider named '{name}', try /provider list")),
                 }
             }
@@ -546,6 +558,7 @@ impl CommandSurface for AcpSurface<'_> {
                              wizard runs"
                         ));
                     }
+                    self.pick = Some(DefaultPick::Provider(name.clone()));
                     self.model_change = Some((name, model));
                 }
             }

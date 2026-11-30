@@ -90,9 +90,17 @@ Every session advertises five config options in its `session/new` and
   (Brave, Tavily, Exa, Serper) is listed too when it is the configured one.
   See [web.md](web.md).
 
-A choice applies to that session only and is never written to your config, so
+A choice applies to that session only and is not written to your config, so
 switching models in one editor thread does not change the TUI's model or any
-other session. Effort, mode and search backend apply in place; a model switch
+other session. A client can ask for the user's own pick to be the default as
+well: with `"_meta": {"wizard": {"saveDefault": true}}` in
+`session/set_config_option`, a model (with its provider) or an effort is saved
+to `config.toml`, and later sessions start on it. In `session/prompt` the same
+`_meta` saves what `/provider use`, `/provider add`, `/model` or `/effort`
+picks. The full looks send it for picks, and not for `--model` or for setting a
+session's model again. When the save fails the choice still applies, and
+`_meta.wizard.saveError` in the answer (for a command, its text) says why.
+Effort, mode and search backend apply in place; a model switch
 rebuilds the session's agent over its saved history, so the conversation
 continues on the new model. The answer carries the options' new state. Options can be set
 between turns, not while one is running. A session reopened with
@@ -110,7 +118,8 @@ After `session/new` and `session/load`, Wizard sends an
 with a short description and, where the command takes one, an input hint. A
 prompt whose first word is one of them runs through the same command code the
 TUI uses instead of going to the model, and its answer comes back as
-`agent_message_chunk`s followed by `end_turn`. It applies to that session only.
+`agent_message_chunk`s followed by `end_turn`. It applies to that session only,
+unless the prompt asks for it to be saved (see above).
 When it changes the model, effort, or mode, a `config_option_update` follows so
 the client's pickers match.
 

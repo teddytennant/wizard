@@ -7,10 +7,12 @@
 //! names never contain a `/`, so the id splits at its first one and the model
 //! part keeps any slashes of its own (`openrouter/anthropic/claude-sonnet-5`).
 //!
-//! A choice applies to its session only. The client's pick is recorded in a
+//! A choice applies to its session. The client's pick is recorded in a
 //! [`Selection`] and the session's agent is built from a copy of the config
-//! with that selection applied, so a session running a different model never
-//! rewrites `active_provider` for the TUI or any other session.
+//! with that selection applied, so a session running a different model does
+//! not rewrite `active_provider` for the TUI or any other session. The full
+//! looks ask for the user's picks to be saved as the default as well, which is
+//! [`crate::config::defaults`].
 //!
 //! The model list comes from each provider's own `list_models`, fetched off
 //! the request path and cached in `~/.wizard/cache/acp-models.json`, so a

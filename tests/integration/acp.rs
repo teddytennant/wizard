@@ -863,6 +863,107 @@ fn acp_effort_command_updates_the_session_and_its_picker() {
     );
 }
 
+/// A model, effort or provider the client marks as the user's pick is the
+/// default: in `config.toml`, and for the sessions opened after it. The same
+/// change without the mark is for its session only, because editors and
+/// Wizard GUI set a thread's options again whenever they open it.
+#[test]
+fn acp_saves_a_pick_as_the_default_only_when_asked() {
+    let mut acp = AcpSession::start("save-default");
+    let path = acp._home.0.join(".wizard/config.toml");
+    let before = format!(
+        "# mine\n{}",
+        std::fs::read_to_string(&path).expect("config.toml")
+    );
+    std::fs::write(&path, &before).expect("write config.toml");
+    let saved = || std::fs::read_to_string(&path).expect("config.toml");
+    let mark = serde_json::json!({"wizard": {"saveDefault": true}});
+    let session_id = acp.session_id.clone();
+    let set = |id: &str, value: &str, meta: &serde_json::Value| {
+        serde_json::json!({
+            "sessionId": session_id, "configId": id, "value": value, "_meta": meta,
+        })
+    };
+    let prompt = |text: &str| {
+        serde_json::json!({
+            "sessionId": session_id, "_meta": mark, "prompt": [{"type": "text", "text": text}],
+        })
+    };
+    let cwd = acp._home.0.display().to_string();
+    let new_session = serde_json::json!({"cwd": cwd, "mcpServers": []});
+    let runs = |reply: &serde_json::Value| {
+        let options = &reply["result"]["configOptions"];
+        let current = |id| {
+            option(options, id)["currentValue"]
+                .as_str()
+                .map(String::from)
+        };
+        (current("model").unwrap(), current("thought_level").unwrap())
+    };
+    let method = "session/set_config_option";
+
+    let none = serde_json::Value::Null;
+    acp.call(method, set("model", "fake/other:test", &none));
+    acp.call(method, set("thought_level", "low", &none));
+    acp.prompt("/effort high");
+    acp.prompt("/model another:test");
+    assert_eq!(saved(), before, "none of those asked to be saved");
+    let (reply, _) = acp.call("session/new", new_session.clone());
+    assert_eq!(
+        runs(&reply),
+        ("fake/fake-model:test".into(), "default".into())
+    );
+
+    acp.call(method, set("model", "fake/other:test", &mark));
+    let (reply, _) = acp.call(method, set("thought_level", "low", &mark));
+    assert!(reply["result"]["_meta"].is_null(), "{reply}");
+    let config = saved();
+    assert!(config.contains("# mine\n[[providers]]"), "{config}");
+    for line in [
+        "active_provider = \"fake\"",
+        "model = \"other:test\"\nmodel_pinned = true",
+        "reasoning_effort = \"low\"",
+    ] {
+        assert!(config.contains(line), "no {line} in {config}");
+    }
+    let (reply, _) = acp.call("session/new", new_session.clone());
+    assert_eq!(runs(&reply), ("fake/other:test".into(), "low".into()));
+
+    // The commands are picks as well, one that changes nothing included.
+    acp.call("session/prompt", prompt("/effort high"));
+    acp.call("session/prompt", prompt("/model another:test"));
+    let (reply, _) = acp.call("session/new", new_session.clone());
+    assert_eq!(runs(&reply), ("fake/another:test".into(), "high".into()));
+    std::fs::write(&path, &before).expect("write config.toml");
+    acp.call("session/prompt", prompt("/provider use fake"));
+    assert!(
+        saved().contains("active_provider = \"fake\""),
+        "{}",
+        saved()
+    );
+
+    // One that cannot be saved still applies here, and says so.
+    std::fs::write(&path, "model = \"m\"\n[[providers]]\nname = \"x\"\n").expect("write");
+    let (reply, _) = acp.call(method, set("model", "fake/last:test", &mark));
+    assert_eq!(runs(&reply).0, "fake/last:test");
+    let error = reply["result"]["_meta"]["wizard"]["saveError"].as_str();
+    assert!(
+        error.is_some_and(|e| e.contains("no provider named 'fake'")),
+        "{reply}"
+    );
+    let (_, updates) = acp.call("session/prompt", prompt("/model fake/more:test"));
+    let updates: Vec<_> = updates
+        .iter()
+        .map(|value| value["params"]["update"].clone())
+        .collect();
+    let answer = said(&updates);
+    assert!(
+        answer.contains("switched to model fake/more:test"),
+        "{answer}"
+    );
+    assert!(answer.contains("not saved as your default"), "{answer}");
+}
+
 /// `/help` and `/usage` answer with text from the command code, not the
 /// model.
 #[test]

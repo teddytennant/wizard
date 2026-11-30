@@ -66,6 +66,7 @@ use crate::agent::{
     PlanVerdict,
 };
 use crate::config::Config;
+use crate::config::defaults::DefaultPick;
 use crate::entrypoint::{self, Entrypoint};
 use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::llm::{self, ChatMessage, Role};
@@ -77,6 +78,7 @@ mod command;
 mod models;
 
 use crate::permissions::PermissionMode;
+use crate::skin::handoff::Handoff;
 use models::{Catalog, Selection};
 
 /// Cap on a tool result's text streamed to the editor, so a huge file read or
@@ -105,6 +107,7 @@ pub async fn run(config: Config) -> Result<()> {
     // would spawn a duplicate of every server).
     let state = Arc::new(State {
         config: std::sync::RwLock::new(Arc::new(config)),
+        handoff: std::sync::Mutex::new(Handoff::from_env()),
         sign_in: std::sync::Mutex::new(None),
         mcp: Arc::new(agent::connect_mcp().await),
         sessions: Mutex::new(HashMap::new()),
@@ -365,9 +368,12 @@ fn session_file_unused(path: &Path) -> bool {
 /// Shared connection state. `Send + Sync` so ACP 2.0's dispatch handlers (which
 /// require `Send`) can share it across request/notification callbacks.
 struct State {
-    /// Replaced whole when `authenticate` adds a provider; a session keeps
-    /// the config it was built from.
+    /// Replaced when `authenticate` adds a provider or a pick becomes the
+    /// default; a session keeps the config it was built from.
     config: std::sync::RwLock<Arc<Config>>,
+    /// What the look `/ui` came from ran on, for this one's sessions to start
+    /// on instead of the defaults. A default picked here replaces its part.
+    handoff: std::sync::Mutex<Option<Handoff>>,
     /// Cancels the OAuth sign-in in flight, if any, so a newer one can bind
     /// the callback port.
     sign_in: std::sync::Mutex<Option<llm::oauth_callback::Canceller>>,
@@ -389,6 +395,41 @@ struct State {
 impl State {
     fn config(&self) -> Arc<Config> {
         Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Save `pick` as the default, and start this server's later sessions on
+    /// it too.
+    fn save_default(&self, pick: &DefaultPick) -> Result<()> {
+        pick.save()?;
+        let config = {
+            let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
+            pick.apply(Arc::make_mut(&mut config));
+            Arc::clone(&config)
+        };
+        let mut handoff = self.handoff.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handoff) = handoff.as_mut() {
+            match pick {
+                DefaultPick::Provider(_) | DefaultPick::Model { .. } => {
+                    let active = config.active();
+                    handoff.provider = active.name;
+                    handoff.model = active.model;
+                }
+                DefaultPick::Effort(effort) => handoff.effort = *effort,
+            }
+        }
+        Ok(())
+    }
+
+    /// What a new or loaded session runs on: the config's defaults, unless
+    /// `/ui` started this look from another one, which hands over its model
+    /// and mode.
+    fn starting_selection(&self) -> Selection {
+        let mut config = Config::clone(&self.config());
+        let handoff = self.handoff.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handoff) = handoff.as_ref() {
+            handoff.apply(&mut config);
+        }
+        Selection::from_config(&config)
     }
 
     fn catalog(&self) -> std::sync::MutexGuard<'_, Catalog> {
@@ -453,7 +494,7 @@ async fn open_session(
     let session = Session::create_in(&sessions_dir, &cwd).map_err(internal)?;
     let session_id = session.id.clone();
     let unused_file = session.path().to_path_buf();
-    let mut selection = starting_selection(&state.config());
+    let mut selection = state.starting_selection();
 
     let built = build_session_agent(state, &selection, &cwd, session.clone(), None).await;
     let (agent, cancel) = match built {
@@ -482,17 +523,15 @@ async fn open_session(
     Ok(NewSessionResponse::new(session_id).config_options(options))
 }
 
-/// What a new or loaded session runs on: the config's defaults, unless `/ui`
-/// started this look from another one, which hands over its model and mode.
-fn starting_selection(config: &Config) -> Selection {
-    match crate::skin::handoff::Handoff::from_env() {
-        Some(handoff) => {
-            let mut config = config.clone();
-            handoff.apply(&mut config);
-            Selection::from_config(&config)
-        }
-        None => Selection::from_config(config),
-    }
+/// Whether the client marked a request as the user's own pick, to be saved as
+/// the default: `"_meta": {"wizard": {"saveDefault": true}}`. Anything else is
+/// for its session only, since Wizard GUI and editors set each thread's
+/// options again whenever they open it.
+fn saves_default(meta: Option<&Meta>) -> bool {
+    meta.and_then(|meta| meta.get("wizard"))
+        .and_then(|wizard| wizard.get("saveDefault"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Build the agent a session runs, for its selection: the config with the
@@ -554,13 +593,17 @@ fn apply_permission(agent: &Agent, mode: PermissionMode) {
 /// `session/set_config_option`: switch this session's model, reasoning
 /// effort, or mode. Effort and mode apply in place; a model switch rebuilds
 /// the session's agent over its file, so the conversation carries over. The
-/// user's config is never written — the choice lasts as long as the session
-/// is open here, and a client re-applies it after `session/load`.
+/// choice lasts as long as the session is open here, and a client re-applies
+/// it after `session/load`, unless the request asks for a model or effort to
+/// be the default ([`saves_default`]). One that cannot be saved still applies,
+/// and the answer's `_meta.wizard.saveError` says why.
 async fn set_config_option(
     state: &State,
     args: SetSessionConfigOptionRequest,
 ) -> Result<SetSessionConfigOptionResponse, acp::Error> {
     let id = args.session_id.0.to_string();
+    let save = saves_default(args.meta.as_ref());
+    let mut pick = None;
     let value = args
         .value
         .as_value_id()
@@ -590,6 +633,10 @@ async fn set_config_option(
                     acp::Error::invalid_params()
                         .data(format!("{value} names no configured provider"))
                 })?;
+            pick = Some(DefaultPick::Model {
+                provider: provider.clone(),
+                model: model.clone(),
+            });
             if provider != selection.provider || model != selection.model {
                 selection.provider = provider;
                 selection.model = model;
@@ -600,6 +647,7 @@ async fn set_config_option(
         }
         models::EFFORT_OPTION => {
             let effort = models::parse_effort(&value).ok_or_else(acp::Error::invalid_params)?;
+            pick = Some(DefaultPick::Effort(effort));
             selection.effort = effort;
             agent.set_reasoning_effort(effort);
         }
@@ -639,9 +687,16 @@ async fn set_config_option(
         }
         entry.selection = selection.clone();
     }
-    Ok(SetSessionConfigOptionResponse::new(
-        state.config_options(&selection).await,
-    ))
+    let saved = match pick.filter(|_| save) {
+        Some(pick) => state.save_default(&pick),
+        None => Ok(()),
+    };
+    let mut response = SetSessionConfigOptionResponse::new(state.config_options(&selection).await);
+    if let Err(err) = saved {
+        let error = serde_json::json!({ "saveError": format!("{err:#}") });
+        response.meta = Some(Meta::from_iter([("wizard".to_string(), error)]));
+    }
+    Ok(response)
 }
 
 /// Reopen a persisted session by id: rebuild its agent over the saved history,
@@ -669,7 +724,7 @@ async fn load_session(
     // reopens on the config's defaults, or on what the look before this one
     // ran: a model picked over ACP lasts as long as the connection, and the
     // client sets it again.
-    let mut selection = starting_selection(&state.config());
+    let mut selection = state.starting_selection();
     let (agent, cancel) =
         build_session_agent(state, &selection, &args.cwd, session.clone(), None).await?;
     selection.permission = permission_of(&*agent.lock().await);
@@ -848,7 +903,8 @@ async fn run_prompt(
     let session_id = args.session_id.clone();
     let text = prompt_text(&args.prompt);
     if let Some(line) = command::command_line(&text) {
-        return run_slash_command(state, &session_id, line, connection, responder).await;
+        let save = saves_default(args.meta.as_ref());
+        return run_slash_command(state, &session_id, line, save, connection, responder).await;
     }
 
     // Short borrow of the sessions map: clone out the agent cell and cancel
@@ -979,11 +1035,12 @@ async fn run_prompt(
 ///
 /// A change to the model, effort, or mode is also sent as a
 /// `config_option_update`, so the client's pickers show what the session now
-/// runs.
+/// runs. With `save`, a provider, model or effort it picked is the default too.
 async fn run_slash_command(
     state: &State,
     session_id: &SessionId,
     line: &str,
+    save: bool,
     connection: &ConnectionTo<Client>,
     responder: Responder<PromptResponse>,
 ) -> Result<(), acp::Error> {
@@ -1005,7 +1062,7 @@ async fn run_slash_command(
 
     let base = state.config();
     let mut providers_changed = false;
-    let (mut answer, mut next, fusion, model_change) =
+    let (mut answer, mut next, fusion, model_change, mut pick) =
         match crate::commands::SlashCommand::parse(line) {
             Some(Ok(parsed)) => {
                 let mut surface = command::AcpSurface {
@@ -1017,6 +1074,7 @@ async fn run_slash_command(
                     cwd: cwd.clone(),
                     fusion,
                     model_change: None,
+                    pick: None,
                     base_change: None,
                     out: String::new(),
                 };
@@ -1030,11 +1088,12 @@ async fn run_slash_command(
                     surface.selection,
                     surface.fusion,
                     surface.model_change,
+                    surface.pick,
                 )
             }
             // The parser's own words: a bad argument, a usage line.
-            Some(Err(message)) => (message, selection.clone(), fusion, None),
-            None => (String::new(), selection.clone(), fusion, None),
+            Some(Err(message)) => (message, selection.clone(), fusion, None, None),
+            None => (String::new(), selection.clone(), fusion, None, None),
         };
 
     // Still holding the old agent, so no turn starts on it mid-switch.
@@ -1056,7 +1115,10 @@ async fn run_slash_command(
                     next = switched;
                     line
                 }
-                Err(_) => format!("could not switch to {}", switched.model_id()),
+                Err(_) => {
+                    pick = None;
+                    format!("could not switch to {}", switched.model_id())
+                }
             }
         };
         answer = match answer.is_empty() {
@@ -1078,6 +1140,11 @@ async fn run_slash_command(
     }
     drop(agent);
 
+    if let Some(pick) = pick.filter(|_| save)
+        && let Err(err) = state.save_default(&pick)
+    {
+        answer.push_str(&format!("\n\nerror: not saved as your default: {err:#}"));
+    }
     if !answer.is_empty() {
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
