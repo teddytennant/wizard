@@ -388,11 +388,6 @@ impl TranscriptView {
         self.group_focus
     }
 
-    /// Whether the turn whose first tool is `anchor` is drawn in full.
-    pub fn group_open(&self, anchor: usize) -> bool {
-        self.expanded.contains(&anchor)
-    }
-
     /// `anchor` is the first tool of a turn, so a click or Enter on its
     /// summary line opens or shuts that turn's work.
     pub fn is_group_anchor(&self, index: usize) -> bool {

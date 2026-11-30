@@ -602,11 +602,6 @@ impl VimState {
         *cursor = d.cur;
     }
 
-    /// Drop the half-typed command (Esc, a dialog taking focus).
-    pub fn clear_pending(&mut self) {
-        self.cmd = Cmd::Idle;
-    }
-
     /// Go to INSERT with nothing pending (a completion was accepted from NORMAL).
     pub fn insert_mode(&mut self) {
         self.mode = VimMode::Insert;
