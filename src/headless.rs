@@ -1616,6 +1616,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         );
         idle_streak = new_idle;
         if wait_secs > 0 {
+            if text_mode {
+                spinner.println(&format!("[nothing changed; waiting {wait_secs}s]"));
+            }
             stamp(
                 mission_state.as_mut(),
                 &project_root,
