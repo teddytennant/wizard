@@ -68,6 +68,22 @@ const TOOL_FAILURE_NUDGE: u32 = 5;
 /// picture of an agent that has stopped being able to affect the machine.
 pub(crate) const TOOL_FAILURE_TRIP: u32 = 8;
 
+/// A call that could not be carried out, as the model reads it.
+///
+/// The whole cause chain, not the top line. A `ToolError::Execution` displays
+/// as "tool 'x' failed" and keeps the reason in its source, so a subagent that
+/// died on a 401 and one that ran out of time were the same three words to the
+/// parent, which could not tell "try again" from "give up". Anything shaped
+/// like a credential is scrubbed first, because a provider's error text can
+/// quote one and this text goes back to a model.
+fn fault_text(err: crate::tools::ToolError) -> String {
+    let chain = format!("{:#}", anyhow::Error::new(err));
+    crate::tools::truncate_output_without_spill(
+        crate::doctor::scrub_text(&chain, &[]),
+        crate::tools::MAX_ERROR_BYTES,
+    )
+}
+
 /// Which stages of the pipeline a dispatcher's calls pass through.
 ///
 /// The stages a sub-run drops are not an oversight to be closed later; each is
@@ -482,7 +498,7 @@ impl Dispatcher {
         Some(match self.registry.execute(name, args, &ctx).await {
             Ok(output) if output.is_error => (output, Grade::Reported),
             Ok(output) => (output, Grade::Fine),
-            Err(err) => (ToolOutput::error(err.to_string()), Grade::Fault),
+            Err(err) => (ToolOutput::error(fault_text(err)), Grade::Fault),
         })
     }
 
@@ -1308,6 +1324,24 @@ mod tests {
             seen.last().expect("rounds").1,
             Some(DoneReason::CircuitBreaker)
         );
+    }
+
+    /// The parent of a failed call reads why it failed, and never a credential
+    /// the cause happened to quote.
+    #[test]
+    fn a_failed_call_reports_its_cause_without_its_secrets() {
+        let cause = anyhow::anyhow!(
+            "HTTP 401 Unauthorized: Authorization: Bearer sk-live-1234567890abcdef"
+        )
+        .context("subagent 'worker' chat failed");
+        let text = fault_text(crate::tools::ToolError::Execution {
+            tool: "spawn_subagent".to_string(),
+            source: cause,
+        });
+        assert!(text.starts_with("tool 'spawn_subagent' failed: subagent 'worker' chat failed"));
+        assert!(text.contains("401"), "{text}");
+        assert!(!text.contains("1234567890abcdef"), "{text}");
+        assert!(text.len() <= crate::tools::MAX_ERROR_BYTES);
     }
 
     /// Eight edits in one response that all miss are one mistake, made once.
