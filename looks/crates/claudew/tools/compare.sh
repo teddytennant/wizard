@@ -3,7 +3,9 @@
 #
 #   crates/claudew/tools/compare.sh                  the look against tests/fixtures/ref-2.1.314
 #   REFDIR=crates/claudew/tests/fixtures/ref crates/claudew/tools/compare.sh
-#                                                    ... against the older 2.1.300 capture
+#                                                    ... against what is left of the older 2.1.300
+#                                                    capture: the scenes the tests read that differ
+#                                                    from 2.1.314, and the ones the tools below read
 #   REF=live crates/claudew/tools/compare.sh         capture the real `claude` first
 #   REF=live SAVE=1 crates/claudew/tools/compare.sh  ... and store it as the new fixtures
 #   REF=fake crates/claudew/tools/compare.sh         the same against a fake Anthropic server, in a
