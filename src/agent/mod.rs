@@ -1422,6 +1422,17 @@ impl Agent {
         self.unattended = unattended;
     }
 
+    /// Kill the background commands and subagents this agent started and
+    /// wait, briefly, until the commands are gone.
+    ///
+    /// Dropping the agent only asks for the kill. A headless run exits right
+    /// after, and the exit used to win: the commands carried on with nothing
+    /// left to read them.
+    pub async fn stop_background(&self) {
+        self.ctx.subagents.kill_all();
+        self.ctx.tasks.stop_all(Duration::from_secs(2)).await;
+    }
+
     /// `/clear`: drop everything but the system prompt and start a fresh
     /// session file. Background work from the old conversation is killed
     /// and detached (fresh registries; late monitors hold the old ones, so

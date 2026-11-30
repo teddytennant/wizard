@@ -319,3 +319,58 @@ async fn an_unattended_run_does_not_wait_on_an_error_that_cannot_fix_itself() {
     }
 }
 
+/// Finishing a headless run kills its background work. The model is told
+/// once, so it can wait for a result it still needs.
+#[tokio::test]
+async fn a_finish_over_running_background_work_is_sent_back_once() {
+    let tmp = TempDir::new();
+    let (mut agent, provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![final_chunk("Started the build. Done.")],
+            vec![final_chunk("Done; the build is not needed.")],
+        ],
+        Vec::new(),
+        ToolRegistry::new(),
+    );
+    agent.set_unattended(true);
+    let id = agent.ctx.tasks.add("cargo build --release");
+
+    let (tx, _rx) = mpsc::channel(64);
+    let reason = agent.run_turn("build it", tx).await.expect("turn ok");
+    assert_eq!(
+        reason,
+        DoneReason::Completed,
+        "told once, then it may finish"
+    );
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let note = format!("task #{id} `cargo build --release`");
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| message.role == Role::User && message.text().contains(&note)),
+        "the second request does not name the running task"
+    );
+}
+
+/// In a chat the agent outlives the turn and so does the command, so a
+/// finish over one is ordinary.
+#[tokio::test]
+async fn a_watched_turn_may_finish_over_background_work() {
+    let tmp = TempDir::new();
+    let (mut agent, provider) = test_agent_in(
+        &tmp,
+        vec![vec![final_chunk("Started the build.")]],
+        Vec::new(),
+        ToolRegistry::new(),
+    );
+    agent.ctx.tasks.add("cargo build --release");
+
+    let (tx, _rx) = mpsc::channel(64);
+    let reason = agent.run_turn("build it", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+

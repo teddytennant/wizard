@@ -506,6 +506,22 @@ impl TaskRegistry {
         }
     }
 
+    /// [`kill_all`](Self::kill_all), then wait until every task has been
+    /// reaped or `grace` runs out. The kill itself runs on each task's
+    /// monitor, so a caller about to exit the process has to wait for it.
+    pub async fn stop_all(&self, grace: Duration) {
+        self.kill_all();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline
+            && self
+                .lock()
+                .values()
+                .any(|entry| entry.status == TaskStatus::Running)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Finished tasks not yet reported, each returned exactly once, ordered
     /// by id. The tail carries the last [`NOTIFY_TAIL_BYTES`] of output.
     pub fn drain_completed(&self) -> Vec<FinishedTask> {

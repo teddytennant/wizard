@@ -461,3 +461,37 @@ fn a_failed_review_that_the_rework_fixes_exits_zero() {
     assert_eq!(exit, Some(0));
 }
 
+/// A background command left running at the finish: the model is told, and
+/// when it finishes anyway the command is gone before the process is. The
+/// `nohup` service beside it is not the run's to kill.
+#[test]
+fn the_end_of_a_run_takes_its_background_tasks_and_spares_a_nohup_service() {
+    let mock = Mock::start(|asked| match asked.results {
+        0 => Reply::Call(
+            "execute",
+            json!({"command": "nohup sleep 300 > /dev/null 2>&1 & echo $! > server.pid"}),
+        ),
+        1 => Reply::Call(
+            "execute",
+            json!({"command": "echo $$ > task.pid; exec sleep 300", "run_in_background": true}),
+        ),
+        _ => Reply::Text("Started the job; it will finish on its own. Done."),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    let (exit, _) = exit_within(&mut child, Duration::from_secs(30));
+    assert_eq!(exit, Some(0));
+
+    let task = home.pid("task.pid");
+    let server = home.pid("server.pid");
+    assert!(!running(task), "the background task outlived the run");
+    assert!(running(server), "the nohup service was killed with the run");
+    kill(server, libc::SIGKILL);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4, "told once, then allowed to finish");
+    assert!(
+        requests[3].contains("Still running in the background: task #1"),
+        "the model was not told its command was still running"
+    );
+}

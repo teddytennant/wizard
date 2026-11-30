@@ -1644,6 +1644,11 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         }
     }
 
+    // The run is over and the process is about to be. What it left running in
+    // the background goes first, and is waited for: the exit used to win that
+    // race. A service started with `nohup ... &` was never tracked here.
+    agent.stop_background().await;
+
     if let Some((_, why)) = &review_failed {
         let line = format!("review still failing after its rework round: {why}");
         let _ = tx.send(AgentEvent::Notice(line.clone())).await;

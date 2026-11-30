@@ -55,7 +55,7 @@ The agent keeps working while the task runs.
   ```
 
 - The TUI, the `text` headless format, and `stream-json` (a `task_finished` line) each report a finished task; the `json` format does not — it only carries the run summary
-- All still-running tasks are killed when the agent shuts down
+- All still-running tasks are killed when the agent shuts down, with everything they started. A headless run waits for that before it exits, and tells the model once if it tries to finish while a task is still running. A service started inside a foreground command with `nohup <cmd> > log 2>&1 &` is not a task and is left alone
 
 The spawn still flows through the regular tool dispatch pipeline, so `pre_tool_use`/`post_tool_use` hooks apply to it like any other `execute` call.
 

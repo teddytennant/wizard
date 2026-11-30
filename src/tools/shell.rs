@@ -2346,6 +2346,63 @@ mod tests {
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
     }
 
+    /// **The case that has to be allowed.** A service started the way the
+    /// tool description says, `nohup <cmd> > log 2>&1 &`, belongs to nobody
+    /// once its command has returned: not to the guard, not to a later
+    /// interrupt, and not to the end of the run.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_service_started_with_nohup_outlives_its_command_and_the_run() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "nohup sleep 300 > /dev/null 2>&1 & echo $! > server.pid" }),
+                &ctx,
+            )
+            .await
+            .expect("the command returns at once");
+        assert!(!out.is_error, "{}", out.content);
+        let server = pid_in(&tmp.0.join("server.pid")).await;
+
+        // The run is interrupted, and then ends.
+        cancel.cancel();
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(running(server), "the service was killed with the run");
+        // SAFETY: the pid is the sleep this test started a moment ago.
+        unsafe { libc::kill(server, libc::SIGKILL) };
+    }
+
+    /// The other half: a background task is the run's own, and the end of the
+    /// run takes it, waited for, with everything it forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stopping_the_run_kills_its_background_tasks_before_returning() {
+        let tmp = TempDir::new();
+        let ctx = tmp.ctx();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "sleep 300 & echo $! > child.pid; wait",
+                    "run_in_background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .expect("started");
+        let child = pid_in(&tmp.0.join("child.pid")).await;
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        assert!(
+            !running(child),
+            "stop_all returned with the task still alive"
+        );
+    }
+
     #[test]
     fn render_timeout_without_output_says_so() {
         let result = CommandResult {

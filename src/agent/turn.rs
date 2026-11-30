@@ -351,6 +351,10 @@ pub(super) struct Policy {
     /// output is its last text, so one that spends its final step on a tool
     /// call hands its parent a half-sentence instead of an answer.
     pub last_step_notice: bool,
+    /// Whether finishing ends the process, and with it every background
+    /// command and subagent: a headless run. A reply that finishes over
+    /// running work is then sent back once (see [`still_running`]).
+    pub finish_ends_background: bool,
 }
 
 impl Policy {
@@ -400,6 +404,7 @@ impl Policy {
             operator_control: agent.mode == crate::config::Mode::Sovereign,
             pressure_signal: true,
             last_step_notice: false,
+            finish_ends_background: agent.unattended,
         }
     }
 
@@ -482,6 +487,9 @@ impl Policy {
             // does without is being *told* about the pressure it cannot act on.
             pressure_signal: false,
             last_step_notice: true,
+            // Declined: a sub-run's background work is its own registry's,
+            // and its parent is still there when it finishes.
+            finish_ends_background: false,
         }
     }
 }
@@ -687,6 +695,35 @@ impl Ran {
 const PROMISE_NUDGE: &str = "You stopped on what you are about to do, not on a result. Nobody \
     is watching to say go on. Do it now, or if the work is finished, say what was done.";
 
+/// The note for a reply that finishes while background commands or subagents
+/// are still running, or `None` when nothing is.
+fn still_running(ctx: &ToolContext) -> Option<String> {
+    let mut running: Vec<String> = ctx
+        .tasks
+        .list()
+        .into_iter()
+        .filter(|task| !task.status.is_finished())
+        .map(|task| format!("task #{} `{}`", task.id, task.command))
+        .collect();
+    running.extend(
+        ctx.subagents
+            .list()
+            .into_iter()
+            .filter(|run| run.result.is_none())
+            .map(|run| format!("subagent #{} ({})", run.id, run.name)),
+    );
+    if running.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Still running in the background: {}. This run ends when you finish, and they are \
+         killed with it. If you need a result, wait for it (task_output with wait_secs) before \
+         you finish. A service that has to outlive the run must be started with \
+         `nohup <cmd> > log 2>&1 &` instead. If none of that applies, finish again.",
+        running.join(", ")
+    ))
+}
+
 /// Times one turn is told to go on after stopping on a promise.
 const PROMISE_NUDGE_LIMIT: u32 = 3;
 
@@ -755,6 +792,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
     let mut promise_nudges = 0;
     let mut continuations = 0;
     let mut stop_continuations = 0u32;
+    let mut background_nudged = false;
 
     for step in 1..=policy.max_steps {
         steps_used = step;
@@ -941,6 +979,17 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             {
                 promise_nudges += 1;
                 host.push(ChatMessage::user(PROMISE_NUDGE));
+                continue;
+            }
+            // Finishing ends the run, and the run takes its background work
+            // with it. Say so once rather than report done over a command
+            // whose result nobody will read.
+            if policy.finish_ends_background
+                && !background_nudged
+                && let Some(note) = still_running(host.ctx())
+            {
+                background_nudged = true;
+                host.push(ChatMessage::user(note));
                 continue;
             }
             // `Stop` hooks: a hook may send the model back to work. Capped, so
@@ -3655,8 +3704,10 @@ mod tests {
             pressure_signal,
             last_step_notice,
             time_budget,
+            finish_ends_background,
         } = policy;
         assert!(auto_compact, "a sub-run keeps its own context in bounds");
+        assert!(!finish_ends_background, "its parent outlives it");
 
         // What it carries.
         assert_eq!(max_steps, 50);
