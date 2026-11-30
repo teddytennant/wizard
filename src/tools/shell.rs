@@ -944,11 +944,16 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
         content.push_str(&format!(
             "[still running after {}s; moved to background task #{}. Output above is \
              what it had produced by then, and you will be notified when it exits — \
-             but background tasks do not outlive the turn, so do not finish on an \
-             answer this one still owes you. task_output({}, wait_secs=N) blocks \
-             until it lands; task_output({}) reads the tail now; task_kill({}) \
-             stops it.]",
-            detached.after, detached.id, detached.id, detached.id, detached.id
+             but background tasks do not outlive the turn and are killed after {} \
+             minutes, so do not finish on an answer this one still owes you. \
+             task_output({}, wait_secs=N) blocks until it lands; task_output({}) \
+             reads the tail now; task_kill({}) stops it.]",
+            detached.after,
+            detached.id,
+            super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60,
+            detached.id,
+            detached.id,
+            detached.id
         ));
         return ToolOutput::ok(truncate_output(content, execute_cap()));
     }
@@ -1116,7 +1121,7 @@ Tips:
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
 - A command that prompts on stdin is answered by the **user**, not by you, and only in an interactive session; elsewhere stdin is /dev/null and the prompt reads EOF. Prefer non-interactive flags (`-y`, `--yes`, `--non-interactive`) when the run may be unattended.
 - The foreground wait is short (30s by default). Past it the command keeps running as a background task and you get its id — carry on with something else and read the notification, or `task_output(id, wait_secs=N)` when you need the result before your next move. Pass `timeout_secs` up front when you would rather wait inline.
-- Durable services (HTTP, QEMU, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent.
+- Durable services (HTTP, QEMU, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent. A background task is also killed after 30 minutes, so start a job that needs longer the same way.
 - Use `run_in_background=true` only for agent-scoped jobs you will poll or cancel (long builds).
 - Never signal the process running you or its parents: a `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused and not run. Stop what you started by its own pid (`$!`, a pidfile) or `task_kill`.
 - After system-installing a package with native extensions, verify from `cd /tmp` so a local checkout cannot mask a bad install; reinstall after later source edits.
@@ -1192,8 +1197,10 @@ Tips:
             }
             return Ok(ToolOutput::ok(format!(
                 "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 use task_output to inspect it or task_kill to stop it.",
-                args.command
+                 use task_output to inspect it or task_kill to stop it. It is killed if it \
+                 runs longer than {} minutes.",
+                args.command,
+                super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60
             )));
         }
 
@@ -2401,6 +2408,23 @@ mod tests {
             !running(child),
             "stop_all returned with the task still alive"
         );
+    }
+
+    /// A 33 minute test suite was killed at 30 with the model never having
+    /// been told there was a limit, so its natural move was to start it again.
+    #[test]
+    fn the_model_is_told_how_long_a_background_task_may_run() {
+        let minutes = crate::tools::tasks::BACKGROUND_TIMEOUT.as_secs() / 60;
+        let limit = format!("killed after {minutes} minutes");
+        assert!(ExecuteTool.description().contains(&limit));
+        let moved = render_command_result(&CommandResult {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: None,
+            timed_out: None,
+            detached: Some(Detached { id: 1, after: 30 }),
+        });
+        assert!(moved.content.contains(&limit), "{}", moved.content);
     }
 
     #[test]
