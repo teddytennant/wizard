@@ -1367,15 +1367,11 @@ mod tests {
         async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
             let chunk = ChatChunk {
                 message: Some(ChatMessage::assistant("everything so far")),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
-                done_reason: None,
                 eval_count: Some(STUB_COMPLETION),
                 prompt_eval_count: Some(STUB_PROMPT),
                 cache: STUB_CACHE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             };
             Ok(Box::pin(futures_util::stream::once(
                 async move { Ok(chunk) },

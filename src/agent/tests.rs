@@ -260,15 +260,8 @@ async fn an_interactive_turn_surfaces_a_down_provider_instead_of_waiting() {
 fn final_chunk(content: &str) -> ChatChunk {
     ChatChunk {
         message: (!content.is_empty()).then(|| ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -283,16 +276,9 @@ fn test_png() -> Image {
 /// emits on [`ChatChunk::images`].
 fn image_chunk(images: Vec<Image>) -> ChatChunk {
     ChatChunk {
-        message: None,
         images,
-        thinking: false,
         done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -341,15 +327,8 @@ fn calls_image_tool() -> ChatChunk {
     assistant.push_tool_call(ToolCall::new("generate_image".to_string(), json!({})));
     ChatChunk {
         message: Some(assistant),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -765,15 +744,8 @@ fn tool_call_chunk(name: &str, arguments: Value) -> ChatChunk {
             Vec::new(),
             vec![ToolCall::new(name.to_string(), arguments)],
         )),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -3088,15 +3060,8 @@ fn multi_tool_chunk(names: &[&str]) -> ChatChunk {
                 .map(|name| ToolCall::new(name.to_string(), json!({})))
                 .collect(),
         )),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -3431,28 +3396,12 @@ async fn configured_cap_still_ends_the_turn() {
     assert_eq!(calls.lock().unwrap().len(), 3, "stopped at the cap");
 }
 
-/// Streaming (not-done) chunk carrying a text or thinking delta.
-fn delta_chunk(content: &str, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
-    }
-}
-
 #[tokio::test]
 async fn streaming_assembles_split_deltas_and_keeps_thinking_out_of_history() {
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![
-        delta_chunk("pondering deeply", true),
-        delta_chunk("Hel", false),
-        delta_chunk("lo world", false),
+        ChatChunk::text("pondering deeply", true),
+        ChatChunk::text("Hel", false),
+        ChatChunk::text("lo world", false),
         final_chunk(""),
     ]]);
 

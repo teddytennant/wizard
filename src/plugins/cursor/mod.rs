@@ -517,15 +517,13 @@ fn chunk(
     };
     ChatChunk {
         message,
-        images: Vec::new(),
         thinking,
         done,
         done_reason: stop.map(str::to_string),
         eval_count: done.then(|| count("outputTokens")),
         prompt_eval_count: done.then(|| count("inputTokens") + cache.read + cache.write),
         cache,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 

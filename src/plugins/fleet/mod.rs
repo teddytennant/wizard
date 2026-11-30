@@ -1501,7 +1501,7 @@ mod tests {
     use crate::agent::session::Session;
     use crate::hooks::HookEngine;
     use crate::llm::provider::LlmProvider;
-    use crate::llm::{CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream};
+    use crate::llm::{ChatChunk, ChatMessage, ChatRequest, ChatStream};
     use crate::tools::registry::ToolRegistry;
 
     fn task(id: &str, prompt: &str) -> FleetTask {
@@ -2012,15 +2012,8 @@ mod tests {
     fn reply(content: &str) -> Vec<ChatChunk> {
         vec![ChatChunk {
             message: Some(ChatMessage::assistant(content)),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]
     }
 

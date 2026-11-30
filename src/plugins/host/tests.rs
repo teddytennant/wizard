@@ -157,15 +157,11 @@ impl LlmProvider for OneAnswer {
             .push(request);
         let chunk = ChatChunk {
             message: Some(ChatMessage::assistant(&self.text)),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
             eval_count: Some(7),
             prompt_eval_count: Some(11),
             cache: CacheTokens { read: 3, write: 2 },
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         };
         Ok(futures_util::StreamExt::boxed(futures_util::stream::iter(
             vec![Ok(chunk)],

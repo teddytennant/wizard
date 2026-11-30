@@ -448,18 +448,7 @@ fn delta_chunk(event: &Value) -> Option<ChatChunk> {
         "thinking_delta" => (delta["thinking"].as_str()?, true),
         _ => return None,
     };
-    Some(ChatChunk {
-        message: Some(ChatMessage::assistant(text)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
-    })
+    Some(ChatChunk::text(text, thinking))
 }
 
 /// The chunk that closes a reply, carrying the `usage` Claude Code counted.
@@ -471,15 +460,13 @@ fn final_chunk(usage: &Value, stop: Option<&str>, message: Option<ChatMessage>) 
     };
     ChatChunk {
         message,
-        images: Vec::new(),
-        thinking: false,
         done: true,
         done_reason: stop.map(str::to_string),
         eval_count: Some(count("output_tokens")),
         prompt_eval_count: Some(count("input_tokens") + cache.read + cache.write),
         cache,
         reasoning_eval_count: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 

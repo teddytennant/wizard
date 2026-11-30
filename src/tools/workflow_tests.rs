@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::agent::subagent::{SubagentBinding, builtin_configs};
-use crate::llm::{CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, Role, ToolCall};
+use crate::llm::{ChatChunk, ChatMessage, ChatRequest, ChatStream, Role, ToolCall};
 
 /// Answers `ans(<task>)`, or calls StructuredOutput when the task asks for it.
 struct Brain;
@@ -12,15 +12,8 @@ struct Brain;
 fn chunk(message: ChatMessage) -> ChatChunk {
     ChatChunk {
         message: Some(message),
-        images: Vec::new(),
-        thinking: false,
         done: true,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 

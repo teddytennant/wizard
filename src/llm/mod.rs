@@ -1548,7 +1548,10 @@ pub struct ChatRequest {
 /// One streamed JSON line from `POST /api/chat` (`stream: true`).
 /// Text arrives as deltas in `message.content`; tool calls arrive complete
 /// in `message.tool_calls`; the final chunk has `done == true`.
-#[derive(Debug, Clone, Deserialize)]
+///
+/// `Default` is a live chunk with nothing in it. Struct literals name the
+/// fields that matter and take the rest from it.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ChatChunk {
     #[serde(default)]
     pub message: Option<ChatMessage>,
@@ -1596,6 +1599,17 @@ pub struct ChatChunk {
     /// only). Wins over any price Wizard would estimate from the counts.
     #[serde(default)]
     pub billed_ticks: Option<u64>,
+}
+
+impl ChatChunk {
+    /// A live `done: false` text chunk; `thinking` marks reasoning deltas.
+    pub fn text(content: impl Into<String>, thinking: bool) -> Self {
+        Self {
+            message: Some(ChatMessage::assistant(content)),
+            thinking,
+            ..Self::default()
+        }
+    }
 }
 
 /// USD per billed tick. See [`ChatChunk::billed_ticks`].
@@ -1888,6 +1902,15 @@ mod tests {
             serde_json::from_str(r#"{"message":{"role":"assistant","content":"hi"},"done":false}"#)
                 .unwrap();
         assert!(chunk.images.is_empty());
+    }
+
+    /// `Default` is for struct literals. A chunk off the wire still has to say
+    /// whether it is the last one.
+    #[test]
+    fn chat_chunk_needs_done_on_the_wire() {
+        assert!(serde_json::from_str::<ChatChunk>("{}").is_err());
+        let chunk: ChatChunk = serde_json::from_str(r#"{"done":true}"#).unwrap();
+        assert!(chunk.done && chunk.message.is_none() && chunk.cache.is_empty());
     }
 
     #[test]

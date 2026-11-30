@@ -1219,8 +1219,6 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
     });
     ChatChunk {
         message,
-        images: Vec::new(),
-        thinking: false,
         done: true,
         done_reason: state.done_reason.clone(),
         eval_count: state.eval_count,
@@ -1231,22 +1229,7 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
         },
         reasoning_eval_count: state.reasoning_tokens,
         billed_ticks: state.billed_ticks,
-    }
-}
-
-/// A live `done: false` text chunk; `thinking` marks reasoning deltas.
-fn text_chunk(content: String, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -1255,16 +1238,9 @@ fn text_chunk(content: String, thinking: bool) -> ChatChunk {
 /// surfaces; see [`ChatChunk::images`].
 fn image_chunk(images: Vec<Image>) -> ChatChunk {
     ChatChunk {
-        message: None,
         images,
-        thinking: false,
         done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -1386,10 +1362,10 @@ where
                         .reasoning_content
                         .filter(|text| !text.is_empty());
                     if let Some(reasoning) = reasoning {
-                        state.pending.push_back(text_chunk(reasoning, true));
+                        state.pending.push_back(ChatChunk::text(reasoning, true));
                     }
                     if let Some(content) = content {
-                        state.pending.push_back(text_chunk(content, false));
+                        state.pending.push_back(ChatChunk::text(content, false));
                     }
                     if !images.is_empty() {
                         state.pending.push_back(image_chunk(images));

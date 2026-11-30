@@ -1178,31 +1178,12 @@ fn build_final<S>(state: &SseState<S>) -> ChatChunk {
     });
     ChatChunk {
         message,
-        images: Vec::new(),
-        thinking: false,
         done: true,
         done_reason: state.done_reason.clone(),
         eval_count: state.eval_count,
         prompt_eval_count: state.prompt_tokens.total(),
         cache: state.prompt_tokens.split(),
-        reasoning_eval_count: None,
-        billed_ticks: None,
-    }
-}
-
-/// A live `done: false` text chunk; `thinking` marks reasoning deltas.
-fn text_chunk(content: String, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(content)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 
@@ -1281,7 +1262,7 @@ where
                     Event::ContentBlockDelta { index, delta } => match delta {
                         BlockDelta::Text { text } => {
                             if !text.is_empty() {
-                                return Ok(Some((text_chunk(text, false), state)));
+                                return Ok(Some((ChatChunk::text(text, false), state)));
                             }
                         }
                         BlockDelta::Thinking { thinking } => {
@@ -1292,7 +1273,7 @@ where
                                     .or_default()
                                     .text
                                     .push_str(&thinking);
-                                return Ok(Some((text_chunk(thinking, true), state)));
+                                return Ok(Some((ChatChunk::text(thinking, true), state)));
                             }
                         }
                         BlockDelta::Signature { signature } => {

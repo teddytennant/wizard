@@ -1651,15 +1651,9 @@ mod tests {
     fn chunk(content: &str, thinking: bool, done: bool) -> ChatChunk {
         ChatChunk {
             message: Some(ChatMessage::assistant(content)),
-            images: Vec::new(),
             thinking,
             done,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -1910,15 +1904,8 @@ mod tests {
         let provider = ScriptedProvider::new(vec![
             vec![ChatChunk {
                 message: Some(call),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
-                done_reason: None,
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             }],
             vec![chunk("done", false, true)],
         ]);
@@ -2308,15 +2295,9 @@ mod tests {
         }
         let provider = ScriptedProvider::new(vec![vec![ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("length".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]]);
         let client: Arc<dyn LlmProvider> = provider.clone();
 
@@ -2418,15 +2399,8 @@ mod tests {
         message.push_tool_call(ToolCall::new(name.to_string(), json!({})));
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -2435,15 +2409,8 @@ mod tests {
         message.push_tool_call(ToolCall::new(name.to_string(), arguments));
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 

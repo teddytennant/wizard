@@ -959,10 +959,10 @@ where
                 };
                 match event {
                     Event::TextDelta { delta } if !delta.is_empty() => {
-                        return Ok(Some((text_chunk(delta, false), state)));
+                        return Ok(Some((ChatChunk::text(delta, false), state)));
                     }
                     Event::ReasoningDelta { delta } if !delta.is_empty() => {
-                        return Ok(Some((text_chunk(delta, true), state)));
+                        return Ok(Some((ChatChunk::text(delta, true), state)));
                     }
                     Event::ItemDone {
                         item:
@@ -1059,21 +1059,6 @@ where
     .boxed()
 }
 
-fn text_chunk(text: String, thinking: bool) -> ChatChunk {
-    ChatChunk {
-        message: Some(ChatMessage::assistant(text)),
-        images: Vec::new(),
-        thinking,
-        done: false,
-        done_reason: None,
-        eval_count: None,
-        prompt_eval_count: None,
-        cache: CacheTokens::NONE,
-        reasoning_eval_count: None,
-        billed_ticks: None,
-    }
-}
-
 fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
     let mut tool_calls = std::mem::take(&mut state.tool_calls);
     // The Responses API always sends a `call_id`; this only covers a proxy
@@ -1088,8 +1073,6 @@ fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
     content.extend(tool_calls.into_iter().map(ContentBlock::ToolUse));
     ChatChunk {
         message: Some(ChatMessage::new(Role::Assistant, content)),
-        images: Vec::new(),
-        thinking: false,
         done: true,
         // Only an early ending is reported; anything else stopped normally.
         done_reason: Some(
@@ -1108,7 +1091,7 @@ fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
             write: 0,
         },
         reasoning_eval_count: state.reasoning_tokens,
-        billed_ticks: None,
+        ..Default::default()
     }
 }
 

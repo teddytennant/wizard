@@ -2392,15 +2392,9 @@ mod tests {
     fn final_chunk(message: ChatMessage) -> ChatChunk {
         ChatChunk {
             message: Some(message),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("stop".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 
@@ -2474,15 +2468,9 @@ mod tests {
         assistant.push_tool_call(empty_argument_call("execute"));
         vec![ChatChunk {
             message: Some(assistant),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("length".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]
     }
 
@@ -2496,15 +2484,9 @@ mod tests {
         ));
         vec![ChatChunk {
             message: Some(assistant),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("tool_calls".to_string()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }]
     }
 
@@ -2695,15 +2677,9 @@ mod tests {
         let provider = Arc::new(ScriptedProvider::new(vec![
             vec![ChatChunk {
                 message: Some(cut_off),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
                 done_reason: Some("context_length_exceeded".to_string()),
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             }],
             // The compaction pass's own summary call.
             vec![final_chunk(ChatMessage::assistant("everything so far"))],

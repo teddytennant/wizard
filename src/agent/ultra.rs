@@ -1826,7 +1826,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::llm::{CacheTokens, ChatChunk, ChatRequest, ChatStream, ToolCall};
+    use crate::llm::{ChatChunk, ChatRequest, ChatStream, ToolCall};
     use crate::tools::{Tool, ToolError, ToolOutput};
 
     /// Temp dir removed on drop (mirrors the subagent tests').
@@ -2026,15 +2026,9 @@ mod tests {
 
             let chunk = ChatChunk {
                 message: Some(ChatMessage::assistant_turn(text, Vec::new(), tool_calls)),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
                 done_reason: Some("stop".to_string()),
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             };
             Ok(Box::pin(stream::iter(vec![Ok(chunk)])))
         }

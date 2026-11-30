@@ -448,7 +448,7 @@ mod tests {
     // The council's, not this file's: draining a stream to text is what every
     // candidate does, whatever it is a candidate of.
     use crate::agent::ultra::collect_text;
-    use crate::llm::{CacheTokens, ChatChunk};
+    use crate::llm::ChatChunk;
     use futures_util::stream;
     use std::sync::Mutex;
 
@@ -487,15 +487,9 @@ mod tests {
             self.seen.lock().unwrap().push(req.clone());
             let chunk = ChatChunk {
                 message: Some(ChatMessage::assistant(format!("answer from {}", self.tag))),
-                images: Vec::new(),
-                thinking: false,
                 done: true,
                 done_reason: Some("stop".to_string()),
-                eval_count: None,
-                prompt_eval_count: None,
-                cache: CacheTokens::NONE,
-                reasoning_eval_count: None,
-                billed_ticks: None,
+                ..Default::default()
             };
             Ok(Box::pin(stream::iter(vec![Ok(chunk)])))
         }
@@ -564,15 +558,9 @@ mod tests {
     fn chunk(text: &str, thinking: bool, done: bool) -> ChatChunk {
         ChatChunk {
             message: Some(ChatMessage::assistant(text)),
-            images: Vec::new(),
             thinking,
             done,
-            done_reason: None,
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         }
     }
 

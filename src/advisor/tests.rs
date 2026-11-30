@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use futures_util::stream;
 
 use super::*;
-use crate::llm::{CacheTokens, ChatChunk, ChatStream, Role};
+use crate::llm::{ChatChunk, ChatStream, Role};
 
 fn provider(name: &str, model: &str) -> ProviderConfig {
     ProviderConfig {
@@ -71,15 +71,9 @@ impl LlmProvider for Scripted {
         self.seen.lock().unwrap().push(request);
         let chunk = ChatChunk {
             message: Some(ChatMessage::assistant(self.reply)),
-            images: Vec::new(),
-            thinking: false,
             done: true,
             done_reason: Some("stop".into()),
-            eval_count: None,
-            prompt_eval_count: None,
-            cache: CacheTokens::NONE,
-            reasoning_eval_count: None,
-            billed_ticks: None,
+            ..Default::default()
         };
         Ok(Box::pin(stream::iter(vec![Ok(chunk)])))
     }
