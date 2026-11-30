@@ -118,17 +118,6 @@ impl KeyBindingListExt for [KeyBinding] {
     }
 }
 
-/// Plain printable text, not a Ctrl or Alt chord.
-pub fn is_plain_text_key(event: KeyEvent) -> bool {
-    matches!(
-        event,
-        KeyEvent { code: KeyCode::Char(ch), modifiers, .. }
-            if !ch.is_ascii_control()
-                && !modifiers.contains(KeyModifiers::CONTROL)
-                && !modifiers.contains(KeyModifiers::ALT)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

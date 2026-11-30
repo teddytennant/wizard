@@ -511,12 +511,6 @@ impl ChatLog {
         self.stream_emitted = false;
     }
 
-    pub fn flush_thought(&mut self) -> Vec<BoxedCell> {
-        let mut out: Vec<BoxedCell> = Vec::new();
-        self.flush_thought_into(&mut out);
-        out
-    }
-
     fn flush_thought_into(&mut self, out: &mut Vec<BoxedCell>) {
         let text = std::mem::take(&mut self.thought);
         if text.trim().is_empty() {

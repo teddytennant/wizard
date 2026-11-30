@@ -296,28 +296,6 @@ struct TableColumnMetrics {
     kind: TableColumnKind,
 }
 
-/// Render markdown with default wrapping behavior.
-///
-/// Use this when the caller does not have a concrete render width yet (for
-/// example, snapshot tests or contexts that intentionally defer wrapping). If
-/// a viewport width is known, prefer [`render_markdown_text_with_width`] so
-/// table fallback and line wrapping decisions match the visible terminal.
-pub fn render_markdown_text(input: &str) -> Text<'static> {
-    render_markdown_text_with_width(input, /*width*/ None)
-}
-
-/// Render markdown constrained to a known terminal width.
-///
-/// The renderer preserves columnar table structure while values remain
-/// scannable and falls back to key/value records when body rows cannot fit
-/// readably. Passing `None` keeps intrinsic line widths and disables
-/// width-driven wrapping in the markdown writer. Local file links render
-/// relative to the current process working directory.
-pub(crate) fn render_markdown_text_with_width(input: &str, width: Option<usize>) -> Text<'static> {
-    let cwd = std::env::current_dir().ok();
-    render_markdown_text_with_width_and_cwd(input, width, cwd.as_deref())
-}
-
 /// Render markdown with an explicit working directory for local file links.
 ///
 /// The `cwd` parameter controls how absolute local targets are shortened before display. Passing

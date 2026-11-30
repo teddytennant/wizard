@@ -488,18 +488,6 @@ impl TextArea {
         }
     }
 
-    /// True when Up would leave the text: the cursor is on the first wrapped row.
-    pub fn cursor_on_first_row(&self, width: u16) -> bool {
-        let lines = self.wrapped_lines(width);
-        Self::wrapped_line_index_by_start(&lines, self.cursor_pos).is_none_or(|i| i == 0)
-    }
-
-    pub fn cursor_on_last_row(&self, width: u16) -> bool {
-        let lines = self.wrapped_lines(width);
-        Self::wrapped_line_index_by_start(&lines, self.cursor_pos)
-            .is_none_or(|i| i + 1 >= lines.len())
-    }
-
     fn move_to_display_col_on_line(&mut self, line_start: usize, line_end: usize, target: usize) {
         let mut w = 0usize;
         for (i, g) in self.text[line_start..line_end].grapheme_indices(true) {

@@ -44,15 +44,6 @@ pub fn dark_palette() -> Palette {
     )
 }
 
-/// The light capture terminal: fg #1a1a1a on bg #ffffff.
-pub fn light_palette() -> Palette {
-    Palette::new(
-        Some((26, 26, 26)),
-        Some((255, 255, 255)),
-        ColorLevel::TrueColor,
-    )
-}
-
 /// Remove OSC sequences (terminal title writes), which byte comparisons ignore.
 pub fn strip_osc(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());

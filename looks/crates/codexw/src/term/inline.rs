@@ -127,18 +127,6 @@ impl<W: Write> InlineTerminal<W> {
     pub fn set_owned(&mut self, owned: bool) {
         self.owned = owned;
     }
-    /// The owned screen is entered and has the pointer.
-    pub fn owned_mouse_captured(&self) -> bool {
-        self.owned_state.mouse
-    }
-    pub fn pending_history_len(&self) -> usize {
-        self.pending_history.len()
-    }
-
-    /// Queue finalized lines for the scrollback; they are written at the start of the next draw.
-    pub fn queue_history(&mut self, lines: Vec<Line<'static>>) {
-        self.queue_history_with(lines, WrapPolicy::PreWrap);
-    }
 
     pub fn queue_history_with(&mut self, lines: Vec<Line<'static>>, policy: WrapPolicy) {
         self.pending_history
