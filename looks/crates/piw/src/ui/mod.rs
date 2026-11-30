@@ -68,36 +68,6 @@ pub fn line_width(l: &Line<'_>) -> usize {
     spans_width(&l.spans)
 }
 
-/// `left` + spaces + `right`, `right` flush to column `width`. When they do not fit, `left` is cut.
-pub fn spread(
-    mut left: Vec<Span<'static>>,
-    right: Vec<Span<'static>>,
-    width: usize,
-) -> Line<'static> {
-    let rw = spans_width(&right);
-    let lw = spans_width(&left);
-    if lw + rw + 2 > width {
-        left = tuikit::width::clip_spans(left, width.saturating_sub(rw + 2));
-    }
-    let lw = spans_width(&left);
-    let gap = width.saturating_sub(lw + rw);
-    left.push(Span::raw(" ".repeat(gap)));
-    left.extend(right);
-    Line::from(left)
-}
-
-/// Pad a row with spaces carrying `fill` up to `width`; a longer row is clipped.
-pub fn pad_to(l: Line<'static>, width: usize, fill: Style) -> Line<'static> {
-    let w = line_width(&l);
-    let mut spans = l.spans;
-    if w > width {
-        spans = tuikit::width::clip_spans(spans, width);
-    } else if w < width {
-        spans.push(Span::styled(" ".repeat(width - w), fill));
-    }
-    Line::from(spans)
-}
-
 /// Pi's `Box`: `pad_x` columns each side, `pad_y` blank rows above and below, `bg` behind every
 /// cell of every row up to the full width. Content rows must already fit `width - 2 * pad_x`.
 pub fn boxed(content: Lines, width: u16, pad_x: u16, pad_y: u16, bg: Style) -> Lines {

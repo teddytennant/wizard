@@ -27,11 +27,6 @@ pub fn render(src: &str, width: u16, theme: &PiTheme, base: Style) -> Lines {
     render_with(src, width, theme, base, &Options_ { preserve: user })
 }
 
-/// [`render`] with the user-message options forced on.
-pub fn render_user(src: &str, width: u16, theme: &PiTheme, base: Style) -> Lines {
-    render_with(src, width, theme, base, &Options_ { preserve: true })
-}
-
 /// Highlighted rows for `code` in `lang` (a fence info string or a language name). `None` when the
 /// language is unknown, in which case callers use `mdCodeBlock` or `toolOutput` for every row.
 pub fn highlight_code(
