@@ -111,6 +111,10 @@ jobs:
     name: GUI tests (windows)
     runs-on: windows-2022
     timeout-minutes: 90
+    # The same pin as the Windows build in release.yml, for the reason given
+    # there. The variable outranks gui/rust-toolchain.toml.
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1
     defaults:
       run:
         shell: pwsh
@@ -121,7 +125,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
         with:
-          toolchain: stable
+          toolchain: 1.99.1
       - name: Locate the Windows SDK shader compiler
         run: |
           $fxc = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" |

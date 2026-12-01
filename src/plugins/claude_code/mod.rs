@@ -5,9 +5,8 @@
 //! this provider never holds a credential and never opens a connection. Each
 //! model call spawns the user's own `claude -p` and reads its `stream-json`
 //! events; signing in is `claude auth login`, and whether that happened is
-//! whatever `claude auth status` says. Nothing on that path reads Claude
-//! Code's files; [`limits`] reads the sign-in to ask Anthropic what the plan
-//! has left, and is the only thing here that does.
+//! whatever `claude auth status` says. Nothing here reads Claude Code's
+//! credentials: [`limits`] asks `claude` for the plan's usage too.
 //!
 //! Wizard keeps its own prompt and tools. The child runs with `--tools ""`
 //! and Wizard's system prompt. A call that offers tools gets them as native
@@ -185,6 +184,32 @@ fn check_version(version: &str) -> Result<()> {
     }
 }
 
+/// The variables Claude Code signs in with ahead of its stored account.
+const KEY_VARS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/// Whether the child runs without [`KEY_VARS`], from the provider's
+/// `api_key_env`. An exported key outranks the subscription inside Claude Code
+/// and is billed by the token, so which of the two pays is the user's call:
+/// `""` leaves the keys out, a name lets Claude Code use them, and with
+/// neither an exported key is an error instead of a guess.
+fn leave_keys_out(api_key_env: Option<&str>, exported: Option<&str>) -> Result<bool> {
+    match (api_key_env, exported) {
+        (Some(name), _) => Ok(name.trim().is_empty()),
+        (None, None) => Ok(false),
+        (None, Some(var)) => bail!(
+            "{var} is set, so Claude Code would bill that key instead of your subscription. \
+             Unset it, or set api_key_env on the claude-code provider in ~/.wizard/config.toml: \
+             \"\" to use the subscription, \"{var}\" to use the key"
+        ),
+    }
+}
+
+fn exported_key() -> Option<&'static str> {
+    KEY_VARS
+        .into_iter()
+        .find(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()))
+}
+
 /// What a run that cannot ask is told: one line naming the command to run.
 fn ready(cli: Option<&Cli>) -> Result<()> {
     let cli = cli.ok_or_else(not_installed)?;
@@ -214,11 +239,13 @@ fn not_installed() -> anyhow::Error {
 struct ClaudeCodeProvider {
     cli: Option<Cli>,
     model: String,
+    api_key_env: Option<String>,
 }
 
 #[async_trait]
 impl LlmProvider for ClaudeCodeProvider {
     async fn health(&self) -> Result<()> {
+        leave_keys_out(self.api_key_env.as_deref(), exported_key())?;
         let cli = self.cli.clone();
         tokio::task::spawn_blocking(move || ready(cli.as_ref()))
             .await
@@ -237,7 +264,9 @@ impl LlmProvider for ClaudeCodeProvider {
 
     async fn list_models(&self) -> Result<Vec<String>> {
         let cli = self.cli.as_ref().ok_or_else(not_installed)?;
-        tokio::time::timeout(LIST_TIMEOUT, read_models(cli))
+        // A key can offer other models than the subscription does.
+        let keyless = leave_keys_out(self.api_key_env.as_deref(), exported_key())?;
+        tokio::time::timeout(LIST_TIMEOUT, read_models(cli, keyless))
             .await
             .context("Claude Code took too long to list its models")?
     }
@@ -248,8 +277,9 @@ impl LlmProvider for ClaudeCodeProvider {
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
         let cli = self.cli.as_ref().ok_or_else(not_installed)?;
+        let keyless = leave_keys_out(self.api_key_env.as_deref(), exported_key())?;
         if !request.tools.is_empty() {
-            return session::chat(cli, request).await;
+            return session::chat(cli, request, keyless).await;
         }
         let (system, input) = encode(&request.messages);
 
@@ -271,7 +301,7 @@ impl LlmProvider for ClaudeCodeProvider {
         if let Some(effort) = request.options.and_then(|options| options.reasoning_effort) {
             command.args(["--effort", &effort]);
         }
-        let mut child = without_api_keys(&mut command)
+        let mut child = child_env(&mut command, keyless)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -311,7 +341,7 @@ impl LlmProvider for ClaudeCodeProvider {
 /// The models the installed `claude` offers this user, by id and in its order.
 /// It answers the handshake an SDK opens with, so no model is called and
 /// nothing is saved.
-async fn read_models(cli: &Cli) -> Result<Vec<String>> {
+async fn read_models(cli: &Cli, keyless: bool) -> Result<Vec<String>> {
     let ask = json!({
         "type": "control_request",
         "request_id": "models",
@@ -323,7 +353,7 @@ async fn read_models(cli: &Cli) -> Result<Vec<String>> {
         .args(["--output-format", "stream-json", "--verbose"])
         .args(["--tools", "", "--strict-mcp-config", "--safe-mode"])
         .args(["--disable-slash-commands", "--no-session-persistence"]);
-    let mut child = without_api_keys(&mut command)
+    let mut child = child_env(&mut command, keyless)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -365,17 +395,20 @@ fn offered(models: &Value) -> Option<Vec<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-/// An exported API key would outrank the subscription sign-in inside Claude
-/// Code and bill the turn to it instead.
+/// The child's environment: the user's own, less [`KEY_VARS`] when they asked
+/// for that (see [`leave_keys_out`]).
 ///
 /// The Bedrock, Vertex and Foundry variables the shell exported pass through
 /// untouched, and the ones `/setup-bedrock` and `/setup-vertex` saved to
 /// `~/.wizard/settings.json` are added (see [`crate::cloudroute`]).
-fn without_api_keys(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
+fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio::process::Command {
     crate::cloudroute::apply(command);
+    if keyless {
+        for var in KEY_VARS {
+            command.env_remove(var);
+        }
+    }
     command
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
 }
 
 /// One `claude -p` run, alive until its stream is dropped.
@@ -493,10 +526,7 @@ fn decode(event: &Value) -> Result<Option<ChatChunk>> {
         Some("stream_event") => Ok(delta_chunk(&event["event"])),
         Some("result") => {
             if event["is_error"].as_bool().unwrap_or(false) {
-                bail!(
-                    "Claude Code: {}",
-                    event["result"].as_str().unwrap_or("the turn failed")
-                );
+                return Err(turn_error(event));
             }
             Ok(Some(final_chunk(
                 &event["usage"],
@@ -505,6 +535,26 @@ fn decode(event: &Value) -> Result<Option<ChatChunk>> {
             )))
         }
         _ => Ok(None),
+    }
+}
+
+/// A failed `result` event, in Claude Code's words. It carries the API's HTTP
+/// status when there was one, so a rejected sign-in ends the run instead of
+/// being retried like an outage. Signed out, no request was made to have a
+/// status, and nothing but the text says so.
+fn turn_error(event: &Value) -> anyhow::Error {
+    let said = event["result"].as_str().unwrap_or("the turn failed");
+    if said.starts_with("Not logged in") {
+        let message = format!("Claude Code is not signed in. Run: {LOGIN_COMMAND}");
+        return crate::llm::http_error_with_retry_after(401, message, None);
+    }
+    let message = format!("Claude Code: {said}");
+    match event["api_error_status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok())
+    {
+        Some(status) => crate::llm::http_error_with_retry_after(status, message, None),
+        None => anyhow!(message),
     }
 }
 
@@ -549,6 +599,7 @@ pub fn descriptor() -> ProviderDescriptor {
             Ok(Arc::new(ClaudeCodeProvider {
                 cli: Cli::find(),
                 model: config.model.clone(),
+                api_key_env: config.api_key_env.clone(),
             }))
         },
     )
@@ -670,6 +721,7 @@ mod tests {
         ClaudeCodeProvider {
             cli: Cli::find_in(Some(&fake.path()), None),
             model: "sonnet".to_string(),
+            api_key_env: Some(String::new()),
         }
     }
 
@@ -845,7 +897,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_result_fails_the_turn_with_claude_codes_own_words() {
+    async fn a_signed_out_claude_fails_the_turn_for_good() {
         let fake = FakeClaude::signed_in();
         fake.write(
             "events",
@@ -857,7 +909,22 @@ mod tests {
             .await
             .expect("stream starts");
         let err = stream.next().await.expect("an item").expect_err("fails");
-        assert!(err.to_string().contains("Not logged in"), "{err}");
+        assert!(err.to_string().contains("claude auth login"), "{err}");
+        assert!(!crate::agent::error_is_transient(&err));
+    }
+
+    #[test]
+    fn a_rejected_sign_in_is_final_and_an_outage_is_retried() {
+        let transient = |status: Value| {
+            let event = json!({"is_error": true, "result": "No", "api_error_status": status});
+            let err = turn_error(&event);
+            assert!(err.to_string().contains("Claude Code: No"), "{err}");
+            crate::agent::error_is_transient(&err)
+        };
+        assert!(!transient(json!(401)));
+        for status in [json!(429), json!(529), Value::Null] {
+            assert!(transient(status.clone()), "{status}");
+        }
     }
 
     #[tokio::test]
@@ -871,6 +938,34 @@ mod tests {
             .expect("stream starts");
         let err = stream.next().await.expect("an item").expect_err("fails");
         assert!(err.to_string().contains("exited before"), "{err}");
+    }
+
+    #[test]
+    fn an_exported_key_is_used_or_left_out_only_when_the_user_says_which() {
+        let key = Some("ANTHROPIC_API_KEY");
+        assert!(leave_keys_out(Some(""), key).unwrap());
+        assert!(!leave_keys_out(Some("ANTHROPIC_API_KEY"), key).unwrap());
+        assert!(!leave_keys_out(None, None).unwrap());
+        let err = leave_keys_out(None, key).unwrap_err().to_string();
+        assert!(err.contains("ANTHROPIC_API_KEY is set"), "{err}");
+        assert!(err.contains("api_key_env"), "{err}");
+    }
+
+    #[test]
+    fn keys_leave_the_childs_environment_only_when_asked() {
+        let removed = |keyless| {
+            let mut command = tokio::process::Command::new("claude");
+            child_env(&mut command, keyless);
+            command
+                .as_std()
+                .get_envs()
+                .filter(|(name, value)| {
+                    value.is_none() && KEY_VARS.iter().any(|var| *name == OsStr::new(var))
+                })
+                .count()
+        };
+        assert_eq!(removed(true), 2);
+        assert_eq!(removed(false), 0);
     }
 
     #[test]

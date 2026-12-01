@@ -62,9 +62,9 @@ enum Next {
     User(Value),
 }
 
-pub async fn chat(cli: &Cli, request: ChatRequest) -> Result<ChatStream> {
+pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<ChatStream> {
     let (system, _) = split_system(&request.messages);
-    let key = key(cli, &request, &system);
+    let key = key(cli, &request, &system, keyless);
 
     let mut session = match take(key, &request.messages) {
         Some((mut session, next)) => {
@@ -80,7 +80,7 @@ pub async fn chat(cli: &Cli, request: ChatRequest) -> Result<ChatStream> {
         }
         None => {
             tracing::debug!(messages = request.messages.len(), "starting a claude child");
-            let mut session = Session::open(cli, &request, &system, key).await?;
+            let mut session = Session::open(cli, &request, &system, key, keyless).await?;
             session.send(&encode(&request.messages).1).await?;
             session
         }
@@ -105,12 +105,13 @@ pub async fn chat(cli: &Cli, request: ChatRequest) -> Result<ChatStream> {
     )))
 }
 
-fn key(cli: &Cli, request: &ChatRequest, system: &str) -> u64 {
+fn key(cli: &Cli, request: &ChatRequest, system: &str, keyless: bool) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     cli.program.hash(&mut hasher);
     request.model.hash(&mut hasher);
     effort(request).hash(&mut hasher);
     system.hash(&mut hasher);
+    keyless.hash(&mut hasher);
     serde_json::to_string(&request.tools)
         .unwrap_or_default()
         .hash(&mut hasher);
@@ -143,7 +144,13 @@ fn keep(mut session: Session) {
 }
 
 impl Session {
-    async fn open(cli: &Cli, request: &ChatRequest, system: &str, key: u64) -> Result<Self> {
+    async fn open(
+        cli: &Cli,
+        request: &ChatRequest,
+        system: &str,
+        key: u64,
+        keyless: bool,
+    ) -> Result<Self> {
         let bridge = Bridge::start(&request.tools).await?;
         let write = |text: &str| -> Result<tempfile::NamedTempFile> {
             let mut file = tempfile::NamedTempFile::new()?;
@@ -171,7 +178,7 @@ impl Session {
             command.args(["--effort", effort]);
         }
         // Wizard already bounds how long a tool runs and how much it returns.
-        let mut child = super::without_api_keys(&mut command)
+        let mut child = super::child_env(&mut command, keyless)
             .env("MCP_TOOL_TIMEOUT", "86400000")
             .env("MAX_MCP_OUTPUT_TOKENS", "1000000")
             .stdin(Stdio::piped())
@@ -296,10 +303,7 @@ impl Session {
                 }
                 Some("result") => {
                     if event["is_error"].as_bool().unwrap_or(false) {
-                        bail!(
-                            "Claude Code: {}",
-                            event["result"].as_str().unwrap_or("the turn failed")
-                        );
+                        return Err(super::turn_error(&event));
                     }
                     let usage = if self.usage.is_null() {
                         &event["usage"]
@@ -372,7 +376,9 @@ mod tests {
     }
 
     async fn reply(cli: &Cli, messages: &[ChatMessage]) -> (String, ChatChunk) {
-        let stream = chat(cli, request(messages.to_vec())).await.expect("starts");
+        let stream = chat(cli, request(messages.to_vec()), false)
+            .await
+            .expect("starts");
         let chunks: Vec<ChatChunk> = stream.map(|chunk| chunk.expect("chunk")).collect().await;
         let text = chunks
             .iter()

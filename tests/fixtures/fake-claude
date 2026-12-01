@@ -22,6 +22,14 @@ case "$1 $2" in
         [ "$1" = --mcp-config ] && mcp=$2
         shift
     done
+    if [ -e "$here/usage" ]; then
+        # Control requests: answered with the input still open, as claude does.
+        IFS= read -r init
+        IFS= read -r ask
+        printf '%s\n%s\n' "$init" "$ask" >"$here/stdin"
+        cat "$here/usage"
+        exit
+    fi
     if [ -z "$mcp" ]; then
         cat >"$here/stdin"
         cat "$here/events"

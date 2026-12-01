@@ -732,23 +732,20 @@ Cursor (Ultra)
   running one out. A token about to expire skips the call.
 - **Claude** and **Cursor** are reported only once you have added them with
   `/provider`. Their sign-ins belong to `claude` and `cursor-agent`, which you
-  may have on the machine for reasons that have nothing to do with Wizard, so
-  reading another tool's credential follows you asking for it rather than the
-  file being there.
-- **Claude** comes from `api.anthropic.com/api/oauth/usage` with the token in
-  `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`), the same numbers
-  Claude Code's own `/usage` shows: the 5-hour and weekly windows, a third for
-  Opus on plans that meter one, and the week split across Claude Code, chats
-  and the rest. On macOS the sign-in can be in the Keychain instead, which
-  Wizard does not open; the block says so.
+  may have on the machine for reasons that have nothing to do with Wizard.
+- **Claude** comes from `claude` itself. Wizard starts it and asks for the data
+  behind its own `/usage`: the 5-hour and weekly windows, a third for Opus on
+  plans that meter one, and the week split across Claude Code, chats and the
+  rest. No message is sent, so it costs no tokens, and Wizard never reads the
+  sign-in. It works the same when macOS keeps the sign-in in the Keychain. An
+  older Claude Code that cannot answer says to run `claude update`.
 - **Cursor** comes from `cursor.com/api/usage-summary` with the session in
   `~/.config/cursor/auth.json`: the billing cycle's included usage, and the
   auto and API meters behind the two sentences the dashboard prints. The
   percents are Cursor's own, not a ratio of the dollar figures beside them. A
   plan with no metered limit, and on-demand usage being on, each say so.
-- Neither read refreshes the sign-in it borrows. Claude Code's refresh token
-  is single-use, so spending it here would sign out the `claude` you work in;
-  an expired token is a note instead.
+- The Cursor read never refreshes the sign-in it borrows. An expired token is
+  a note instead.
 - A subscription that is signed in but has no reading says so rather than
   showing 0%: `no request yet this session; limits show after the first reply`.
 
