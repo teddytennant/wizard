@@ -852,11 +852,11 @@ fn footer(app: &App) -> Line {
     let said = |now: &str, what: Setting| {
         let now = if now == "default" { "" } else { now };
         match app.wanted.iter().find(|(w, _)| *w == what) {
-            Some((_, to)) => format!("{now} → {}{when}", model_name(to)),
+            Some((_, to)) => format!("{now} → {}{when}", shown_model(app, to)),
             None => now.to_string(),
         }
     };
-    let model = said(&model_name(&app.cfg.model), Setting::Model);
+    let model = said(&shown_model(app, &app.cfg.model), Setting::Model);
     let effort = said(&app.cfg.effort, Setting::Effort);
     let chat = match app.cfg.mode.as_str() {
         "genie" => "",
@@ -992,6 +992,17 @@ fn gauge(app: &App) -> Vec<text::Span> {
 
 pub fn model_name(id: &str) -> String {
     id.rsplit('/').next().unwrap_or(id).to_string()
+}
+
+/// The model's name where wizard gives it one (`Opus 5.5`), and its id without the provider
+/// where the name is only that.
+fn shown_model(app: &App, id: &str) -> String {
+    let tag = model_name(id);
+    let named = app.cfg.models.iter().find(|m| m.id == id);
+    match named.map(|m| m.name.trim()) {
+        Some(name) if !name.is_empty() && !name.starts_with(&tag) => name.to_string(),
+        _ => tag,
+    }
 }
 
 fn permission_rows(app: &App, room: usize) -> Vec<Line> {
