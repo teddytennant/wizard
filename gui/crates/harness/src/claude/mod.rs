@@ -43,6 +43,7 @@
 //! - Interrupt: cancelling [`RunControls::interrupt`] tears the runtime down —
 //!   the interrupt control request, then SIGTERM and SIGKILL.
 
+mod account;
 pub mod catalog;
 mod discovery;
 mod normalize;
@@ -291,7 +292,7 @@ impl ClaudeHarness {
         self.initialize
             .get(
                 || self.model_context().map(|c| c.unwrap().key()),
-                || self.probe_initialize(None),
+                || self.probe(None, None),
             )
             .await
     }
@@ -301,13 +302,19 @@ impl ClaudeHarness {
         cwd: Option<&std::path::Path>,
     ) -> Result<Vec<SlashCommand>, HarnessError> {
         let response = match cwd {
-            Some(cwd) => self.probe_initialize(Some(cwd)).await?,
+            Some(cwd) => self.probe(Some(cwd), None).await?,
             None => self.initialize().await?,
         };
         Ok(parse_initialize_commands(&response))
     }
 
-    async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
+    /// Start a child, initialize it, and return its answer: to `then` when
+    /// there is one, else to the initialize itself.
+    async fn probe(
+        &self,
+        cwd: Option<&std::path::Path>,
+        then: Option<Value>,
+    ) -> Result<Value, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut cmd = Command::new(&exe);
         if let Some(cwd) = cwd {
@@ -340,16 +347,22 @@ impl ClaudeHarness {
             return Err(HarnessError::Protocol("claude child has no stdio".into()));
         };
         const PROBE_ID: &str = "zeron-command-probe";
+        const THEN_ID: &str = "zeron-then-probe";
+        let wanted = if then.is_some() { THEN_ID } else { PROBE_ID };
+        let initialize = serde_json::json!({ "subtype": "initialize" });
+        let requests = std::iter::once((PROBE_ID, initialize)).chain(then.map(|r| (THEN_ID, r)));
         let discovery = async {
-            let request = serde_json::json!({
-                "type": "control_request",
-                "request_id": PROBE_ID,
-                "request": { "subtype": "initialize" },
-            });
-            stdin
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .map_err(HarnessError::Io)?;
+            for (id, request) in requests {
+                let request = serde_json::json!({
+                    "type": "control_request",
+                    "request_id": id,
+                    "request": request,
+                });
+                stdin
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await
+                    .map_err(HarnessError::Io)?;
+            }
             stdin.flush().await.map_err(HarnessError::Io)?;
             let mut lines = BufReader::new(stdout).lines();
             while let Some(line) = lines.next_line().await.map_err(HarnessError::Io)? {
@@ -360,20 +373,20 @@ impl ClaudeHarness {
                     continue;
                 }
                 let response = frame.get("response").cloned().unwrap_or(Value::Null);
-                if response.get("request_id").and_then(Value::as_str) != Some(PROBE_ID) {
+                if response.get("request_id").and_then(Value::as_str) != Some(wanted) {
                     continue;
                 }
                 if response.get("subtype").and_then(Value::as_str) == Some("error") {
                     let msg = response
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("initialize control request failed");
+                        .unwrap_or("control request failed");
                     return Err(HarnessError::Protocol(msg.into()));
                 }
                 return Ok(response);
             }
             Err(HarnessError::Protocol(
-                "claude exited before answering the initialize control request".into(),
+                "claude exited before answering the control request".into(),
             ))
         };
         let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;

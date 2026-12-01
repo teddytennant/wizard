@@ -212,16 +212,20 @@ pub fn reports_usage(harness: HarnessId) -> bool {
     harness != HarnessId::Antigravity
 }
 
-/// Providers whose agent holds exactly ONE login (Antigravity): once it is
+/// Providers whose agent holds exactly ONE login: once it is
 /// connected there is nothing to add — signing in again only re-confirms it.
 pub fn keeps_one_login(harness: HarnessId) -> bool {
-    harness == HarnessId::Antigravity
+    matches!(harness, HarnessId::Antigravity | HarnessId::ClaudeCode)
 }
 
 /// Whether zeron switches this agent's logins. Hermes rotates through its
-/// own credential pool (listed, never reordered); Antigravity keeps one.
+/// own credential pool (listed, never reordered); Antigravity and Claude Code
+/// keep one.
 pub fn switches_accounts(harness: HarnessId) -> bool {
-    !matches!(harness, HarnessId::Hermes | HarnessId::Antigravity)
+    !matches!(
+        harness,
+        HarnessId::Hermes | HarnessId::Antigravity | HarnessId::ClaudeCode
+    )
 }
 
 /// A standing note under a provider's Accounts label, for an agent whose
@@ -230,6 +234,10 @@ pub fn switches_accounts(harness: HarnessId) -> bool {
 /// its entries. Pure.
 pub fn provider_note(harness: HarnessId) -> Option<&'static str> {
     match harness {
+        HarnessId::ClaudeCode => Some(
+            "Claude Code keeps its own login. To change it, run `claude auth login` or \
+             `claude auth logout`.",
+        ),
         HarnessId::Hermes => Some(
             "Hermes manages its own credential pool and rotates through it. Accounts added \
              here go through `hermes auth add`; remove one with `hermes auth remove`.",
@@ -295,8 +303,8 @@ pub fn add_option_label(harness: HarnessId, option: LoginOption, empty: bool) ->
 fn login_copy(harness: HarnessId, provider: Option<&str>) -> &'static str {
     match (harness, provider) {
         (HarnessId::ClaudeCode, _) => {
-            "Finish signing in to Claude in your browser. The new login is saved next to \
-             your current one — nothing changes until you switch."
+            "Finish signing in to Claude in the browser Claude Code opens. If none opens, run \
+             `claude auth login` in a terminal."
         }
         (HarnessId::Codex, _) => {
             "Finish signing in to ChatGPT in your browser. The new login is saved next to \
@@ -1112,8 +1120,6 @@ impl AccountsPage {
         }
         let note = if !account.switchable && switches_accounts(account.harness) {
             match account.harness {
-                // Keychain denied: the login is there, its secret isn't.
-                HarnessId::ClaudeCode => "Credentials unavailable".to_string(),
                 // An opaque token whose account couldn't be looked up.
                 _ => "Couldn't identify this login".to_string(),
             }
@@ -2351,6 +2357,10 @@ mod tests {
         // Antigravity has no quota to show and keeps a single login.
         assert!(!reports_usage(HarnessId::Antigravity) && reports_usage(HarnessId::Codex));
         assert!(keeps_one_login(HarnessId::Antigravity) && !keeps_one_login(HarnessId::Cursor));
+        // Claude Code keeps its own login, with its usage.
+        let claude = HarnessId::ClaudeCode;
+        assert!(keeps_one_login(claude) && !switches_accounts(claude) && reports_usage(claude));
+        assert!(provider_note(claude).is_some_and(|n| n.contains("claude auth login")));
         // Hermes rotates its own pool; zeron never switches it, and says so.
         assert!(!switches_accounts(HarnessId::Hermes) && switches_accounts(HarnessId::Grok));
         assert!(provider_note(HarnessId::Hermes).is_some_and(|n| n.contains("hermes auth add")));

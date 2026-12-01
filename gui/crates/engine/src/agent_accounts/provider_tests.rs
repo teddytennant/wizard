@@ -127,10 +127,6 @@ fn accounts_with(root: &Path, endpoints: ProbeEndpoints) -> (AgentAccounts, Agen
 /// Endpoints that all point at `base` (a mock), with slot refresh allowed.
 fn mocked(base: &str) -> ProbeEndpoints {
     ProbeEndpoints {
-        claude_usage: format!("{base}/api/oauth/usage"),
-        claude_token: format!("{base}/v1/oauth/token"),
-        claude_loopback_token: format!("{base}/v1/oauth/token"),
-        claude_profile: format!("{base}/api/oauth/profile"),
         codex_usage: format!("{base}/backend-api/wham/usage"),
         grok_usage: format!("{base}/v1/billing?format=credits"),
         github_api: base.to_string(),
@@ -446,7 +442,6 @@ async fn a_rejected_saved_grok_token_refreshes_once_against_its_issuer() {
         account_key: "user-a".into(),
         profile: detected.profile,
         credentials: detected.credentials.unwrap(),
-        claude_config: None,
         saved_at: 1,
         created_at: None,
         store_key: detected.store_key,
@@ -792,44 +787,20 @@ async fn pi_swaps_under_its_lockfile_and_groups_rows_per_provider() {
 }
 
 #[tokio::test]
-async fn an_opaque_pi_claude_token_is_identified_once_then_matched_by_token() {
-    let server = MockServer::start(|_, path, _| match path {
-        "/api/oauth/profile" => (
-            200,
-            serde_json::json!({
-                "account": { "uuid": "acct-uuid", "email_address": "claude@example.com" },
-                "organization": { "name": "Org", "organization_type": "claude_max",
-                                  "rate_limit_tier": "default_claude_max_20x" },
-            })
-            .to_string(),
-        ),
-        _ => (404, String::new()),
-    })
-    .await;
+async fn pis_claude_login_is_never_listed_saved_or_sent() {
     let tmp = tempfile::tempdir().unwrap();
-    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
-    let file = config.pi_agent_dir.join("auth.json");
-    let entry = |refresh: &str| {
-        serde_json::json!({ "anthropic": {
-            "type": "oauth", "access": "opaque-access", "refresh": refresh, "expires": 1,
-        }})
-        .to_string()
-    };
-    write(&file, &entry("r1"));
-    let pi = rows(&accounts.list(false).await.unwrap(), HarnessId::Pi);
-    assert_eq!(pi.len(), 1);
-    assert_eq!(pi[0].email.as_deref(), Some("claude@example.com"));
-    assert_eq!(pi[0].plan_label.as_deref(), Some("Claude Max 20×"));
-    assert!(pi[0].active && pi[0].switchable);
-    assert_eq!(server.hits("GET /api/oauth/profile"), 1);
-    // The same token again: matched to its slot, no network.
-    accounts.list(false).await.unwrap();
-    assert_eq!(server.hits("GET /api/oauth/profile"), 1);
-    // Pi refreshed (new pair): one more lookup, SAME account.
-    write(&file, &entry("r2"));
-    let pi = rows(&accounts.list(false).await.unwrap(), HarnessId::Pi);
-    assert_eq!(pi.len(), 1);
-    assert_eq!(server.hits("GET /api/oauth/profile"), 2);
+    let config = AgentAccountsConfig::isolated(tmp.path());
+    std::fs::create_dir_all(&config.pi_agent_dir).unwrap();
+    let store = config.pi_agent_dir.join("auth.json");
+    let live = serde_json::json!({ "anthropic": {
+        "type": "oauth", "access": "opaque", "refresh": "secret", "expires": 1,
+    }});
+    std::fs::write(&store, live.to_string()).unwrap();
+    let accounts = AgentAccounts::new(config.clone());
+    let snapshot = accounts.list(true).await.unwrap();
+    assert!(snapshot.accounts.is_empty(), "{:?}", snapshot.accounts);
+    assert!(accounts.read_slots(HarnessId::Pi).is_empty());
+    assert_eq!(read_json(&store).unwrap(), live, "Pi's own login stays");
 }
 
 #[tokio::test]
@@ -1191,7 +1162,6 @@ async fn keyed_logins_probe_the_vendor_behind_them() {
             auth_kind: AgentAuthKind::Oauth,
         },
         credentials: serde_json::json!({ "type": "oauth", "access": "copilot-session", "refresh": "gho_x" }),
-        claude_config: None,
         saved_at: 1,
         created_at: None,
         store_key: Some("github-copilot".into()),

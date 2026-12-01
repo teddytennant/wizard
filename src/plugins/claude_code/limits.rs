@@ -1,62 +1,35 @@
 //! The Claude subscription's plan limits: the session and weekly windows
 //! Claude Code shows in its own `/usage`.
 //!
-//! The provider itself never reads Claude Code's files (see the module docs).
-//! This does, and only this: `/usage` has no other way to the numbers, since
-//! `claude` has no subcommand that prints them and a `claude -p` run to ask
-//! would spend the window it is reporting on.
-//!
-//! `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`) holds the OAuth
-//! access token Claude Code signed in with. `GET /api/oauth/usage` on
-//! `api.anthropic.com` answers it with `five_hour`, `seven_day` and
+//! They come from `claude` itself. Its `stream-json` control channel answers
+//! `get_usage` with the data behind that screen: `five_hour`, `seven_day` and
 //! `seven_day_opus`, each `utilization` (0-100) and `resets_at`, plus a
 //! `seven_day_breakdown` splitting the week across Claude Code, chats and the
-//! rest. Reading costs no tokens.
-//!
-//! The token is read, never refreshed. Claude Code's refresh token is
-//! single-use: spending it here would sign out the `claude` the user actually
-//! works in. An expired token is a note instead.
+//! rest. No user message is sent, so it runs no turn and costs no tokens.
+//! Wizard never sees the sign-in.
 
-#[cfg(not(test))]
-use std::path::PathBuf;
+#[cfg(any(not(test), unix))]
+use std::process::Stdio;
 
 use serde_json::Value;
+#[cfg(any(not(test), unix))]
+use serde_json::json;
+#[cfg(any(not(test), unix))]
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[cfg(any(not(test), unix))]
+use super::Cli;
 use crate::subscription_usage::{LimitWindow, ProductShare, Source, Subscription, plan_label};
 
-/// The usage endpoint. Fixed rather than derived from a configured base URL,
-/// so the bearer only ever goes to Anthropic.
 #[cfg(not(test))]
-const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-/// The beta header Claude Code's own OAuth calls carry.
-#[cfg(not(test))]
-const OAUTH_BETA: &str = "oauth-2025-04-20";
-#[cfg(not(test))]
-const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// What the block says when `claude` is not signed in on this machine.
-#[cfg(not(test))]
-const NOT_SIGNED_IN: &str = "not signed in; run `claude auth login`";
-
-/// The sign-in as Claude Code stored it. Only these three fields are read;
-/// the tokens never leave this module.
-#[cfg(not(test))]
-#[derive(Debug, Clone)]
-struct StoredTokens {
-    access_token: String,
-    /// Unix milliseconds, as Claude Code writes it.
-    expires_at: Option<i64>,
-    /// `pro`, `max`, … as the sign-in named it.
-    subscription_type: Option<String>,
-}
+const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// `/usage`'s Claude block. Always a block: this is only asked once the user
 /// has added Claude Code as a provider, so "nothing to report" is an answer
 /// they are owed rather than a row to hide.
 ///
-/// Tests never reach the network: the suite dispatches every slash command,
-/// and a live call would spend the session of whoever runs it. The parsing
-/// below is tested with a captured body.
+/// Tests never run the real `claude`: the suite dispatches every slash
+/// command. They call [`fetch`] with a fake one instead.
 pub async fn subscription() -> Option<Subscription> {
     #[cfg(test)]
     {
@@ -64,94 +37,89 @@ pub async fn subscription() -> Option<Subscription> {
     }
     #[cfg(not(test))]
     {
-        let stored = match read_credentials() {
-            Ok(stored) => stored,
-            Err(reason) => {
-                return Some(Subscription {
-                    note: Some(reason),
-                    ..Subscription::new("claude", "Claude")
-                });
-            }
+        let cli = Cli::find();
+        let checked = cli.clone();
+        let ready = tokio::task::spawn_blocking(move || super::ready(checked.as_ref())).await;
+        let cli = match (ready, cli) {
+            (Ok(Ok(())), Some(cli)) => cli,
+            (Ok(Err(err)), _) => return Some(unread(err.to_string())),
+            _ => return Some(unread("the Claude Code check failed".to_string())),
         };
-        let plan = stored.subscription_type.clone();
-        Some(to_subscription(fetch(&stored).await, plan))
+        let usage = tokio::time::timeout(USAGE_TIMEOUT, fetch(&cli))
+            .await
+            .unwrap_or_else(|_| Err("Claude Code did not answer".to_string()));
+        Some(match usage {
+            Ok(usage) => {
+                let plan = usage["subscription_type"].as_str().map(str::to_string);
+                to_subscription(Ok(usage["rate_limits"].clone()), plan)
+            }
+            Err(reason) => to_subscription(Err(reason), None),
+        })
     }
 }
 
-/// Where Claude Code keeps the sign-in, honouring `CLAUDE_CONFIG_DIR`.
 #[cfg(not(test))]
-fn credentials_path() -> Option<PathBuf> {
-    crate::config::claude::claude_dir().map(|dir| dir.join(".credentials.json"))
+fn unread(reason: String) -> Subscription {
+    Subscription {
+        note: Some(reason),
+        ..Subscription::new("claude", "Claude")
+    }
 }
 
-/// Read the stored sign-in. The `Err` is the sentence the block shows, so it
-/// names what is missing rather than how the read failed.
-#[cfg(not(test))]
-fn read_credentials() -> Result<StoredTokens, String> {
-    let path = credentials_path().ok_or_else(|| NOT_SIGNED_IN.to_string())?;
-    let raw = std::fs::read_to_string(&path).map_err(|_| {
-        if cfg!(target_os = "macos") {
-            // Claude Code on macOS can keep the sign-in in the Keychain
-            // instead, which is not ours to open.
-            format!(
-                "{NOT_SIGNED_IN}, or the sign-in is in the macOS Keychain rather than {}",
-                path.display()
-            )
-        } else {
-            NOT_SIGNED_IN.to_string()
+/// Ask `cli` for the plan's usage. Keys are left out of this one call because
+/// it asks about the subscription and bills nothing.
+#[cfg(any(not(test), unix))]
+async fn fetch(cli: &Cli) -> Result<Value, String> {
+    let mut command = tokio::process::Command::new(&cli.program);
+    command
+        .args(["-p", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--tools", "", "--strict-mcp-config"])
+        .args(["--setting-sources", "", "--disable-slash-commands"])
+        .arg("--no-session-persistence");
+    let mut child = super::child_env(&mut command, true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("starting {}: {err}", cli.program.display()))?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("claude has no stdin or stdout".to_string());
+    };
+    // `skip_behaviors` leaves out a scan of every local session, which takes
+    // seconds and is not read here.
+    for (id, request) in [
+        ("init", json!({"subtype": "initialize"})),
+        (
+            "usage",
+            json!({"subtype": "get_usage", "skip_behaviors": true}),
+        ),
+    ] {
+        let line = json!({"type": "control_request", "request_id": id, "request": request});
+        stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .map_err(|_| "Claude Code closed its input".to_string())?;
+    }
+    let mut lines = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let reply = &event["response"];
+        if event["type"] != "control_response" || reply["request_id"] != "usage" {
+            continue;
         }
-    })?;
-    let body: Value = serde_json::from_str(&raw)
-        .map_err(|_| format!("{} is not readable JSON", path.display()))?;
-    let oauth = body.get("claudeAiOauth").unwrap_or(&body);
-    let access_token = oauth
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| NOT_SIGNED_IN.to_string())?;
-    Ok(StoredTokens {
-        access_token: access_token.to_string(),
-        expires_at: oauth.get("expiresAt").and_then(Value::as_i64),
-        subscription_type: oauth
-            .get("subscriptionType")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|plan| !plan.is_empty())
-            .map(str::to_string),
-    })
+        if reply["subtype"] != "success" {
+            return Err("this Claude Code does not report usage; run `claude update`".to_string());
+        }
+        return Ok(reply["response"].clone());
+    }
+    Err("Claude Code exited without reporting usage".to_string())
 }
 
-/// Ask the usage endpoint with the stored token, read-only.
-#[cfg(not(test))]
-async fn fetch(stored: &StoredTokens) -> Result<Value, String> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    if stored.expires_at.is_some_and(|at| at <= now_ms) {
-        return Err("the Claude Code sign-in has expired; open `claude` to refresh it".into());
-    }
-    let client = crate::llm::oauth_http_builder(USAGE_TIMEOUT)
-        .build()
-        .map_err(|err| format!("building the usage client: {err}"))?;
-    let response = client
-        .get(USAGE_URL)
-        .bearer_auth(&stored.access_token)
-        .header("anthropic-beta", OAUTH_BETA)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|_| "the usage endpoint did not answer".to_string())?;
-    let status = response.status();
-    if !status.is_success() {
-        // The body is dropped: an error page is no place to find numbers, and
-        // it must not land in the chat.
-        return Err(format!("usage endpoint: HTTP {}", status.as_u16()));
-    }
-    response
-        .json()
-        .await
-        .map_err(|_| "the usage endpoint did not answer JSON".to_string())
-}
-
-/// The block from what the endpoint said. `plan` is the subscription type the
+/// The block from what Claude Code said. `plan` is the subscription type the
 /// sign-in was made with, which is the only place Anthropic names the plan.
 pub fn to_subscription(fetched: Result<Value, String>, plan: Option<String>) -> Subscription {
     let mut block = Subscription {
@@ -244,7 +212,7 @@ fn timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
 mod tests {
     use super::*;
 
-    /// A Max account's body, as `/api/oauth/usage` answers it. The fields
+    /// A Max account's body, as `get_usage` carries it in `rate_limits`. The fields
     /// this module does not read are left in so a future one can be added
     /// against the real shape.
     fn body() -> Value {
@@ -326,11 +294,11 @@ mod tests {
 
     #[test]
     fn a_failed_read_keeps_the_plan_and_names_the_failure() {
-        let block = to_subscription(Err("usage endpoint: HTTP 401".into()), Some("max".into()));
+        let block = to_subscription(Err("Claude Code did not answer".into()), Some("max".into()));
         assert_eq!(block.plan.as_deref(), Some("Max"));
         assert_eq!(
             block.note.as_deref(),
-            Some("could not read usage: usage endpoint: HTTP 401")
+            Some("could not read usage: Claude Code did not answer")
         );
         assert!(block.windows.is_empty());
         assert_eq!(block.source, None);
@@ -354,5 +322,48 @@ mod tests {
             crate::subscription_usage::render(&[block], None),
             "Claude\n  weekly: 4% used"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn usage_comes_from_claude_without_a_turn() {
+        use super::super::fake::FakeClaude;
+
+        let fake = FakeClaude::signed_in();
+        let reply = json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": "usage",
+            "response": {"subscription_type": "max", "rate_limits": body()},
+        }});
+        fake.write(
+            "usage",
+            &format!(
+                "{}\n{reply}\n",
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"init"}}"#
+            ),
+        );
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let usage = fetch(&cli).await.expect("usage");
+        assert_eq!(usage["subscription_type"], "max");
+        let block = to_subscription(Ok(usage["rate_limits"].clone()), None);
+        assert_eq!(block.windows.len(), 2);
+        let sent = fake.read("stdin");
+        assert!(sent.contains("get_usage"), "{sent}");
+        assert!(!sent.contains(r#""type":"user""#), "{sent}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_too_old_to_report_usage_says_to_update() {
+        use super::super::fake::FakeClaude;
+
+        let fake = FakeClaude::signed_in();
+        fake.write(
+            "usage",
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage"}}"#,
+        );
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let err = fetch(&cli).await.expect_err("no usage");
+        assert!(err.contains("claude update"), "{err}");
     }
 }

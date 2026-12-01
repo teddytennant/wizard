@@ -33,52 +33,14 @@ use zeron_rpc::methods;
 fn test_accounts(root: &Path) -> (AgentAccounts, AgentAccountsConfig) {
     let config = AgentAccountsConfig {
         data_dir: root.join("data"),
-        claude_config_dir: root.join("claude"),
-        claude_config_file: root.join("claude.json"),
         codex_home: root.join("codex"),
         cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
-        // File-only: a temp config must never reach the real Keychain login.
-        claude_keychain_service: None,
         antigravity_home: Some(root.join("gemini")),
         antigravity_keychain: false,
         // Grok / Devin / OpenCode / Pi / Hermes: temp homes too.
         ..AgentAccountsConfig::isolated(root)
     };
     (AgentAccounts::new(config.clone()), config)
-}
-
-fn write_claude_login(config: &AgentAccountsConfig, email: &str, uuid: &str, token: &str) {
-    std::fs::create_dir_all(&config.claude_config_dir).expect("claude dir");
-    std::fs::write(
-        &config.claude_config_file,
-        serde_json::json!({
-            "oauthAccount": {
-                "accountUuid": uuid,
-                "emailAddress": email,
-                "displayName": "Test User",
-                "organizationName": "Test Org",
-                "organizationType": "claude_max",
-                "organizationRateLimitTier": "default_claude_max_20x",
-            },
-            "userID": format!("user-{uuid}"),
-            "projects": { "/keep/me": { "history": [] } },
-        })
-        .to_string(),
-    )
-    .expect("claude config");
-    std::fs::write(
-        config.claude_config_dir.join(".credentials.json"),
-        serde_json::json!({
-            "claudeAiOauth": {
-                "accessToken": token,
-                "refreshToken": format!("refresh-{token}"),
-                // Far-future expiry: usage probes must never try to rotate it.
-                "expiresAt": 4_102_444_800_000i64,
-            }
-        })
-        .to_string(),
-    )
-    .expect("claude creds");
 }
 
 /// An unsigned JWT with the claims codex mines from `id_token`.
@@ -215,218 +177,6 @@ async fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn claude_slot_swap_round_trip() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (accounts, config) = test_accounts(tmp.path());
-
-    // Live login = Alice. Listing detects + auto-snapshots her into a slot.
-    write_claude_login(&config, "alice@example.com", "uuid-alice", "token-alice");
-    let snapshot = accounts.list(false).await.expect("list");
-    assert_eq!(
-        account_emails(&snapshot, HarnessId::ClaudeCode),
-        vec![("alice@example.com".to_string(), true)]
-    );
-    let alice = &snapshot.accounts[0];
-    assert_eq!(
-        alice.plan_label.as_deref(),
-        Some("Max 20×"),
-        "plan label parse"
-    );
-    assert_eq!(alice.display_name.as_deref(), Some("Test User"));
-    assert_eq!(alice.organization.as_deref(), Some("Test Org"));
-    assert!(alice.switchable);
-    assert!(snapshot.warnings.is_empty());
-    let alice_id = alice.id.clone();
-    assert_eq!(alice_id.len(), 16, "slot id is 16 hex chars");
-
-    // Bob logs in via the CLI (live files replaced) — next list snapshots Bob
-    // and shows Alice as a saved, inactive slot.
-    write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
-    let snapshot = accounts.list(false).await.expect("list bob");
-    let mut emails = account_emails(&snapshot, HarnessId::ClaudeCode);
-    emails.sort();
-    assert_eq!(
-        emails,
-        vec![
-            ("alice@example.com".to_string(), false),
-            ("bob@example.com".to_string(), true)
-        ]
-    );
-
-    // Activate Alice: her slot's tokens land in the live files, Bob's live
-    // session is auto-snapshotted first, identity merged into claude.json.
-    let snapshot = accounts
-        .activate(HarnessId::ClaudeCode, &alice_id)
-        .await
-        .expect("activate");
-    let mut emails = account_emails(&snapshot, HarnessId::ClaudeCode);
-    emails.sort();
-    assert_eq!(
-        emails,
-        vec![
-            ("alice@example.com".to_string(), true),
-            ("bob@example.com".to_string(), false)
-        ]
-    );
-    let creds: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(config.claude_config_dir.join(".credentials.json"))
-            .expect("creds readable"),
-    )
-    .expect("creds json");
-    assert_eq!(creds["claudeAiOauth"]["accessToken"], "token-alice");
-    let cfg: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&config.claude_config_file).expect("cfg"))
-            .expect("cfg json");
-    assert_eq!(cfg["oauthAccount"]["emailAddress"], "alice@example.com");
-    assert_eq!(cfg["userID"], "user-uuid-alice");
-    // The rest of the config survived the merge (only identity fields swapped).
-    assert!(
-        cfg["projects"]["/keep/me"].is_object(),
-        "unrelated config keys preserved"
-    );
-
-    // Slot files: exactly two, under data/agent-accounts/claude-code.
-    let slots_dir = config.data_dir.join("agent-accounts").join("claude-code");
-    let slot_count = std::fs::read_dir(&slots_dir)
-        .expect("slots dir")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .count();
-    assert_eq!(slot_count, 2);
-
-    // Corrupt claude.json → activate must refuse rather than wipe it.
-    std::fs::write(&config.claude_config_file, "{ definitely not json").expect("corrupt");
-    let bob_id = snapshot
-        .accounts
-        .iter()
-        .find(|a| a.email.as_deref() == Some("bob@example.com"))
-        .expect("bob listed")
-        .id
-        .clone();
-    let refused = accounts.activate(HarnessId::ClaudeCode, &bob_id).await;
-    assert!(refused.is_err(), "parse-failed config must block the swap");
-    assert_eq!(
-        std::fs::read_to_string(&config.claude_config_file).expect("still there"),
-        "{ definitely not json",
-        "the unparsable config was left untouched"
-    );
-}
-
-#[tokio::test]
-async fn claude_account_switch_keeps_live_mcp_oauth() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (accounts, config) = test_accounts(tmp.path());
-    let creds_file = config.claude_config_dir.join(".credentials.json");
-
-    write_claude_login(&config, "alice@example.com", "uuid-alice", "token-alice");
-    // Alice's first snapshot includes a MCP token that will go stale.
-    std::fs::write(
-        &creds_file,
-        serde_json::json!({
-            "claudeAiOauth": {
-                "accessToken": "token-alice",
-                "refreshToken": "refresh-token-alice",
-                "expiresAt": 4_102_444_800_000i64,
-            },
-            "mcpOAuth": { "github": { "accessToken": "stale-github" } },
-            "pluginSecrets": { "old": true },
-            "trustedDeviceToken": "alice-device",
-        })
-        .to_string(),
-    )
-    .expect("alice mcp creds");
-    let snapshot = accounts.list(false).await.expect("list alice");
-    let alice_id = snapshot
-        .accounts
-        .iter()
-        .find(|a| a.email.as_deref() == Some("alice@example.com"))
-        .expect("alice listed")
-        .id
-        .clone();
-
-    // Bob becomes live; MCP tokens rotate while he is the active login.
-    write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
-    std::fs::write(
-        &creds_file,
-        serde_json::json!({
-            "claudeAiOauth": {
-                "accessToken": "token-bob",
-                "refreshToken": "refresh-token-bob",
-                "expiresAt": 4_102_444_800_000i64,
-            },
-            "mcpOAuth": { "github": { "accessToken": "live-github" } },
-            "pluginSecrets": { "live": true },
-            "trustedDeviceToken": "bob-device",
-        })
-        .to_string(),
-    )
-    .expect("bob mcp creds");
-    accounts.list(false).await.expect("list bob");
-
-    accounts
-        .activate(HarnessId::ClaudeCode, &alice_id)
-        .await
-        .expect("activate alice");
-
-    let creds: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&creds_file).expect("creds readable"))
-            .expect("creds json");
-    assert_eq!(creds["claudeAiOauth"]["accessToken"], "token-alice");
-    assert_eq!(
-        creds["trustedDeviceToken"], "alice-device",
-        "account-bound device token stays with the slot"
-    );
-    assert_eq!(
-        creds["mcpOAuth"]["github"]["accessToken"], "live-github",
-        "live MCP OAuth must survive the switch, not Alice's stale snapshot"
-    );
-    assert_eq!(creds["pluginSecrets"]["live"], true);
-    assert!(
-        creds["pluginSecrets"].get("old").is_none(),
-        "slot plugin secrets must not clobber the live generation"
-    );
-}
-
-#[tokio::test]
-async fn claude_account_switch_keeps_mcp_when_target_slot_has_none() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (accounts, config) = test_accounts(tmp.path());
-    let creds_file = config.claude_config_dir.join(".credentials.json");
-
-    // Alice saved via the oauth-only shape (new login / usage refresh).
-    write_claude_login(&config, "alice@example.com", "uuid-alice", "token-alice");
-    let snapshot = accounts.list(false).await.expect("list alice");
-    let alice_id = snapshot.accounts[0].id.clone();
-
-    write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
-    std::fs::write(
-        &creds_file,
-        serde_json::json!({
-            "claudeAiOauth": {
-                "accessToken": "token-bob",
-                "refreshToken": "refresh-token-bob",
-                "expiresAt": 4_102_444_800_000i64,
-            },
-            "mcpOAuth": { "linear": { "accessToken": "live-linear" } },
-        })
-        .to_string(),
-    )
-    .expect("bob mcp creds");
-    accounts.list(false).await.expect("list bob");
-
-    accounts
-        .activate(HarnessId::ClaudeCode, &alice_id)
-        .await
-        .expect("activate alice");
-
-    let creds: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&creds_file).expect("creds readable"))
-            .expect("creds json");
-    assert_eq!(creds["claudeAiOauth"]["accessToken"], "token-alice");
-    assert_eq!(creds["mcpOAuth"]["linear"]["accessToken"], "live-linear");
-}
-
-#[tokio::test]
 async fn codex_slot_swap_and_api_key_detection() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (accounts, config) = test_accounts(tmp.path());
@@ -533,53 +283,25 @@ async fn codex_team_seats_are_distinct_and_legacy_slots_are_migrated() {
 async fn forget_guards_and_removes_slots() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (accounts, config) = test_accounts(tmp.path());
-    write_claude_login(&config, "alice@example.com", "uuid-alice", "token-alice");
+    write_codex_login(&config, "alice@example.com", "acct-alice");
     let snapshot = accounts.list(false).await.expect("list");
     let alice_id = snapshot.accounts[0].id.clone();
 
     // Path-shaped ids never reach the filesystem.
-    assert!(
-        accounts
-            .forget(HarnessId::ClaudeCode, "../../evil")
-            .await
-            .is_err()
-    );
-    assert!(
-        accounts
-            .forget(HarnessId::ClaudeCode, "ABCDEF0123456789")
-            .await
-            .is_err()
-    );
+    for id in ["../../evil", "ABCDEF0123456789"] {
+        assert!(accounts.forget(HarnessId::Codex, id).await.is_err());
+    }
     // A non-active slot forgets cleanly.
-    write_claude_login(&config, "bob@example.com", "uuid-bob", "token-bob");
+    write_codex_login(&config, "bob@example.com", "acct-bob");
     accounts.list(false).await.expect("list bob");
     let snapshot = accounts
-        .forget(HarnessId::ClaudeCode, &alice_id)
+        .forget(HarnessId::Codex, &alice_id)
         .await
         .expect("forget alice");
     assert_eq!(
-        account_emails(&snapshot, HarnessId::ClaudeCode),
+        account_emails(&snapshot, HarnessId::Codex),
         vec![("bob@example.com".to_string(), true)]
     );
-
-    // The live (and only) login forgets too — by signing the CLI out, so it
-    // isn't re-detected; the rest of ~/.claude.json survives.
-    let bob_id = snapshot.accounts[0].id.clone();
-    let snapshot = accounts
-        .forget(HarnessId::ClaudeCode, &bob_id)
-        .await
-        .expect("forget live bob");
-    assert!(account_emails(&snapshot, HarnessId::ClaudeCode).is_empty());
-    let cfg: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&config.claude_config_file).unwrap())
-            .unwrap();
-    assert!(cfg.get("oauthAccount").is_none());
-    assert!(cfg["projects"].get("/keep/me").is_some());
-    let creds: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(config.claude_config_dir.join(".credentials.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(creds.get("claudeAiOauth").is_none());
 }
 
 /// Grok, Devin, OpenCode and Pi through the public API: each live login is
@@ -755,53 +477,87 @@ fn snapshot_wire_shape() {
     assert_eq!(value, serde_json::json!({ "accounts": [], "warnings": [] }));
 }
 
+/// A fake `claude` in `dir` that logs its arguments and, like the real one,
+/// keeps its own sign-in.
+#[cfg(unix)]
+fn fake_claude(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("claude");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >>"$here/calls"
+case "$1 $2" in
+"auth status")
+    if [ -e "$here/signed-in" ]; then
+        echo '{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com", "subscriptionType": "max", "planTier": "max_20x"}'
+    else
+        echo '{"loggedIn": false}'
+        exit 1
+    fi ;;
+"auth login")
+    echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true"
+    touch "$here/signed-in" ;;
+*)
+    while IFS= read -r line; do
+        case "$line" in
+        *get_usage*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"zeron-then-probe","response":{"rate_limits":{"seven_day":{"utilization":77}}}}}' ;;
+        *initialize*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"zeron-command-probe","response":{}}}' ;;
+        esac
+    done ;;
+esac
+"#,
+    )
+    .expect("fake claude");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+#[cfg(unix)]
 #[tokio::test]
-async fn claude_login_flow_is_the_clis_loopback_pkce() {
+async fn claude_signs_in_lists_and_reports_usage_without_zeron_holding_a_login() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let (accounts, _) = test_accounts(tmp.path());
+    let (accounts, config) = test_accounts(tmp.path());
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("bin dir");
+    accounts.override_cli(HarnessId::ClaudeCode, fake_claude(&bin));
+    let snapshot = accounts.list(false).await.expect("signed out");
+    assert!(account_emails(&snapshot, HarnessId::ClaudeCode).is_empty());
+
+    // Another device's browser can't finish it, so it isn't offered.
+    let refused = accounts
+        .start_login_for(HarnessId::ClaudeCode, Some("device-a"))
+        .await;
+    assert!(refused.is_err());
+
+    // Claude Code opens the browser; no page or callback is handed on.
     let start = accounts
         .start_login(HarnessId::ClaudeCode)
         .await
         .expect("start");
-    // Claude Code's own automatic login: claude.ai authorize, PKCE, and a
-    // redirect to the loopback port the start reply names.
-    let port = start.callback_port.expect("a loopback callback port");
-    assert!(
-        start
-            .url
-            .starts_with("https://claude.com/cai/oauth/authorize?code=true")
-    );
-    assert!(start.url.contains("code_challenge_method=S256"));
-    assert!(start.url.contains(&format!(
-        "redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback"
-    )));
-    let mode = serde_json::to_value(start.mode).expect("mode");
-    assert_eq!(mode, serde_json::json!("browser"));
+    assert_eq!(start.url, "");
+    assert_eq!(start.callback_port, None);
+    poll_until_done(&accounts, &start.login_id).await;
 
-    // Pending until the browser lands; cancel drops the flow (and closes its
-    // listener) so the next poll reports it expired.
-    let poll = accounts.poll_login(&start.login_id).await.expect("poll");
-    assert_eq!(
-        serde_json::to_value(poll.status).expect("status"),
-        serde_json::json!("pending")
-    );
-    accounts.cancel_login(&start.login_id);
+    // The fresh login shows at once, despite the cached "signed out".
+    let snapshot = accounts.list(true).await.expect("signed in");
+    let row = &snapshot.accounts[0];
+    assert_eq!(row.email.as_deref(), Some("a@example.com"));
+    assert_eq!(row.plan_label.as_deref(), Some("Max 20×"));
+    assert!(row.active && !row.switchable);
+    assert_eq!(row.usage_windows.len(), 1);
+    assert!((row.usage_windows[0].used_fraction - 0.77).abs() < 1e-6);
+
+    // It can't be switched or removed here, and nothing about it is saved.
+    let id = row.id.clone();
+    assert!(accounts.activate(HarnessId::ClaudeCode, &id).await.is_err());
+    assert!(accounts.forget(HarnessId::ClaudeCode, &id).await.is_err());
+    assert!(!config.data_dir.join("agent-accounts/claude-code").exists());
+    let calls = std::fs::read_to_string(bin.join("calls")).expect("calls");
     assert!(
-        accounts.poll_login(&start.login_id).await.is_err(),
-        "cancelled flow is gone"
-    );
-    assert!(
-        accounts
-            .complete_login(&start.login_id, "code#state")
-            .await
-            .is_err()
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_err(),
-        "a cancelled login stops listening"
+        calls.contains("auth login") && !calls.contains("logout"),
+        "{calls}"
     );
 }
 
@@ -1177,12 +933,13 @@ async fn rpc_dispatch_for_m5c_methods() {
         .expect_err("pi claude login is not offered");
     assert!(refused.to_string().contains("/login"), "{refused}");
 
-    // Login lifecycle: start (loopback browser flow, like the CLI's own
-    // automatic login) → poll pending → cancel → gone.
+    // Login lifecycle: start (an engine-driven loopback flow; this engine
+    // sees the real CLIs, so never one that runs them) → poll pending →
+    // cancel → gone.
     let start = client
         .call(
             methods::START_AGENT_LOGIN,
-            serde_json::json!({ "harness": "claude-code" }),
+            serde_json::json!({ "harness": "opencode", "provider": "openai" }),
         )
         .await
         .expect("StartAgentLogin");
@@ -1192,7 +949,7 @@ async fn rpc_dispatch_for_m5c_methods() {
         start["url"]
             .as_str()
             .expect("url")
-            .contains("claude.com/cai/oauth/authorize")
+            .contains("auth.openai.com/oauth/authorize")
     );
     let login_id = start["loginId"].as_str().expect("loginId").to_string();
     let poll = client

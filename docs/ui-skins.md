@@ -196,8 +196,8 @@ takes a real pixel screenshot of a tmux session (a headless Hyprland output, foo
 takes one of every scene named in `PIX_SCENES` into `PIX_DIR`, so the look and `claude` can be compared as a
 person sees them. `vimdiff.py` is the vim-mode counterpart of `compare.sh`.
 
-The look draws Claude Code's mascot (three rows of block characters, nine columns)
-next to the name Wizard; the header text is Wizard's own.
+The header is Wizard's own: its name and a hat (three rows of block characters, nine
+columns) where Claude Code has its mascot. The mascot is Anthropic's logo and is not drawn.
 
 To capture the reference without an account, run `REF=fake crates/claudew/tools/compare.sh`.
 It starts `tools/fake_anthropic.py`, an Anthropic Messages endpoint that answers the

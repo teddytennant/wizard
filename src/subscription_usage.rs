@@ -11,9 +11,8 @@
 //! Claude and Cursor are subscriptions Wizard never signs in to: their
 //! sign-ins belong to `claude` and `cursor-agent`, which the user may have on
 //! the machine for reasons that have nothing to do with Wizard. So those two
-//! are reported only once the provider has been added (`/provider`), and
-//! reading another tool's credential follows the user asking for it rather
-//! than the file being there. Claude reports a 5-hour and a weekly window
+//! are reported only once the provider has been added (`/provider`). `claude`
+//! is asked for its own numbers; Wizard never reads its sign-in. Claude reports a 5-hour and a weekly window
 //! with the week split across Claude Code, chats and the rest; Cursor the
 //! billing cycle with its auto and API meters.
 //!

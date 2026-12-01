@@ -17,11 +17,14 @@ pub(crate) fn context(
     extra: &[PathBuf],
 ) -> Result<ModelContext, HarnessError> {
     let home = crate::executable::home_or_current_dir();
+    // A Claude login is never read, so these count by size and mtime alone.
+    let mut unread = Vec::new();
     let files = match id {
         HarnessId::Codex => vec![root("CODEX_HOME", home.join(".codex")).join("auth.json")],
         HarnessId::ClaudeCode => {
             let root = root("CLAUDE_CONFIG_DIR", home.join(".claude"));
-            vec![root.join("settings.json"), root.join(".credentials.json")]
+            unread.push(root.join(".credentials.json"));
+            vec![root.join("settings.json")]
         }
         HarnessId::Cursor => vec![home.join(".cursor/sdk/auth.json")],
         HarnessId::Opencode => {
@@ -61,7 +64,8 @@ pub(crate) fn context(
             ]
         }
         HarnessId::Pi => {
-            vec![root("PI_CODING_AGENT_DIR", home.join(".pi/agent")).join("auth.json")]
+            unread.push(root("PI_CODING_AGENT_DIR", home.join(".pi/agent")).join("auth.json"));
+            vec![]
         }
         HarnessId::Wizard => {
             let root = root("WIZARD_HOME", home.join(".wizard"));
@@ -93,11 +97,13 @@ pub(crate) fn context(
         version.as_deref().unwrap_or("unknown").as_bytes(),
     );
     // Unknown-version executables must still invalidate on replacement.
-    if let Ok(metadata) = binary.metadata() {
-        field(
-            &mut hash,
-            format!("{:?}:{}", metadata.modified().ok(), metadata.len()).as_bytes(),
-        );
+    for path in std::iter::once(&binary).chain(&unread) {
+        if let Ok(metadata) = path.metadata() {
+            field(
+                &mut hash,
+                format!("{:?}:{}", metadata.modified().ok(), metadata.len()).as_bytes(),
+            );
+        }
     }
     hash_files(&mut hash, files.iter().chain(extra))?;
     let prefixes: &[&str] = match id {
@@ -115,9 +121,10 @@ pub(crate) fn context(
     };
     let mut env: Vec<_> = std::env::vars_os()
         .filter(|(key, _)| {
-            prefixes
-                .iter()
-                .any(|prefix| key.to_string_lossy().starts_with(prefix))
+            key != "CLAUDE_CODE_OAUTH_TOKEN"
+                && prefixes
+                    .iter()
+                    .any(|prefix| key.to_string_lossy().starts_with(prefix))
         })
         .collect();
     env.sort();

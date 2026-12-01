@@ -19,12 +19,11 @@
 //! through it itself; zeron lists the pool and adds to it through Hermes'
 //! own CLI, but never rewrites it.
 //!
-//! The original four providers each store exactly one live login:
+//! The original four agents each keep exactly one live login:
 //!
-//! - **Claude Code** — credentials in `~/.claude/.credentials.json`
-//!   (`$CLAUDE_CONFIG_DIR` relocates the dir) or, on macOS, the Keychain item
-//!   `Claude Code-credentials`; the account identity (`oauthAccount`, `userID`)
-//!   lives in `~/.claude.json`.
+//! - **Claude Code** — asked of `claude` itself; its credentials are never
+//!   read, saved or sent (see [`claude`]). One login, listed but not
+//!   switched, and signed in to with `claude auth login`.
 //! - **Codex** — `$CODEX_HOME/auth.json` (default `~/.codex`): a ChatGPT OAuth
 //!   token set (identity inside the `id_token` JWT) or a raw API key.
 //! - **Cursor** — `~/.cursor/sdk/auth.json`: the Cursor SDK's credential store
@@ -37,24 +36,18 @@
 //!   The blob carries no identity and is never read — the login is listed
 //!   from the method and the token's PRESENCE only, active and unswitchable.
 //!
-//! Claude-swap mechanics:
+//! Swap mechanics (Claude Code, Antigravity and Hermes are never swapped):
 //!
 //! 1. **Detect** the live login of each CLI and auto-snapshot it into a slot
 //!    under `{data_dir}/agent-accounts/{harness}/{slotId}.json` — the current
 //!    session is always backed up before any swap, and refreshed tokens stay
 //!    current.
-//! 2. **Swap** (`activate`): overwrite the CLI's credential store (and, for
-//!    Claude, merge the identity back into `~/.claude.json`) with a saved slot.
-//!    Claude's credential blob is overloaded: `claudeAiOauth` is per-account,
-//!    but sibling keys such as `mcpOAuth` are machine-shared MCP/plugin tokens.
-//!    Activate splices those live shared fields onto the target login so a
-//!    switch does not force every MCP server to re-auth.
+//! 2. **Swap** (`activate`): overwrite the CLI's credential store with a
+//!    saved slot.
 //! 3. **Add** (`start_login`…): drive an OAuth flow for a NEW account without
 //!    touching the live one (unless it re-signs the live account in, or there
 //!    is no live login) — the way each CLI signs in itself: the browser
 //!    redirects to a loopback callback that finishes the login unattended.
-//!    Claude runs the CLI's PKCE flow against our own `localhost:<port>/callback`
-//!    (pasting the code is only the fallback when no port can be bound);
 //!    Codex spawns `codex login` against a throwaway `CODEX_HOME` and polls
 //!    until its loopback callback lands; Antigravity runs its server's
 //!    `authenticate`. A login run for ANOTHER device (`requester`) publishes
@@ -72,7 +65,7 @@
 //! update in place. A failed probe keeps the last good windows, records why
 //! (shown instead of "Usage unavailable"), and backs off — honouring
 //! `Retry-After` — before that account is probed again. Only 401/403 counts
-//! as a rejected token (and only then is a saved Claude slot refreshed).
+//! as a rejected token.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,52 +87,25 @@ use zeron_proto::{
 use crate::repos::home_dir;
 use crate::{EngineError, new_id, now_ms};
 
+mod claude;
 mod oauth;
 #[cfg(test)]
 mod provider_tests;
 mod stores;
 mod usage;
 
-// Claude Code's public OAuth client (the one the CLI itself uses for the manual
-// "paste the code" flow — no secret involved, PKCE carries the proof).
-const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-const CLAUDE_REDIRECT: &str = "https://console.anthropic.com/oauth/code/callback";
-const CLAUDE_SCOPES: &str = "org:create_api_key user:profile user:inference";
-const CLAUDE_TOKEN_URL: &str = "https://console.anthropic.com/v1/oauth/token";
-const CLAUDE_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
-const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-// Claude Code 2.1.x's automatic (loopback) login: the claude.ai authorize
-// page, the token endpoint it exchanges at, the page it sends the browser to
-// once the code is redeemed, and the scopes it asks for.
-const CLAUDE_LOOPBACK_AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
-const CLAUDE_LOOPBACK_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
-const CLAUDE_LOOPBACK_SUCCESS_URL: &str =
-    "https://platform.claude.com/oauth/code/success?app=claude-code";
-const CLAUDE_LOOPBACK_SCOPES: &str = "org:create_api_key user:profile user:inference \
-     user:sessions:claude_code user:mcp_servers user:file_upload user:plugins";
+/// Claude Code's rows can't be switched or removed here.
+const CLAUDE_KEEPS_ITS_LOGIN: &str = "Claude Code keeps its own login. Use `claude auth login` \
+     or `claude auth logout` to change it.";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// The Cursor dashboard's current-period usage RPC (Connect-style POST).
 const CURSOR_CURRENT_PERIOD_USAGE: &str = "aiserver.v1.DashboardService/GetCurrentPeriodUsage";
 const CURSOR_DEFAULT_BACKEND: &str = "https://api2.cursor.sh";
 
-/// Claude Code stores these next to `claudeAiOauth` in the same credential
-/// blob, but they are machine-shared (MCP server OAuth, plugin secrets) and
-/// rotate independently of any account slot. On activate the live copies win.
-const CLAUDE_SHARED_CREDENTIAL_KEYS: &[&str] = &[
-    "mcpOAuth",
-    "mcpOAuthClientConfig",
-    "mcpXaaIdp",
-    "mcpXaaIdpConfig",
-    "pluginSecrets",
-];
-
 /// A forced list re-probes an account only when its last attempt is older
 /// than this — the page's paint-then-refresh pair and Refresh mashing must
 /// not multiply provider calls (Anthropic's usage endpoint 429s eagerly).
 const FORCED_MIN_INTERVAL: Duration = Duration::from_secs(30);
-/// How long a live Claude credential read is reused (see
-/// [`AgentAccounts::read_claude_credentials_cached`]).
-const CLAUDE_CREDENTIALS_TTL: Duration = Duration::from_secs(10);
 /// An abandoned login flow (dialog dismissed without Cancel) is reaped past this.
 const FLOW_TTL: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
@@ -161,20 +127,15 @@ enum IdentityLookup {
 pub struct AgentAccountsConfig {
     /// Engine data dir; slots live under `{data_dir}/agent-accounts/`.
     pub data_dir: PathBuf,
-    /// Claude config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`) — holds `.credentials.json`.
-    pub claude_config_dir: PathBuf,
-    /// Claude identity file (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`).
-    pub claude_config_file: PathBuf,
+    /// Whether `claude` may be asked about its login. Off in tests, which
+    /// must never see the real one.
+    pub claude: bool,
     /// Codex home (`$CODEX_HOME` or `~/.codex`) — holds `auth.json`.
     pub codex_home: PathBuf,
     /// The Cursor SDK's credential store (`~/.cursor/sdk/auth.json`): the
     /// named, expiring API key minted by its browser login. SEPARATE from
     /// `cursor-agent login`'s session tokens — deliberately never read.
     pub cursor_sdk_auth_file: PathBuf,
-    /// macOS Keychain service holding Claude Code's credentials, or `None`
-    /// to use `.credentials.json` only (tests — a temp config must never
-    /// read or write the real login). See [`claude_keychain_service`].
-    pub claude_keychain_service: Option<String>,
     /// Antigravity's `GEMINI_HOME` (`None`: unresolvable — no Antigravity row).
     pub antigravity_home: Option<PathBuf>,
     /// Whether Antigravity's Keychain token counts (macOS production); tests
@@ -196,25 +157,16 @@ pub struct AgentAccountsConfig {
 }
 
 impl AgentAccountsConfig {
-    /// Production resolution: `CLAUDE_CONFIG_DIR` relocates both the Claude config
-    /// json and the credentials file; `CODEX_HOME` relocates the Codex auth file.
+    /// Production resolution: `CODEX_HOME` relocates the Codex auth file.
     pub fn detect(data_dir: &Path) -> Self {
         let env_dir = |name: &str| {
             std::env::var_os(name)
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
         };
-        let claude_dir = env_dir("CLAUDE_CONFIG_DIR");
-        let claude_config_file = match &claude_dir {
-            Some(dir) => dir.join(".claude.json"),
-            None => home_dir().join(".claude.json"),
-        };
         Self {
             data_dir: data_dir.to_path_buf(),
-            claude_keychain_service: cfg!(target_os = "macos")
-                .then(|| claude_keychain_service(claude_dir.as_deref())),
-            claude_config_dir: claude_dir.unwrap_or_else(|| home_dir().join(".claude")),
-            claude_config_file,
+            claude: true,
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
             cursor_sdk_auth_file: home_dir().join(".cursor").join("sdk").join("auth.json"),
             antigravity_home: zeron_harness::acp::antigravity_home().ok(),
@@ -235,11 +187,9 @@ impl AgentAccountsConfig {
     pub fn isolated(root: &Path) -> Self {
         Self {
             data_dir: root.join("data"),
-            claude_config_dir: root.join("claude"),
-            claude_config_file: root.join("claude.json"),
+            claude: false,
             codex_home: root.join("codex"),
             cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
-            claude_keychain_service: None,
             antigravity_home: Some(root.join("gemini")),
             antigravity_keychain: false,
             grok_home: root.join("grok"),
@@ -248,10 +198,6 @@ impl AgentAccountsConfig {
             pi_agent_dir: root.join("pi"),
             hermes_home: root.join("hermes"),
         }
-    }
-
-    fn claude_creds_file(&self) -> PathBuf {
-        self.claude_config_dir.join(".credentials.json")
     }
 
     fn codex_auth_file(&self) -> PathBuf {
@@ -299,22 +245,6 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Claude Code's Keychain service name (2.1.x `CL()`): `Claude Code-credentials`,
-/// suffixed with the first 8 hex of sha256(config dir) when `CLAUDE_CONFIG_DIR`
-/// relocates the config — each config dir is its own login.
-fn claude_keychain_service(config_dir: Option<&Path>) -> String {
-    match config_dir {
-        None => "Claude Code-credentials".to_string(),
-        Some(dir) => {
-            let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
-            format!(
-                "Claude Code-credentials-{}",
-                &crate::repos::hex(&digest)[..8]
-            )
-        }
-    }
-}
-
 // ── slot storage ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,11 +269,8 @@ struct Slot {
     /// The provider-side identity the slot is keyed by (account uuid/email).
     account_key: String,
     profile: SlotProfile,
-    /// Claude: the `.credentials.json`/Keychain payload. Codex: `auth.json`.
+    /// What the agent's own store holds. Codex: `auth.json`.
     credentials: serde_json::Value,
-    /// Claude only: `{oauthAccount, userID}` merged into `~/.claude.json` on swap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    claude_config: Option<serde_json::Value>,
     saved_at: i64,
     /// First time this account was saved — the STABLE sort key, so switching the
     /// active account (which re-snapshots and bumps `saved_at`) never reorders.
@@ -363,7 +290,6 @@ struct Detected {
     profile: SlotProfile,
     /// `None` ⇒ we know a login exists but couldn't read the secret.
     credentials: Option<serde_json::Value>,
-    claude_config: Option<serde_json::Value>,
     /// See [`Slot::store_key`].
     store_key: Option<String>,
     /// `false` when the store carries no identity (Devin's bare API key):
@@ -379,7 +305,6 @@ impl Detected {
             account_key,
             profile,
             credentials: Some(credentials),
-            claude_config: None,
             store_key: None,
             identity_known: true,
         }
@@ -394,13 +319,6 @@ impl Detected {
 // ── login flows ─────────────────────────────────────────────────────────────
 
 enum LoginFlow {
-    Claude {
-        verifier: String,
-        /// The OAuth `state`, random and separate from the PKCE verifier (a
-        /// verifier in the authorize url would defeat PKCE).
-        state: String,
-        started_at: Instant,
-    },
     /// A spawned login child polled to completion: `codex login` against a
     /// throwaway `CODEX_HOME`, the cursor shim's login mode minting into a
     /// throwaway store file, `grok login` against a throwaway `GROK_HOME`, or
@@ -422,8 +340,8 @@ enum LoginFlow {
         /// The device a remote login's callback is forwarded for.
         requester: Option<String>,
     },
-    /// A sign-in the engine drives itself — Claude's and ChatGPT's loopback
-    /// callbacks, GitHub's device code, Antigravity's and Devin's ACP
+    /// A sign-in the engine drives itself — ChatGPT's loopback
+    /// callback, GitHub's device code, Antigravity's and Devin's ACP
     /// `authenticate` — reporting the browser url and its outcome through
     /// `state`.
     Task {
@@ -462,9 +380,9 @@ struct TaskLoginState {
 impl LoginFlow {
     fn started_at(&self) -> Instant {
         match self {
-            LoginFlow::Claude { started_at, .. }
-            | LoginFlow::Spawned { started_at, .. }
-            | LoginFlow::Task { started_at, .. } => *started_at,
+            LoginFlow::Spawned { started_at, .. } | LoginFlow::Task { started_at, .. } => {
+                *started_at
+            }
         }
     }
 }
@@ -474,7 +392,7 @@ impl LoginFlow {
 /// One live usage probe: rate-limit windows plus the plan label the provider
 /// reported alongside them (Codex's usage endpoint carries a live `plan_type`,
 /// which supersedes the login-time JWT claim — plan changes show up here
-/// without a re-login). Claude's usage endpoint has no plan field.
+/// without a re-login). Claude's usage answer has no plan field.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsageSnapshot {
@@ -656,11 +574,6 @@ struct UsageCacheFile {
 /// (the live diagnosis harness must never rotate a real refresh token).
 #[derive(Debug, Clone)]
 struct ProbeEndpoints {
-    claude_usage: String,
-    claude_token: String,
-    /// Where the loopback login redeems its code (and reads the profile).
-    claude_loopback_token: String,
-    claude_profile: String,
     codex_usage: String,
     /// Grok's billing view (`/v1/billing?format=credits`).
     grok_usage: String,
@@ -685,10 +598,6 @@ struct ProbeEndpoints {
 impl Default for ProbeEndpoints {
     fn default() -> Self {
         Self {
-            claude_usage: CLAUDE_USAGE_URL.into(),
-            claude_token: CLAUDE_TOKEN_URL.into(),
-            claude_loopback_token: CLAUDE_LOOPBACK_TOKEN_URL.into(),
-            claude_profile: CLAUDE_PROFILE_URL.into(),
             codex_usage: CODEX_USAGE_URL.into(),
             grok_usage: usage::GROK_USAGE_URL.into(),
             github_api: "https://api.github.com".into(),
@@ -700,14 +609,6 @@ impl Default for ProbeEndpoints {
             allow_loopback_http: false,
         }
     }
-}
-
-/// The live Claude credential read, cached briefly per identity (see
-/// [`AgentAccounts::read_claude_credentials_cached`]).
-struct CachedClaudeCredentials {
-    account_key: String,
-    read: (Option<serde_json::Value>, Option<String>),
-    at: Instant,
 }
 
 struct Inner {
@@ -728,10 +629,10 @@ struct Inner {
     /// Slots with a token refresh in flight — a second refresh of the same
     /// (commonly single-use) refresh token would revoke the family.
     inflight_refreshes: Mutex<std::collections::HashSet<String>>,
-    claude_credentials: Mutex<Option<CachedClaudeCredentials>>,
+    claude_status: Mutex<claude::CachedStatus>,
     /// Callback ports of logins run for another device (see module docs).
     callback_routes: zeron_preview::login::CallbackRoutes,
-    /// Who an opaque live token belongs to (Pi's Claude login, a Copilot
+    /// Who an opaque live token belongs to (a Copilot
     /// token), by token fingerprint — one profile call per token, not per
     /// list; a failed lookup waits [`IDENTITY_RETRY`] before the next. See
     /// [`stores`].
@@ -796,6 +697,7 @@ impl AgentAccounts {
         {
             tracing::warn!(error = %err, "could not make the agent-accounts dir private");
         }
+        claude::remove_saved_logins(&root);
         if let Ok(entries) = std::fs::read_dir(&root) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -825,7 +727,7 @@ impl AgentAccounts {
                 usage: Mutex::new(usage),
                 inflight_probes: Mutex::new(std::collections::HashSet::new()),
                 inflight_refreshes: Mutex::new(std::collections::HashSet::new()),
-                claude_credentials: Mutex::new(None),
+                claude_status: Mutex::new(None),
                 callback_routes,
                 identities: Mutex::new(HashMap::new()),
                 cli_overrides: Mutex::new(HashMap::new()),
@@ -886,21 +788,6 @@ impl AgentAccounts {
                 .insert(detected.account_key.clone());
         };
 
-        let (claude, claude_warning) = self.detect_claude().await;
-        if let Some(message) = claude_warning {
-            warnings.push(AgentAccountWarning {
-                harness: HarnessId::ClaudeCode,
-                message,
-            });
-        }
-        if let Some(detected) = claude {
-            live(HarnessId::ClaudeCode, &detected);
-            if detected.credentials.is_some() {
-                self.snapshot_detected(HarnessId::ClaudeCode, &detected)?;
-            } else {
-                unreadable.push((HarnessId::ClaudeCode, detected));
-            }
-        }
         self.migrate_codex_slot_keys()?;
         if let Some(detected) = self.detect_codex() {
             live(HarnessId::Codex, &detected);
@@ -943,20 +830,25 @@ impl AgentAccounts {
         let antigravity = self.detect_antigravity().await;
 
         // Stable presentation order: provider, then slot creation order (never
-        // active-first — switching must not reshuffle the cards). Hermes'
-        // rows are its own credential pool, read live (never copied).
-        let mut providers: Vec<(HarnessId, Vec<Slot>)> = [
+        // active-first — switching must not reshuffle the cards). Claude
+        // Code's and Hermes' rows are read live (never copied).
+        let claude: Vec<Slot> = self.claude_slot().await.into_iter().collect();
+        active_keys.insert(
             HarnessId::ClaudeCode,
-            HarnessId::Codex,
-            HarnessId::Cursor,
-            HarnessId::Grok,
-            HarnessId::Devin,
-            HarnessId::Opencode,
-            HarnessId::Pi,
-        ]
-        .into_iter()
-        .map(|harness| (harness, self.read_slots(harness)))
-        .collect();
+            claude.iter().map(|slot| slot.account_key.clone()).collect(),
+        );
+        let mut providers = vec![(HarnessId::ClaudeCode, claude)];
+        providers.extend(
+            [
+                HarnessId::Codex,
+                HarnessId::Cursor,
+                HarnessId::Grok,
+                HarnessId::Devin,
+                HarnessId::Opencode,
+                HarnessId::Pi,
+            ]
+            .map(|harness| (harness, self.read_slots(harness))),
+        );
         let (hermes, hermes_active) = self.hermes_slots();
         active_keys.insert(HarnessId::Hermes, hermes_active);
         providers.push((HarnessId::Hermes, hermes));
@@ -1021,9 +913,10 @@ impl AgentAccounts {
                     display_name: slot.profile.display_name.clone(),
                     organization: slot.profile.organization.clone(),
                     auth_kind: Some(slot.profile.auth_kind),
-                    // Hermes' pool is Hermes' to order (see module docs).
-                    switchable: harness != HarnessId::Hermes,
-                    saved_at: (harness != HarnessId::Hermes).then_some(slot.saved_at),
+                    // These two keep their own logins (see module docs).
+                    switchable: !matches!(harness, HarnessId::Hermes | HarnessId::ClaudeCode),
+                    saved_at: (!matches!(harness, HarnessId::Hermes | HarnessId::ClaudeCode))
+                        .then_some(slot.saved_at),
                     provider: provider_group(harness, slot.store_key.as_deref()),
                 });
             }
@@ -1062,8 +955,8 @@ impl AgentAccounts {
     // ── swap ────────────────────────────────────────────────────────────────
 
     /// Swap the CLI's live login to a saved slot. Detection runs first, so the
-    /// CURRENT login is snapshotted into its slot before being overwritten (the
-    /// claude-swap trick — a swap never strands the session it replaces).
+    /// CURRENT login is snapshotted into its slot before being overwritten (a
+    /// swap never strands the session it replaces).
     ///
     /// Refused for Hermes (and by [`Self::forget`]): Hermes owns its
     /// credential pool and rotates through it itself — a running Hermes
@@ -1081,10 +974,10 @@ impl AgentAccounts {
                     .into(),
             ));
         }
+        if harness == HarnessId::ClaudeCode {
+            return Err(EngineError::Other(CLAUDE_KEEPS_ITS_LOGIN.into()));
+        }
         let _ops = self.inner.ops.lock().await;
-        // The pre-swap snapshot must hold the CURRENT tokens (the CLI may have
-        // rotated its refresh token seconds ago) — never a cached read.
-        *lock(&self.inner.claude_credentials) = None;
         self.list_locked(false).await?;
         let slot = self
             .read_slots(harness)
@@ -1096,7 +989,6 @@ impl AgentAccounts {
                 )
             })?;
         match harness {
-            HarnessId::ClaudeCode => self.activate_claude(&slot).await?,
             HarnessId::Codex => self.activate_codex(&slot)?,
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => {
@@ -1115,63 +1007,7 @@ impl AgentAccounts {
                 )));
             }
         }
-        *lock(&self.inner.claude_credentials) = None;
         self.list_locked(false).await
-    }
-
-    async fn activate_claude(&self, slot: &Slot) -> Result<(), EngineError> {
-        // Slot owns the account login; live owns MCP/plugin OAuth that lives in
-        // the same blob. A wholesale replace would restore stale (or empty)
-        // mcpOAuth from the target snapshot and force every MCP to re-auth.
-        let (live, _) = self.read_claude_credentials().await;
-        let credentials = compose_claude_credentials(&slot.credentials, live.as_ref());
-        self.write_claude_credentials(&credentials).await?;
-        // Merge the identity back into ~/.claude.json — everything else (caches,
-        // project history, onboarding flags, mcpServers) is left untouched, which
-        // is all Claude Code needs to treat this as a fresh login.
-        //
-        // GUARD the merge: a parse failure on an EXISTING file means "don't touch
-        // it", not "start fresh" — writing only our identity fields would destroy
-        // the user's entire Claude config. Only a missing file may start from {}.
-        let file = &self.inner.config.claude_config_file;
-        let cfg = read_json(file);
-        if cfg.is_none() && file.exists() {
-            return Err(EngineError::Other(
-                "~/.claude.json exists but could not be parsed — not switching to avoid wiping \
-                 it. Fix or remove the file and try again."
-                    .into(),
-            ));
-        }
-        let mut merged = cfg.unwrap_or_else(|| serde_json::json!({}));
-        let map = merged.as_object_mut().ok_or_else(|| {
-            EngineError::Other("~/.claude.json is not a JSON object — not switching.".into())
-        })?;
-        let (oauth_account, user_id) = match &slot.claude_config {
-            Some(cc) => (cc.get("oauthAccount").cloned(), cc.get("userID").cloned()),
-            None => (None, None),
-        };
-        map.insert(
-            "oauthAccount".into(),
-            oauth_account.unwrap_or_else(|| {
-                serde_json::json!({
-                    "accountUuid": slot.account_key,
-                    "emailAddress": slot.profile.email,
-                    "organizationName": slot.profile.organization,
-                    "displayName": slot.profile.display_name,
-                })
-            }),
-        );
-        match user_id.filter(|v| v.is_string()) {
-            Some(user_id) => {
-                map.insert("userID".into(), user_id);
-            }
-            None => {
-                map.remove("userID");
-            }
-        }
-        // Atomic: Claude Code rewrites this file frequently — a torn write from
-        // our side must never be readable as "empty config".
-        write_file_atomic(file, merged.to_string().as_bytes(), false)
     }
 
     fn activate_codex(&self, slot: &Slot) -> Result<(), EngineError> {
@@ -1191,11 +1027,6 @@ impl AgentAccounts {
         store_key: Option<&str>,
     ) -> Option<String> {
         match harness {
-            HarnessId::ClaudeCode => {
-                let cfg = read_json(&self.inner.config.claude_config_file)?;
-                let oauth = cfg.get("oauthAccount")?;
-                str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
-            }
             HarnessId::Codex => self.detect_codex().map(|d| d.account_key),
             HarnessId::Cursor => self.detect_cursor().map(|d| d.account_key),
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
@@ -1237,7 +1068,6 @@ impl AgentAccounts {
             return Ok(());
         }
         match slot.harness {
-            HarnessId::ClaudeCode => self.activate_claude(slot).await?,
             HarnessId::Codex => self.activate_codex(slot)?,
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => self.write_grok_entry(store_key, &slot.credentials)?,
@@ -1249,7 +1079,6 @@ impl AgentAccounts {
             }
             _ => {}
         }
-        *lock(&self.inner.claude_credentials) = None;
         Ok(())
     }
 
@@ -1267,37 +1096,6 @@ impl AgentAccounts {
             ));
         }
         match harness {
-            HarnessId::ClaudeCode => {
-                let (live, warning) = self.read_claude_credentials().await;
-                if self.live_account_key(harness, None).await.as_deref()
-                    != Some(expected_account_key)
-                {
-                    return Err(EngineError::Other(
-                        "The live login changed while it was being removed — refresh and try again."
-                            .into(),
-                    ));
-                }
-                if let Some(mut credentials) = live {
-                    // Only the account login goes — machine-shared MCP/plugin
-                    // OAuth in the same blob stays.
-                    if let Some(map) = credentials.as_object_mut() {
-                        map.remove("claudeAiOauth");
-                    }
-                    self.write_claude_credentials(&credentials).await?;
-                } else if let Some(warning) = warning {
-                    return Err(EngineError::Other(format!(
-                        "Couldn't sign Claude out: {warning}"
-                    )));
-                }
-                let file = &self.inner.config.claude_config_file;
-                if let Some(mut cfg) = read_json(file)
-                    && let Some(map) = cfg.as_object_mut()
-                    && map.remove("oauthAccount").is_some()
-                {
-                    write_file_atomic(file, cfg.to_string().as_bytes(), false)?;
-                }
-                *lock(&self.inner.claude_credentials) = None;
-            }
             HarnessId::Codex => remove_if_exists(&self.inner.config.codex_auth_file())?,
             HarnessId::Cursor => remove_if_exists(&self.inner.config.cursor_sdk_auth_file)?,
             // Only this login's own entry goes: other issuers (Grok) and
@@ -1342,6 +1140,9 @@ impl AgentAccounts {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
             return Err(EngineError::Other("Unknown account.".into()));
+        }
+        if harness == HarnessId::ClaudeCode {
+            return Err(EngineError::Other(CLAUDE_KEEPS_ITS_LOGIN.into()));
         }
         if harness == HarnessId::Hermes {
             // Hermes' rows are its own pool, not zeron slots.
@@ -1418,12 +1219,7 @@ impl AgentAccounts {
         self.sweep_flows();
         let provider = provider.filter(|p| !p.is_empty());
         let mut start = match harness {
-            HarnessId::ClaudeCode => {
-                // A new start supersedes any earlier Claude flow and its
-                // loopback listener (the others reap the same way).
-                self.reap_spawned_flows(HarnessId::ClaudeCode);
-                self.start_claude_login().await
-            }
+            HarnessId::ClaudeCode => self.start_claude_login(requester).await?,
             HarnessId::Codex => self.start_codex_login(requester).await?,
             HarnessId::Cursor => self.start_cursor_login().await?,
             HarnessId::Antigravity => self.start_antigravity_login(requester),
@@ -1466,150 +1262,6 @@ impl AgentAccounts {
                 .register(&start.login_id, port, requester, FLOW_TTL);
         }
         Ok(start)
-    }
-
-    /// Claude: the CLI's own automatic login — PKCE against a loopback
-    /// `localhost:<port>/callback` we serve, finishing when the browser lands
-    /// there. Pasting the code is the fallback when no port can be bound.
-    async fn start_claude_login(&self) -> AgentLoginStart {
-        match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await {
-            Ok(listener) => match listener.local_addr() {
-                Ok(address) => self.start_claude_loopback_login(listener, address.port()),
-                Err(error) => {
-                    tracing::warn!(%error, "Claude login callback has no port; pasting the code instead");
-                    self.start_claude_paste_login()
-                }
-            },
-            Err(error) => {
-                tracing::warn!(%error, "no loopback port for the Claude login; pasting the code instead");
-                self.start_claude_paste_login()
-            }
-        }
-    }
-
-    fn start_claude_loopback_login(
-        &self,
-        listener: tokio::net::TcpListener,
-        port: u16,
-    ) -> AgentLoginStart {
-        let login_id = new_id();
-        let (verifier, challenge) = pkce_pair();
-        // 32 random bytes, like the CLI's own `state` — Anthropic's authorize
-        // page rejects a shorter one as "Invalid request format".
-        let state = random_url_token();
-        let redirect = format!("http://localhost:{port}/callback");
-        let url = format!(
-            "{CLAUDE_LOOPBACK_AUTHORIZE_URL}?code=true&client_id={CLAUDE_CLIENT_ID}\
-             &response_type=code&redirect_uri={}&scope={}&code_challenge={challenge}\
-             &code_challenge_method=S256&state={state}",
-            urlencode(&redirect),
-            urlencode(CLAUDE_LOOPBACK_SCOPES),
-        );
-        let task_state = Arc::new(Mutex::new(TaskLoginState {
-            url: Some(url.clone()),
-            ..Default::default()
-        }));
-        let this = self.clone();
-        let outcome_state = task_state.clone();
-        let handle = tokio::spawn(async move {
-            let outcome = this
-                .finish_claude_loopback_login(listener, &state, &verifier, &redirect)
-                .await;
-            lock(&outcome_state).outcome = Some(outcome.map_err(|e| e.to_string()));
-        });
-        lock(&self.inner.flows).insert(
-            login_id.clone(),
-            LoginFlow::Task {
-                harness: HarnessId::ClaudeCode,
-                started_at: Instant::now(),
-                state: task_state,
-                handle,
-                home: None,
-                port: None,
-            },
-        );
-        AgentLoginStart {
-            login_id,
-            url,
-            mode: AgentLoginMode::Browser,
-            callback_port: Some(port),
-        }
-    }
-
-    /// Wait for the browser on the loopback callback, redeem its code, and
-    /// answer the browser: the CLI's success page, or why it failed.
-    async fn finish_claude_loopback_login(
-        &self,
-        listener: tokio::net::TcpListener,
-        state: &str,
-        verifier: &str,
-        redirect: &str,
-    ) -> Result<(), EngineError> {
-        use tokio::io::AsyncWriteExt as _;
-        let (callback, mut browser) = await_claude_callback(&listener, state).await;
-        drop(listener);
-        let result = match callback {
-            Ok(code) => {
-                self.redeem_claude_code(
-                    &self.inner.endpoints.claude_loopback_token,
-                    &code,
-                    state,
-                    verifier,
-                    redirect,
-                    CLAUDE_LOOPBACK_SCOPES,
-                )
-                .await
-            }
-            Err(message) => Err(EngineError::Other(message)),
-        };
-        let response = match &result {
-            Ok(()) => http_response(
-                "302 Found",
-                &[("Location", CLAUDE_LOOPBACK_SUCCESS_URL)],
-                "",
-            ),
-            Err(error) => http_response(
-                "400 Bad Request",
-                &[("Content-Type", "text/html; charset=utf-8")],
-                &format!(
-                    "<!doctype html><title>Sign-in failed</title><p>{}</p>\
-                     <p>Return to Zeron to try again.</p>",
-                    html_escape(&zeron_harness::redact::redact_output(&error.to_string()))
-                ),
-            ),
-        };
-        let _ = browser.write_all(response.as_bytes()).await;
-        let _ = browser.shutdown().await;
-        result
-    }
-
-    /// The paste-code fallback: Anthropic's manual redirect shows the code
-    /// for the user to paste back ([`Self::complete_login`]).
-    fn start_claude_paste_login(&self) -> AgentLoginStart {
-        let login_id = new_id();
-        let (verifier, challenge) = pkce_pair();
-        let state = random_url_token();
-        let url = format!(
-            "https://claude.ai/oauth/authorize?code=true&client_id={CLAUDE_CLIENT_ID}\
-             &response_type=code&redirect_uri={}&scope={}&code_challenge={challenge}\
-             &code_challenge_method=S256&state={state}",
-            urlencode(CLAUDE_REDIRECT),
-            urlencode(CLAUDE_SCOPES),
-        );
-        lock(&self.inner.flows).insert(
-            login_id.clone(),
-            LoginFlow::Claude {
-                verifier,
-                state,
-                started_at: Instant::now(),
-            },
-        );
-        AgentLoginStart {
-            login_id,
-            url,
-            mode: AgentLoginMode::PasteCode,
-            callback_port: None,
-        }
     }
 
     /// Supersede — and reap — any pending spawned flow for `harness` (codex:
@@ -1861,199 +1513,15 @@ impl AgentAccounts {
         .await
     }
 
-    /// Exchange the pasted `code#state` for tokens and save the account as a
-    /// slot (see [`Self::adopt_if_live`] for when it also becomes live).
+    /// No sign-in takes a pasted code; this answers clients that still ask.
     pub async fn complete_login(
         &self,
-        login_id: &str,
-        code: &str,
+        _login_id: &str,
+        _code: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
-        let (verifier, expected_state) = match lock(&self.inner.flows).get(login_id) {
-            Some(LoginFlow::Claude {
-                verifier, state, ..
-            }) => (verifier.clone(), state.clone()),
-            _ => {
-                return Err(EngineError::Other(
-                    "This sign-in attempt expired — start again.".into(),
-                ));
-            }
-        };
-        let (auth_code, state) = match code.trim().split_once('#') {
-            Some((c, s)) => (c.to_string(), s.to_string()),
-            None => (code.trim().to_string(), expected_state.clone()),
-        };
-        if state != expected_state {
-            return Err(EngineError::Other(
-                "That code belongs to a different sign-in — start again.".into(),
-            ));
-        }
-        if auth_code.is_empty() {
-            return Err(EngineError::Other(
-                "That code looks empty — paste the whole code.".into(),
-            ));
-        }
-        self.redeem_claude_code(
-            CLAUDE_TOKEN_URL,
-            &auth_code,
-            &state,
-            &verifier,
-            CLAUDE_REDIRECT,
-            CLAUDE_SCOPES,
-        )
-        .await?;
-        self.remove_flow(login_id);
-        self.list(false).await
-    }
-
-    /// Redeem a Claude authorization code at `token_url` and save the account
-    /// as a slot (see [`Self::adopt_if_live`] for when it also becomes live).
-    /// `redirect` must be the one the authorize url named.
-    async fn redeem_claude_code(
-        &self,
-        token_url: &str,
-        auth_code: &str,
-        state: &str,
-        verifier: &str,
-        redirect: &str,
-        default_scopes: &str,
-    ) -> Result<(), EngineError> {
-        let token = self
-            .inner
-            .http
-            .post(token_url)
-            .json(&serde_json::json!({
-                "grant_type": "authorization_code",
-                "code": auth_code,
-                "state": state,
-                "client_id": CLAUDE_CLIENT_ID,
-                "redirect_uri": redirect,
-                "code_verifier": verifier,
-            }))
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| EngineError::Other(format!("token exchange failed: {e}")))?;
-        if !token.status().is_success() {
-            let status = token.status();
-            // Never echo the body: it can carry token material on odd errors,
-            // and the loopback page shows this message to the browser.
-            return Err(EngineError::Other(format!(
-                "Anthropic rejected the code ({status}) — try again."
-            )));
-        }
-        let token: serde_json::Value = token
-            .json()
-            .await
-            .map_err(|e| EngineError::Other(format!("token exchange returned junk: {e}")))?;
-
-        let access_token = str_field(&token, "access_token");
-        let refresh_token = str_field(&token, "refresh_token");
-        let expires_in = token
-            .get("expires_in")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(3600);
-        let (Some(access_token), Some(refresh_token)) = (access_token, refresh_token) else {
-            return Err(EngineError::Other(
-                "Anthropic returned no usable tokens — try signing in again.".into(),
-            ));
-        };
-
-        // Best-effort profile fetch — fills in the plan/org the way Claude Code does.
-        let profile: Option<serde_json::Value> = match self
-            .inner
-            .http
-            .get(&self.inner.endpoints.claude_profile)
-            .bearer_auth(&access_token)
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .send()
-            .await
-        {
-            Ok(res) if res.status().is_success() => res.json().await.ok(),
-            _ => None,
-        };
-        let empty = serde_json::json!({});
-        let p_account = profile
-            .as_ref()
-            .and_then(|p| p.get("account"))
-            .unwrap_or(&empty);
-        let p_org = profile
-            .as_ref()
-            .and_then(|p| p.get("organization"))
-            .unwrap_or(&empty);
-        let t_account = token.get("account").unwrap_or(&empty);
-        let t_org = token.get("organization").unwrap_or(&empty);
-
-        let email = str_field(p_account, "email_address")
-            .or_else(|| str_field(t_account, "email_address"))
-            .ok_or_else(|| {
-                EngineError::Other("Could not identify the signed-in account.".into())
-            })?;
-        let account_uuid = str_field(p_account, "uuid")
-            .or_else(|| str_field(t_account, "uuid"))
-            .unwrap_or_else(|| email.clone());
-        let org_name = str_field(p_org, "name").or_else(|| str_field(t_org, "name"));
-        let org_type = str_field(p_org, "organization_type");
-        let rate_tier = str_field(p_org, "rate_limit_tier");
-        let display_name =
-            str_field(p_account, "display_name").or_else(|| str_field(p_account, "full_name"));
-        let subscription_type = match org_type.as_deref() {
-            Some("claude_max") => Some("max"),
-            Some("claude_pro") => Some("pro"),
-            Some("claude_team") => Some("team"),
-            Some("claude_enterprise") => Some("enterprise"),
-            _ => None,
-        };
-
-        let scopes: Vec<String> = str_field(&token, "scope")
-            .unwrap_or_else(|| default_scopes.to_string())
-            .split(' ')
-            .map(str::to_string)
-            .collect();
-        let mut oauth = serde_json::json!({
-            "accessToken": access_token,
-            "refreshToken": refresh_token,
-            "expiresAt": now_ms() + expires_in * 1000,
-            "scopes": scopes,
-        });
-        if let (Some(sub), Some(map)) = (subscription_type, oauth.as_object_mut()) {
-            map.insert("subscriptionType".into(), serde_json::json!(sub));
-        }
-        let mut oauth_account = serde_json::json!({
-            "accountUuid": account_uuid,
-            "emailAddress": email,
-            "organizationUuid": str_field(p_org, "uuid").or_else(|| str_field(t_org, "uuid")),
-            "organizationName": org_name,
-            "displayName": display_name,
-        });
-        if let Some(map) = oauth_account.as_object_mut() {
-            if let Some(t) = &org_type {
-                map.insert("organizationType".into(), serde_json::json!(t));
-            }
-            if let Some(t) = &rate_tier {
-                map.insert("organizationRateLimitTier".into(), serde_json::json!(t));
-            }
-        }
-
-        let slot = Slot {
-            id: slot_id_for(HarnessId::ClaudeCode, &account_uuid),
-            harness: HarnessId::ClaudeCode,
-            account_key: account_uuid.clone(),
-            profile: SlotProfile {
-                email,
-                display_name,
-                organization: org_name,
-                plan: claude_plan(org_type.as_deref(), rate_tier.as_deref()),
-                auth_kind: AgentAuthKind::Oauth,
-            },
-            credentials: serde_json::json!({ "claudeAiOauth": oauth }),
-            claude_config: Some(serde_json::json!({ "oauthAccount": oauth_account })),
-            saved_at: now_ms(),
-            created_at: None,
-            store_key: None,
-        };
-        let _ops = self.inner.ops.lock().await;
-        self.write_slot(&slot)?;
-        self.adopt_if_live(&slot).await
+        Err(EngineError::Other(
+            "This sign-in attempt expired — start again.".into(),
+        ))
     }
 
     pub async fn poll_login(&self, login_id: &str) -> Result<AgentLoginPoll, EngineError> {
@@ -2067,14 +1535,6 @@ impl AgentAccounts {
                     return Err(EngineError::Other(
                         "This sign-in attempt expired — start again.".into(),
                     ));
-                }
-                Some(LoginFlow::Claude { .. }) => {
-                    return Ok(AgentLoginPoll {
-                        status: AgentLoginStatus::Pending,
-                        message: None,
-                        url: None,
-                        callback_port: None,
-                    });
                 }
                 Some(LoginFlow::Task { .. }) => unreachable!("task logins poll above"),
                 Some(LoginFlow::Spawned {
@@ -2126,6 +1586,9 @@ impl AgentAccounts {
             });
         }
         if completion == SpawnedCompletion::ExitSuccess && exited == Some(Some(0)) {
+            if harness == HarnessId::ClaudeCode {
+                *lock(&self.inner.claude_status) = None;
+            }
             self.cancel_login(login_id);
             return Ok(AgentLoginPoll {
                 status: AgentLoginStatus::Done,
@@ -2285,45 +1748,6 @@ impl AgentAccounts {
 
     // ── detection ───────────────────────────────────────────────────────────
 
-    async fn detect_claude(&self) -> (Option<Detected>, Option<String>) {
-        let cfg = read_json(&self.inner.config.claude_config_file);
-        let Some(oauth) = cfg.as_ref().and_then(|c| c.get("oauthAccount")).cloned() else {
-            return (None, None);
-        };
-        let Some(email) = str_field(&oauth, "emailAddress") else {
-            return (None, None);
-        };
-        let account_key = str_field(&oauth, "accountUuid").unwrap_or_else(|| email.clone());
-        let (credentials, warning) = self.read_claude_credentials_cached(&account_key).await;
-        let user_id = cfg.as_ref().and_then(|c| c.get("userID")).cloned();
-        let mut claude_config = serde_json::json!({ "oauthAccount": oauth });
-        if let (Some(uid), Some(map)) = (user_id, claude_config.as_object_mut())
-            && uid.is_string()
-        {
-            map.insert("userID".into(), uid);
-        }
-        (
-            Some(Detected {
-                account_key,
-                profile: SlotProfile {
-                    email,
-                    display_name: str_field(&oauth, "displayName"),
-                    organization: str_field(&oauth, "organizationName"),
-                    plan: claude_plan(
-                        str_field(&oauth, "organizationType").as_deref(),
-                        str_field(&oauth, "organizationRateLimitTier").as_deref(),
-                    ),
-                    auth_kind: AgentAuthKind::Oauth,
-                },
-                credentials,
-                claude_config: Some(claude_config),
-                store_key: None,
-                identity_known: true,
-            }),
-            warning,
-        )
-    }
-
     async fn detect_antigravity(&self) -> Option<AntigravityLogin> {
         let home = self.inner.config.antigravity_home.as_deref()?;
         detect_antigravity_login(home, self.inner.config.antigravity_keychain).await
@@ -2403,7 +1827,6 @@ impl AgentAccounts {
             account_key: d.account_key.clone(),
             profile,
             credentials: credentials.clone(),
-            claude_config: d.claude_config.clone(),
             saved_at: now_ms(),
             created_at: None,
             store_key: d.store_key.clone(),
@@ -2414,83 +1837,6 @@ impl AgentAccounts {
     fn read_slot(&self, harness: HarnessId, id: &str) -> Option<Slot> {
         let file = self.slots_dir(harness).ok()?.join(format!("{id}.json"));
         serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
-    }
-
-    // ── Claude credential store (Keychain on macOS, file elsewhere) ─────────
-
-    /// [`Self::read_claude_credentials`], reused for [`CLAUDE_CREDENTIALS_TTL`]
-    /// while the live identity (`account_key`, from `~/.claude.json`) is
-    /// unchanged. The page lists twice per open (paint, then refresh), and
-    /// each Keychain read spawns `security` twice. Keying on the identity
-    /// means a re-login is never paired with the previous login's secret;
-    /// activate drops the cache so a swap always snapshots fresh tokens.
-    async fn read_claude_credentials_cached(
-        &self,
-        account_key: &str,
-    ) -> (Option<serde_json::Value>, Option<String>) {
-        if let Some(cached) = lock(&self.inner.claude_credentials).as_ref()
-            && cached.account_key == account_key
-            && cached.at.elapsed() < CLAUDE_CREDENTIALS_TTL
-        {
-            return cached.read.clone();
-        }
-        let read = self.read_claude_credentials().await;
-        *lock(&self.inner.claude_credentials) = Some(CachedClaudeCredentials {
-            account_key: account_key.to_string(),
-            read: read.clone(),
-            at: Instant::now(),
-        });
-        read
-    }
-
-    /// Read the live Claude credentials. `None` payload + warning ⇒ we know a
-    /// login exists but couldn't read the secret (Keychain denied us).
-    ///
-    /// Same precedence as Claude Code itself (2.1.x secure storage =
-    /// keychain-with-plaintext-fallback): the Keychain FIRST, the
-    /// `.credentials.json` file only when the Keychain holds nothing. The
-    /// file is a fallback Claude Code leaves behind (it is only deleted when
-    /// a write migrates an EMPTY Keychain), so a stale one routinely sits
-    /// next to the live Keychain login — reading it first captured tokens
-    /// that expired days ago, and every usage probe for the active account
-    /// came back 401 ("Usage unavailable").
-    async fn read_claude_credentials(&self) -> (Option<serde_json::Value>, Option<String>) {
-        #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.claude_keychain_service {
-            let (creds, warning) = keychain::read_credentials(service).await;
-            if creds.is_some() {
-                return (creds, None);
-            }
-            // Denied/unparseable Keychain: Claude Code falls back to the
-            // file too, but keep the warning — the file may be stale.
-            return (read_json(&self.inner.config.claude_creds_file()), warning);
-        }
-        (read_json(&self.inner.config.claude_creds_file()), None)
-    }
-
-    async fn write_claude_credentials(
-        &self,
-        credentials: &serde_json::Value,
-    ) -> Result<(), EngineError> {
-        let json = credentials.to_string();
-        #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.claude_keychain_service {
-            // claude-swap's primitive: update the Keychain item in place —
-            // wherever Claude Code will READ it (see `read_claude_credentials`):
-            // the Keychain whenever it holds an item or no file exists; the
-            // file only for a file-only (Keychain-less) login.
-            if keychain::has_item(service).await || !self.inner.config.claude_creds_file().exists()
-            {
-                return keychain::write_credentials(service, &json).await;
-            }
-        }
-        std::fs::create_dir_all(&self.inner.config.claude_config_dir)?;
-        // Atomic + owner-only from birth — live tokens.
-        write_file_atomic(
-            &self.inner.config.claude_creds_file(),
-            json.as_bytes(),
-            true,
-        )
     }
 
     // ── slot files ──────────────────────────────────────────────────────────
@@ -2653,7 +1999,7 @@ impl AgentAccounts {
         is_active: bool,
     ) -> Result<UsageSnapshot, ProbeError> {
         let result = match harness {
-            HarnessId::ClaudeCode => self.claude_usage(slot, is_active).await,
+            HarnessId::ClaudeCode => self.claude_usage().await,
             HarnessId::Codex => self.codex_usage(slot).await,
             HarnessId::Cursor => self.cursor_usage(slot).await,
             HarnessId::Grok => self.grok_usage(slot, is_active).await,
@@ -2680,57 +2026,6 @@ impl AgentAccounts {
             }
         }
         result
-    }
-
-    async fn claude_usage(
-        &self,
-        slot: &Slot,
-        is_active: bool,
-    ) -> Result<UsageSnapshot, ProbeError> {
-        let missing = ProbeError::NoCredentials {
-            why: NoCredentials::Missing,
-        };
-        let oauth = slot
-            .credentials
-            .get("claudeAiOauth")
-            .ok_or(missing.clone())?;
-        let access_token = str_field(oauth, "accessToken").ok_or(missing)?;
-        match self.claude_usage_request(&access_token).await {
-            // The stored expiry metadata can lie (a Claude Code regression
-            // wrote `expiresAt: 0` for fresh logins), so probe with the
-            // stored token first and rotate the slot-owned pair only after
-            // the endpoint actually REJECTED it (401/403) — a 429 or 5xx says
-            // nothing about the token, and a refresh there would burn a
-            // single-use refresh token for nothing. The active login is never
-            // rotated: the running CLI may hold its single-use refresh token.
-            Err(ProbeError::Unauthorized { status })
-                if !is_active && self.inner.endpoints.allow_slot_refresh =>
-            {
-                match self.refresh_claude_slot(slot).await? {
-                    Some(fresh) => self.claude_usage_request(&fresh).await,
-                    // Refresh in flight elsewhere (single-flight) — report
-                    // the original rejection; the next probe sees the result.
-                    None => Err(ProbeError::Unauthorized { status }),
-                }
-            }
-            result => result,
-        }
-    }
-
-    /// One usage probe: GET the endpoint and parse windows.
-    async fn claude_usage_request(&self, access_token: &str) -> Result<UsageSnapshot, ProbeError> {
-        let body = probe_json(
-            "claude-code",
-            "usage",
-            self.inner
-                .http
-                .get(&self.inner.endpoints.claude_usage)
-                .bearer_auth(access_token)
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .header("Content-Type", "application/json"),
-        )
-        .await?;
-        claude_usage_windows(&body).ok_or_else(|| schema_error("claude-code", &body))
     }
 
     async fn codex_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
@@ -2809,91 +2104,12 @@ impl AgentAccounts {
             })
             .ok_or_else(|| schema_error("cursor", &body))
     }
-
-    /// Refresh a saved Claude slot's expired access token so its usage stays
-    /// queryable. NEVER called for the active login. Single-flight per slot:
-    /// OAuth refresh tokens are commonly single-use, and a concurrent second
-    /// POST of the same one would revoke the family and brick the slot.
-    /// `Ok(None)` = another refresh of this slot is already in flight.
-    async fn refresh_claude_slot(&self, slot: &Slot) -> Result<Option<String>, ProbeError> {
-        if !lock(&self.inner.inflight_refreshes).insert(slot.id.clone()) {
-            return Ok(None);
-        }
-        let _release = InflightGuard {
-            set: &self.inner.inflight_refreshes,
-            keys: vec![slot.id.clone()],
-        };
-        self.refresh_claude_slot_once(slot).await.map(Some)
-    }
-
-    async fn refresh_claude_slot_once(&self, slot: &Slot) -> Result<String, ProbeError> {
-        let missing = ProbeError::NoCredentials {
-            why: NoCredentials::Missing,
-        };
-        let oauth = slot
-            .credentials
-            .get("claudeAiOauth")
-            .ok_or(missing.clone())?
-            .clone();
-        let refresh_token = str_field(&oauth, "refreshToken").ok_or(missing)?;
-        let body = probe_json(
-            "claude-code",
-            "refresh",
-            self.inner
-                .http
-                .post(&self.inner.endpoints.claude_token)
-                .json(&serde_json::json!({
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                    "client_id": CLAUDE_CLIENT_ID,
-                })),
-        )
-        .await
-        .map_err(|error| match error {
-            // A refused refresh (400 invalid_grant: revoked/used token) means
-            // this login is dead — surface it as a rejection ("Sign in again").
-            ProbeError::Http { status, .. } if status == 400 => ProbeError::Unauthorized { status },
-            other => other,
-        })?;
-        let access_token =
-            str_field(&body, "access_token").ok_or_else(|| schema_error("claude-code", &body))?;
-        let expires_in = body
-            .get("expires_in")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(3600);
-        let mut updated = oauth;
-        if let Some(map) = updated.as_object_mut() {
-            map.insert("accessToken".into(), serde_json::json!(access_token));
-            map.insert(
-                "refreshToken".into(),
-                serde_json::json!(str_field(&body, "refresh_token").unwrap_or(refresh_token)),
-            );
-            map.insert(
-                "expiresAt".into(),
-                serde_json::json!(now_ms() + expires_in * 1000),
-            );
-        }
-        let mut refreshed = slot.clone();
-        // Keep sibling keys (mcpOAuth, pluginSecrets, …) — rewriting the blob
-        // as oauth-only would drop them, and a later activate of this slot
-        // would have nothing to merge if live credentials were also empty.
-        refreshed.credentials = with_claude_ai_oauth(&slot.credentials, updated);
-        refreshed.saved_at = now_ms();
-        if let Err(err) = self.write_slot(&refreshed) {
-            tracing::warn!(slot = %slot.id, error = %err, "refreshed slot write failed");
-        }
-        Ok(access_token)
-    }
 }
 
 // ── macOS Keychain (documented here; compiled only on macOS) ────────────────
 //
-// Claude Code stores its credentials in the login Keychain under the service
-// `Claude Code-credentials` (suffixed per `CLAUDE_CONFIG_DIR`, see
-// `claude_keychain_service`), account = the current username. Reads use
-// `security find-generic-password` — two-step (existence probe needs no
-// authorization, then `-w` for the secret) so a user denial is distinguishable
-// from "not logged in". Writes use `add-generic-password -U` (update in place).
+// Only asks whether Antigravity's item exists, which needs no authorization;
+// no secret is ever read or written.
 // Every call is bounded at 15s: an unanswered Keychain consent dialog blocks
 // `security` INDEFINITELY, and this runs on every list.
 #[cfg(target_os = "macos")]
@@ -2902,96 +2118,21 @@ mod keychain {
 
     const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
 
-    async fn exec(args: &[&str]) -> (bool, String, String) {
-        // Absolute path: a PATH-planted `security` must never see secrets.
+    async fn exec(args: &[&str]) -> bool {
+        // Absolute path: never a PATH-planted `security`.
         let run = tokio::process::Command::new("/usr/bin/security")
             .args(args)
             .stdin(std::process::Stdio::null())
             .output();
-        match tokio::time::timeout(EXEC_TIMEOUT, run).await {
-            Ok(Ok(out)) => (
-                out.status.success(),
-                String::from_utf8_lossy(&out.stdout).to_string(),
-                String::from_utf8_lossy(&out.stderr).to_string(),
-            ),
-            _ => (false, String::new(), "security timed out".into()),
-        }
+        matches!(
+            tokio::time::timeout(EXEC_TIMEOUT, run).await,
+            Ok(Ok(out)) if out.status.success()
+        )
     }
 
-    fn account() -> String {
-        std::env::var("USER").unwrap_or_else(|_| "unknown".into())
-    }
-
-    /// Whether the item exists (metadata only — needs no authorization).
-    pub(super) async fn has_item(service: &str) -> bool {
-        exec(&["find-generic-password", "-s", service]).await.0
-    }
-
-    /// [`has_item`] for one account of a shared service (metadata only).
+    /// Whether a service has an item for one account (metadata only).
     pub(super) async fn has_account_item(service: &str, account: &str) -> bool {
-        exec(&["find-generic-password", "-s", service, "-a", account])
-            .await
-            .0
-    }
-
-    pub(super) async fn read_credentials(
-        service: &str,
-    ) -> (Option<serde_json::Value>, Option<String>) {
-        if !has_item(service).await {
-            return (None, None);
-        }
-        let (ok, stdout, _) = exec(&[
-            "find-generic-password",
-            "-a",
-            &account(),
-            "-s",
-            service,
-            "-w",
-        ])
-        .await;
-        if !ok {
-            return (
-                None,
-                Some(
-                    "A Claude Code login exists, but macOS Keychain denied access to it — \
-                     approve the prompt (choose “Always Allow”) and refresh to enable switching."
-                        .into(),
-                ),
-            );
-        }
-        match serde_json::from_str(stdout.trim()) {
-            Ok(creds) => (Some(creds), None),
-            Err(_) => (
-                None,
-                Some("The Claude Code Keychain entry could not be parsed.".into()),
-            ),
-        }
-    }
-
-    pub(super) async fn write_credentials(service: &str, json: &str) -> Result<(), EngineError> {
-        let (ok, _, stderr) = exec(&[
-            "add-generic-password",
-            "-U",
-            "-a",
-            &account(),
-            "-s",
-            service,
-            "-w",
-            json,
-        ])
-        .await;
-        if ok {
-            Ok(())
-        } else {
-            Err(EngineError::Other(format!(
-                "Keychain write failed: {}",
-                if stderr.trim().is_empty() {
-                    "unknown error"
-                } else {
-                    stderr.trim()
-                }
-            )))
-        }
+        exec(&["find-generic-password", "-s", service, "-a", account]).await
     }
 }
 
@@ -3139,36 +2280,6 @@ fn slot_id_for(harness: HarnessId, account_key: &str) -> String {
     crate::repos::hex(&digest)[..16].to_string()
 }
 
-/// Pretty plan label from Claude's org type + rate-limit tier ("Max 20×").
-fn claude_plan(org_type: Option<&str>, tier: Option<&str>) -> Option<String> {
-    let base = match org_type {
-        Some("claude_max") => "Max",
-        Some("claude_pro") => "Pro",
-        Some("claude_team") => "Team",
-        Some("claude_enterprise") => "Enterprise",
-        _ => return None,
-    };
-    // "…_20x" style tiers carry a multiplier suffix.
-    let mult = tier.and_then(|t| {
-        let stem = t.strip_suffix('x')?;
-        let digits: String = stem
-            .chars()
-            .rev()
-            .take_while(char::is_ascii_digit)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let preceded = stem.len() > digits.len()
-            && stem.as_bytes().get(stem.len() - digits.len() - 1) == Some(&b'_');
-        (!digits.is_empty() && preceded).then_some(digits)
-    });
-    Some(match mult {
-        Some(mult) => format!("{base} {mult}×"),
-        None => base.to_string(),
-    })
-}
-
 fn codex_plan(plan: Option<&str>) -> Option<String> {
     let plan = plan?;
     let mut chars = plan.chars();
@@ -3193,70 +2304,6 @@ fn codex_window_label(span_seconds: i64) -> &'static str {
         "Week"
     } else {
         "Session"
-    }
-}
-
-/// Compose a target Claude login with the machine's current shared fields.
-///
-/// `claudeAiOauth` (and any other slot-owned sibling, including
-/// `trustedDeviceToken`) come from `target`. Allowlisted shared keys come
-/// from `live`, presence and absence alike — a key the live blob no longer
-/// holds is not resurrected from the slot. When there is no live JSON object
-/// (or the target is not a Claude OAuth blob), `target` is returned unchanged.
-fn compose_claude_credentials(
-    target: &serde_json::Value,
-    live: Option<&serde_json::Value>,
-) -> serde_json::Value {
-    let Some(live_obj) = live.and_then(|v| v.as_object()) else {
-        return target.clone();
-    };
-    let Some(target_obj) = target.as_object() else {
-        return target.clone();
-    };
-    if !target_obj.contains_key("claudeAiOauth") {
-        return target.clone();
-    }
-    let unrecognized: Vec<&str> = live_obj
-        .keys()
-        .map(String::as_str)
-        .filter(|key| {
-            *key != "claudeAiOauth"
-                && *key != "trustedDeviceToken"
-                && !CLAUDE_SHARED_CREDENTIAL_KEYS.contains(key)
-        })
-        .collect();
-    if !unrecognized.is_empty() {
-        tracing::debug!(
-            keys = ?unrecognized,
-            "live Claude credentials have sibling keys we don't recognize; treating them as slot-owned"
-        );
-    }
-    let mut composed = serde_json::Map::new();
-    for (key, value) in target_obj {
-        if !CLAUDE_SHARED_CREDENTIAL_KEYS.contains(&key.as_str()) {
-            composed.insert(key.clone(), value.clone());
-        }
-    }
-    for key in CLAUDE_SHARED_CREDENTIAL_KEYS {
-        if let Some(value) = live_obj.get(*key) {
-            composed.insert((*key).to_string(), value.clone());
-        }
-    }
-    serde_json::Value::Object(composed)
-}
-
-/// Replace `claudeAiOauth` without dropping sibling keys on the same blob.
-fn with_claude_ai_oauth(
-    credentials: &serde_json::Value,
-    oauth: serde_json::Value,
-) -> serde_json::Value {
-    let mut creds = credentials.clone();
-    match creds.as_object_mut() {
-        Some(map) => {
-            map.insert("claudeAiOauth".into(), oauth);
-            creds
-        }
-        None => serde_json::json!({ "claudeAiOauth": oauth }),
     }
 }
 
@@ -3292,7 +2339,6 @@ fn parse_codex_auth(auth: serde_json::Value) -> Option<Detected> {
                 auth_kind: AgentAuthKind::Oauth,
             },
             credentials: Some(auth),
-            claude_config: None,
             store_key: None,
             identity_known: true,
         });
@@ -3317,7 +2363,6 @@ fn parse_codex_auth(auth: serde_json::Value) -> Option<Detected> {
             auth_kind: AgentAuthKind::ApiKey,
         },
         credentials: Some(auth),
-        claude_config: None,
         store_key: None,
         identity_known: true,
     })
@@ -3360,7 +2405,6 @@ fn parse_cursor_auth(auth: serde_json::Value) -> Option<Detected> {
             auth_kind: AgentAuthKind::Oauth,
         },
         credentials: Some(auth),
-        claude_config: None,
         store_key: None,
         identity_known: true,
     })
@@ -3610,27 +2654,6 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
     Some(UsageSnapshot {
         windows,
         plan_label,
-    })
-}
-
-/// Windows from Claude's `/api/oauth/usage`: the 5-hour session and weekly
-/// buckets, each a 0-100 `utilization` with an RFC3339 `resets_at`.
-fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
-    let mut windows = Vec::new();
-    for (key, label) in [("five_hour", "Session"), ("seven_day", "Week")] {
-        if let Some(w) = body.get(key)
-            && let Some(utilization) = w.get("utilization").and_then(|v| v.as_f64())
-        {
-            windows.push(AgentUsageWindow {
-                label: label.to_string(),
-                used_fraction: (utilization / 100.0) as f32,
-                resets_at: parse_when(w.get("resets_at")),
-            });
-        }
-    }
-    (!windows.is_empty()).then_some(UsageSnapshot {
-        windows,
-        plan_label: None,
     })
 }
 
@@ -3918,8 +2941,7 @@ async fn await_login_url(
 }
 
 /// 32 random bytes (two v4 uuids — OS randomness), base64url without
-/// padding (43 chars): the size Claude Code uses for both its PKCE verifier
-/// and its OAuth `state`.
+/// padding (43 chars).
 fn random_url_token() -> String {
     let raw: Vec<u8> = uuid::Uuid::new_v4()
         .as_bytes()
@@ -3967,19 +2989,7 @@ pub(crate) fn loopback_port(url: &str) -> Option<u16> {
         .flatten()
 }
 
-/// Serve Claude's loopback redirect until a `/callback` request carries our
-/// `state`: its `code`, or why the provider refused. Strays — a favicon, a
-/// request with anyone else's state — are answered and ignored, so a stray
-/// can neither finish nor kill the login. Returns the browser's socket, to
-/// be answered once the code is redeemed.
-async fn await_claude_callback(
-    listener: &tokio::net::TcpListener,
-    state: &str,
-) -> (Result<String, String>, tokio::net::TcpStream) {
-    await_loopback_callback(listener, "/callback", state, "Claude").await
-}
-
-/// [`await_claude_callback`] for any loopback redirect: serve `path` until a
+/// Serve a loopback redirect: serve `path` until a
 /// request carries our `state`; `who` names the provider in a refusal.
 async fn await_loopback_callback(
     listener: &tokio::net::TcpListener,
@@ -4168,19 +3178,6 @@ mod tests {
 
     #[test]
     fn plan_labels() {
-        assert_eq!(
-            claude_plan(Some("claude_max"), Some("default_claude_max_20x")).as_deref(),
-            Some("Max 20×")
-        );
-        assert_eq!(
-            claude_plan(Some("claude_pro"), None).as_deref(),
-            Some("Pro")
-        );
-        assert_eq!(
-            claude_plan(Some("claude_team"), Some("weird")).as_deref(),
-            Some("Team")
-        );
-        assert_eq!(claude_plan(Some("free"), None), None);
         assert_eq!(codex_plan(Some("plus")).as_deref(), Some("ChatGPT Plus"));
         assert_eq!(codex_plan(Some("free")).as_deref(), Some("ChatGPT Free"));
         assert_eq!(codex_plan(None), None);
@@ -4196,37 +3193,6 @@ mod tests {
         assert_eq!(codex_window_label(604_800), "Week");
         // Unknown/absent span falls back to the shortest label.
         assert_eq!(codex_window_label(0), "Session");
-    }
-
-    #[test]
-    fn claude_usage_windows_map_buckets_and_percent() {
-        let body = serde_json::json!({
-            "five_hour": { "utilization": 6.0, "resets_at": "2026-04-08T18:59:59Z" },
-            "seven_day": { "utilization": 35.0, "resets_at": "2026-04-14T16:59:59Z" },
-            "extra_usage": { "is_enabled": true },
-        });
-        let snapshot = claude_usage_windows(&body).expect("windows");
-        assert_eq!(snapshot.plan_label, None);
-        let labels: Vec<_> = snapshot.windows.iter().map(|w| w.label.as_str()).collect();
-        assert_eq!(labels, ["Session", "Week"]);
-        assert!((snapshot.windows[0].used_fraction - 0.06).abs() < 1e-6);
-        assert!((snapshot.windows[1].used_fraction - 0.35).abs() < 1e-6);
-        assert_eq!(
-            snapshot.windows[1].resets_at,
-            Some(
-                "2026-04-14T16:59:59Z"
-                    .parse::<chrono::DateTime<Utc>>()
-                    .unwrap()
-            )
-        );
-    }
-
-    #[test]
-    fn claude_usage_windows_none_without_any_bucket() {
-        // A 200 with only `extra_usage` (no rate windows) is not a snapshot —
-        // the UI then says "Usage unavailable" instead of showing nothing.
-        assert!(claude_usage_windows(&serde_json::json!({ "extra_usage": {} })).is_none());
-        assert!(claude_usage_windows(&serde_json::json!({ "five_hour": {} })).is_none());
     }
 
     #[test]
@@ -4395,73 +3361,6 @@ mod tests {
         );
         assert_eq!(urlencode("https://a/b"), "https%3A%2F%2Fa%2Fb");
     }
-
-    #[test]
-    fn compose_claude_credentials_live_mcp_wins_over_stale_slot() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "trustedDeviceToken": "alice-device",
-            "mcpOAuth": { "github": { "accessToken": "stale" } },
-            "pluginSecrets": { "old": true },
-        });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-            "trustedDeviceToken": "bob-device",
-            "mcpOAuth": { "github": { "accessToken": "live" } },
-            "pluginSecrets": { "live": true },
-        });
-        let composed = compose_claude_credentials(&target, Some(&live));
-        assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
-        assert_eq!(composed["trustedDeviceToken"], "alice-device");
-        assert_eq!(composed["mcpOAuth"]["github"]["accessToken"], "live");
-        assert_eq!(composed["pluginSecrets"]["live"], true);
-        assert!(composed["pluginSecrets"].get("old").is_none());
-    }
-
-    #[test]
-    fn compose_claude_credentials_does_not_resurrect_absent_live_mcp() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "mcpOAuth": { "github": { "accessToken": "stale" } },
-        });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-        });
-        let composed = compose_claude_credentials(&target, Some(&live));
-        assert_eq!(composed["claudeAiOauth"]["accessToken"], "alice");
-        assert!(composed.get("mcpOAuth").is_none());
-    }
-
-    #[test]
-    fn compose_claude_credentials_passthrough_without_live_or_oauth() {
-        let target = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "alice" },
-            "mcpOAuth": { "github": { "accessToken": "slot" } },
-        });
-        assert_eq!(compose_claude_credentials(&target, None), target);
-
-        let api_key = serde_json::json!({ "apiKey": "sk-x" });
-        let live = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "bob" },
-            "mcpOAuth": { "github": { "accessToken": "live" } },
-        });
-        assert_eq!(
-            compose_claude_credentials(&api_key, Some(&live)),
-            api_key,
-            "opaque/API-key shapes activate verbatim"
-        );
-    }
-
-    #[test]
-    fn with_claude_ai_oauth_keeps_sibling_keys() {
-        let creds = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "old" },
-            "mcpOAuth": { "github": { "accessToken": "keep" } },
-        });
-        let updated = with_claude_ai_oauth(&creds, serde_json::json!({ "accessToken": "new" }));
-        assert_eq!(updated["claudeAiOauth"]["accessToken"], "new");
-        assert_eq!(updated["mcpOAuth"]["github"]["accessToken"], "keep");
-    }
 }
 
 #[cfg(test)]
@@ -4491,40 +3390,6 @@ mod probe_tests {
         assert!(!tunnel_port_allowed(1455, None));
         let privileged = "https://x/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A80%2Fcb";
         assert!(!tunnel_port_allowed(80, Some(privileged)));
-    }
-
-    #[tokio::test]
-    async fn a_pasted_code_with_another_logins_state_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(AgentAccountsConfig {
-            data_dir: dir.path().to_path_buf(),
-            claude_config_dir: dir.path().join("claude"),
-            claude_config_file: dir.path().join("claude.json"),
-            codex_home: dir.path().join("codex"),
-            cursor_sdk_auth_file: dir.path().join("cursor.json"),
-            claude_keychain_service: None,
-            antigravity_home: None,
-            antigravity_keychain: false,
-            ..AgentAccountsConfig::isolated(dir.path())
-        });
-        let start = accounts.start_claude_paste_login();
-        assert!(start.url.contains("state="));
-        // The verifier never rides the authorize url.
-        let verifier = match lock(&accounts.inner.flows).get(&start.login_id) {
-            Some(LoginFlow::Claude {
-                verifier, state, ..
-            }) => {
-                assert_ne!(verifier, state);
-                verifier.clone()
-            }
-            _ => panic!("paste flow registered"),
-        };
-        assert!(!start.url.contains(&verifier));
-        let error = accounts
-            .complete_login(&start.login_id, "code#not-the-state")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("different sign-in"), "{error}");
     }
 
     #[test]
@@ -4675,17 +3540,14 @@ mod probe_tests {
 #[cfg(test)]
 mod login_tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Temp homes for every provider; never the real logins or Keychain.
     fn config(root: &Path) -> AgentAccountsConfig {
         AgentAccountsConfig {
             data_dir: root.join("data"),
-            claude_config_dir: root.join("claude"),
-            claude_config_file: root.join("claude.json"),
+            claude: false,
             codex_home: root.join("codex"),
             cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
-            claude_keychain_service: None,
             antigravity_home: Some(root.join("gemini")),
             antigravity_keychain: false,
             ..AgentAccountsConfig::isolated(root)
@@ -4725,20 +3587,6 @@ mod login_tests {
         );
         assert_eq!(loopback_port("https://cursor.com/loginDeepControl"), None);
         assert_eq!(loopback_port(""), None);
-    }
-
-    #[test]
-    fn the_paste_code_fallback_keeps_anthropics_manual_redirect() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let start = accounts.start_claude_paste_login();
-        assert_eq!(start.mode, AgentLoginMode::PasteCode);
-        assert_eq!(start.callback_port, None);
-        assert!(
-            start
-                .url
-                .contains("redirect_uri=https%3A%2F%2Fconsole.anthropic.com")
-        );
     }
 
     #[tokio::test]
@@ -4822,318 +3670,5 @@ mod login_tests {
                 .await
                 .is_err()
         );
-    }
-
-    /// A stand-in for Anthropic's token endpoint: accepts one code and
-    /// replies with a token set naming the account.
-    async fn token_server() -> (String, tokio::task::JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let url = format!("http://{}/token", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut request = vec![0u8; 16 * 1024];
-                let n = socket.read(&mut request).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..n]).to_string();
-                let leaky = request.contains("\"code\":\"leaky-code\"");
-                let body = if request.contains("\"code\":\"good-code\"")
-                    && request.contains("\"redirect_uri\":\"http://localhost:")
-                {
-                    serde_json::json!({
-                        "access_token": "access",
-                        "refresh_token": "refresh",
-                        "expires_in": 3600,
-                        "account": { "email_address": "new@example.com", "uuid": "acct-new" },
-                    })
-                    .to_string()
-                } else if leaky {
-                    // An odd error that echoes token material.
-                    r#"{"error":"invalid_grant","access_token":"LEAKED-SECRET-123"}"#.into()
-                } else {
-                    String::new()
-                };
-                let status = if body.is_empty() || leaky {
-                    "400 Bad Request"
-                } else {
-                    "200 OK"
-                };
-                let _ = socket
-                    .write_all(
-                        http_response(status, &[("Content-Type", "application/json")], &body)
-                            .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-        (url, task)
-    }
-
-    async fn browser_get(port: u16, target: &str) -> String {
-        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        socket
-            .write_all(
-                format!("GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").as_bytes(),
-            )
-            .await
-            .unwrap();
-        let mut response = String::new();
-        let _ = socket.read_to_string(&mut response).await;
-        response
-    }
-
-    async fn poll_until_settled(accounts: &AgentAccounts, login_id: &str) -> AgentLoginPoll {
-        for _ in 0..100 {
-            let poll = accounts.poll_login(login_id).await.unwrap();
-            if poll.status != AgentLoginStatus::Pending {
-                return poll;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("login never settled");
-    }
-
-    #[tokio::test]
-    async fn claude_loopback_login_finishes_when_the_browser_lands() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let endpoints = ProbeEndpoints {
-            claude_loopback_token: token_url,
-            claude_profile: "http://127.0.0.1:9/profile".into(),
-            ..Default::default()
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config(tmp.path()), endpoints, Default::default());
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        assert_eq!(start.mode, AgentLoginMode::Browser);
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-
-        // Strays neither finish nor kill the login.
-        assert!(
-            browser_get(port, "/favicon.ico")
-                .await
-                .starts_with("HTTP/1.1 404")
-        );
-        assert!(
-            browser_get(port, "/callback?code=good-code&state=someone-else")
-                .await
-                .starts_with("HTTP/1.1 400")
-        );
-        let poll = accounts.poll_login(&start.login_id).await.unwrap();
-        assert_eq!(poll.status, AgentLoginStatus::Pending);
-
-        // The real redirect: redeemed, saved, and the browser sent on to the
-        // CLI's success page.
-        let response = browser_get(port, &format!("/callback?code=good-code&state={state}")).await;
-        assert!(response.starts_with("HTTP/1.1 302"), "{response}");
-        assert!(response.contains(CLAUDE_LOOPBACK_SUCCESS_URL));
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-        // No live login to strand: the new account goes live at once.
-        let snapshot = accounts.list(false).await.unwrap();
-        assert!(
-            snapshot
-                .accounts
-                .iter()
-                .any(|a| a.harness == HarnessId::ClaudeCode
-                    && a.email.as_deref() == Some("new@example.com")
-                    && a.active)
-        );
-    }
-
-    fn write_live_claude(root: &Path, uuid: &str, email: &str, token: &str) {
-        let config = config(root);
-        write(
-            &config.claude_config_file,
-            &serde_json::json!({
-                "oauthAccount": { "accountUuid": uuid, "emailAddress": email },
-                "projects": { "/keep/me": {} },
-            })
-            .to_string(),
-        );
-        write(
-            &config.claude_creds_file(),
-            &serde_json::json!({
-                "claudeAiOauth": { "accessToken": token, "refreshToken": "rt", "expiresAt": 1 },
-                "mcpOAuth": { "server": "keep" },
-            })
-            .to_string(),
-        );
-    }
-
-    async fn sign_in_new_account(accounts: &AgentAccounts) {
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        browser_get(port, &format!("/callback?code=good-code&state={state}")).await;
-        let poll = poll_until_settled(accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-    }
-
-    fn loopback_accounts(root: &Path, token_url: String) -> AgentAccounts {
-        let endpoints = ProbeEndpoints {
-            claude_loopback_token: token_url,
-            claude_profile: "http://127.0.0.1:9/profile".into(),
-            ..Default::default()
-        };
-        AgentAccounts::with_endpoints(config(root), endpoints, Default::default())
-    }
-
-    #[tokio::test]
-    async fn re_signing_in_the_live_account_replaces_its_dead_tokens() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let accounts = loopback_accounts(tmp.path(), token_url);
-        write_live_claude(tmp.path(), "acct-new", "new@example.com", "dead");
-        accounts.list(false).await.unwrap();
-
-        sign_in_new_account(&accounts).await;
-
-        // The fresh tokens are live (not clobbered by a re-snapshot of the
-        // dead ones), shared MCP OAuth survives, and so does the slot.
-        let creds = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
-        assert_eq!(creds["claudeAiOauth"]["accessToken"], "access");
-        assert_eq!(creds["mcpOAuth"]["server"], "keep");
-        let snapshot = accounts.list(false).await.unwrap();
-        let rows: Vec<_> = snapshot
-            .accounts
-            .iter()
-            .filter(|a| a.harness == HarnessId::ClaudeCode)
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].active);
-        let slot = accounts
-            .read_slots(HarnessId::ClaudeCode)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(slot.credentials["claudeAiOauth"]["accessToken"], "access");
-    }
-
-    #[tokio::test]
-    async fn signing_in_another_account_leaves_the_live_login_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let accounts = loopback_accounts(tmp.path(), token_url);
-        write_live_claude(tmp.path(), "acct-bob", "bob@example.com", "bob-token");
-        accounts.list(false).await.unwrap();
-
-        sign_in_new_account(&accounts).await;
-
-        let creds = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
-        assert_eq!(creds["claudeAiOauth"]["accessToken"], "bob-token");
-        let snapshot = accounts.list(false).await.unwrap();
-        assert!(
-            snapshot
-                .accounts
-                .iter()
-                .any(|a| a.email.as_deref() == Some("new@example.com") && !a.active)
-        );
-        assert!(
-            snapshot
-                .accounts
-                .iter()
-                .any(|a| a.email.as_deref() == Some("bob@example.com") && a.active)
-        );
-    }
-
-    /// A failed exchange reports its status only — never the provider's
-    /// body — on the browser page and in the poll.
-    #[tokio::test]
-    async fn a_failed_claude_exchange_never_echoes_the_response_body() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let endpoints = ProbeEndpoints {
-            claude_loopback_token: token_url,
-            claude_profile: "http://127.0.0.1:9/profile".into(),
-            ..Default::default()
-        };
-        let accounts =
-            AgentAccounts::with_endpoints(config(tmp.path()), endpoints, Default::default());
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let page = browser_get(port, &format!("/callback?code=leaky-code&state={state}")).await;
-        assert!(page.starts_with("HTTP/1.1 400"), "{page}");
-        assert!(!page.contains("LEAKED"), "{page}");
-        assert!(!page.contains("invalid_grant"), "{page}");
-        assert!(
-            page.contains("Anthropic rejected the code (400 Bad Request) — try again."),
-            "{page}"
-        );
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Error);
-        let message = poll.message.unwrap();
-        assert_eq!(
-            message,
-            "Anthropic rejected the code (400 Bad Request) — try again."
-        );
-    }
-
-    #[tokio::test]
-    async fn a_refused_claude_callback_is_an_error_not_a_silent_reset() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let start = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let response = browser_get(
-            port,
-            &format!(
-                "/callback?error=access_denied&error_description=User%20declined&state={state}"
-            ),
-        )
-        .await;
-        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Error);
-        assert!(poll.message.unwrap().contains("User declined"));
-    }
-
-    #[tokio::test]
-    async fn a_login_for_another_device_publishes_its_callback_until_it_ends() {
-        let tmp = tempfile::tempdir().unwrap();
-        let routes = zeron_preview::login::CallbackRoutes::default();
-        let accounts = AgentAccounts::with_callback_routes(config(tmp.path()), routes.clone());
-        // A local login publishes nothing.
-        let local = accounts.start_login(HarnessId::ClaudeCode).await.unwrap();
-        assert!(!routes.is_registered(&local.login_id));
-        accounts.cancel_login(&local.login_id);
-        // A login started for device-a serves its port to device-a only.
-        let remote = accounts
-            .start_login_for(HarnessId::ClaudeCode, Some("device-a"))
-            .await
-            .unwrap();
-        assert!(remote.callback_port.is_some());
-        assert!(routes.is_registered(&remote.login_id));
-        accounts.cancel_login(&remote.login_id);
-        assert!(!routes.is_registered(&remote.login_id));
     }
 }
