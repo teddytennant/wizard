@@ -8,7 +8,14 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Added
+
+- `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#rune)).
+
 ### Changed
+
+- The Claude subscription provider lists the models your `claude` offers, by full id and with their versions (`Opus 5.5`, `Fable 5.2`), instead of `sonnet`, `opus` and `haiku`. Those aliases still work, and `fable` does too. Rune's footer shows the name.
+- Rune has no accent color. Text, bold and dim carry the screen, and color is for status, diffs, links and code.
 
 - A provider, model or effort picked in any full look is your default for new sessions, as it already was in the house UI. Before, only rune's `/provider` kept its pick, and the rest lasted for one session. A look's `--model` and `--effort` flags are not saved. The `opencode` look starts on that default instead of the last model picked in it, and Ctrl+S in `pi`'s model and thinking lists picks the way Enter does. ACP clients can ask for the same with `_meta.wizard.saveDefault` ([docs/acp.md](docs/acp.md)).
 - `/usage` and `wizard usage --subscriptions` get Claude's plan limits from `claude` itself. Wizard no longer reads Claude Code's credentials. The request runs no turn and costs no tokens, and it also works when macOS keeps the sign-in in the Keychain. An old Claude Code that cannot answer says to run `claude update`.
