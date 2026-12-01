@@ -180,10 +180,10 @@ impl View {
     }
 
     fn status(&self, state: State, start: usize, end: usize, total: usize) -> Line {
-        let mut l = Line::new(vec![span(" transcript ", style::accent())]);
+        let mut l = Line::new(vec![span(" transcript ", style::dim())]);
         if let Some(t) = &self.typing {
             l.push(span(format!("/{t}"), style::bold()));
-            l.push(span("▏", style::accent()));
+            l.push(plain("▏"));
             return l;
         }
         let pos = if total == 0 {
@@ -201,7 +201,7 @@ impl View {
             l.push(span("  · running, live", style::dim()));
         }
         if !self.note.is_empty() {
-            l.push(span(format!("  · {}", self.note), style::accent()));
+            l.push(plain(format!("  · {}", self.note)));
         }
         l.push(span(
             "   q close · / search · n N · g G · space b",

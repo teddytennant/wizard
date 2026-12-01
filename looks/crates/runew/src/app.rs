@@ -728,10 +728,7 @@ impl App {
             Some(rest) if !home.is_empty() => format!("~{rest}"),
             _ => dir,
         };
-        let mut l = Line::new(vec![
-            span("◆ ", style::accent_bright()),
-            span("wizard", style::bold()),
-        ]);
+        let mut l = Line::new(vec![plain("◆ "), span("wizard", style::bold())]);
         if !self.version.is_empty() {
             l.push(span(format!(" {}", self.version), style::dim()));
         }
@@ -958,7 +955,7 @@ impl App {
                         self.gap(Block::Plan);
                         self.commits.push(Piece::Rows(vec![Line::new(vec![
                             plain(" ".repeat(INDENT)),
-                            span("plan", style::accent()),
+                            span("plan", style::bold()),
                         ])]));
                         self.commits.push(Piece::Markdown(plan.clone()));
                         self.log.push(LogEntry::Text(format!("**plan**\n\n{plan}")));
@@ -2056,7 +2053,7 @@ impl App {
             }
         }
         for s in &self.shells {
-            let glyph = span("◐", style::accent());
+            let glyph = plain("◐");
             rows.extend(transcript::command_rows(glyph, "shell", &s.cmd, cols));
             rows.extend(transcript::tail_rows(&s.output, cols, usize::MAX));
         }
@@ -2419,7 +2416,7 @@ impl App {
         };
         let mut row = Line::new(vec![
             plain(" ".repeat(INDENT)),
-            span("↶ ", style::accent()),
+            plain("↶ "),
             span(format!("rewound the {what} to before "), style::dim()),
         ]);
         let first = crate::text::clean(r.text.lines().next().unwrap_or(""));
@@ -2629,7 +2626,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
         .count();
     rows.push(Line::new(vec![
         plain(" ".repeat(INDENT)),
-        span("tasks", style::accent()),
+        span("tasks", style::bold()),
         span(format!("  {done}/{}", todos.len()), style::dim()),
     ]));
     let limit = if live { 6 } else { usize::MAX };
@@ -2647,7 +2644,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
             TodoStatus::Pending => ("○", Default::default(), t.text.clone()),
         };
         let gs = if t.status == TodoStatus::InProgress {
-            style::accent()
+            style::bold()
         } else {
             style::dim()
         };

@@ -16,15 +16,14 @@ pub const ADDED: Color = Color::Rgb(1, 0, 2);
 pub const REMOVED_WORDS: Color = Color::Rgb(1, 0, 3);
 pub const ADDED_WORDS: Color = Color::Rgb(1, 0, 4);
 
-/// Asks for the text color, the background, the red, the green and the accent.
-pub const QUERY: &str =
-    "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;5;?\x1b\\";
+/// Asks for the text color, the background, the red and the green.
+pub const QUERY: &str = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\";
 
-/// How many steps of light there are between the accent and its brightest.
+/// How many steps of light there are between the gray and the color of text.
 const STEPS: u8 = 24;
 
-/// The accent with `light` (0 to 1) on it: nearer to the color of text, so it stands out more
-/// on a light theme too.
+/// Gray with `light` (0 to 1) on it: nearer to the color of text, so it stands out more on a
+/// light theme too.
 pub fn lit(light: f64) -> Color {
     Color::Rgb(
         2,
@@ -39,7 +38,6 @@ struct Colors {
     any: bool,
     background: Option<Rgb>,
     text: Option<Rgb>,
-    accent: Option<Rgb>,
     red: Rgb,
     green: Rgb,
 }
@@ -50,7 +48,6 @@ impl Colors {
             any: false,
             background: None,
             text: None,
-            accent: None,
             red: (205, 60, 60),
             green: (40, 160, 80),
         }
@@ -61,7 +58,6 @@ impl Colors {
             match (target, rgb) {
                 (ColorTarget::Background, rgb) => self.background = *rgb,
                 (ColorTarget::Foreground, rgb) => self.text = *rgb,
-                (ColorTarget::Palette(5), rgb) => self.accent = *rgb,
                 (ColorTarget::Palette(1), Some(rgb)) => self.red = *rgb,
                 (ColorTarget::Palette(2), Some(rgb)) => self.green = *rgb,
                 _ => {}
@@ -75,9 +71,9 @@ impl Colors {
             Color::Rgb(one(a.0, b.0), one(a.1, b.1), one(a.2, b.2))
         };
         if let Color::Rgb(2, 0, step) = name {
-            let (accent, text) = self.accent.zip(self.text).filter(|_| self.any)?;
-            let part = 75 * u32::from(step.min(STEPS)) / u32::from(STEPS);
-            return Some(between(accent, text, part));
+            let (background, text) = self.background.zip(self.text).filter(|_| self.any)?;
+            let part = 55 + 45 * u32::from(step.min(STEPS)) / u32::from(STEPS);
+            return Some(between(background, text, part));
         }
         let (with, part) = match name {
             REMOVED => (self.red, 16),
@@ -119,7 +115,7 @@ pub fn known() -> bool {
     now().mix(ADDED).is_some()
 }
 
-/// There are shades of the accent.
+/// There are shades of gray.
 pub fn shades() -> bool {
     now().mix(lit(0.0)).is_some()
 }
