@@ -2912,3 +2912,30 @@ fn vim_keys_never_answer_a_permission_and_a_reason_is_typed() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn the_footer_names_the_model() {
+    let (mut app, _rx) = app();
+    let model = |id: &str, name: &str| agent_core::ModelOption {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    app.cfg.models = vec![
+        model("claude/claude-opus-5-5", "Opus 5.5"),
+        model("claude/opus", "Opus 5.5 (opus)"),
+        model("xai/grok-4.7", "grok-4.7 (xai)"),
+    ];
+    for (id, said) in [
+        ("claude/claude-opus-5-5", "Opus 5.5"),
+        ("claude/opus", "Opus 5.5 (opus)"),
+        // the provider only tells rows of the list apart
+        ("xai/grok-4.7", "grok-4.7"),
+        ("local/not-listed", "not-listed"),
+    ] {
+        app.cfg.model = id.into();
+        let (live, ..) = runew::live::build(&mut app);
+        let footer = live.last().expect("a footer").text();
+        assert_eq!(footer.trim(), said);
+    }
+}
