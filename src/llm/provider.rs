@@ -29,6 +29,12 @@ pub trait LlmProvider: Send + Sync {
     /// List the models the backend exposes (for the `/model` picker).
     async fn list_models(&self) -> anyhow::Result<Vec<String>>;
 
+    /// Whether `model` can be asked for though it is not listed, such as an
+    /// alias for one that is.
+    fn takes_unlisted(&self, _model: &str) -> bool {
+        false
+    }
+
     /// Start a streaming chat completion, yielding
     /// [`ChatChunk`](crate::llm::ChatChunk)s until one with `done == true`.
     async fn chat_stream(

@@ -29,7 +29,7 @@ use agent_client_protocol::schema::v1::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
+use crate::config::{Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort};
 use crate::permissions::PermissionMode;
 
 /// Config option id for the model select (category `model`).
@@ -275,9 +275,9 @@ pub(super) fn is_chat_model(tag: &str) -> bool {
     !tag.is_empty() && !NOT_CHAT.iter().any(|word| tag.contains(word))
 }
 
-/// Bumped when a stored list's meaning changes (2: lists are newest first),
-/// so an older cache is refetched instead of shown.
-const CATALOG_VERSION: u32 = 2;
+/// Bumped when a stored list's meaning changes (2: lists are newest first; 3:
+/// Claude Code's are ids), so an older cache is refetched instead of shown.
+const CATALOG_VERSION: u32 = 3;
 
 /// Model tags per provider, as the providers themselves listed them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -467,16 +467,26 @@ pub(super) fn choices(config: &Config, catalog: &Catalog, selection: &Selection)
                 .filter(|(other, other_tag)| other_tag == tag && other.name != provider.name)
                 .count()
                 > 0;
+            let named = (provider.kind == ProviderKind::CLAUDE_CODE)
+                .then(|| {
+                    let listed = catalog.entry(provider).map_or(&[][..], |e| &e.models);
+                    crate::llm::claude_names::title(tag, listed)
+                })
+                .flatten();
+            let name = named.as_ref().unwrap_or(tag);
             let label = if shared {
-                format!("{tag} ({})", provider.name)
+                format!("{name} ({})", provider.name)
             } else {
-                tag.clone()
+                name.clone()
             };
             let backend = provider
                 .descriptor()
                 .map(|descriptor| descriptor.display_name().to_string())
                 .unwrap_or_else(|| provider.kind.as_str().to_string());
             let mut description = format!("{backend} · {}", provider.name);
+            if named.is_some() {
+                description.push_str(&format!(" · {tag}"));
+            }
             if *tag == provider.model {
                 description.push_str(" · configured");
             }
@@ -571,7 +581,6 @@ pub(super) fn config_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProviderKind;
 
     fn provider(name: &str, kind: &'static str, model: &str) -> ProviderConfig {
         ProviderConfig {
@@ -594,6 +603,23 @@ mod tests {
             active_provider: active.map(str::to_string),
             ..Config::default()
         }
+    }
+
+    #[test]
+    fn claude_codes_models_are_named_with_their_versions() {
+        let claude = provider("claude-code", "claudecode", "opus");
+        let config = config(vec![claude.clone()], None);
+        let catalog = Catalog::default().with(&claude, 0, &["claude-opus-5-5", "claude-fable-5-2"]);
+        let rows = choices(&config, &catalog, &Selection::from_config(&config));
+        let rows: Vec<_> = rows.iter().map(|r| (&*r.id, &*r.label)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("claude-code/claude-opus-5-5", "Opus 5.5"),
+                ("claude-code/claude-fable-5-2", "Fable 5.2"),
+                ("claude-code/opus", "Opus 5.5 (opus)"),
+            ]
+        );
     }
 
     #[test]

@@ -54,8 +54,12 @@ pub const INSTALL_COMMAND: &str = "irm https://claude.ai/install.ps1 | iex";
 pub const LOGIN_COMMAND: &str = "claude auth login";
 
 /// Claude Code's own model aliases, each following the newest model of its
-/// family. A full model id works too.
-const MODELS: &[&str] = &["sonnet", "opus", "haiku"];
+/// family. They are what can be asked for, not what is listed: see
+/// [`read_models`].
+const ALIASES: &[&str] = &["sonnet", "opus", "haiku", "fable"];
+
+/// How long `claude` has to list its models. It takes about half a second.
+const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(7);
 
 const TRANSCRIPT_PREAMBLE: &str = "This is the conversation so far, oldest turn first. Each turn \
      starts with a line naming who spoke, like [user] or [assistant]. Write the next assistant \
@@ -67,7 +71,7 @@ pub fn provider_config() -> ProviderConfig {
     ProviderConfig {
         name: "claude-code".to_string(),
         kind: ProviderKind::CLAUDE_CODE,
-        model: MODELS[0].to_string(),
+        model: ALIASES[0].to_string(),
         usd_per_mtok_in: Some(0.0),
         usd_per_mtok_out: Some(0.0),
         ..ProviderConfig::default()
@@ -259,7 +263,16 @@ impl LlmProvider for ClaudeCodeProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(MODELS.iter().map(|model| model.to_string()).collect())
+        let cli = self.cli.as_ref().ok_or_else(not_installed)?;
+        // A key can offer other models than the subscription does.
+        let keyless = leave_keys_out(self.api_key_env.as_deref(), exported_key())?;
+        tokio::time::timeout(LIST_TIMEOUT, read_models(cli, keyless))
+            .await
+            .context("Claude Code took too long to list its models")?
+    }
+
+    fn takes_unlisted(&self, model: &str) -> bool {
+        ALIASES.contains(&model) || crate::llm::claude_names::title(model, &[]).is_some()
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
@@ -323,6 +336,63 @@ impl LlmProvider for ClaudeCodeProvider {
     fn label(&self) -> String {
         format!("claude-code:{}", self.model)
     }
+}
+
+/// The models the installed `claude` offers this user, by id and in its order.
+/// It answers the handshake an SDK opens with, so no model is called and
+/// nothing is saved.
+async fn read_models(cli: &Cli, keyless: bool) -> Result<Vec<String>> {
+    let ask = json!({
+        "type": "control_request",
+        "request_id": "models",
+        "request": {"subtype": "initialize"},
+    });
+    let mut command = tokio::process::Command::new(&cli.program);
+    command
+        .args(["-p", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--tools", "", "--strict-mcp-config", "--safe-mode"])
+        .args(["--disable-slash-commands", "--no-session-persistence"]);
+    let mut child = child_env(&mut command, keyless)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("starting {}", cli.program.display()))?;
+    let mut stdin = child.stdin.take().context("claude has no stdin")?;
+    stdin.write_all(format!("{ask}\n").as_bytes()).await?;
+    drop(stdin);
+    let output = child.wait_with_output().await?;
+    let models = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "control_response")
+        .find_map(|event| offered(&event["response"]["response"]["models"]))
+        .context("Claude Code did not list its models (`claude update` may help)")?;
+    Ok(models)
+}
+
+/// The ids in the handshake's `models`. Each entry is an alias and the id it
+/// resolves to; a release that does not say the id leaves the alias. Two
+/// entries can be one model: the default is also listed by its name.
+fn offered(models: &Value) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    for model in models.as_array()? {
+        let Some(value) = model["value"].as_str() else {
+            continue;
+        };
+        let id = match model["resolvedModel"].as_str() {
+            Some(id) if value.ends_with("[1m]") && !id.ends_with("[1m]") => format!("{id}[1m]"),
+            Some(id) => id.to_string(),
+            None if value == "default" => continue,
+            None => value.to_string(),
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    (!ids.is_empty()).then_some(ids)
 }
 
 /// The child's environment: the user's own, less [`KEY_VARS`] when they asked
@@ -795,6 +865,48 @@ mod tests {
             content.last().expect("the image")["source"],
             json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
         );
+    }
+
+    #[tokio::test]
+    async fn the_models_are_the_ones_claude_code_offers() {
+        let fake = FakeClaude::signed_in();
+        // From 2.1.333, with no account, trimmed to the fields read here.
+        fake.write(
+            "events",
+            r#"{"type":"system","subtype":"ui_invalidate"}
+{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5"},{"value":"fable","resolvedModel":"claude-fable-5-2"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5"},{"value":"haiku","resolvedModel":"claude-haiku-5-5"}]}}}
+"#,
+        );
+        let claude = provider(&fake);
+        let models = claude.list_models().await.expect("models");
+        let want = [
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+        ];
+        assert_eq!(models, want);
+        let asked: Value = serde_json::from_str(fake.read("stdin").trim()).expect("one line");
+        assert_eq!(asked["request"]["subtype"], "initialize", "and no message");
+        assert!(fake.read("args").contains("--safe-mode"));
+
+        for model in ["opus", "fable", "claude-opus-4-8"] {
+            assert!(claude.takes_unlisted(model), "{model}");
+        }
+        assert!(!claude.takes_unlisted("gpt-5"));
+    }
+
+    #[tokio::test]
+    async fn models_that_are_not_listed_are_not_made_up() {
+        let fake = FakeClaude::signed_in();
+        fake.write("events", r#"{"type":"result","is_error":true}"#);
+        let err = provider(&fake).list_models().await.expect_err("no list");
+        assert!(err.to_string().contains("did not list"), "{err}");
+
+        let old = json!([{"value": "default"}, {"value": "opus"}, {"value": "sonnet[1m]", "resolvedModel": "claude-sonnet-5"}]);
+        let ids = offered(&old).expect("models");
+        assert_eq!(ids, ["opus", "claude-sonnet-5[1m]"]);
+        assert_eq!(offered(&json!([{"value": "default"}])), None);
     }
 
     #[tokio::test]
