@@ -14,6 +14,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 - `/usage` and `wizard usage --subscriptions` get Claude's plan limits from `claude` itself. Wizard no longer reads Claude Code's credentials. The request runs no turn and costs no tokens, and it also works when macOS keeps the sign-in in the Keychain. An old Claude Code that cannot answer says to run `claude update`.
 - With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` exported, the Claude subscription provider asks you to choose instead of always dropping the key. Set `api_key_env` on the `claude-code` provider: `""` uses the subscription, and the variable's name uses the key ([docs/getting-started.md](docs/getting-started.md#using-a-claude-subscription)).
 - Wizard GUI leaves Claude sign-ins to Claude Code. Connect runs `claude auth login`, and the account and its limits come from `claude`. Switching between saved Claude accounts, removing one, and signing in from another device are gone. Use `claude auth login` and `claude auth logout` on the machine that runs Claude Code. Pi's Claude login is no longer listed.
+- The `claude` look draws a wizard hat instead of Claude Code's mascot, which is Anthropic's logo.
 
 ### Removed
 

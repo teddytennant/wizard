@@ -11,27 +11,12 @@ use crate::theme::Theme;
 use crate::ui::prompt::fmt_secs;
 use crate::ui::{diff, markdown};
 
-/// The mascot's three rows, as `(text, on black)` runs in the nine columns it takes. The cells
-/// drawn on black are the eyes: their missing quarters show the black behind them.
-const MARK: [&[(&str, bool)]; 3] = [
-    &[(" ▐", false), ("▛███▛█", true)],
-    &[("▝▜", false), ("█████", true), ("█▀", false)],
-    &[(" ▝▝   ▝▝", false)],
-];
+/// Wizard's own mark, a hat, in the nine columns Claude Code gives its mascot. The mascot is
+/// Anthropic's logo and is not drawn.
+const MARK: [&str; 3] = ["    ▟▙   ", "   ▟██▙  ", " ▀▀▀▀▀▀▀▀"];
 
 fn mark_row(row: usize, brand: Style) -> Row {
-    let mut out = Row::new();
-    let mut width = 0;
-    for &(text, on_black) in MARK[row] {
-        let style = if on_black {
-            brand.bg(ratatui::style::Color::Indexed(16))
-        } else {
-            brand
-        };
-        width += text.chars().count();
-        out = out.with(text, style);
-    }
-    out.with(" ".repeat(9 - width), Style::new())
+    Row::new().with(MARK[row], brand)
 }
 
 pub fn rows(app: &App, w: usize, detail: bool) -> Vec<Row> {
