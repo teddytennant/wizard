@@ -27,7 +27,7 @@ What shipped from it:
 - 3.1.1: `execute` runs under `pipefail`, `read_file` returns images, reasoning tokens are counted, old tool results shrink between compactions, and the stall detector works behind a proxy.
 - 3.2.0: a clock for runs with a deadline, a completion review before a headless run calls itself done, and the xAI prompt cache key that was never being sent. Cached input went from 8.9% to 97.2%, read at a quarter of the price.
 
-3.1.1 scored 66/89 (74.2%) with every public copy of the benchmark blocked, the same as 3.0.1's honest 67 within noise. Three tries each on the 35 hardest tasks resolved 46.7% against 34.3% for one try, so a single run moves by several tasks. The per-task list is in [`tbench/RESULTS.md`](../tbench/RESULTS.md).
+3.1.1 scored 66/89 (74.2%) with every public copy of the benchmark blocked, the same as 3.0.1's honest 67 within noise. Three tries each on the 35 hardest tasks resolved 46.7% against 34.3% for one try, so a single run moves by several tasks. The prompts had been tuned on 10 of the 89 tasks (`terminal-bench-sample@2.0`), so none of these scores is a held-out result. The per-task list is in [`tbench/RESULTS.md`](../tbench/RESULTS.md).
 
 ## 3. Tokens (3.5)
 
