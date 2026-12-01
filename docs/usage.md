@@ -279,8 +279,8 @@ While a turn runs, a status row under the conversation has a moon (`◐◓◑◒
 turn, the clock and an estimate of the tokens so far (`~1.2k tokens`). It is the one thing that
 moves, and the moon moves by what the model does: it turns quickly while it writes and slower
 while a tool runs, and rocks while it thinks. It rests at its ends, its light rises and falls as
-it goes, and a soft light runs along the word, in shades between your terminal's accent (its
-magenta) and its text color, or in two where it does not say what those are. `thinking` goes on through the gaps in a thought
+it goes, and a soft light runs along the word, in shades between a gray and your
+terminal's text color, or in two where it does not say what its colors are. `thinking` goes on through the gaps in a thought
 and ends as `thought for 22s`. Wizard sends nothing while the model writes a tool call, so when
 nothing has come for a few seconds (ten in a thought) the row says `waiting for the model`, and
 the moon slows and fades the longer it lasts. The call's size is counted when it arrives. A
@@ -308,7 +308,7 @@ What it asks of the terminal, where the terminal is known to read it:
 | OSC 9;4 | progress on the tab: busy, the todo list's percent, paused on a question, red on an error (Ghostty, Rex, Windows Terminal) |
 | OSC 7501 | working, blocked and done on the Rex tab |
 | OSC 8 | file paths and the working directory are links |
-| OSC 10, 11, 4 | asks for the colors of text, background, red, green and magenta, for the tints and shades; asked again when the window gets focus, and when the terminal says its theme changed (mode 2031). A Rex pane with no app attached does not say what its text and background are |
+| OSC 10, 11, 4 | asks for the colors of text, background, red and green, for the tints and shades; asked again when the window gets focus, and when the terminal says its theme changed (mode 2031). A Rex pane with no app attached does not say what its text and background are |
 | mode 2027 | turns on cluster widths, then measures some emoji to lay out text the way this terminal draws it |
 | OSC 777 | a desktop notification when a turn ends or a question waits and the window is not focused |
 | OSC 52 | copies what you select, and `ctrl+y` copies the last reply |

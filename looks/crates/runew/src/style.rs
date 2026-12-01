@@ -1,6 +1,6 @@
-//! The palette: one accent, three status colors, and dim. All of them are terminal palette
-//! entries, so the user's theme decides what they look like, and nothing ever paints a
-//! background.
+//! The palette: the terminal's own text, bold and dim, and colors only where they say something:
+//! how it went, what changed, links and code. All of them are terminal palette entries, so the
+//! user's theme decides what they look like.
 
 use std::sync::OnceLock;
 
@@ -8,24 +8,15 @@ use ratatui::style::{Color, Modifier, Style};
 use tuikit::markdown::MarkdownOptions;
 use tuikit::Theme;
 
-pub fn accent() -> Style {
-    Style::default().fg(Color::Indexed(5))
-}
-
-pub fn accent_bright() -> Style {
-    Style::default()
-        .fg(Color::Indexed(13))
-        .add_modifier(Modifier::BOLD)
-}
-
-/// The accent with `light` (0 to 1) on it, in as many shades as the terminal lets us mix.
+/// Gray with `light` (0 to 1) on it, up to the color of text, in as many shades as the terminal
+/// lets us mix.
 pub fn glow(light: f64) -> Style {
     if crate::tint::shades() {
         Style::default().fg(crate::tint::lit(light))
     } else if light >= 0.5 {
-        accent_bright()
+        bold()
     } else {
-        accent()
+        Style::default()
     }
 }
 
@@ -58,23 +49,23 @@ pub fn italic_dim() -> Style {
 /// those back into the entry, so markdown and code follow the terminal's palette too.
 const THEME: &str = r##"{
   "theme": {
-    "primary": "#000005", "secondary": "#000004", "accent": "#000005",
+    "primary": "none", "secondary": "#000004", "accent": "none",
     "error": "#000001", "warning": "#000003", "success": "#000002", "info": "#000006",
     "text": "none", "textMuted": "#000008", "selectedListItemText": "none",
     "background": "none", "backgroundPanel": "none", "backgroundElement": "none",
-    "backgroundMenu": "none", "border": "#000008", "borderActive": "#000005",
+    "backgroundMenu": "none", "border": "#000008", "borderActive": "none",
     "borderSubtle": "#000008",
     "diffAdded": "#000002", "diffRemoved": "#000001", "diffContext": "#000008",
     "diffHunkHeader": "#000008", "diffHighlightAdded": "#000002",
     "diffHighlightRemoved": "#000001", "diffAddedBg": "none", "diffRemovedBg": "none",
     "diffContextBg": "none", "diffLineNumber": "#000008", "diffAddedLineNumberBg": "none",
     "diffRemovedLineNumberBg": "none",
-    "markdownText": "none", "markdownHeading": "#000005", "markdownLink": "#000004",
+    "markdownText": "none", "markdownHeading": "none", "markdownLink": "#000004",
     "markdownLinkText": "#000004", "markdownCode": "#000006", "markdownBlockQuote": "#000008",
     "markdownEmph": "none", "markdownStrong": "none", "markdownHorizontalRule": "#000008",
-    "markdownListItem": "#000005", "markdownListEnumeration": "#000005",
+    "markdownListItem": "#000008", "markdownListEnumeration": "#000008",
     "markdownImage": "#000004", "markdownImageText": "#000004", "markdownCodeBlock": "none",
-    "syntaxComment": "#000008", "syntaxKeyword": "#000005", "syntaxFunction": "#000004",
+    "syntaxComment": "#000008", "syntaxKeyword": "#000004", "syntaxFunction": "none",
     "syntaxVariable": "none", "syntaxString": "#000002", "syntaxNumber": "#000003",
     "syntaxType": "#000006", "syntaxOperator": "none", "syntaxPunctuation": "#000008"
   }
@@ -127,7 +118,7 @@ mod tests {
         let t = theme();
         assert_eq!(
             to_palette(Style::default().fg(t.syntax_keyword)).fg,
-            Some(Color::Indexed(5))
+            Some(Color::Indexed(4))
         );
         let muted = to_palette(Style::default().fg(t.text_muted));
         assert!(muted.fg.is_none() && muted.add_modifier.contains(Modifier::DIM));
