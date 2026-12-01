@@ -377,12 +377,21 @@ impl CommandContext<'_> {
         match self.client.list_models().await {
             Ok(models) if !models.is_empty() => {
                 let current = self.app.status.model.clone();
+                let claude =
+                    self.app.config.active().kind == crate::config::ProviderKind::CLAUDE_CODE;
+                // An alias is in use: its row says which model it means.
+                let listed = models.clone();
+                let alias = Some(current.clone()).filter(|c| claude && !listed.contains(c));
                 let items: Vec<PickerItem> = models
                     .into_iter()
+                    .chain(alias)
                     .map(|model| PickerItem {
                         current: model == current
                             || model.split(':').next() == Some(current.as_str()),
-                        detail: String::new(),
+                        detail: claude
+                            .then(|| crate::llm::claude_names::title(&model, &listed))
+                            .flatten()
+                            .unwrap_or_default(),
                         value: model,
                     })
                     .collect();
