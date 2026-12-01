@@ -29,12 +29,12 @@
 //!   Anthropic OAuth was removed from OpenCode upstream and is not offered.
 //! - **Pi** — `$PI_CODING_AGENT_DIR/auth.json` (default `~/.pi/agent`,
 //!   0600, guarded by proper-lockfile's `auth.json.lock` DIRECTORY): the
-//!   same per-provider shape (`openai-codex`, `anthropic`, `github-copilot`),
+//!   same per-provider shape (`openai-codex`, `github-copilot`),
 //!   hot-reloaded by running agents. Swap = rewrite one entry under that
 //!   lock. Add account = ChatGPT only (zeron's own loopback, see
-//!   [`super::oauth`]); Claude and Copilot logins stay with pi's `/login` —
-//!   minting Claude Code OAuth for a third-party agent is not something
-//!   zeron should do, and pi's Copilot login is an internal token exchange.
+//!   [`super::oauth`]); pi's Copilot login is an internal token exchange and
+//!   stays with its `/login`. Pi's Claude login (`anthropic`) is never
+//!   listed, saved, switched or probed.
 //! - **Hermes** — `$HERMES_HOME/auth.json` (default `~/.hermes`): Hermes
 //!   keeps EVERY account itself, in `credential_pool[provider]`, and picks
 //!   (fill-first by `priority`, or round-robin) and refreshes them on its
@@ -44,9 +44,9 @@
 //!   accounts through `hermes auth add` (device code; Hermes appends to its
 //!   own pool under its own lock). It never rewrites the pool.
 //!
-//! Opaque tokens (Pi's Claude login, Copilot tokens) carry no identity: a
+//! Opaque tokens (Copilot's) carry no identity: a
 //! live entry is matched to its slot by token, else identified ONCE per token
-//! with a read-only profile call (`/api/oauth/profile`, GitHub `/user`). A
+//! with a read-only profile call (GitHub `/user`). A
 //! Copilot login on a self-hosted GitHub Enterprise Server (a host zeron
 //! never sends the token to) gets a local identity instead — its host and a
 //! SHA-256 fingerprint of the token — so it still switches; its usage is
@@ -162,9 +162,7 @@ pub(super) const HERMES_LOGINS: &[&str] = &["openai-codex", "nous"];
 pub(super) fn unsupported_login(harness: HarnessId, provider: &str) -> EngineError {
     let reason = match (harness, provider) {
         (HarnessId::Pi, "anthropic") => {
-            "Claude logins for Pi stay with pi's own /login — zeron only mints Claude Code \
-             logins for Claude Code."
-                .to_string()
+            "Claude logins for Pi stay with pi's own /login — zeron never handles one.".to_string()
         }
         _ => format!(
             "zeron can't add a {provider} login for {} — sign in with `{}` itself.",
@@ -322,8 +320,6 @@ pub(super) fn parse_devin_credentials(credentials: serde_json::Value) -> Option<
 pub(super) enum Upstream {
     /// ChatGPT OAuth (the Codex client).
     OpenAi,
-    /// Claude OAuth (the Claude Code client).
-    Anthropic,
     /// GitHub Copilot (a GitHub OAuth token).
     Copilot,
 }
@@ -337,7 +333,6 @@ pub(super) fn keyed_accounts(harness: HarnessId) -> &'static [(&'static str, Ups
         ],
         HarnessId::Pi => &[
             ("openai-codex", Upstream::OpenAi),
-            ("anthropic", Upstream::Anthropic),
             ("github-copilot", Upstream::Copilot),
         ],
         _ => &[],
@@ -397,7 +392,7 @@ pub(super) fn openai_detected(
 }
 
 /// The secret an opaque entry is matched by: Copilot's GitHub token lives
-/// in `refresh` (both agents), Claude's rotating pair in `refresh`.
+/// in `refresh` (both agents).
 fn opaque_secret(entry: &serde_json::Value) -> Option<String> {
     str_field(entry, "refresh").or_else(|| str_field(entry, "access"))
 }
@@ -441,7 +436,6 @@ pub(super) fn local_enterprise_identity(
 
 fn unresolved(store_key: &str, upstream: Upstream) -> Detected {
     let (email, plan) = match upstream {
-        Upstream::Anthropic => ("Claude account", "Claude"),
         Upstream::Copilot => ("GitHub account", "GitHub Copilot"),
         Upstream::OpenAi => ("ChatGPT account", "ChatGPT"),
     };
@@ -455,7 +449,6 @@ fn unresolved(store_key: &str, upstream: Upstream) -> Detected {
             auth_kind: AgentAuthKind::Oauth,
         },
         credentials: None,
-        claude_config: None,
         store_key: Some(store_key.to_string()),
         identity_known: false,
     }
@@ -910,7 +903,7 @@ impl AgentAccounts {
     ) -> Option<Detected> {
         match upstream {
             Upstream::OpenAi => openai_detected(store_key, entry, None),
-            Upstream::Anthropic | Upstream::Copilot => {
+            Upstream::Copilot => {
                 self.identify_opaque(harness, store_key, upstream, entry)
                     .await
             }
@@ -956,10 +949,6 @@ impl AgentAccounts {
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
             _ => {
                 let known = match upstream {
-                    Upstream::Anthropic => match str_field(entry, "access") {
-                        Some(access) => self.anthropic_identity(store_key, &access).await,
-                        None => None,
-                    },
                     Upstream::Copilot => self.github_identity(store_key, &secret, entry).await,
                     Upstream::OpenAi => None,
                 };
@@ -972,47 +961,6 @@ impl AgentAccounts {
             }
         };
         Some(Detected::known(account_key, profile, entry.clone()).keyed(store_key))
-    }
-
-    /// Claude's profile for a live access token (`user:profile` scope).
-    async fn anthropic_identity(
-        &self,
-        store_key: &str,
-        access_token: &str,
-    ) -> Option<(String, SlotProfile)> {
-        let profile: serde_json::Value = self
-            .inner
-            .http
-            .get(&self.inner.endpoints.claude_profile)
-            .bearer_auth(access_token)
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .send()
-            .await
-            .ok()
-            .filter(|res| res.status().is_success())?
-            .json()
-            .await
-            .ok()?;
-        let account = profile.get("account")?;
-        let org = profile.get("organization").cloned().unwrap_or_default();
-        let email = str_field(account, "email_address")?;
-        let uuid = str_field(account, "uuid").unwrap_or_else(|| email.clone());
-        Some((
-            format!("{store_key}:{uuid}"),
-            SlotProfile {
-                email,
-                display_name: str_field(account, "display_name")
-                    .or_else(|| str_field(account, "full_name")),
-                organization: str_field(&org, "name"),
-                plan: claude_plan(
-                    str_field(&org, "organization_type").as_deref(),
-                    str_field(&org, "rate_limit_tier").as_deref(),
-                )
-                .map(|plan| format!("Claude {plan}"))
-                .or_else(|| Some("Claude".to_string())),
-                auth_kind: AgentAuthKind::Oauth,
-            },
-        ))
     }
 
     /// The GitHub user behind a Copilot login's GitHub token.
@@ -1125,7 +1073,6 @@ impl AgentAccounts {
                     account_key,
                     profile: hermes_profile(provider, entry, ix),
                     credentials: (*entry).clone(),
-                    claude_config: None,
                     saved_at: 0,
                     created_at: None,
                     store_key: Some(provider.clone()),

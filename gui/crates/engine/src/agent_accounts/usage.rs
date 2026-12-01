@@ -12,7 +12,6 @@
 //!   key file lacks, written back into the slot. Keys don't refresh.
 //! - **ChatGPT logins** (OpenCode `openai`, Pi `openai-codex`, Hermes
 //!   `openai-codex`): the Codex usage endpoint — the same token kind.
-//! - **Claude logins** (Pi `anthropic`): Claude's `/api/oauth/usage`.
 //! - **Copilot** (OpenCode / Pi `github-copilot`):
 //!   `api.github.com/copilot_internal/user` — premium-request quota.
 //! - **Nous** (Hermes `nous`): the portal's `/api/oauth/account` credits.
@@ -267,10 +266,6 @@ impl AgentAccounts {
                 let account = str_field(creds, "accountId").unwrap_or_default();
                 self.openai_usage(stores::cli_name(harness), &access, &account)
                     .await
-            }
-            Some(Upstream::Anthropic) => {
-                let access = str_field(creds, "access").ok_or(missing)?;
-                self.claude_usage_request(&access).await
             }
             Some(Upstream::Copilot) => {
                 let token = str_field(creds, "refresh").ok_or(missing)?;
