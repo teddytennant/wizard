@@ -13,6 +13,9 @@ use crate::text::width;
 const LINES: usize = 6;
 const CHARS: usize = 1200;
 
+/// The first of the characters that markers are folded to (a private use plane).
+const FOLDED: u32 = 0x10_0000;
+
 #[derive(Debug, Default)]
 pub struct Pastes {
     /// Kept for the whole session: an earlier draft, with its markers, can come back.
@@ -65,6 +68,31 @@ impl Pastes {
             .collect();
         v.sort();
         v
+    }
+
+    /// The draft with every marker as one character, which nothing can cut into. They are from
+    /// a range with no characters of its own.
+    pub fn fold(&self, draft: &str) -> String {
+        let (mut out, mut at) = (String::new(), 0);
+        for (start, end, n) in self.spans(draft) {
+            out.push_str(&draft[at..start]);
+            out.extend(char::from_u32(FOLDED + n as u32));
+            at = end;
+        }
+        out + &draft[at..]
+    }
+
+    /// The draft that [`fold`](Self::fold) was given.
+    pub fn unfold(&self, folded: &str) -> String {
+        let mut out = String::new();
+        for c in folded.chars() {
+            let n = (c as u32).checked_sub(FOLDED);
+            match n.and_then(|n| self.list.get(n as usize)) {
+                Some((marker, _)) => out.push_str(marker),
+                None => out.push(c),
+            }
+        }
+        out
     }
 
     /// The marker of `text` that ends at `cursor`: pasting it again opens it up.

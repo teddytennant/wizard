@@ -2734,3 +2734,208 @@ fn how_a_call_ended_is_never_cut_off() {
     };
     assert_eq!(runew::transcript::label(&write), "write");
 }
+
+/// An app in vim mode, and the footer it draws.
+fn vim() -> (App, UnboundedReceiver<Request>) {
+    let (mut app, rx) = app();
+    app.vim.set_enabled(true);
+    (app, rx)
+}
+
+fn bottom(app: &mut App) -> String {
+    let (live, ..) = runew::live::build(app);
+    live.last().expect("a footer").text()
+}
+
+#[test]
+fn vim_edits_the_draft_and_enter_sends_it_from_normal() {
+    let (mut app, mut rx) = vim();
+    typed(&mut app, "fix the the bug");
+    assert!(bottom(&mut app).contains("insert"));
+    key(&mut app, KeyCode::Esc);
+    assert!(bottom(&mut app).contains("normal"));
+    typed(&mut app, "0wdw");
+    assert_eq!(app.editor.text(), "fix the bug");
+    typed(&mut app, "u.zq");
+    assert_eq!(
+        app.editor.text(),
+        "fix the bug",
+        "undone, done again, and no letter typed"
+    );
+    typed(&mut app, "A now");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx)
+        .iter()
+        .any(|r| matches!(r, Request::Prompt(t) if t == "fix the bug now")));
+    typed(&mut app, "j");
+    assert_eq!(app.editor.text(), "j", "the next message starts in insert");
+}
+
+#[test]
+fn esc_leaves_insert_before_it_stops_the_turn() {
+    let (mut app, mut rx) = vim();
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    sent(&mut rx);
+    assert!(bottom(&mut app).contains("esc esc to interrupt"));
+    let stops = |rx: &mut _| sent(rx).iter().any(|r| matches!(r, Request::Cancel));
+    key(&mut app, KeyCode::Esc);
+    assert!(!stops(&mut rx), "the first only leaves insert");
+    typed(&mut app, "d");
+    key(&mut app, KeyCode::Esc);
+    assert!(!stops(&mut rx), "nor does one that drops half a command");
+    key(&mut app, KeyCode::Esc);
+    assert!(stops(&mut rx));
+}
+
+#[test]
+fn vim_takes_a_paste_as_one_character() {
+    let (mut app, mut rx) = vim();
+    let (one, two) = ("one\n".repeat(20), "two\n".repeat(20));
+    typed(&mut app, "a ");
+    keys::on_paste(&mut app, &one);
+    keys::on_paste(&mut app, &two);
+    let whole = app.editor.text().to_string();
+    let second = &whole[whole.rfind("[pasted").unwrap()..];
+    // the cursor is on the last marker, at its start, and goes over them one key at a time
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.editor.cursor(), whole.len() - second.len());
+    typed(&mut app, "h");
+    assert_eq!(app.editor.cursor(), 2);
+    typed(&mut app, "x");
+    assert_eq!(app.editor.text(), format!("a {second}"));
+    typed(&mut app, "p");
+    assert!(app
+        .editor
+        .text()
+        .starts_with(&format!("a {second}[pasted #1")));
+    typed(&mut app, "uu");
+    assert_eq!(app.editor.text(), whole);
+    typed(&mut app, "V~");
+    assert!(
+        app.editor.text().ends_with(&whole[2..]),
+        "{}",
+        app.editor.text()
+    );
+    key(&mut app, KeyCode::Enter);
+    let want = format!("A {one}{two}");
+    assert!(sent(&mut rx)
+        .iter()
+        .any(|r| matches!(r, Request::Prompt(t) if *t == want.trim_end())));
+}
+
+#[test]
+fn vim_recalls_searches_and_shows_what_is_selected() {
+    use ratatui::style::Modifier;
+    let (mut app, _rx) = vim();
+    app.editor.history_push("an earlier one");
+    key(&mut app, KeyCode::Esc);
+    typed(&mut app, "k");
+    assert_eq!(app.editor.text(), "an earlier one");
+    assert_eq!(app.editor.cursor(), "an earlier on".len(), "on a character");
+    typed(&mut app, "0wve");
+    let (live, ..) = runew::live::build(&mut app);
+    let picked: String = live
+        .iter()
+        .flat_map(|l| &l.spans)
+        .filter(|s| s.style.add_modifier.contains(Modifier::REVERSED))
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(picked, "earlier");
+    assert!(bottom(&mut app).contains("visual"));
+    key(&mut app, KeyCode::Esc);
+    typed(&mut app, "/");
+    assert_eq!(
+        app.menu.as_ref().map(|m| m.kind),
+        Some(runew::menu::Kind::History)
+    );
+    // what is typed there is the query
+    typed(&mut app, "dd");
+    assert_eq!(app.editor.text(), "an earlier one");
+    // and ctrl+[ is Esc
+    let esc = KeyEvent::new(KeyCode::Char('['), KeyModifiers::CONTROL);
+    keys::on_key(&mut app, esc);
+    assert!(app.menu.is_none());
+}
+
+#[test]
+fn slash_vim_turns_it_on_and_off() {
+    let (mut app, mut rx) = app();
+    for on in [true, false] {
+        app.submit("/vim".into());
+        assert_eq!(app.vim.enabled, on);
+        assert_eq!(bottom(&mut app).contains("insert"), on);
+    }
+    assert!(!sent(&mut rx)
+        .iter()
+        .any(|r| matches!(r, Request::Prompt(_))));
+}
+
+#[test]
+fn vim_keys_never_answer_a_permission_and_a_reason_is_typed() {
+    let (mut app, mut rx) = vim();
+    key(&mut app, KeyCode::Esc);
+    app.on_event(Event::TurnStart);
+    let req = agent_core::PermissionRequest {
+        id: "p1".into(),
+        tool: "Bash".into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req));
+    arm(&mut app);
+    typed(&mut app, "jkGggddxpyyYvVuo.~");
+    let answered = |rx: &mut _| {
+        let all = sent(rx);
+        all.iter().any(|r| matches!(r, Request::Decide { .. }))
+    };
+    assert!(!answered(&mut rx) && app.pending.is_some());
+    // a reason is not vim's, in whatever mode the draft was
+    let (mut app, mut rx) = vim();
+    key(&mut app, KeyCode::Esc);
+    app.on_event(Event::TurnStart);
+    let req = agent_core::PermissionRequest {
+        id: "p2".into(),
+        tool: "Bash".into(),
+        ..Default::default()
+    };
+    app.on_event(Event::Permission(req));
+    arm(&mut app);
+    key(&mut app, KeyCode::Tab);
+    typed(&mut app, "dd use x");
+    assert!(!bottom(&mut app).contains("normal"));
+    key(&mut app, KeyCode::Enter);
+    match &sent(&mut rx)[..] {
+        [Request::Decide {
+            allow: false, note, ..
+        }] => assert_eq!(note, "dd use x"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_footer_names_the_model() {
+    let (mut app, _rx) = app();
+    let model = |id: &str, name: &str| agent_core::ModelOption {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    app.cfg.models = vec![
+        model("claude/claude-opus-5-5", "Opus 5.5"),
+        model("claude/opus", "Opus 5.5 (opus)"),
+        model("xai/grok-4.7", "grok-4.7 (xai)"),
+    ];
+    for (id, said) in [
+        ("claude/claude-opus-5-5", "Opus 5.5"),
+        ("claude/opus", "Opus 5.5 (opus)"),
+        // the provider only tells rows of the list apart
+        ("xai/grok-4.7", "grok-4.7"),
+        ("local/not-listed", "not-listed"),
+    ] {
+        app.cfg.model = id.into();
+        let (live, ..) = runew::live::build(&mut app);
+        let footer = live.last().expect("a footer").text();
+        assert_eq!(footer.trim(), said);
+    }
+}

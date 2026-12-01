@@ -66,7 +66,7 @@ On your phone, open **[wizard-android.apk](https://github.com/teddytennant/wizar
 | Terminus 2, public reference (Artificial Analysis, on e2b) | Grok 4.6 | 88.4% |
 <!-- /BENCH -->
 
-One trial per task with every public copy of the benchmark blocked. [Per-task results](tbench/RESULTS.md).
+One trial per task with every public copy of the benchmark blocked. Wizard's prompts were tuned on 10 of these 89 tasks (`terminal-bench-sample@2.0`), so its score is not a held-out result. [Per-task results](tbench/RESULTS.md).
 
 ## What else is in the box
 

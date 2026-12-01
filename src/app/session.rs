@@ -436,7 +436,7 @@ pub(super) async fn switch_model_task(
         let known = models
             .iter()
             .any(|m| *m == tag || m.split(':').next() == Some(tag.as_str()));
-        if !known {
+        if !known && !client.takes_unlisted(&tag) {
             // Hand the untouched agent straight back.
             return AgentRebuild {
                 agent,

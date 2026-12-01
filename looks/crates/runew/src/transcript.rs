@@ -20,7 +20,7 @@ const FAILED_ROWS: usize = 6;
 /// Rows of an edit's diff shown in the scrollback.
 const DIFF_ROWS: usize = 14;
 
-/// The user's message: the accent prompt glyph, then the text, wrapped under itself.
+/// The user's message: the prompt glyph, then the text, wrapped under itself.
 /// How many rows of a long message (a log pasted into it) the conversation shows.
 const USER_ROWS: usize = 10;
 
@@ -43,7 +43,7 @@ pub fn user(text: &str, cols: usize, marks: bool) -> Vec<Line> {
     let mut rows = Vec::new();
     for (i, para) in text::clean(text).lines().enumerate() {
         let lead = if i == 0 {
-            span("› ", style::accent_bright())
+            span("› ", style::bold())
         } else {
             plain("  ")
         };
@@ -51,7 +51,7 @@ pub fn user(text: &str, cols: usize, marks: bool) -> Vec<Line> {
         rows.extend(wrap(&line, cols, 2));
     }
     if rows.is_empty() {
-        rows.push(Line::new(vec![span("› ", style::accent_bright())]));
+        rows.push(Line::new(vec![span("› ", style::bold())]));
     }
     if marks {
         // the message is a prompt for the terminal's jump-to-prompt, its answer the output
@@ -356,7 +356,7 @@ pub fn exit_code(output: &str) -> Option<i32> {
 /// The glyph that says where a call is.
 pub fn state_glyph(status: ToolStatus, spin: &'static str) -> text::Span {
     match status {
-        ToolStatus::Pending | ToolStatus::Running => span(spin, style::accent()),
+        ToolStatus::Pending | ToolStatus::Running => plain(spin),
         ToolStatus::Completed => span("●", style::ok()),
         ToolStatus::Failed => span("✕", style::err()),
     }
@@ -390,7 +390,7 @@ pub fn tool_header(
         state_glyph(call.status, spin),
         plain(" "),
     ]);
-    l.push(span(label(call), style::accent()));
+    l.push(span(label(call), style::bold()));
     l.push(plain("  "));
     let t = near_target(call, cwd);
     let mut tail: Vec<text::Span> = Vec::new();
@@ -484,7 +484,7 @@ pub fn command_rows(glyph: text::Span, word: &str, cmd: &str, cols: usize) -> Ve
         plain(" ".repeat(INDENT)),
         glyph,
         plain(" "),
-        span(word.to_string(), style::accent()),
+        span(word.to_string(), style::bold()),
         plain("  "),
     ]);
     let hang = lead.width();

@@ -2,6 +2,7 @@
 //! (not the OpenAI-compatible shim). Shared by the agent loop, the tool
 //! registry, and the TUI.
 
+pub mod claude_names;
 pub mod compat;
 pub mod fusion;
 pub mod oauth_callback;

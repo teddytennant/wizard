@@ -187,6 +187,15 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
             app.kept = runew::kept::Kept::new(d.join("edits"));
             app.feel = runew::app::FeelState::load(d.join("feel.json"));
         }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let config = std::env::var_os("WIZARD_HOME")
+                .filter(|d| !d.is_empty())
+                .map_or_else(|| home.join(".wizard"), PathBuf::from)
+                .join("config.toml");
+            let on = runew::modal::starts_on(&config, &home, &o.cwd);
+            app.vim.set_enabled(on);
+            app.vim_config = Some(config);
+        }
     }
     if let Some(m) = &o.model {
         let _ = tx.send(Request::UseModel(m.clone()));

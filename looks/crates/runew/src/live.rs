@@ -222,7 +222,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         // with no turn there is no other row that moves, and no other clock
         let alone = app.turn.is_none() && i + 1 == app.shells.len();
         let glyph = match alone {
-            true => span(feel::spinner(ms, reduced), style::accent()),
+            true => span(feel::spinner(ms, reduced), Style::default()),
             false => span(STILL, style::dim()),
         };
         let mut rows = transcript::command_rows(glyph, "shell", &s.cmd, cols);
@@ -382,7 +382,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         return Some(
             Line::new(vec![
                 plain(" ".repeat(INDENT)),
-                span(feel::spinner(ms, reduced), style::accent()),
+                span(feel::spinner(ms, reduced), Style::default()),
                 span(format!(" {}", text::clean(&turn.prompt)), style::dim()),
             ])
             .truncate(cols),
@@ -412,7 +412,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
     };
     let glow = match turn.motion.faded(at, tools) {
         0 => style::glow(0.3 + 0.7 * turn.motion.light(reduced)),
-        1 => style::accent(),
+        1 => style::glow(0.0),
         _ => style::dim(),
     };
     l.push(span(glyph, glow));
@@ -426,7 +426,7 @@ fn status_row(app: &mut App, ms: u64) -> Option<Line> {
         let light = band.map_or(0.0, |b| feel::falloff(i as f64 - b, crate::motion::REACH));
         let st = match held {
             true => style::glow(light),
-            false => style::dim().patch(style::accent()),
+            false => style::dim(),
         };
         l.push(span(c.to_string(), st));
     }
@@ -516,7 +516,7 @@ pub fn payout_row(p: &Payout, ms: u64, reduced: bool, cols: usize) -> Line {
         style::glow(light)
     } else {
         match p.landing {
-            feel::Landing::Jackpot => style::accent_bright(),
+            feel::Landing::Jackpot => style::bold(),
             feel::Landing::Clean => style::glow(light),
             feel::Landing::Red => style::err(),
             feel::Landing::Stopped => style::dim(),
@@ -614,8 +614,9 @@ fn sweep(l: Line, at: f64, reach: f64) -> Line {
         for ch in s.text.chars() {
             let w = text::width(&ch.to_string());
             let light = feel::falloff(col as f64 - at, reach);
-            // its edge is what the row is in any case
-            let st = match light >= 0.2 {
+            // only what is dim has room to light up, and its edge is what the row is in any case
+            let dim = s.style.add_modifier.contains(Modifier::DIM);
+            let st = match dim && light >= 0.2 {
                 true => style::glow(light),
                 false => s.style,
             };
@@ -655,7 +656,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     let glyph_st = if busy || app.pending.is_some() {
         style::dim()
     } else {
-        style::accent_bright()
+        style::bold()
     };
     let text = app.editor.text().to_string();
     if text.is_empty() {
@@ -671,6 +672,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
         let l = Line::new(vec![span("› ", glyph_st), span(hint, style::dim())]).truncate(cols);
         return (vec![l], (0, 2), 0);
     }
+    let picked = crate::modal::selection(app);
     let layout = app.editor.layout(inner);
     let cursor = app.editor.cursor();
     let mut crow = 0;
@@ -699,8 +701,17 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
         } else {
             plain("  ")
         };
-        let body = text[r.start..r.end].replace('\t', "    ");
-        rows.push(Line::new(vec![lead, plain(body)]));
+        let (from, to) = picked.map_or((r.end, r.end), |(a, b)| {
+            (a.clamp(r.start, r.end), b.clamp(r.start, r.end))
+        });
+        let body = |a: usize, b: usize| text[a..b].replace('\t', "    ");
+        let mut row = Line::new(vec![lead, plain(body(r.start, from))]);
+        if from < to {
+            let st = Style::default().add_modifier(Modifier::REVERSED);
+            row.push(span(body(from, to), st));
+            row.push(plain(body(to, r.end)));
+        }
+        rows.push(row);
     }
     if layout.len() > MAX {
         let more = layout.len() - MAX;
@@ -732,9 +743,9 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     {
         rows.push(Line::new(vec![
             plain("  "),
-            span(format!("{} ", m.title), style::accent()),
+            span(format!("{} ", m.title), style::dim()),
             span(m.query.clone(), style::bold()),
-            span("▏", style::accent()),
+            span("▏", Style::default()),
         ]));
     }
     if m.loading && m.shown.is_empty() {
@@ -779,16 +790,16 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     if m.kind == Kind::Rewind {
         rows.push(Line::new(vec![
             plain("  "),
-            span("rewind ", style::accent()),
+            span("rewind ", style::bold()),
             span("to before which message?", style::dim()),
         ]));
     }
     if m.kind == Kind::History {
         rows.push(Line::new(vec![
             plain("  "),
-            span("history ", style::accent()),
+            span("history ", style::dim()),
             span(m.query.clone(), style::bold()),
-            span("▏", style::accent()),
+            span("▏", Style::default()),
         ]));
     }
     let win = m.window();
@@ -801,11 +812,11 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
     for idx in win.clone() {
         let (item, hits) = &m.shown[idx];
         let sel = idx == m.sel;
-        let mut l = Line::new(vec![span(if sel { "▸ " } else { "  " }, style::accent())]);
+        let mut l = Line::new(vec![span(if sel { "▸ " } else { "  " }, Style::default())]);
         let base = if sel { style::bold() } else { Style::default() };
         for (ci, ch) in item.label.chars().enumerate() {
             let st = if hits.contains(&ci) {
-                base.patch(style::accent()).add_modifier(Modifier::BOLD)
+                base.add_modifier(Modifier::UNDERLINED)
             } else {
                 base
             };
@@ -841,11 +852,11 @@ fn footer(app: &App) -> Line {
     let said = |now: &str, what: Setting| {
         let now = if now == "default" { "" } else { now };
         match app.wanted.iter().find(|(w, _)| *w == what) {
-            Some((_, to)) => format!("{now} → {}{when}", model_name(to)),
+            Some((_, to)) => format!("{now} → {}{when}", shown_model(app, to)),
             None => now.to_string(),
         }
     };
-    let model = said(&model_name(&app.cfg.model), Setting::Model);
+    let model = said(&shown_model(app, &app.cfg.model), Setting::Model);
     let effort = said(&app.cfg.effort, Setting::Effort);
     let chat = match app.cfg.mode.as_str() {
         "genie" => "",
@@ -875,6 +886,13 @@ fn footer(app: &App) -> Line {
     if !app.branch.is_empty() {
         parts.push(plain(format!("⎇ {}", app.branch)));
     }
+    if let Some(mode) = app.vim.label().filter(|_| crate::modal::active(app)) {
+        let st = match crate::modal::commands(app) {
+            true => style::bold(),
+            false => style::dim(),
+        };
+        parts.insert(0, span(mode.to_lowercase(), st));
+    }
     let mut l = Line::new(vec![plain("  ")]);
     for (i, p) in parts.into_iter().enumerate() {
         if i > 0 {
@@ -898,19 +916,26 @@ fn footer(app: &App) -> Line {
     } else if app.quit_armed.is_some() {
         vec![span("ctrl+c again to quit", style::warn())]
     } else if let Some((f, _)) = &app.flash {
-        vec![span(f.clone(), style::accent())]
+        vec![span(f.clone(), Style::default())]
     } else if app.plan_away() {
         vec![span("waiting for your answer · End", style::warn())]
     } else if app.below > 0 {
-        vec![span(format!("↓ {} more · End", app.below), style::accent())]
+        vec![span(
+            format!("↓ {} more · End", app.below),
+            Style::default(),
+        )]
     } else if app.stoppable() && app.pending.is_none() {
-        // the one key a running turn needs
+        // the one key a running turn needs, after the one that leaves vim's INSERT
+        let esc = match crate::modal::active(app) && !crate::modal::commands(app) {
+            true => "esc esc to interrupt",
+            false => "esc to interrupt",
+        };
         let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
-            "ctrl+c again to force it"
+            "ctrl+c again to force it".to_string()
         } else if app.queue.is_empty() {
-            "esc to interrupt"
+            esc.to_string()
         } else {
-            "↵ send queued now · esc to interrupt"
+            format!("↵ send queued now · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {
@@ -969,6 +994,17 @@ pub fn model_name(id: &str) -> String {
     id.rsplit('/').next().unwrap_or(id).to_string()
 }
 
+/// The model's name where wizard gives it one (`Opus 5.5`), and its id without the provider
+/// where the name is only that.
+fn shown_model(app: &App, id: &str) -> String {
+    let tag = model_name(id);
+    let named = app.cfg.models.iter().find(|m| m.id == id);
+    match named.map(|m| m.name.trim()) {
+        Some(name) if !name.is_empty() && !name.starts_with(&tag) => name.to_string(),
+        _ => tag,
+    }
+}
+
 fn permission_rows(app: &App, room: usize) -> Vec<Line> {
     let Some(p) = &app.pending else {
         return Vec::new();
@@ -981,7 +1017,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.push(Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("? ", style::warn()),
-            span("your answers", style::accent()),
+            span("your answers", style::bold()),
         ]));
         for (i, q) in qs.iter().enumerate() {
             let said = text::clean(&p.answer_to(i, q));
@@ -991,7 +1027,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             };
             let row = Line::new(vec![
                 plain(" ".repeat(INDENT + 3)),
-                span(format!("{} ", i + 1), style::accent()),
+                span(format!("{} ", i + 1), Style::default()),
                 span(text::clean(&q.question), style::dim()),
                 span("  → ", style::dim()),
                 span(said, st),
@@ -1012,7 +1048,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         rows.push(Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("? ", style::warn()),
-            span(head, style::accent()),
+            span(head, style::dim()),
             span(
                 if qs.len() > 1 {
                     format!("  {}/{}", p.question + 1, qs.len())
@@ -1055,9 +1091,9 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             let here = i == p.sel && !p.note && !app.held();
             let mut l = Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
-                span(if here { "▸ " } else { "  " }, style::accent()),
-                span(format!("{} ", i + 1), style::accent()),
-                span(mark, style::accent()),
+                span(if here { "▸ " } else { "  " }, Style::default()),
+                span(format!("{} ", i + 1), Style::default()),
+                span(mark, Style::default()),
                 span(
                     text::clean(label),
                     if here {
@@ -1080,7 +1116,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         if let Some(typed) = p.typed.get(p.question).filter(|t| !t.is_empty()) {
             let row = Line::new(vec![
                 plain(" ".repeat(INDENT + 5)),
-                span("● ", style::accent()),
+                span("● ", Style::default()),
                 plain(text::clean(typed)),
             ]);
             rows.extend(text::wrap(&row, cols, INDENT + 7));
@@ -1201,10 +1237,10 @@ fn option_rows(p: &crate::app::Pending, held: bool, cols: usize) -> Vec<Line> {
             };
             Line::new(vec![
                 plain(" ".repeat(INDENT + 1)),
-                span(if here { "▸ " } else { "  " }, style::accent()),
+                span(if here { "▸ " } else { "  " }, Style::default()),
                 span(
                     format!("{} ", i + 1),
-                    if held { style::dim() } else { style::accent() },
+                    if held { style::dim() } else { Style::default() },
                 ),
                 span(
                     label.clone(),
@@ -1254,7 +1290,7 @@ fn rewind_rows(app: &App) -> Vec<Line> {
     let first = text::clean(r.text.lines().next().unwrap_or(""));
     let mut rows = vec![Line::new(vec![
         plain(" ".repeat(INDENT)),
-        span("↶ ", style::accent()),
+        span("↶ ", Style::default()),
         span("rewind to before ", Style::default()),
         span(format!("“{first}”"), style::bold()),
     ])
@@ -1268,7 +1304,7 @@ fn rewind_rows(app: &App) -> Vec<Line> {
         return rows;
     };
     // every file by name: this undoes their edits, and there is no going forward again
-    let mut code = Line::new(vec![pad(), span("code  ", style::accent())]);
+    let mut code = Line::new(vec![pad(), span("code  ", style::bold())]);
     if !p.can_rewind_files {
         code.push(span("can't be put back", style::dim()));
     } else if p.files.is_empty() {
@@ -1296,22 +1332,22 @@ fn rewind_rows(app: &App) -> Vec<Line> {
     let mut keys = Line::new(vec![pad()]);
     let both = p.can_rewind_conversation && p.can_rewind_files && !p.together;
     if p.together && p.can_rewind_conversation {
-        keys.push(span("↵", style::accent()));
+        keys.push(span("↵", Style::default()));
         keys.push(span(" code and conversation · ", style::dim()));
-        keys.push(span("esc", style::accent()));
+        keys.push(span("esc", Style::default()));
         keys.push(span(" cancel", style::dim()));
         rows.push(keys.truncate(cols));
         return rows;
     }
     if both {
-        keys.push(span("↵", style::accent()));
+        keys.push(span("↵", Style::default()));
         keys.push(span(" code and conversation · ", style::dim()));
-        keys.push(span("c", style::accent()));
+        keys.push(span("c", Style::default()));
         keys.push(span(" conversation only · ", style::dim()));
-        keys.push(span("f", style::accent()));
+        keys.push(span("f", Style::default()));
         keys.push(span(" code only · ", style::dim()));
     } else if p.can_rewind_conversation || p.can_rewind_files {
-        keys.push(span("↵", style::accent()));
+        keys.push(span("↵", Style::default()));
         keys.push(span(
             if p.can_rewind_conversation {
                 " conversation · "
@@ -1321,7 +1357,7 @@ fn rewind_rows(app: &App) -> Vec<Line> {
             style::dim(),
         ));
     }
-    keys.push(span("esc", style::accent()));
+    keys.push(span("esc", Style::default()));
     keys.push(span(" cancel", style::dim()));
     rows.push(keys.truncate(cols));
     rows
@@ -1358,7 +1394,7 @@ fn status_panel(app: &App) -> Vec<Line> {
     .map(|(name, value)| {
         Line::new(vec![
             plain(" ".repeat(INDENT)),
-            span(format!("{name:<13}"), style::accent()),
+            span(format!("{name:<13}"), style::dim()),
             plain(text::clean(value)),
         ])
         .truncate(app.cols)
@@ -1390,7 +1426,7 @@ fn help_rows(cols: usize) -> Vec<Line> {
     let col = |(k, d): &(&str, &str)| {
         Line::new(vec![
             plain(" ".repeat(INDENT)),
-            span(format!("{k:<kw$}  "), style::accent()),
+            span(format!("{k:<kw$}  "), Style::default()),
             span(d.to_string(), style::dim()),
         ])
     };

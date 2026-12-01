@@ -367,6 +367,9 @@ pub struct App {
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
     pub editor: Editor,
+    pub vim: crate::vim::VimState,
+    /// Wizard's config, where `/vim` is kept. `None` keeps it nowhere.
+    pub vim_config: Option<PathBuf>,
     pub menu: Option<Menu>,
     pub edits: edits::Edits,
     pub kept: crate::kept::Kept,
@@ -566,6 +569,8 @@ impl App {
             pending: None,
             queue: Vec::new(),
             editor: Editor::new(),
+            vim: Default::default(),
+            vim_config: None,
             menu: None,
             edits: edits::Edits::default(),
             kept: crate::kept::Kept::default(),
@@ -728,10 +733,7 @@ impl App {
             Some(rest) if !home.is_empty() => format!("~{rest}"),
             _ => dir,
         };
-        let mut l = Line::new(vec![
-            span("◆ ", style::accent_bright()),
-            span("wizard", style::bold()),
-        ]);
+        let mut l = Line::new(vec![plain("◆ "), span("wizard", style::bold())]);
         if !self.version.is_empty() {
             l.push(span(format!(" {}", self.version), style::dim()));
         }
@@ -958,7 +960,7 @@ impl App {
                         self.gap(Block::Plan);
                         self.commits.push(Piece::Rows(vec![Line::new(vec![
                             plain(" ".repeat(INDENT)),
-                            span("plan", style::accent()),
+                            span("plan", style::bold()),
                         ])]));
                         self.commits.push(Piece::Markdown(plan.clone()));
                         self.log.push(LogEntry::Text(format!("**plan**\n\n{plan}")));
@@ -1703,6 +1705,7 @@ impl App {
     /// The draft, to be sent: its pastes whole. History keeps it as it looked.
     pub fn take_draft(&mut self) -> String {
         let draft = self.editor.submit();
+        self.vim.reset_to_insert();
         self.pastes.expand(&draft)
     }
 
@@ -1835,6 +1838,10 @@ impl App {
             }
             "help" | "keys" => {
                 self.help = true;
+                true
+            }
+            "vim" if arg.is_empty() => {
+                crate::modal::toggle(self);
                 true
             }
             "status" if arg.is_empty() => {
@@ -2056,7 +2063,7 @@ impl App {
             }
         }
         for s in &self.shells {
-            let glyph = span("◐", style::accent());
+            let glyph = plain("◐");
             rows.extend(transcript::command_rows(glyph, "shell", &s.cmd, cols));
             rows.extend(transcript::tail_rows(&s.output, cols, usize::MAX));
         }
@@ -2419,7 +2426,7 @@ impl App {
         };
         let mut row = Line::new(vec![
             plain(" ".repeat(INDENT)),
-            span("↶ ", style::accent()),
+            plain("↶ "),
             span(format!("rewound the {what} to before "), style::dim()),
         ]);
         let first = crate::text::clean(r.text.lines().next().unwrap_or(""));
@@ -2629,7 +2636,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
         .count();
     rows.push(Line::new(vec![
         plain(" ".repeat(INDENT)),
-        span("tasks", style::accent()),
+        span("tasks", style::bold()),
         span(format!("  {done}/{}", todos.len()), style::dim()),
     ]));
     let limit = if live { 6 } else { usize::MAX };
@@ -2647,7 +2654,7 @@ pub fn todo_rows(todos: &[Todo], cols: usize, live: bool) -> Vec<Line> {
             TodoStatus::Pending => ("○", Default::default(), t.text.clone()),
         };
         let gs = if t.status == TodoStatus::InProgress {
-            style::accent()
+            style::bold()
         } else {
             style::dim()
         };

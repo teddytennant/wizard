@@ -12,6 +12,12 @@ grant; see `wizard_agent.py` and `WIZARD_TB_BASE_URL`). Run 2026-09-11 on a
 | Terminus 2, same box | grok-4.6 | 69 (77.5%) | one fetched-answer pass counted as a failure |
 | Grok Build 1.0.24, same box | grok-4.6 | 69 (77.5%) | two fetched-answer passes counted as failures |
 
+Wizard's prompts were tuned in July 2026 on `terminal-bench-sample@2.0`, 10 of these 89
+tasks: `build-cython-ext`, `chess-best-move`, `configure-git-webserver`,
+`fix-code-vulnerability`, `log-summary-date-ranges`, `polyglot-c-py`, `qemu-alpine-ssh`,
+`qemu-startup`, `regex-log` and `sqlite-with-gcov`. So neither Wizard score is a
+held-out result.
+
 Public reference for the same model: Terminus 2 at 88.4% (Artificial Analysis,
 e2b sandbox). The same-box Terminus 2 run is 10 points under it, so this
 machine costs every harness.
