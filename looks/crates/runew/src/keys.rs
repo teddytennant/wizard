@@ -23,15 +23,37 @@ pub const LOCAL: &[(&str, &str)] = &[
     ("help", "what the keys do"),
     ("copy", "copy the last reply"),
     ("view", "the whole session, nothing cut"),
+    ("vim", "vim keys in the composer, on or off"),
     ("rewind", "go back to before an earlier message"),
     ("quit", "leave"),
 ];
 
 pub fn on_key(app: &mut App, key: KeyEvent) {
+    press(app, key);
+    crate::modal::settle(app);
+}
+
+/// The newest queued message back into the composer, to change or drop it.
+pub fn take_queued(app: &mut App) -> bool {
+    if !app.editor.is_empty() {
+        return false;
+    }
+    let Some(q) = app.queue.pop() else {
+        return false;
+    };
+    let q = app.pastes.collapse(&q);
+    app.editor.set_text(&q);
+    true
+}
+
+fn press(app: &mut App, mut key: KeyEvent) {
     if key.kind == KeyEventKind::Release {
         return;
     }
     app.typed_at = Instant::now();
+    if app.vim.enabled && key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL {
+        key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -55,6 +77,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     if app.menu.is_some() && menu_key(app, key) {
+        return;
+    }
+    if crate::modal::key(app, key) {
         return;
     }
     match key.code {
@@ -92,14 +117,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             }
             return;
         }
-        // the newest queued message back into the composer, to change or drop it
-        KeyCode::Up if app.editor.is_empty() && !app.queue.is_empty() => {
-            if let Some(q) = app.queue.pop() {
-                let q = app.pastes.collapse(&q);
-                app.editor.set_text(&q);
-            }
-            return;
-        }
+        KeyCode::Up if take_queued(app) => return,
         KeyCode::Char('o') if ctrl => return app.pop_out(),
         KeyCode::Char('v') if ctrl => return app.effects.push(Effect::PasteImage),
         KeyCode::Char('y') if ctrl => return app.copy_reply(),

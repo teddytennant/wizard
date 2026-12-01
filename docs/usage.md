@@ -271,6 +271,13 @@ shows each question and says that it was not shown to you.
 
 `/resume` and `/clear` change the conversation on screen once wizard says it has switched.
 
+`/vim` turns on vim keys in the composer, with the same commands as [Wizard's own](getting-started.md#vim-mode-ui),
+and keeps the choice in `[ui] vim`. `editorMode: "vim"` in Claude's settings turns it on too. The footer
+says the mode. The cursor is a bar in INSERT and a block in NORMAL. Esc leaves INSERT, and from NORMAL does what
+it does without vim, so stopping a turn from INSERT takes two. `/` in NORMAL searches what you sent. A long
+paste's marker counts as one character. The keys that answer a question stay as they are, and the
+reason you type for an answer is plain typing.
+
 `--inline` (or `RUNEW_INLINE=1`) draws it the other way: never the alternate screen or the mouse,
 each finished thing written once into the terminal's own scrollback, so the terminal's search,
 selection, reflow and jump-to-prompt work on it and it stays after you quit.

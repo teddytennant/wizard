@@ -672,6 +672,7 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
         let l = Line::new(vec![span("› ", glyph_st), span(hint, style::dim())]).truncate(cols);
         return (vec![l], (0, 2), 0);
     }
+    let picked = crate::modal::selection(app);
     let layout = app.editor.layout(inner);
     let cursor = app.editor.cursor();
     let mut crow = 0;
@@ -700,8 +701,17 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
         } else {
             plain("  ")
         };
-        let body = text[r.start..r.end].replace('\t', "    ");
-        rows.push(Line::new(vec![lead, plain(body)]));
+        let (from, to) = picked.map_or((r.end, r.end), |(a, b)| {
+            (a.clamp(r.start, r.end), b.clamp(r.start, r.end))
+        });
+        let body = |a: usize, b: usize| text[a..b].replace('\t', "    ");
+        let mut row = Line::new(vec![lead, plain(body(r.start, from))]);
+        if from < to {
+            let st = Style::default().add_modifier(Modifier::REVERSED);
+            row.push(span(body(from, to), st));
+            row.push(plain(body(to, r.end)));
+        }
+        rows.push(row);
     }
     if layout.len() > MAX {
         let more = layout.len() - MAX;
@@ -876,6 +886,13 @@ fn footer(app: &App) -> Line {
     if !app.branch.is_empty() {
         parts.push(plain(format!("⎇ {}", app.branch)));
     }
+    if let Some(mode) = app.vim.label().filter(|_| crate::modal::active(app)) {
+        let st = match crate::modal::commands(app) {
+            true => style::bold(),
+            false => style::dim(),
+        };
+        parts.insert(0, span(mode.to_lowercase(), st));
+    }
     let mut l = Line::new(vec![plain("  ")]);
     for (i, p) in parts.into_iter().enumerate() {
         if i > 0 {
@@ -908,13 +925,17 @@ fn footer(app: &App) -> Line {
             Style::default(),
         )]
     } else if app.stoppable() && app.pending.is_none() {
-        // the one key a running turn needs
+        // the one key a running turn needs, after the one that leaves vim's INSERT
+        let esc = match crate::modal::active(app) && !crate::modal::commands(app) {
+            true => "esc esc to interrupt",
+            false => "esc to interrupt",
+        };
         let hint = if app.turn.as_ref().is_some_and(|t| t.stopping) {
-            "ctrl+c again to force it"
+            "ctrl+c again to force it".to_string()
         } else if app.queue.is_empty() {
-            "esc to interrupt"
+            esc.to_string()
         } else {
-            "↵ send queued now · esc to interrupt"
+            format!("↵ send queued now · {esc}")
         };
         vec![span(hint, style::dim())]
     } else {

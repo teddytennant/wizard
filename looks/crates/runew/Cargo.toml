@@ -26,6 +26,7 @@ similar = { version = "2", features = ["inline", "unicode"] }
 base64 = "0.22"
 libc = "0.2"
 signal-hook = "0.3"
+toml_edit = "0.22"
 
 [dev-dependencies]
 vt100 = "0.15"
