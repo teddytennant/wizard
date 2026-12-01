@@ -11,6 +11,7 @@ pub mod kept;
 pub mod keys;
 pub mod live;
 pub mod menu;
+pub mod modal;
 pub mod motion;
 pub mod paste;
 pub mod piece;
@@ -25,3 +26,5 @@ pub mod text;
 pub mod tint;
 pub mod transcript;
 pub mod view;
+#[path = "../../../../src/vim.rs"]
+pub mod vim;

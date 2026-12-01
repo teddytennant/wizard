@@ -460,6 +460,12 @@ pub async fn run(
 
 /// One frame of the main screen.
 fn draw(app: &mut App, screen: &mut Render) {
+    // a bar where keys are typed, a block where they are commands
+    tuikit::term::set_cursor_shape(match crate::modal::commands(app) {
+        true => 2,
+        false if crate::modal::active(app) => 6,
+        false => 0,
+    });
     if let (true, Render::Full(f)) = (std::mem::take(&mut app.to_end), &mut *screen) {
         f.to_end();
     }

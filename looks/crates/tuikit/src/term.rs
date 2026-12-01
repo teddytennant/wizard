@@ -322,9 +322,23 @@ pub fn leaving() -> bool {
 
 static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The cursor shape that was last set.
+static SHAPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set the cursor's shape (`CSI n SP q`; 0 is the user's own) if it is not that already. It is
+/// put back with everything else when the terminal is restored.
+pub fn set_cursor_shape(n: u8) {
+    if SHAPE.swap(n, Ordering::SeqCst) != n {
+        flag_set(F_CUR, true);
+        let mut out = io::stdout();
+        let _ = write!(out, "\x1b[{n} q").and_then(|()| out.flush());
+    }
+}
+
 /// Idempotent restore. Safe from a panic hook or a signal thread.
 pub fn restore_terminal() {
     let flags = ACTIVE.swap(0, Ordering::SeqCst);
+    SHAPE.store(0, Ordering::SeqCst);
     if flags == 0 {
         return;
     }

@@ -367,6 +367,9 @@ pub struct App {
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
     pub editor: Editor,
+    pub vim: crate::vim::VimState,
+    /// Wizard's config, where `/vim` is kept. `None` keeps it nowhere.
+    pub vim_config: Option<PathBuf>,
     pub menu: Option<Menu>,
     pub edits: edits::Edits,
     pub kept: crate::kept::Kept,
@@ -566,6 +569,8 @@ impl App {
             pending: None,
             queue: Vec::new(),
             editor: Editor::new(),
+            vim: Default::default(),
+            vim_config: None,
             menu: None,
             edits: edits::Edits::default(),
             kept: crate::kept::Kept::default(),
@@ -1700,6 +1705,7 @@ impl App {
     /// The draft, to be sent: its pastes whole. History keeps it as it looked.
     pub fn take_draft(&mut self) -> String {
         let draft = self.editor.submit();
+        self.vim.reset_to_insert();
         self.pastes.expand(&draft)
     }
 
@@ -1832,6 +1838,10 @@ impl App {
             }
             "help" | "keys" => {
                 self.help = true;
+                true
+            }
+            "vim" if arg.is_empty() => {
+                crate::modal::toggle(self);
                 true
             }
             "status" if arg.is_empty() => {

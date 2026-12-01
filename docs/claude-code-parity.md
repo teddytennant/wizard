@@ -951,7 +951,7 @@ model never called its tool; Wizard sets it whenever the text validated.
 ## Keys and the prompt
 
 Compared against Claude Code 2.1.314, driven through tmux with no account (`looks/crates/claudew/tools`).
-The same engines serve the house terminal UI and `wizard-ui-claude`: `src/vim.rs` and `src/keybindings.rs`
+The same engines serve the house terminal UI and `wizard-ui-claude` (the vim one, `wizard-ui-rune` too): `src/vim.rs` and `src/keybindings.rs`
 are compiled into both, so the two cannot read a key differently.
 
 ### Vim mode
