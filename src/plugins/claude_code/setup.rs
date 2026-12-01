@@ -145,7 +145,7 @@ pub fn select_for_run(config: &mut Config, assume_yes: bool) -> Result<()> {
     if !ensure_ready_with(assume_yes)? {
         bail!("Claude Code is not installed");
     }
-    let provider = super::provider_config();
+    let provider = provider_keeping_key_choice(config);
     config.active_provider = Some(provider.name.clone());
     match config
         .providers
@@ -158,6 +158,17 @@ pub fn select_for_run(config: &mut Config, assume_yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// The fresh entry, with the `api_key_env` the user already set on theirs.
+fn provider_keeping_key_choice(config: &Config) -> crate::config::ProviderConfig {
+    let mut provider = super::provider_config();
+    provider.api_key_env = config
+        .providers
+        .iter()
+        .find(|other| other.name == provider.name)
+        .and_then(|other| other.api_key_env.clone());
+    provider
+}
+
 /// Run the setup on this process's terminal, then store the provider and make
 /// it the active one. `Ok(None)` when the user declined the install.
 pub fn run_blocking() -> Result<Option<Config>> {
@@ -165,7 +176,7 @@ pub fn run_blocking() -> Result<Option<Config>> {
         return Ok(None);
     }
     let mut config = Config::load().context("loading config for Claude Code setup")?;
-    let provider = super::provider_config();
+    let provider = provider_keeping_key_choice(&config);
     config.providers.retain(|other| other.name != provider.name);
     config.active_provider = Some(provider.name.clone());
     config.providers.push(provider);
