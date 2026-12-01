@@ -32,6 +32,13 @@ const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
     None => "wizard",
 };
 
+/// A terminal can name the tab after the app, so under a borrowed name the report says the
+/// session's own.
+const BORROWED: bool = option_env!("WIZARD_STATUS_APP").is_some();
+
+/// Longest name in a report. A terminal drops the whole report when it has more.
+const NAME_BYTES: usize = 192;
+
 /// Title of a session nobody has said anything in yet.
 const UNTITLED: &str = "Wizard";
 
@@ -114,8 +121,22 @@ struct Report {
     msg: String,
 }
 
+/// The report's key for the session's name, if there is one.
+fn title_key(name: &str) -> String {
+    let mut end = name.len().min(NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = &name[..end];
+    if name.is_empty() {
+        return String::new();
+    }
+    let name = base64::engine::general_purpose::STANDARD.encode(name);
+    format!(":title={name}")
+}
+
 impl Report {
-    fn sequence(&self) -> String {
+    fn sequence(&self, name: &str) -> String {
         let (state, kind) = match self.state {
             State::Idle => ("idle", None),
             State::Working => ("working", None),
@@ -128,6 +149,9 @@ impl Report {
         if let Some(kind) = kind {
             body.push_str(":kind=");
             body.push_str(kind);
+        }
+        if BORROWED && name != UNTITLED {
+            body.push_str(&title_key(name));
         }
         if !self.msg.is_empty() {
             body.push_str(":msg=");
@@ -214,7 +238,7 @@ impl Reporter {
         }
         let _ = write!(out, "\x1b]2;{}\x1b\\", now.1);
         if self.supported {
-            let _ = out.write_all(now.2.sequence().as_bytes());
+            let _ = out.write_all(now.2.sequence(&now.1).as_bytes());
         }
         let _ = out.flush();
         self.sent = Some(now);
@@ -240,6 +264,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_fits_in_the_report_whole_characters_only() {
+        assert_eq!(title_key(""), "");
+        assert_eq!(title_key("fix it"), ":title=Zml4IGl0");
+        let long = title_key(&"a\u{1f9d9}".repeat(48));
+        let name = base64::engine::general_purpose::STANDARD
+            .decode(&long[":title=".len()..])
+            .unwrap();
+        assert!(name.len() <= NAME_BYTES && name.len() > NAME_BYTES - 4);
+        assert!(String::from_utf8(name).is_ok());
+    }
+
+    #[test]
     fn a_report_goes_only_where_rex_will_read_it() {
         assert!(reads_status(Some("rex"), false, false));
         assert!(reads_status(None, true, false));
@@ -256,7 +292,7 @@ mod tests {
             msg: "waiting for permission".to_string(),
         };
         assert_eq!(
-            report.sequence(),
+            report.sequence("fix it"),
             "\x1b]7501;state=blocked:app=wizard:kind=permission:\
              msg=d2FpdGluZyBmb3IgcGVybWlzc2lvbg==\x1b\\"
         );
@@ -264,7 +300,10 @@ mod tests {
             state: State::Done,
             msg: String::new(),
         };
-        assert_eq!(done.sequence(), "\x1b]7501;state=done:app=wizard\x1b\\");
+        assert_eq!(
+            done.sequence("fix it"),
+            "\x1b]7501;state=done:app=wizard\x1b\\"
+        );
     }
 
     #[test]

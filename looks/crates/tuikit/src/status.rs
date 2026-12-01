@@ -27,6 +27,13 @@ const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
     None => "wizard",
 };
 
+/// A terminal can name the tab after the app, so under a borrowed name the report says the
+/// session's own.
+const BORROWED: bool = option_env!("WIZARD_STATUS_APP").is_some();
+
+/// Longest name in a report. A terminal drops the whole report when it has more.
+const NAME_BYTES: usize = 192;
+
 /// Longest title, in columns. Tabs are narrow.
 const TITLE_COLS: usize = 48;
 
@@ -74,6 +81,20 @@ fn plain(text: &str, cols: usize) -> String {
     crate::width::truncate(text.trim(), cols)
 }
 
+/// The report's key for the session's name, if there is one.
+fn title_key(name: &str) -> String {
+    let mut end = name.len().min(NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = &name[..end];
+    if name.is_empty() {
+        return String::new();
+    }
+    let name = base64::engine::general_purpose::STANDARD.encode(name);
+    format!(":title={name}")
+}
+
 fn report(status: &Status) -> String {
     let (state, kind) = match status.state {
         State::Idle => ("idle", None),
@@ -87,6 +108,9 @@ fn report(status: &Status) -> String {
     if let Some(kind) = kind {
         body.push_str(":kind=");
         body.push_str(kind);
+    }
+    if BORROWED {
+        body.push_str(&title_key(&plain(&status.title, TITLE_COLS)));
     }
     let msg = plain(&status.msg, MSG_COLS);
     if !msg.is_empty() {
@@ -187,6 +211,18 @@ mod tests {
             report(&status(State::Done, "", "")),
             "\x1b]7501;state=done:app=wizard\x1b\\"
         );
+    }
+
+    #[test]
+    fn a_name_fits_in_the_report_whole_characters_only() {
+        assert_eq!(title_key(""), "");
+        assert_eq!(title_key("fix it"), ":title=Zml4IGl0");
+        let long = title_key(&"a\u{1f9d9}".repeat(48));
+        let name = base64::engine::general_purpose::STANDARD
+            .decode(&long[":title=".len()..])
+            .unwrap();
+        assert!(name.len() <= NAME_BYTES && name.len() > NAME_BYTES - 4);
+        assert!(String::from_utf8(name).is_ok());
     }
 
     #[test]
