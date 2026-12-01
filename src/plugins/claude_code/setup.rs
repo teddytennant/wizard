@@ -145,17 +145,24 @@ pub fn select_for_run(config: &mut Config, assume_yes: bool) -> Result<()> {
     if !ensure_ready_with(assume_yes)? {
         bail!("Claude Code is not installed");
     }
-    let provider = provider_keeping_key_choice(config);
+    use_for_run(config);
+    Ok(())
+}
+
+/// Make Claude Code active: the entry the user saved, model and all, or a
+/// fresh one when there is none.
+fn use_for_run(config: &mut Config) {
+    let provider = super::provider_config();
     config.active_provider = Some(provider.name.clone());
     match config
         .providers
         .iter_mut()
         .find(|other| other.name == provider.name)
     {
-        Some(existing) => *existing = provider,
+        Some(saved) if saved.kind == provider.kind => {}
+        Some(other) => *other = provider,
         None => config.providers.push(provider),
     }
-    Ok(())
 }
 
 /// The fresh entry, with the `api_key_env` the user already set on theirs.
@@ -346,6 +353,23 @@ mod tests {
 
         let err = outcome.expect_err("still signed out");
         assert!(err.to_string().ends_with("Run: claude auth login"), "{err}");
+    }
+
+    #[test]
+    fn a_run_on_claude_keeps_the_saved_model_and_key_choice() {
+        let mut config = Config::default();
+        config.providers.push(crate::config::ProviderConfig {
+            model: "opus".to_string(),
+            api_key_env: Some(String::new()),
+            ..super::super::provider_config()
+        });
+        use_for_run(&mut config);
+        assert_eq!(config.active().model, "opus");
+        assert_eq!(config.active().api_key_env.as_deref(), Some(""));
+
+        let mut config = Config::default();
+        use_for_run(&mut config);
+        assert_eq!(config.active().kind, super::super::provider_config().kind);
     }
 
     #[test]
