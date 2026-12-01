@@ -20,8 +20,12 @@ use std::sync::OnceLock;
 use agent_core::status::{Kind, State, Status};
 use base64::Engine;
 
-/// The name reports are filed under. A terminal picks the tab's icon from it.
-const APP_NAME: &str = "wizard";
+/// The name reports are filed under. A terminal picks the tab's icon from it, so a local build
+/// can set `WIZARD_STATUS_APP` to borrow one.
+const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
+    Some(name) => name,
+    None => "wizard",
+};
 
 /// Longest title, in columns. Tabs are narrow.
 const TITLE_COLS: usize = 48;
