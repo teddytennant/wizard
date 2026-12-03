@@ -174,8 +174,8 @@ under both. Wearing Codex's chrome does not give you Codex. The home
 screen says whose look it is for that reason.
 
 `/ui` **persists**: it writes `[ui] skin` to `~/.wizard/config.toml`, so the
-choice survives a restart. The first run asks which look to start in, and
-the interface row under `/setup` cycles the three the TUI can draw.
+choice survives a restart. The first run starts in Wizard's own look without
+asking; the interface row under `/setup` cycles the three the TUI can draw.
 Resolution order at startup is **`[ui] skin` in `config.toml`, then
 `WIZARD_SKIN`, then `wizard`**; a blank value at either level counts as unset.
 
