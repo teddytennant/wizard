@@ -7,7 +7,8 @@ prompt.
 Type `/` in the TUI and a menu lists the commands with their arguments. It narrows as you type and
 ranks like Claude Code's: a fuzzy match on the name first, then commands whose description has a
 word starting with what you typed ([claude-code-parity.md](claude-code-parity.md#slash-menu-ranking)).
-`/help` prints the same list. A `/word` that is not a command, not one of yours, not a skill and
+In the TUI, `/help` (or `?` on an empty prompt) opens the keys in a panel over the conversation;
+other surfaces print the command list. A `/word` that is not a command, not one of yours, not a skill and
 not a path such as `/tmp` gets `Unknown slash command: word` instead of a model turn.
 
 ## Built-in commands
@@ -111,7 +112,9 @@ drives sovereign and continuous runs ([modes.md](modes.md)).
 
 ## Claude Code names
 
-Wizard answers to Claude Code's command names, so the habits carry over.
+Wizard answers to Claude Code's command names, so the habits carry over. The ones that name an
+Anthropic feature with nothing behind it here (`/stickers`, `/upgrade`, `/chrome`, ...) say what to
+use instead when typed, and are left out of the `/` menu and `/help`.
 [claude-code-parity.md](claude-code-parity.md#slash-commands) has every Claude Code command with
 its status.
 

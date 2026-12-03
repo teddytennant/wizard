@@ -1321,6 +1321,15 @@ pub async fn run_tui(
 
     drop(_guard);
     restore_terminal_best_effort();
+    // The alternate screen took the conversation with it. Leave the one line
+    // that says how to get it back, unless a look is about to take over.
+    let talked = app
+        .transcript
+        .iter()
+        .any(|item| matches!(item, crate::transcript::TranscriptItem::User { .. }));
+    if talked && app.look.is_none() {
+        println!("wizard --resume continues this conversation");
+    }
     let handoff = agent_slot.as_ref().map(|agent| Handoff {
         session: Some(agent.session().id.clone()),
         provider: app.config.active().name,
@@ -1446,8 +1455,8 @@ fn start_agent_turn(
             std::panic::AssertUnwindSafe(agent.run_turn_with_images(&prompt, images, agent_tx))
                 .catch_unwind()
                 .await;
-        // run_turn normally ends with Done itself; on a hard error — or a
-        // panic — make sure the UI unblocks.
+        // run_turn ends with its own Done, failed or not. A panic sends
+        // nothing, so make sure the UI unblocks.
         if let Some(message) = turn_failure(outcome) {
             let _ = fallback.send(AgentEvent::Error(message)).await;
             let _ = fallback

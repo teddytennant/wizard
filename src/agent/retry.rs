@@ -165,15 +165,44 @@ impl Ladder<'_> {
             Some(asked) => format!(" (the server asked for {}s)", asked.as_secs_f64()),
             None => String::new(),
         };
+        // The whole error goes to the log. The line below is read at a glance
+        // and replaced by the next attempt's, so it says only what kind of
+        // failure this was; a climb that gives up hands the error itself back.
+        // Its shape is read by other programs: `--fallback-model` counts the
+        // lines that start "LLM unavailable", and the looks find "then
+        // retrying" and "(attempt N)" in it.
+        tracing::warn!("model call failed, retry {attempt} in {secs:.1}s: {err:#}");
         // The retry re-generates the response from the top; tell consumers to
-        // drop any partial text this attempt streamed.
+        // drop any partial text this attempt streamed. A surface that redraws
+        // also takes this as "the error that follows is a retry notice", and
+        // shows only the latest one.
         self.sink.turn_event(AgentEvent::StreamRetrying).await;
         self.sink
             .error(format!(
-                "LLM unavailable ({err:#}); sleeping {secs:.1}s{source} then retrying \
-                 (attempt {attempt})"
+                "LLM unavailable ({}); sleeping {secs:.1}s{source} then retrying \
+                 (attempt {attempt})",
+                brief(err)
             ))
             .await;
+    }
+}
+
+/// What kind of failure `err` was, in a few words: the status when the server
+/// answered with one, otherwise the start of the transport's own message.
+fn brief(err: &anyhow::Error) -> String {
+    const MAX: usize = 80;
+    let text = match err.downcast_ref::<ProviderError>() {
+        Some(ProviderError {
+            status: Some(status),
+            ..
+        }) => return format!("HTTP {status}"),
+        Some(provider) => provider.message.clone(),
+        None => err.to_string(),
+    };
+    let line = text.lines().next().unwrap_or_default();
+    match line.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line.to_string(),
     }
 }
 
@@ -275,7 +304,14 @@ impl Ladder<'_> {
                     }
                     self.breaker.record(breaker::Outcome::Failure);
                     if self.budget.is_some_and(|budget| attempt >= budget) {
-                        return Err(err);
+                        // Only when there were retries: the user watched them
+                        // being counted, and the last line has to say they are
+                        // over. A climb with no budget failed once, and its
+                        // error is the whole story.
+                        return Err(match attempt {
+                            0 => err,
+                            _ => err.context(format!("gave up after {} attempts", attempt + 1)),
+                        });
                     }
                     // A server that answers with unreadable data does not get
                     // the full ladder, and a run that waits outages out does
@@ -635,6 +671,40 @@ mod tests {
         }
         assert!(notice.contains("the server asked for 2s"), "{notice}");
         assert!(!notice.contains("server-stated"), "{notice}");
+        // One short line: the status, not the response body or the error chain.
+        assert!(
+            notice.starts_with("LLM unavailable (HTTP 429); sleeping 5."),
+            "{notice}"
+        );
+        assert!(
+            notice.ends_with("s (the server asked for 2s) then retrying (attempt 1)"),
+            "{notice}"
+        );
+        assert!(!notice.contains("slow down"), "{notice}");
+        // The error that ends the climb is the provider's, and says it is over.
+        assert!(
+            format!("{err:#}").starts_with("gave up after 2 attempts: "),
+            "{err:#}"
+        );
+        assert!(
+            crate::agent::error_is_transient(&err),
+            "still a ProviderError"
+        );
+    }
+
+    /// A failure with no status is named by the first line of its own message,
+    /// cut short: the retry line never wraps over three rows of a terminal.
+    #[test]
+    fn a_retry_notice_names_the_failure_briefly() {
+        let dropped: anyhow::Error = ProviderError::transport("connection reset").into();
+        assert_eq!(
+            brief(&dropped.context("starting chat completion")),
+            "connection reset"
+        );
+        let long: anyhow::Error =
+            ProviderError::transport(format!("{}\nsecond line", "x".repeat(200))).into();
+        assert_eq!(brief(&long).chars().count(), 81);
+        assert_eq!(brief(&anyhow::anyhow!("not signed in")), "not signed in");
     }
 
     /// A cancelled call is the user's decision, not the provider's, so it

@@ -957,9 +957,14 @@ fn the_empty_state_names_the_session_and_one_hint() {
             "{width}x{height}: {screen}"
         );
         assert!(screen.contains("model"), "{width}x{height}: {screen}");
-        assert!(screen.contains("mode"), "{width}x{height}: {screen}");
-        assert!(screen.contains("genie"), "{width}x{height}: {screen}");
-        assert!(screen.contains("context"), "{width}x{height}: {screen}");
+        assert!(screen.contains("dir"), "{width}x{height}: {screen}");
+        // The mode and the context meter are the status line's, said once.
+        assert_eq!(
+            screen.matches("genie").count(),
+            1,
+            "{width}x{height}: {screen}"
+        );
+        assert!(!screen.contains("context"), "{width}x{height}: {screen}");
         assert!(
             !screen.contains("· / lists"),
             "one hint, not a tip row: {width}x{height}: {screen}"
@@ -1040,7 +1045,7 @@ fn starter_prompts_and_the_first_run_summary_sit_on_the_welcome_card() {
     app.provider_health_error = None;
     app.first_run_notice = None;
 
-    // No prompts, no hook: the title, the four-row block, and one hint.
+    // No prompts, no hook: the title, the two-row block, and one hint.
     app.starter_prompts.clear();
     app.first_run_summary = None;
     let rows = render(&app);
@@ -1054,11 +1059,12 @@ fn starter_prompts_and_the_first_run_summary_sit_on_the_welcome_card() {
         format!("◆ wizard {}", env!("CARGO_PKG_VERSION")),
         "{rows:?}"
     );
-    assert!(text.iter().any(|row| row.starts_with("model")), "{rows:?}");
-    assert!(text.iter().any(|row| row.starts_with("mode")), "{rows:?}");
+    assert!(text.iter().any(|row| row.starts_with("model ")), "{rows:?}");
     assert!(text.iter().any(|row| row.starts_with("dir")), "{rows:?}");
     assert!(
-        text.iter().any(|row| row.starts_with("context")),
+        !text
+            .iter()
+            .any(|row| row.starts_with("mode ") || row.starts_with("context")),
         "{rows:?}"
     );
     assert!(text.contains(&"type a message"), "{rows:?}");
@@ -2067,7 +2073,7 @@ fn compact_view_keeps_the_conversation_and_drops_the_work() {
             "Looking at it now.",
             "Fixed it.",
             "provider-said-no",
-            "▸ ran 1 command · edited 1 file · read 1 file · 1 failed",
+            "▸ ran 1 command · edited parser.rs · read 1 file · 1 failed",
         ] {
             assert!(
                 compact.contains(kept),
@@ -2079,7 +2085,6 @@ fn compact_view_keeps_the_conversation_and_drops_the_work() {
             "diff-line",
             "test-output-failed",
             "cargo test",
-            "parser.rs",
             "mulling-it-over",
         ] {
             assert!(
@@ -2205,6 +2210,30 @@ fn a_streaming_reply_keeps_its_caret_and_the_composer() {
     );
 }
 
+/// A provider that keeps failing is one line that changes, and the busy line
+/// under it does not claim the model is thinking while the turn waits.
+#[test]
+fn a_failing_provider_is_one_line_that_updates() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("say hello".to_string(), Vec::new());
+    app.status.busy = true;
+    for attempt in 1..=4 {
+        app.handle_agent_event(crate::agent::AgentEvent::StreamRetrying);
+        app.handle_agent_event(crate::agent::AgentEvent::Error(format!(
+            "LLM unavailable (HTTP 500); sleeping 5.0s then retrying (attempt {attempt})"
+        )));
+    }
+    let (rows, _) = screen_at(&app, 100, 30);
+    let screen = rows.join("\n");
+    assert_eq!(screen.matches("LLM unavailable").count(), 1, "{screen}");
+    assert!(screen.contains("(attempt 4)"), "{screen}");
+    // The busy line: "retrying", where it used to say "thinking" through the wait.
+    assert_eq!(screen.matches("retrying").count(), 2, "{screen}");
+    assert!(!screen.contains("thinking"), "{screen}");
+}
+
 /// A tool call is one header: glyph, name, argument. Not a panel.
 #[test]
 fn a_tool_call_is_a_single_header_row() {
@@ -2237,7 +2266,8 @@ fn the_slash_menu_offers_every_tui_command() {
     let available = crate::commands::available(crate::commands::Surface::Tui);
     for spec in crate::commands::COMMANDS {
         let listed = available.iter().any(|row| row.name == spec.name);
-        let runnable = spec.tui != crate::commands::Execution::Unavailable;
+        let runnable = spec.tui != crate::commands::Execution::Unavailable
+            && !spec.description.contains("(not available here)");
         assert_eq!(listed, runnable, "/{}", spec.name);
     }
     let mut app = App::new(crate::config::Config::default());
@@ -2256,6 +2286,54 @@ fn the_slash_menu_offers_every_tui_command() {
         );
         assert!(screen.contains('❯'), "selection marker:\n{screen}");
     }
+}
+
+/// The menu is a few rows over the composer, not the whole screen, and at a
+/// normal width no description is cut. The conversation stays visible above it.
+#[test]
+fn the_slash_menu_is_short_and_cuts_no_description() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("still here".to_string(), Vec::new());
+    app.input = "/".to_string();
+    app.suggestions = crate::commands::available(crate::commands::Surface::Tui)
+        .iter()
+        .map(crate::app::Suggestion::from)
+        .collect();
+    app.input_mode = crate::app::InputMode::Command;
+    let total = app.suggestions.len();
+    for index in [0, total / 2, total - 1] {
+        app.suggestion_index = index;
+        let (rows, _) = screen_at(&app, 100, 30);
+        let screen = rows.join("\n");
+        let menu: Vec<&String> = rows.iter().filter(|row| row.starts_with('│')).collect();
+        assert_eq!(menu.len(), 8, "rows of menu:\n{screen}");
+        assert!(
+            menu.iter().all(|row| !row.contains('…')),
+            "a description was cut:\n{screen}"
+        );
+        assert!(screen.contains("still here"), "{screen}");
+        assert!(
+            screen.contains(&format!("{}/{total}", index + 1)),
+            "{screen}"
+        );
+    }
+}
+
+/// A picker names its keys once, on its bottom border: not in the title too,
+/// and not again in the status line.
+#[test]
+fn a_picker_shows_its_key_hint_once() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.open_settings_picker();
+    let (rows, _) = screen_at(&app, 100, 30);
+    let screen = rows.join("\n");
+    assert_eq!(screen.matches("enter select").count(), 1, "{screen}");
+    assert_eq!(screen.matches("esc c").count(), 1, "{screen}");
+    assert!(screen.contains(" settings "), "{screen}");
 }
 
 /// Several runs are one summary until the rail is focused, then a list, and
@@ -2451,7 +2529,7 @@ fn compact_and_verbose_draw_different_frames() {
     let (compact, _) = screen_at(&app, 80, 24);
     let compact_text = compact.join("\n");
     assert!(
-        compact_text.contains("▸ ran 1 command · edited 1 file · read 1 file · 1 failed"),
+        compact_text.contains("▸ ran 1 command · edited parser.rs · read 1 file · 1 failed"),
         "{compact_text}"
     );
     assert!(
@@ -2524,8 +2602,9 @@ fn a_long_write_stays_one_line_until_its_card_is_clicked() {
 
     let (shut, _) = screen_at(&app, 80, 30);
     let shut_text = shut.join("\n");
-    assert!(shut_text.contains("▸ edited 1 file"), "{shut_text}");
-    assert!(!shut_text.contains("notes.md"), "{shut_text}");
+    // The summary names the one file that changed; its lines stay folded.
+    assert!(shut_text.contains("▸ edited notes.md"), "{shut_text}");
+    assert!(!shut_text.contains("notes-line-1"), "{shut_text}");
 
     let row = app.group_hits.borrow()[0].0;
     click_row(&mut app, row);

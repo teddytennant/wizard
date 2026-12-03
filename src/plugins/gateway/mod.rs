@@ -1670,7 +1670,10 @@ mod tests {
             if spec.name.contains('-') {
                 continue;
             }
-            let runs = spec.execution(Surface::Gateway) != Execution::Unavailable;
+            // A name that only answers "not available here" runs when typed
+            // and is left out of every menu.
+            let runs = spec.execution(Surface::Gateway) != Execution::Unavailable
+                && !spec.description.contains("(not available here)");
             // The chat's own `/stop` shadows the terminal's row of that name.
             let listed = offered.contains(spec.name) && spec.name != STOP;
             assert_eq!(

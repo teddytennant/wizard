@@ -944,7 +944,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::Settings,
-            title: " settings · ↑↓ move · enter select · esc close ".to_string(),
+            title: " settings ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1065,7 +1065,7 @@ impl App {
         ];
         self.picker = Some(Picker {
             kind: PickerKind::ClaudeImport,
-            title: " import from claude code · space toggles · enter runs ".to_string(),
+            title: " import from claude code ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1097,7 +1097,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::FusionPanel,
-            title: " fusion panel · space toggles · enter saves ".to_string(),
+            title: " fusion panel ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1134,7 +1134,7 @@ impl App {
         });
         self.picker = Some(Picker {
             kind: PickerKind::UltraLenses,
-            title: " ultra roster · space toggles · enter saves ".to_string(),
+            title: " ultra roster ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1183,7 +1183,7 @@ impl App {
         }));
         self.picker = Some(Picker {
             kind: PickerKind::Resume,
-            title: " resume session · ↑↓ move · enter select · esc close ".to_string(),
+            title: " resume session ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1243,7 +1243,7 @@ impl App {
             // Says what Enter *does*, because it is not what the other picker's
             // Enter does: this one copies a conversation out of another
             // program rather than reopening one of Wizard's own.
-            title: " continue from claude code · enter imports a copy · esc close ".to_string(),
+            title: " continue from claude code · enter imports a copy ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1310,7 +1310,7 @@ impl App {
         });
         self.picker = Some(Picker {
             kind: PickerKind::Provider,
-            title: " providers · ↑↓ move · enter select · esc close ".to_string(),
+            title: " providers ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1349,7 +1349,7 @@ impl App {
         }
         self.picker = Some(Picker {
             kind: PickerKind::ProviderType,
-            title: " add provider · ↑↓ move · enter select · esc close ".to_string(),
+            title: " add provider ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1370,7 +1370,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::WebBackend,
-            title: " web search · ↑↓ move · enter select · esc close ".to_string(),
+            title: " web search ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -2635,7 +2635,13 @@ impl App {
     /// the main loop must perform (start a turn, run a slash command, ...).
     pub fn handle_event(&mut self, event: Event) -> Result<Option<AppAction>> {
         match event {
-            Event::Key(key) => self.handle_key(key),
+            Event::Key(key) => {
+                let action = self.handle_key(key)?;
+                if matches!(action, Some(AppAction::Interrupt)) {
+                    self.transcript.stop_running();
+                }
+                Ok(action)
+            }
             Event::Mouse(mouse) => {
                 let cell = (mouse.column, mouse.row);
                 match mouse.kind {

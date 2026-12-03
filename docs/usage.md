@@ -38,7 +38,7 @@ The full looks add a few display commands of their own
 ([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
 
 `/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run asks which look to start in, and the Interface row in `/settings` cycles the three the TUI
+run starts in Wizard's own look without asking, and the Interface row in `/settings` cycles the three the TUI
 draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
 value counts as unset. Each look brings its own palette ([Color](#color)).
 

@@ -1437,7 +1437,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "goal",
         args: "[text|clear|resume]",
-        description: "show the standing goal, or set one and work on it under an independent critic",
+        description: "show the goal, or set one and work on it under an independent critic",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
@@ -2004,12 +2004,15 @@ pub fn listing(surface: Surface) -> Vec<Listing> {
     builtin.chain(registered).collect()
 }
 
-/// [`listing`] minus what `surface` cannot run. What completion offers and what
+/// [`listing`] minus what `surface` cannot run, and minus the Claude Code
+/// names whose whole answer is "not available here": those still answer when
+/// typed, but a menu is for what works. What completion offers and what
 /// `/help` lists.
 pub fn available(surface: Surface) -> Vec<Listing> {
     listing(surface)
         .into_iter()
         .filter(|row| row.execution != Execution::Unavailable)
+        .filter(|row| misc::not_available(&row.name).is_none())
         .collect()
 }
 

@@ -1212,6 +1212,10 @@ fn waiting_on(app: &App) -> String {
     {
         return tool_activity(&tool.name, &tool.args);
     }
+    // Sleeping out a backoff is not thinking, and the row above says how long.
+    if app.transcript.model().retrying() {
+        return "retrying".to_string();
+    }
     "thinking".to_string()
 }
 
@@ -2281,7 +2285,8 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
     } else if app.interview.is_some() {
         "1-9 pick · type answer · enter next · esc skip"
     } else if app.picker.is_some() {
-        "↑↓ move · enter select · esc cancel"
+        // The picker's bottom border names its keys, and one place is enough.
+        ""
     } else if suggestions_shown {
         "↑↓ select · tab complete · enter run"
     } else if app.diff.is_some() {
@@ -2720,6 +2725,10 @@ pub(super) fn draw_input(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+/// Rows of the suggestion popup. The list scrolls inside them, so opening the
+/// menu never covers the conversation.
+const SUGGESTION_ROWS: u16 = 8;
+
 /// Where the suggestion popup goes, or `None` when there is no room for it.
 ///
 /// One function because two callers need the same answer: `draw_suggestions`,
@@ -2732,7 +2741,7 @@ pub(super) fn suggestion_area(app: &App, input_area: Rect, frame_area: Rect) -> 
     if app.suggestions.is_empty() || overlay_open(app) {
         return None;
     }
-    let rows = app.suggestions.len() as u16;
+    let rows = (app.suggestions.len() as u16).min(SUGGESTION_ROWS);
     let bottom = input_area.y;
     let height = (rows + 2).min(bottom);
     let area = Rect {
@@ -2752,26 +2761,23 @@ pub(super) fn draw_suggestions(frame: &mut Frame, app: &App, input_area: Rect) {
     };
     frame.render_widget(Clear, area);
 
-    let usage_width = app
+    // Names in one column, descriptions in the rest. The argument hint is the
+    // composer's ghost text for the highlighted row, so it is not repeated
+    // here: one command with a long hint used to set the column for all of
+    // them, and every description was cut to what was left.
+    let inner_width = area.width.saturating_sub(2) as usize;
+    let name_width = app
         .suggestions
         .iter()
-        .map(|spec| spec.name.len() + spec.args.len() + 2)
+        .map(|spec| spec.name.width() + 1)
         .max()
-        .unwrap_or(0);
-    let inner_width = area.width.saturating_sub(2) as usize;
-    // The usage column is the widest usage over *every* command, and at a
-    // narrow width that is wider than the popup. It was only ever padded, never
-    // clipped, so `/effort [low|medium|high|d` ran flush into the right border
-    // with no ellipsis while every other row was space-padded. Bound it to
-    // what there is, leaving the marker and a gap.
-    let usage_width = usage_width.min(inner_width.saturating_sub(4));
-    // Columns left for the description: marker + padded usage + gap.
-    let description_room = inner_width.saturating_sub(usage_width + 5);
+        .unwrap_or(0)
+        .min(inner_width.saturating_sub(4));
+    // Columns left for the description: marker + padded name + gap.
+    let description_room = inner_width.saturating_sub(name_width + 5);
     // Below a few columns a description is not shortened, it is erased:
     // `truncate_width(desc, 0)` still emits the ellipsis, so a 40-column popup
-    // showed a whole column of lone `…` glyphs — noise standing exactly where
-    // the answer should be. Under that, drop the column and give the room to
-    // the command names, which are the part you are choosing between.
+    // showed a whole column of lone `…` glyphs. Under that, drop the column.
     let show_description = description_room >= 8;
 
     // Window the rows so the ❯ selection stays visible on short terminals
@@ -2796,10 +2802,10 @@ pub(super) fn draw_suggestions(frame: &mut Frame, app: &App, input_area: Rect) {
             } else {
                 ("  ", muted())
             };
-            let usage = truncate_width(&format!("/{} {}", spec.name, spec.args), usage_width);
+            let name = truncate_width(&format!("/{}", spec.name), name_width);
             let mut spans = vec![
                 Span::styled(marker, accent()),
-                Span::styled(format!("{usage:<usage_width$}"), name_style),
+                Span::styled(format!("{name:<name_width$}"), name_style),
             ];
             if show_description {
                 spans.push(Span::styled(
@@ -2811,9 +2817,14 @@ pub(super) fn draw_suggestions(frame: &mut Frame, app: &App, input_area: Rect) {
         })
         .collect();
 
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(theme::border_type())
         .border_style(theme::style(Token::Border));
+    // Where the selection is in a list longer than the popup.
+    if app.suggestions.len() > visible_rows {
+        let position = format!(" {}/{} ", app.suggestion_index + 1, app.suggestions.len());
+        block = block.title_bottom(Line::from(Span::styled(position, dim())).right_aligned());
+    }
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
 }
 

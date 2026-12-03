@@ -316,6 +316,28 @@ fn slash_filters_suggestions_by_prefix() {
     assert_eq!(app.input_mode, InputMode::Command);
 }
 
+/// A Claude Code name with nothing behind it here is not offered, and still
+/// answers when someone types it.
+#[test]
+fn the_menu_leaves_out_commands_that_cannot_run_here() {
+    let mut app = app();
+    type_str(&mut app, "/");
+    assert!(!app.suggestions.is_empty());
+    for row in &app.suggestions {
+        assert!(
+            !row.description.contains("not available here"),
+            "/{} is offered",
+            row.name
+        );
+    }
+    assert!(app.suggestions.iter().all(|row| row.name != "stickers"));
+    assert!(matches!(
+        crate::commands::SlashCommand::parse("/stickers"),
+        Some(Ok(_))
+    ));
+    assert!(crate::commands::is_known("stickers"));
+}
+
 #[test]
 fn suggestions_hide_once_args_are_typed() {
     let mut app = app();
@@ -4135,6 +4157,78 @@ fn the_composer_stays_live_while_attached() {
     press(&mut app, KeyCode::Char('i'));
     assert_eq!(app.input, "hi");
     assert_eq!(app.attached, Some(0));
+}
+
+/// The compact line of a turn, as drawn.
+fn summary(app: &App) -> String {
+    app.transcript
+        .shown()
+        .into_iter()
+        .find_map(|(_, item)| match item.as_ref() {
+            TranscriptItem::Notice(text) if text.starts_with('▸') => Some(text.clone()),
+            _ => None,
+        })
+        .expect("a turn summary")
+}
+
+fn edit(app: &mut App, name: &str, args: serde_json::Value) {
+    app.handle_agent_event(AgentEvent::ToolStarted {
+        name: name.to_string(),
+        args,
+    });
+    app.handle_agent_event(AgentEvent::ToolFinished {
+        name: name.to_string(),
+        output: crate::tools::ToolOutput::ok("ok"),
+    });
+}
+
+/// One edited file is named, however many calls touched it. More than one is
+/// a count of files, not of calls.
+#[test]
+fn the_summary_names_the_one_file_a_turn_edited() {
+    let mut app = app();
+    app.transcript.set_compact(true);
+    app.transcript.user("fix it".to_string(), Vec::new());
+    let args = serde_json::json!({ "path": "src/main.rs", "old_string": "a", "new_string": "b" });
+    edit(&mut app, "edit_file", args.clone());
+    assert_eq!(summary(&app), "▸ edited main.rs");
+    edit(&mut app, "edit_file", args);
+    assert_eq!(summary(&app), "▸ edited main.rs");
+    edit(
+        &mut app,
+        "write_file",
+        serde_json::json!({ "path": "notes.md", "content": "x" }),
+    );
+    assert_eq!(summary(&app), "▸ edited 2 files");
+}
+
+/// Esc on a running command is the user's doing, so the summary does not
+/// call it a failure. A command that failed by itself still is one.
+#[test]
+fn a_command_the_user_stopped_is_not_counted_as_failed() {
+    let mut app = app();
+    app.transcript.set_compact(true);
+    app.transcript.user("build".to_string(), Vec::new());
+    let run = |app: &mut App, stop: bool| {
+        app.status.busy = true;
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "execute".to_string(),
+            args: serde_json::json!({ "command": "sleep 600" }),
+        });
+        if stop {
+            let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            let action = app.handle_event(Event::Key(key)).expect("key handled");
+            assert!(matches!(action, Some(AppAction::Interrupt)));
+        }
+        app.handle_agent_event(AgentEvent::ToolFinished {
+            name: "execute".to_string(),
+            output: crate::tools::ToolOutput::error("killed"),
+        });
+    };
+    run(&mut app, true);
+    assert_eq!(summary(&app), "▸ ran 1 command · 1 stopped");
+    run(&mut app, false);
+    assert_eq!(summary(&app), "▸ ran 2 commands · 1 failed · 1 stopped");
 }
 
 #[test]

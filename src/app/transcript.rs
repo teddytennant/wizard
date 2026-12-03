@@ -511,7 +511,11 @@ impl TranscriptView {
                 if anchor.is_none() {
                     anchor = Some(start + offset);
                 }
-                activity.add(tool);
+                let stopped = self
+                    .folded
+                    .get(start + offset)
+                    .is_some_and(|row| row.stopped);
+                activity.add(tool, stopped);
             }
         }
         let open = anchor.is_some_and(|index| self.expanded.contains(&index));
@@ -566,6 +570,16 @@ impl TranscriptView {
             ("", text)
         } else {
             (thinking, text)
+        }
+    }
+
+    /// The user asked the turn to stop: every call still running is marked,
+    /// so the summary reports it as stopped rather than failed.
+    pub fn stop_running(&mut self) {
+        for (item, row) in self.model.items().iter().zip(&mut self.folded) {
+            if matches!(item, TranscriptItem::Tool(tool) if tool.output.is_none()) {
+                row.stopped = true;
+            }
         }
     }
 
@@ -772,27 +786,41 @@ impl TranscriptView {
 #[derive(Debug, Default)]
 struct Activity {
     commands: usize,
-    edits: usize,
+    /// The files edited, each once however many calls touched it.
+    edited: Vec<String>,
     reads: usize,
     other: usize,
     failed: usize,
+    /// Calls the user cut short. Not failures: the command did not go wrong.
+    stopped: usize,
     /// A call that has not answered yet, by the thing it is doing.
     running: Option<String>,
 }
 
 impl Activity {
-    fn add(&mut self, tool: &ToolItem) {
+    fn add(&mut self, tool: &ToolItem, stopped: bool) {
         if tool.output.is_none() {
             self.running = Some(subject(tool));
             return;
         }
         match kind(&tool.name) {
             Work::Command => self.commands += 1,
-            Work::Edit => self.edits += 1,
+            Work::Edit => {
+                for path in edited_paths(tool) {
+                    if !self.edited.contains(&path) {
+                        self.edited.push(path);
+                    }
+                }
+            }
             Work::Read => self.reads += 1,
             Work::Other => self.other += 1,
         }
-        self.failed += usize::from(tool.output.as_ref().is_some_and(|output| output.is_error));
+        if tool.output.as_ref().is_some_and(|output| output.is_error) {
+            match stopped {
+                true => self.stopped += 1,
+                false => self.failed += 1,
+            }
+        }
     }
 
     /// `▸ ran 3 commands · edited 2 files`, or `▾` once the turn is open.
@@ -808,8 +836,15 @@ impl Activity {
                 plural(self.commands)
             ));
         }
-        if self.edits > 0 {
-            parts.push(format!("edited {} file{}", self.edits, plural(self.edits)));
+        match self.edited.as_slice() {
+            [] => {}
+            // One file is the common case, and its name says more than "1 file".
+            [path] if !path.is_empty() => parts.push(format!("edited {}", base_name(path))),
+            files => parts.push(format!(
+                "edited {} file{}",
+                files.len(),
+                plural(files.len())
+            )),
         }
         if self.reads > 0 {
             parts.push(format!("read {} file{}", self.reads, plural(self.reads)));
@@ -819,6 +854,9 @@ impl Activity {
         }
         if self.failed > 0 {
             parts.push(format!("{} failed", self.failed));
+        }
+        if self.stopped > 0 {
+            parts.push(format!("{} stopped", self.stopped));
         }
         if parts.is_empty() {
             parts.push("worked".to_string());
@@ -856,14 +894,33 @@ fn subject(tool: &ToolItem) -> String {
         .and_then(serde_json::Value::as_str)
         .or_else(|| tool.args.get("path").and_then(serde_json::Value::as_str))
         .unwrap_or(tool.name.as_str());
-    let first = raw.split_whitespace().next().unwrap_or(raw);
-    let first = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    let mut text = first.to_string();
+    base_name(raw.split_whitespace().next().unwrap_or(raw))
+}
+
+/// A path's last component, cut to what a one-line summary has room for.
+fn base_name(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let mut text = name.to_string();
     if text.chars().count() > 24 {
         text = text.chars().take(23).collect();
         text.push('…');
     }
     text
+}
+
+/// The files an edit call wrote. A patch names its own, and may name several.
+/// Never empty: a call whose arguments name nothing still edited something,
+/// and counts as one file with no name.
+fn edited_paths(tool: &ToolItem) -> Vec<String> {
+    let mut paths = match tool.name.as_str() {
+        "apply_patch" => crate::tools::patch::targets(&tool.args),
+        _ => Vec::new(),
+    };
+    if paths.is_empty() {
+        let path = tool.args.get("path").and_then(serde_json::Value::as_str);
+        paths.push(path.unwrap_or_default().to_string());
+    }
+    paths
 }
 
 /// One row's fold: what it is drawn as, and what the policy last said.
@@ -878,18 +935,27 @@ struct Fold {
     shut: bool,
     /// [`folds_by_default`] the last time it was asked about this row.
     auto: bool,
+    /// The user stopped the turn while this call was running, so however it
+    /// ends is their doing. Kept here because it is this screen's knowledge,
+    /// like the fold: a session file does not record who ended a call.
+    stopped: bool,
 }
 
 impl Fold {
     fn new(item: &TranscriptItem) -> Self {
         let auto = folds_by_default(item);
-        Self { shut: auto, auto }
+        Self {
+            shut: auto,
+            auto,
+            stopped: false,
+        }
     }
 
     fn follow(&mut self, item: &TranscriptItem) {
         let auto = folds_by_default(item);
         if auto != self.auto {
-            *self = Self { shut: auto, auto };
+            self.shut = auto;
+            self.auto = auto;
         }
     }
 }
