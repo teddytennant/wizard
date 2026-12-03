@@ -88,306 +88,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         return Ok(code);
     }
 
-    // Harness bundle tooling is self-contained: no config, no LLM.
-    // (`--harness-dir` itself is published as `$WIZARD_HARNESS_DIR` in
-    // `main`, pre-runtime.)
-    if let Some(cli::Command::Harness { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return ext::harness::run(cmd.clone()).map(|()| 0);
-    }
-
-    // `wizard builtins`: the report on this binary's own plugin set. Self-
-    // contained — no config, no onboarding, no LLM — and dispatched here rather
-    // than further down for a reason specific to it: the whole point of the
-    // surface is that it works on a build where nothing else does. A
-    // `--no-default-features` binary has no provider to load a config against,
-    // so a `wizard builtins list` placed after the config load would fail on the
-    // one build somebody most needs to inspect.
-    //
-    // `plugins::boot` has already run at the top of this function, so the
-    // kernel holds the Rust plugins, the bundled scripted ones and anything in
-    // ~/.wizard/plugins. That is what makes this a report on the *process*
-    // rather than on the feature flags.
-    if let Some(cli::Command::Plugin { cmd }) = &cli.command {
-        let cmd = cmd
-            .clone()
-            // A bare `wizard builtins` is the listing. Every other verb has to be
-            // typed, and the one people will type most is the one they should
-            // not have to.
-            .unwrap_or(cli::PluginCmd::List { json: false });
-        return plugins::inventory::run(cmd).await;
-    }
-
-    // `desktop-setup` is system provisioning for the `computer` tool: it
-    // installs OS packages and reports permissions, so it wants no config, no
-    // onboarding and no LLM.
-    if let Some(cli::Command::DesktopSetup) = &cli.command {
-        return tools::computer::setup::run().map(|()| 0);
-    }
-
-    // `wizard computer`: detection, the VM and the setup flow. Like
-    // `desktop-setup` it starts no agent itself; the one step that needs a
-    // model (writing a driver) runs a child `wizard -p`.
-    if let Some(cli::Command::Computer { cmd }) = &cli.command {
-        let cmd = cmd.clone().unwrap_or(cli::ComputerCmd::Status);
-        return tools::computer::command::run(cmd);
-    }
-
-    // MCP server: expose Wizard's tools over stdio to another MCP client.
-    // Self-contained — no config, no onboarding, no LLM — so it dispatches
-    // before the config load like the other tooling subcommands.
-    if let Some(cli::Command::McpServe(cmd)) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        #[cfg(feature = "mcp")]
-        return ext::mcp::protocol::serve::run(cmd.scripted)
-            .await
-            .map(|()| 0);
-        #[cfg(not(feature = "mcp"))]
-        {
-            let _ = cmd;
-            return Err(cli::not_built(
-                "mcp-serve",
-                "mcp",
-                "It serves this Wizard's own tools over stdio to another MCP client — Claude \
-                 Code, Cursor, another Wizard.",
-            ));
-        }
-    }
-
-    // Usage rollup: reads ~/.wizard/usage.jsonl only. `--subscriptions` asks
-    // the signed-in accounts instead: it reads their token files, and the
-    // config file only for the list of provider kinds, which says whether
-    // Claude and Cursor were added. It never loads a session's config, which
-    // is what lets the desktop app run it beside a live one.
-    if let Some(cli::Command::Usage {
-        since,
-        subscriptions,
-        json,
-    }) = &cli.command
-    {
-        if *subscriptions {
-            return llm::subscription_usage::run_cli(*json).await;
-        }
-        return llm::usage::run_cli(since.as_deref());
-    }
-
-    // A fresh xAI bearer for Wizard GUI's voice mode. Reads and refreshes
-    // ~/.wizard/xai_oauth.json under its lock; never loads config.
-    if let Some(cli::Command::XaiToken) = &cli.command {
-        return llm::xai_oauth::print_access_token().await;
-    }
-
-    // The desktop app is Wizard GUI, built from gui/ and carried inside
-    // release binaries; this unpacks it if needed and starts it.
-    if let Some(cli::Command::Gui { path, native: _ }) = &cli.command {
-        if *path {
-            return platform::desktop_app::print_path().map(|()| 0);
-        }
-        return platform::desktop_app::open(cli.cwd.as_deref()).map(|()| 0);
-    }
-
-    // ACP server: an editor drives Wizard over stdin/stdout, so it must not
-    // onboard or open a TUI. Loads config directly (defaults on a fresh
-    // install) like the window, then serves until the client closes the pipe.
-    if let Some(cli::Command::Acp) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        #[cfg(not(feature = "acp"))]
-        return Err(cli::not_built(
-            "acp",
-            "acp",
-            "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) \
-             drives Wizard over stdio and gets the same agent the TUI does.",
-        ));
-        #[cfg(feature = "acp")]
-        {
-            let mut config = config::Config::load()?;
-            if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
-                .ok()
-                .filter(|name| !name.is_empty())
-            {
-                config = apply_provider_name(config, name, false).await?;
-            }
-            // Same resolution as the TUI path below: an editor session should
-            // not keep running a stamped Grok the account has moved past.
-            llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
-            return services::acp::run(config).await.map(|()| 0);
-        }
-    }
-
-    // Evolution history: reads ~/.wizard/evolution.jsonl and touches the
-    // recorded artifacts directly (list / undo) — no config, no LLM.
-    if let Some(cli::Command::Evolve { cmd }) = &cli.command {
-        return ext::evolve::run_history_cli(cmd.clone());
-    }
-
-    // Self-update: `wizard update` downloads a release binary from GitHub,
-    // verifies its checksum, and swaps it in. Self-contained — no config, no
-    // onboarding, no LLM — so it dispatches before the config load too.
-    if let Some(cli::Command::Update {
-        check,
-        to,
-        force,
-        rollback,
-    }) = &cli.command
-    {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return platform::update::run(*check, to.clone(), *force, *rollback).await;
-    }
-
-    // Config/skills sync: `wizard sync` packs and pulls signed bundles of
-    // portable ~/.wizard state. Self-contained — no config load (pull reads
-    // `[sync].source` from config.toml directly), no onboarding, no LLM — so
-    // it dispatches before the config load like `update`.
-    if let Some(cli::Command::Sync { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return services::sync::run(cmd.clone()).await;
-    }
-
-    // Doctor diagnoses the environment, starting with "does the config
-    // parse?", so it too dispatches before the config load and can never
-    // trigger onboarding. Exits 0 when no check failed, 1 otherwise; with
-    // `--bundle` it also writes the redacted bug-report bundle.
-    if let Some(bundle) = doctor_request(&cli) {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return platform::doctor::run(bundle).await;
-    }
-
-    // Schedule CRUD and the scheduler daemon are config-independent too:
-    // they only touch ~/.wizard/schedule.toml, and the jobs they spawn are
-    // wizard child processes that load config themselves. `schedule run`
-    // propagates the child's exit code.
-    if let Some(cli::Command::Schedule { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return services::schedule::run(cmd.clone()).await;
-    }
-    // Local artifacts read and serve ~/.wizard/artifacts and need no model.
-    if let Some(cli::Command::Artifact { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return claude::artifact::serve::run(cmd.clone()).await;
-    }
-    // Teleport copies a session file between machines; no model.
-    if let Some(cli::Command::Teleport { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return services::teleport::run(cmd.clone()).await;
-    }
-    // Triggers are schedule entries and a token-guarded listener; no model.
-    if let Some(cli::Command::Trigger { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return services::trigger::serve::run(cmd.clone()).await;
-    }
-    // `wizard scheduler` bare is still the foreground daemon; with a
-    // subcommand it manages that daemon as a background service. Both are
-    // config-independent, so both dispatch here.
-    if let Some(cli::Command::Scheduler { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        return match cmd {
-            Some(cmd) => services::schedule::run_service(*cmd),
-            None => services::schedule::run_daemon().await,
-        };
-    }
-
-    // Gateway service management writes a unit under ~/.config/systemd/user
-    // (or ~/Library/LaunchAgents) and talks to the supervisor. The chdir here
-    // is load-bearing: `install` captures the current directory as the
-    // gateway's project root, and a gateway turn runs in a project.
-    if let Some(cli::Command::Gateway { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        #[cfg(feature = "gateway")]
-        return services::gateway::run_service(*cmd).await;
-        #[cfg(not(feature = "gateway"))]
-        {
-            let _ = cmd;
-            return Err(cli::not_built(
-                "gateway",
-                "gateway",
-                "It sets a chat bot up and installs the long-running `wizard --gateway` \
-                 process as a systemd user unit or a launchd agent.",
-            ));
-        }
-    }
-
-    // Fleet dispatches before the normal flow too, but it loads no config
-    // here: `fleet run` loads its own (its planning and synthesis turns drive
-    // a real in-process agent), and `fleet status` / `fleet stop` only touch
-    // the project's `.wizard/fleet/` directory. It keeps its own exit code:
-    // `fleet stop` with nothing running says so and exits 1.
-    if let Some(cli::Command::Fleet { cmd }) = &cli.command {
-        if let Some(dir) = &cli.cwd {
-            std::env::set_current_dir(dir)?;
-        }
-        #[cfg(feature = "fleet")]
-        return services::fleet::run(cmd.clone()).await;
-        #[cfg(not(feature = "fleet"))]
-        {
-            let _ = cmd;
-            return Err(cli::not_built(
-                "fleet",
-                "fleet",
-                "It decomposes a mission into independent tasks and runs them as parallel \
-                 headless workers, each on its own branch in its own git worktree, then \
-                 merges the branches back.",
-            ));
-        }
-    }
-
-    // The registry client, Pi plugins and the mesh peer store are self-contained in the
-    // way `sync` is: no config, no onboarding, no LLM. Neither one reads the
-    // working directory (both work entirely under ~/.wizard), which is why
-    // they are the only arms in this chain without a chdir.
-    if let Some(cli::Command::Skills { cmd }) = &cli.command {
-        return ext::registry::run_cli(cmd.clone()).await;
-    }
-    if let Some(cli::Command::Plugins { cmd }) = &cli.command {
-        return ext::pi::run_cli(cmd.clone()).await;
-    }
-    // `wizard peers` hands everything after `peers` to the mesh, which parses
-    // its own tree.
-    if let Some(cli::Command::Peers { args }) = &cli.command {
-        #[cfg(feature = "mesh")]
-        return services::mesh::cli::run_args(args.clone()).await;
-        #[cfg(not(feature = "mesh"))]
-        {
-            let _ = args;
-            anyhow::bail!(
-                "this build has no mesh — it was built without the `mesh` feature.\n\
-                 \n\
-                 The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
-                 transport under it, and the trust decisions that let another machine watch\n\
-                 a session here. Without it there are no peers to list, nothing to bind, and\n\
-                 `[mesh]` in config.toml does nothing.\n\
-                 \n\
-                 Rebuild with it:\n\
-                 \n\
-                     cargo install --path . --features mesh\n\
-                 \n\
-                 It is on by default, so a stock `cargo install --path .` has it. See\n\
-                 docs/mesh.md."
-            );
-        }
+    if let Some(code) = run_standalone(&cli).await? {
+        return Ok(code);
     }
 
     // `wizard resume` is the subcommand spelling of `--resume`, so unlike
@@ -530,17 +232,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical
-    // reasons. The absent message names `--gateway`, the flag the user typed.
+    // reasons.
     if cli.gateway {
-        #[cfg(feature = "gateway")]
-        return services::gateway::run(config).await.map(|()| 0);
-        #[cfg(not(feature = "gateway"))]
-        return Err(cli::not_built(
-            "--gateway",
-            "gateway",
-            "It runs a long-lived headless process that turns each inbound chat message \
-             into one autonomous agent turn and sends the reply back.",
-        ));
+        return gateway(config).await;
     }
 
     // `wizard agents` always opens the TUI dashboard, regardless of the
@@ -593,6 +287,254 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             run_interactive(config, cli, first_run).await
         }
     }
+}
+
+/// The subcommands that load no config, start no onboarding and finish here,
+/// with the exit code each returns. [`None`] for everything that goes on to
+/// load config and open a session.
+///
+/// The ones that act on a project change into `--cwd` first. `gateway install`
+/// records the working directory as the gateway's project root, so its chdir is
+/// load-bearing. The rest work under `~/.wizard` and ignore it.
+async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
+    use cli::Command as C;
+
+    let Some(command) = &cli.command else {
+        return Ok(None);
+    };
+    let chdir = || -> Result<()> {
+        if let Some(dir) = &cli.cwd {
+            std::env::set_current_dir(dir)?;
+        }
+        Ok(())
+    };
+    let code = match command {
+        C::Harness { cmd } => {
+            chdir()?;
+            ext::harness::run(cmd.clone()).map(|()| 0)?
+        }
+        // Before the config load, so it works on a build with no provider to
+        // load a config against, which is the build somebody most needs to
+        // inspect. A bare `wizard builtins` is the listing.
+        C::Plugin { cmd } => {
+            let cmd = cmd.clone().unwrap_or(cli::PluginCmd::List { json: false });
+            plugins::inventory::run(cmd).await?
+        }
+        C::DesktopSetup => tools::computer::setup::run().map(|()| 0)?,
+        C::Computer { cmd } => {
+            tools::computer::command::run(cmd.clone().unwrap_or(cli::ComputerCmd::Status))?
+        }
+        C::McpServe(cmd) => {
+            chdir()?;
+            mcp_serve(*cmd).await?
+        }
+        // `--subscriptions` reads the signed-in accounts' token files and the
+        // config only for its provider kinds, so the desktop app can run it
+        // beside a live session.
+        C::Usage {
+            since,
+            subscriptions,
+            json,
+        } => {
+            if *subscriptions {
+                llm::subscription_usage::run_cli(*json).await?
+            } else {
+                llm::usage::run_cli(since.as_deref())?
+            }
+        }
+        // A fresh xAI bearer for Wizard GUI's voice mode.
+        C::XaiToken => llm::xai_oauth::print_access_token().await?,
+        C::Gui { path, native: _ } => {
+            if *path {
+                platform::desktop_app::print_path()?;
+            } else {
+                platform::desktop_app::open(cli.cwd.as_deref())?;
+            }
+            0
+        }
+        C::Acp => {
+            chdir()?;
+            acp().await?
+        }
+        C::Evolve { cmd } => ext::evolve::run_history_cli(cmd.clone())?,
+        C::Update {
+            check,
+            to,
+            force,
+            rollback,
+        } => {
+            chdir()?;
+            platform::update::run(*check, to.clone(), *force, *rollback).await?
+        }
+        C::Sync { cmd } => {
+            chdir()?;
+            services::sync::run(cmd.clone()).await?
+        }
+        // Doctor starts with "does the config parse?", so it can never trigger
+        // onboarding. Exits 0 when no check failed, 1 otherwise.
+        C::Doctor { bundle } => {
+            chdir()?;
+            platform::doctor::run(*bundle).await?
+        }
+        // `schedule run` propagates the child's exit code.
+        C::Schedule { cmd } => {
+            chdir()?;
+            services::schedule::run(cmd.clone()).await?
+        }
+        C::Artifact { cmd } => {
+            chdir()?;
+            claude::artifact::serve::run(cmd.clone()).await?
+        }
+        C::Teleport { cmd } => {
+            chdir()?;
+            services::teleport::run(cmd.clone()).await?
+        }
+        C::Trigger { cmd } => {
+            chdir()?;
+            services::trigger::serve::run(cmd.clone()).await?
+        }
+        // Bare, the foreground daemon; with a verb, the background service.
+        C::Scheduler { cmd } => {
+            chdir()?;
+            match cmd {
+                Some(cmd) => services::schedule::run_service(*cmd)?,
+                None => services::schedule::run_daemon().await?,
+            }
+        }
+        C::Gateway { cmd } => {
+            chdir()?;
+            gateway_service(*cmd).await?
+        }
+        // `fleet stop` with nothing running says so and exits 1.
+        C::Fleet { cmd } => {
+            chdir()?;
+            fleet(cmd.clone()).await?
+        }
+        C::Skills { cmd } => ext::registry::run_cli(cmd.clone()).await?,
+        C::Plugins { cmd } => ext::pi::run_cli(cmd.clone()).await?,
+        C::Peers { args } => peers(args.clone()).await?,
+        _ => return Ok(None),
+    };
+    Ok(Some(code))
+}
+
+// The surfaces a cargo feature can leave out. Each has a stand-in on a build
+// without it that says which feature it needs; the subcommand still parses.
+
+#[cfg(feature = "mcp")]
+async fn mcp_serve(cmd: cli::McpServeCmd) -> Result<i32> {
+    ext::mcp::protocol::serve::run(cmd.scripted)
+        .await
+        .map(|()| 0)
+}
+
+#[cfg(not(feature = "mcp"))]
+async fn mcp_serve(_: cli::McpServeCmd) -> Result<i32> {
+    Err(cli::not_built(
+        "mcp-serve",
+        "mcp",
+        "It serves this Wizard's own tools over stdio to another MCP client — Claude \
+         Code, Cursor, another Wizard.",
+    ))
+}
+
+/// An editor drives Wizard over stdin/stdout, so it must not onboard or open
+/// a TUI. Config defaults on a fresh install, like the window.
+#[cfg(feature = "acp")]
+async fn acp() -> Result<i32> {
+    let mut config = config::Config::load()?;
+    if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
+        .ok()
+        .filter(|name| !name.is_empty())
+    {
+        config = apply_provider_name(config, name, false).await?;
+    }
+    // Same resolution as the TUI: an editor session should not keep running a
+    // stamped Grok the account has moved past.
+    llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    services::acp::run(config).await.map(|()| 0)
+}
+
+#[cfg(not(feature = "acp"))]
+async fn acp() -> Result<i32> {
+    Err(cli::not_built(
+        "acp",
+        "acp",
+        "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) drives \
+         Wizard over stdio and gets the same agent the TUI does.",
+    ))
+}
+
+#[cfg(feature = "gateway")]
+async fn gateway(config: Config) -> Result<i32> {
+    services::gateway::run(config).await.map(|()| 0)
+}
+
+/// Names `--gateway`, the flag the user typed.
+#[cfg(not(feature = "gateway"))]
+async fn gateway(_: Config) -> Result<i32> {
+    Err(cli::not_built(
+        "--gateway",
+        "gateway",
+        "It runs a long-lived headless process that turns each inbound chat message into \
+         one autonomous agent turn and sends the reply back.",
+    ))
+}
+
+#[cfg(feature = "gateway")]
+async fn gateway_service(cmd: cli::GatewayCmd) -> Result<i32> {
+    services::gateway::run_service(cmd).await
+}
+
+#[cfg(not(feature = "gateway"))]
+async fn gateway_service(_: cli::GatewayCmd) -> Result<i32> {
+    Err(cli::not_built(
+        "gateway",
+        "gateway",
+        "It sets a chat bot up and installs the long-running `wizard --gateway` process \
+         as a systemd user unit or a launchd agent.",
+    ))
+}
+
+#[cfg(feature = "fleet")]
+async fn fleet(cmd: cli::FleetCmd) -> Result<i32> {
+    services::fleet::run(cmd).await
+}
+
+#[cfg(not(feature = "fleet"))]
+async fn fleet(_: cli::FleetCmd) -> Result<i32> {
+    Err(cli::not_built(
+        "fleet",
+        "fleet",
+        "It decomposes a mission into independent tasks and runs them as parallel \
+         headless workers, each on its own branch in its own git worktree, then merges \
+         the branches back.",
+    ))
+}
+
+/// Everything after `peers` goes to the mesh, which parses its own tree.
+#[cfg(feature = "mesh")]
+async fn peers(args: Vec<String>) -> Result<i32> {
+    services::mesh::cli::run_args(args).await
+}
+
+#[cfg(not(feature = "mesh"))]
+async fn peers(_: Vec<String>) -> Result<i32> {
+    anyhow::bail!(
+        "this build has no mesh — it was built without the `mesh` feature.\n\
+         \n\
+         The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
+         transport under it, and the trust decisions that let another machine watch\n\
+         a session here. Without it there are no peers to list, nothing to bind, and\n\
+         `[mesh]` in config.toml does nothing.\n\
+         \n\
+         Rebuild with it:\n\
+         \n\
+             cargo install --path . --features mesh\n\
+         \n\
+         It is on by default, so a stock `cargo install --path .` has it. See\n\
+         docs/mesh.md."
+    )
 }
 
 /// `--provider NAME` for this run. `claude` installs and signs in Claude Code
@@ -740,22 +682,6 @@ fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
     let skin = skin?;
     let bin = skin.companion_bin()?;
     (!skin.in_process() || tui::skin::launch::companion_installed(bin)).then_some(skin)
-}
-
-/// `Some(bundle)` when this invocation is a doctor run, where `bundle` is the
-/// `--bundle` flag; `None` otherwise.
-///
-/// Split out of [`run`] so the wiring from the parsed flag to
-/// [`platform::doctor::run_bundle`] is unit-testable: [`run`] itself probes every
-/// configured provider over the network and writes under `~/.wizard`, so no
-/// test can call it. `wizard doctor --bundle` shipped dead once already
-/// (the subcommand was a unit variant and clap rejected the flag), and the
-/// only reason nothing caught it was that this decision had no name.
-fn doctor_request(cli: &cli::Cli) -> Option<bool> {
-    match &cli.command {
-        Some(cli::Command::Doctor { bundle }) => Some(*bundle),
-        _ => None,
-    }
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.
@@ -977,15 +903,15 @@ mod tests {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
         // reach platform::doctor::run_bundle. The flag used to be invisible to clap, so
         // the bundle was only reachable through an undocumented env var.
-        assert_eq!(doctor_request(&parse(&["wizard", "doctor"])), Some(false));
-        assert_eq!(
-            doctor_request(&parse(&["wizard", "doctor", "--bundle"])),
-            Some(true)
-        );
+        assert!(matches!(
+            parse(&["wizard", "doctor"]).command,
+            Some(cli::Command::Doctor { bundle: false })
+        ));
+        assert!(matches!(
+            parse(&["wizard", "doctor", "--bundle"]).command,
+            Some(cli::Command::Doctor { bundle: true })
+        ));
         assert!(platform::doctor::bundle_requested(true));
-        // Any other invocation is not a doctor run at all.
-        assert_eq!(doctor_request(&parse(&["wizard", "agents"])), None);
-        assert_eq!(doctor_request(&parse(&["wizard"])), None);
     }
 
     #[test]
