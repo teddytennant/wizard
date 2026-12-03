@@ -98,6 +98,7 @@ pub(super) async fn build_agent(
     crate::hooks::set_ambient(&hooks);
     let (registry, subagent_model) = build_registry(config, manager, client, &hooks).await?;
     let model = config.active().model;
+    crate::hooks::backend::attach(&hooks, client, model.clone(), manager, project_root).await;
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
     let mut agent = Agent::new(
         Arc::clone(client),
@@ -490,6 +491,56 @@ pub(super) async fn switch_model_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider the agent under test never has to call.
+    struct IdleProvider;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for IdleProvider {
+        async fn health(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn list_models(&self) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: crate::llm::ChatRequest,
+        ) -> Result<crate::llm::ChatStream> {
+            anyhow::bail!("never called")
+        }
+
+        fn label(&self) -> String {
+            "idle:test".to_string()
+        }
+    }
+
+    /// `prompt`, `agent` and `mcp_tool` hooks, the auto-mode judge and
+    /// `--permission-prompt-tool` all run through the hook engine's backend.
+    /// Only the headless builder attached one, so in the TUI every one of
+    /// them failed with "no model is attached".
+    #[tokio::test]
+    async fn the_tui_agent_gives_its_hooks_a_model() {
+        let root = tempfile::tempdir().unwrap();
+        let client: Arc<dyn LlmProvider> = Arc::new(IdleProvider);
+        let agent = build_agent(
+            &client,
+            &Config::default(),
+            &[],
+            root.path(),
+            &McpManager::empty(),
+            SessionTarget::Fresh,
+        )
+        .await
+        .expect("agent builds");
+        assert!(agent.hooks().has_backend());
+    }
 
     fn provider(name: &str, kind: ProviderKind) -> ProviderConfig {
         ProviderConfig {

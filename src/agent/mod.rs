@@ -2693,12 +2693,14 @@ async fn build_headless_agent_inner(
         }
     };
     let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, manager).await?;
-    hooks.set_backend(Arc::new(crate::hooks::backend::SessionBackend::new(
-        Arc::clone(&client),
+    crate::hooks::backend::attach(
+        &hooks,
+        &client,
         config.active().model.clone(),
-        manager.tools().await.unwrap_or_default(),
-        project_root.to_path_buf(),
-    )));
+        manager,
+        project_root,
+    )
+    .await;
 
     let skills = load_skills();
 

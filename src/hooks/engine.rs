@@ -1293,6 +1293,11 @@ impl HookEngine {
         }
     }
 
+    #[cfg(test)]
+    pub fn has_backend(&self) -> bool {
+        self.backend().is_some()
+    }
+
     fn backend(&self) -> Option<Arc<dyn HookBackend>> {
         self.backend.lock().unwrap().clone()
     }
