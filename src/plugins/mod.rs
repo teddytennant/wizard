@@ -120,6 +120,8 @@ pub mod mesh;
 pub mod ollama;
 #[cfg(feature = "provider-openai")]
 pub mod openai;
+#[cfg(any(feature = "provider-claude-code", feature = "provider-cursor"))]
+pub mod tool_bridge;
 #[cfg(feature = "tool-web")]
 pub mod web;
 #[cfg(feature = "provider-xai")]
