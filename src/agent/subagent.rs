@@ -587,6 +587,21 @@ pub async fn spawn_fork(
 /// streamed for the surface to render as its pane.
 type Progress = tokio::sync::mpsc::Sender<crate::agent::AgentEvent>;
 
+/// A run's own background commands and subagents, stopped when the run ends
+/// however it ends: finished, failed, interrupted or past its deadline, when
+/// its future is dropped. Nothing reads them after the run has reported.
+struct OwnedWork(
+    Arc<crate::tools::tasks::TaskRegistry>,
+    Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>,
+);
+
+impl Drop for OwnedWork {
+    fn drop(&mut self) {
+        self.0.kill_all();
+        self.1.kill_all();
+    }
+}
+
 /// Run `task` in an isolated context defined by `config`: fresh history,
 /// scoped registry, step budget, deadline, and the caller's cancellation.
 /// The parent's lifecycle `hooks` apply to the subagent's tool calls too.
@@ -864,7 +879,7 @@ impl Host for SubRun<'_> {
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(prompt, completion).await;
+        sink.usage(usage.tokens()).await;
     }
 
     /// The same cut a turn makes, under [`context::Anchor::SubLoop`], a
@@ -921,8 +936,14 @@ impl Host for SubRun<'_> {
                     tracker.record_billed(ticks);
                 }
             }
-            sink.usage(compacted.usage.prompt, compacted.usage.completion)
-                .await;
+            sink.usage(crate::llm::usage::TurnTokens {
+                prompt: compacted.usage.prompt,
+                completion: compacted.usage.completion,
+                cache_read: compacted.usage.cache_read,
+                cache_write: compacted.usage.cache_write,
+                reasoning: compacted.usage.reasoning,
+            })
+            .await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;
@@ -1076,6 +1097,7 @@ async fn run_loop(
         ..ctx.clone()
     };
     let handback = Arc::clone(&ctx.handback);
+    let _owned = OwnedWork(Arc::clone(&ctx.tasks), Arc::clone(&ctx.subagents));
 
     let sink = Sink::Run {
         run,
@@ -2155,6 +2177,7 @@ mod tests {
             if let crate::agent::AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } = event
             {
                 reported.push((prompt_tokens, completion_tokens));
@@ -3251,6 +3274,57 @@ mod tests {
             }
         }
         assert!(saw, "the pane has to close");
+    }
+
+    /// A child's background command is the child's, and nothing reads it
+    /// once the child has reported. With no time limit on background tasks,
+    /// a reviewer's queued build would otherwise run on for the rest of the
+    /// session.
+    #[tokio::test]
+    async fn a_child_stops_its_background_commands_when_it_ends() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tools::shell::ExecuteTool));
+        let call = tool_call_with(
+            "execute",
+            json!({ "command": "echo $$ > child.pid; exec sleep 30", "run_in_background": true }),
+        );
+        let started = tool_call_with(
+            "execute",
+            json!({ "command": "until [ -s child.pid ]; do sleep 0.05; done" }),
+        );
+        let provider = ScriptedProvider::new(vec![
+            vec![call],
+            vec![started],
+            vec![chunk("done", false, true)],
+        ]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        spawn(
+            next_run_id(),
+            &worker(),
+            "background a command",
+            &SpawnOptions::default(),
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ctx,
+        )
+        .await
+        .expect("the child finishes");
+
+        let pid = std::fs::read_to_string(tmp.0.join("child.pid")).expect("the command ran");
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+        };
+        for _ in 0..300 {
+            if !alive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the child's background command outlived it");
     }
 
     /// A backgrounded `execute` belongs to the child. The parent drains its

@@ -156,8 +156,11 @@ impl CritiqueContext {
         budget: Option<Duration>,
     ) -> Result<critic::ReviewVerdict> {
         let (config, task) = critic::review_run(claim, &self.ctx.cwd, &self.record);
+        let budget = budget.map_or(critic::REVIEW_MAX_TIME, |left| {
+            left.min(critic::REVIEW_MAX_TIME)
+        });
         let output = self
-            .run(config, task, subagent::RunScope::Inspect, budget)
+            .run(config, task, subagent::RunScope::Inspect, Some(budget))
             .await?;
         Ok(critic::parse_review(&output).unwrap_or(critic::ReviewVerdict::Unclear))
     }
@@ -866,9 +869,11 @@ pub struct Agent {
     /// The same deadline with what the model is told about it: how much is
     /// left, and which of the task's named outputs are still not on disk.
     time_budget: Option<budget::TimeBudget>,
-    /// Nobody is watching this run and the process ends when it does
-    /// ([`Self::set_unattended`]).
+    /// Nobody is watching this run ([`Self::set_unattended`]).
     unattended: bool,
+    /// The process exits when the run does, and its background work with it
+    /// ([`Self::set_print`]).
+    print: bool,
     /// Warning from session resume (corrupt/unreadable file), emitted on
     /// the next turn so the UI can surface it.
     load_warning: Option<String>,
@@ -1174,6 +1179,7 @@ impl Agent {
             deadline: None,
             time_budget: None,
             unattended: false,
+            print: false,
             load_warning,
             plan_mode,
             plan_prompt_on: false,
@@ -1433,11 +1439,16 @@ impl Agent {
     ///
     /// Two things follow. A provider outage is waited out the way a
     /// continuous mission waits (bounded by the deadline and by the ladder's
-    /// own patience) instead of ending the run after six retries. And a reply
-    /// that finishes over background work still running is sent back once,
-    /// because that work dies with the process.
+    /// own patience) instead of ending the run after six retries.
     pub fn set_unattended(&mut self, unattended: bool) {
         self.unattended = unattended;
+    }
+
+    /// Mark this as a `-p` run, whose process exits when the run does. A
+    /// reply that finishes over background work still running then waits for
+    /// it instead of ending the run, the way `claude -p` does.
+    pub fn set_print(&mut self, print: bool) {
+        self.print = print;
     }
 
     /// Kill the background commands and subagents this agent started and

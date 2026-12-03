@@ -4,8 +4,9 @@
 //!
 //! The `execute` tool with `run_in_background: true` spawns a detached child
 //! and registers it here. A monitor task
-//! captures stdout/stderr into a tail-capped buffer, enforces the
-//! [`BACKGROUND_TIMEOUT`], and records the exit. The agent loop calls
+//! captures stdout/stderr into a tail-capped buffer and records the exit. The
+//! task belongs to the session: it has no time limit of its own and is
+//! killed when the session ends. The agent loop calls
 //! [`TaskRegistry::drain_completed`] at the top of every step to notify the
 //! model of finished tasks exactly once. Surfaces poll [`TaskRegistry::output`]
 //! for a live tail (the bash rail pane).
@@ -36,10 +37,6 @@ const DEFAULT_TAIL_BYTES: usize = 20_000;
 /// cap together with the status header).
 const MAX_TAIL_BYTES: usize = 28_000;
 
-/// Wall-clock limit on a background task; the child is killed when it
-/// elapses and the status reflects the timeout.
-pub const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-
 /// Lifecycle state of one background task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +46,7 @@ pub enum TaskStatus {
     Done(i32),
     /// Terminated on request (`task_kill`, `kill_all`).
     Killed,
-    /// Killed at the [`BACKGROUND_TIMEOUT`].
+    /// Killed at its own time limit (a `Monitor`'s `timeout_ms`).
     TimedOut,
 }
 
@@ -193,6 +190,8 @@ impl TaskEntry {
 pub struct TaskRegistry {
     tasks: Mutex<HashMap<u32, TaskEntry>>,
     next_id: AtomicU32,
+    /// Woken when a task finishes or a monitor prints a line.
+    changed: tokio::sync::Notify,
 }
 
 impl TaskRegistry {
@@ -245,7 +244,7 @@ impl TaskRegistry {
             tokio::spawn(read_monitor(Arc::clone(self), id, child.stdout.take())),
             tokio::spawn(read_into(Arc::clone(self), id, child.stderr.take())),
         ];
-        self.attach(id, child, readers, timeout);
+        self.attach(id, child, readers, Some(timeout));
         id
     }
 
@@ -274,6 +273,7 @@ impl TaskRegistry {
             }
             monitor.total >= MONITOR_MAX_EVENTS
         };
+        self.changed.notify_waiters();
         if flood {
             self.kill(id);
         }
@@ -313,18 +313,18 @@ impl TaskRegistry {
     }
 
     /// Take ownership of an already-spawned child: register it, capture its
-    /// stdout/stderr into the tail buffer, enforce the
-    /// [`BACKGROUND_TIMEOUT`], and record the exit. Returns the task id.
+    /// stdout/stderr into the tail buffer, and record the exit. Returns the
+    /// task id.
     pub fn spawn(self: &Arc<Self>, command_line: &str, child: tokio::process::Child) -> u32 {
-        self.spawn_with_timeout(command_line, child, BACKGROUND_TIMEOUT)
+        self.spawn_with_timeout(command_line, child, None)
     }
 
-    /// [`spawn`](Self::spawn) with an explicit timeout (tests).
+    /// [`spawn`](Self::spawn), killed after `timeout` when one is given.
     pub fn spawn_with_timeout(
         self: &Arc<Self>,
         command_line: &str,
         mut child: tokio::process::Child,
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) -> u32 {
         let id = self.add(command_line);
         let readers = vec![
@@ -336,8 +336,8 @@ impl TaskRegistry {
     }
 
     /// Put an already-registered id in charge of a running child: install its
-    /// kill handle, enforce `timeout`, and record the exit once `readers` have
-    /// drained.
+    /// kill handle, enforce `timeout` if there is one, and record the exit
+    /// once `readers` have drained.
     ///
     /// [`spawn_with_timeout`](Self::spawn_with_timeout) is this plus the two
     /// readers it takes off the child itself. The split exists for the
@@ -359,7 +359,7 @@ impl TaskRegistry {
         id: u32,
         mut child: tokio::process::Child,
         readers: Vec<tokio::task::JoinHandle<()>>,
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) {
         let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         if let Some(entry) = self.lock().get_mut(&id) {
@@ -371,7 +371,12 @@ impl TaskRegistry {
             // Wait for exit, kill request, or timeout. The wait future is
             // pinned in an inner scope so `child` is free again for `kill`.
             let waited = {
-                let wait = tokio::time::timeout(timeout, child.wait());
+                let wait = async {
+                    match timeout {
+                        Some(limit) => tokio::time::timeout(limit, child.wait()).await,
+                        None => Ok(child.wait().await),
+                    }
+                };
                 tokio::pin!(wait);
                 tokio::select! {
                     _ = &mut kill_rx => None,
@@ -431,6 +436,46 @@ impl TaskRegistry {
             }
             entry.kill = None;
         }
+        self.changed.notify_waiters();
+    }
+
+    /// Resolves once task `id` is no longer running, at once when it is not.
+    pub async fn wait(&self, id: u32) {
+        loop {
+            let changed = self.changed();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.status(id) != Some(TaskStatus::Running) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// A future that resolves at the next finish or monitor line. Enable it
+    /// before checking what to wait for, or a change in between is missed.
+    pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.changed.notified()
+    }
+
+    /// Whether a task is still running.
+    pub fn any_running(&self) -> bool {
+        self.lock()
+            .values()
+            .any(|entry| entry.status == TaskStatus::Running)
+    }
+
+    /// Whether a finish or a monitor line is waiting for
+    /// [`drain_completed`](Self::drain_completed) or
+    /// [`drain_monitor_events`](Self::drain_monitor_events).
+    pub fn has_news(&self) -> bool {
+        self.lock().values().any(|entry| {
+            (entry.status.is_finished() && !entry.reported)
+                || entry
+                    .monitor
+                    .as_ref()
+                    .is_some_and(|monitor| !monitor.pending.is_empty() || monitor.dropped > 0)
+        })
     }
 
     /// Append captured output to a task's tail buffer.
@@ -584,10 +629,6 @@ async fn read_into(
 /// foreground path caps there, just asked after the fact.
 const MAX_WAIT: Duration = Duration::from_secs(600);
 
-/// How often a blocking `task_output` re-reads the status. Short enough that
-/// the call returns promptly after the exit, long enough to be free.
-const WAIT_POLL: Duration = Duration::from_millis(200);
-
 /// Arguments for [`TaskOutputTool`].
 #[derive(Debug, Deserialize)]
 struct TaskOutputArgs {
@@ -599,6 +640,9 @@ struct TaskOutputArgs {
     /// (default 0: answer with whatever it has right now).
     #[serde(default)]
     wait_secs: Option<u64>,
+    /// Block until the task has finished, up to [`MAX_WAIT`].
+    #[serde(default)]
+    wait: bool,
 }
 
 /// `task_output`, buffered output and status of a background task.
@@ -613,8 +657,8 @@ impl Tool for TaskOutputTool {
     fn description(&self) -> &str {
         "Return the status and the tail of stdout and stderr of a background task: \
          one started with execute run_in_background, or one execute moved to the \
-         background when it outran its foreground wait. Pass wait_secs to wait for \
-         it to finish instead of answering at once."
+         background when it outran its foreground wait. Pass wait: true to block until \
+         it has finished instead of sleeping and checking again."
     }
 
     fn parameters(&self) -> Value {
@@ -623,7 +667,8 @@ impl Tool for TaskOutputTool {
             "properties": {
                 "id": { "type": "integer", "description": "Background task id" },
                 "tail_bytes": { "type": "integer", "description": "How many bytes of the output tail to return (default 20000)" },
-                "wait_secs": { "type": "integer", "description": "Block up to this many seconds for the task to finish (default 0, max 600). Use it when you genuinely need the result before going on" }
+                "wait": { "type": "boolean", "description": "Block until finished, up to 10 minutes; returns early if the user writes" },
+                "wait_secs": { "type": "integer", "description": "Block up to this many seconds for the task to finish (default 0, max 600)" }
             },
             "required": ["id"]
         })
@@ -653,18 +698,17 @@ impl Tool for TaskOutputTool {
         // is observed here for the same reason `execute` observes it: the run
         // loop only checks between tool calls, which is too late for a call
         // that is deliberately parked.
-        if let Some(secs) = args.wait_secs.filter(|secs| *secs > 0) {
-            let deadline = Instant::now() + Duration::from_secs(secs).min(MAX_WAIT);
-            while Instant::now() < deadline {
-                match ctx.tasks.status(args.id) {
-                    Some(status) if status.is_finished() => break,
-                    None => break,
-                    Some(_) => {}
-                }
-                tokio::select! {
-                    () = crate::agent::cancelled(ctx.cancel.as_ref()) => break,
-                    () = tokio::time::sleep(WAIT_POLL.min(deadline - Instant::now())) => {}
-                }
+        let limit = match args.wait_secs {
+            _ if args.wait => Some(MAX_WAIT),
+            Some(secs) if secs > 0 => Some(Duration::from_secs(secs).min(MAX_WAIT)),
+            _ => None,
+        };
+        if let Some(limit) = limit {
+            tokio::select! {
+                () = ctx.tasks.wait(args.id) => {}
+                () = ctx.inbox.user_wrote() => {}
+                () = crate::agent::cancelled(ctx.cancel.as_ref()) => {}
+                () = tokio::time::sleep(limit) => {}
             }
         }
 
@@ -890,8 +934,11 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_the_task_and_marks_it_timed_out() {
         let registry = Arc::new(TaskRegistry::new());
-        let id =
-            registry.spawn_with_timeout("sleep", spawn_sh("sleep 30"), Duration::from_millis(50));
+        let id = registry.spawn_with_timeout(
+            "sleep",
+            spawn_sh("sleep 30"),
+            Some(Duration::from_millis(50)),
+        );
         let status = wait_finished(&registry, id).await;
         assert_eq!(status, TaskStatus::TimedOut);
         assert_eq!(status.describe(), "timed out");
@@ -924,6 +971,34 @@ mod tests {
             .unwrap();
         assert!(waited.content.contains("[exit 0]"), "{}", waited.content);
         assert!(waited.content.contains("landed"), "{}", waited.content);
+    }
+
+    /// `wait: true` is the same wait `subagent_status` has: block until the
+    /// task is over instead of guessing a number of seconds and asking again.
+    #[tokio::test]
+    async fn task_output_wait_blocks_until_the_task_ends() {
+        let registry = Arc::new(TaskRegistry::new());
+        let id = registry.spawn("sleep", spawn_sh("sleep 1; echo landed"));
+        let ctx = ctx_with(&registry);
+        let out = TaskOutputTool
+            .execute(json!({ "id": id, "wait": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.content.contains("[exit 0]"), "{}", out.content);
+        assert!(out.content.contains("landed"), "{}", out.content);
+    }
+
+    /// A build past half an hour is the run's to wait for, not a timer's to
+    /// kill: a 33 minute suite was killed at 30 and the model restarted it
+    /// detached, where it outlived the run.
+    #[tokio::test(start_paused = true)]
+    async fn a_background_task_has_no_time_limit() {
+        let registry = Arc::new(TaskRegistry::new());
+        let id = registry.spawn("suite", spawn_sh("sleep 1; echo passed"));
+        // Let the task's watcher start its clock, then move the clock on.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3 * 60 * 60)).await;
+        assert_eq!(wait_finished(&registry, id).await, TaskStatus::Done(0));
     }
 
     /// A wait that runs out reports the task as it stands rather than failing:

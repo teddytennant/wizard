@@ -101,13 +101,8 @@ use crate::tools::{Tool, ToolContext};
 /// immediately, and would have been killed mid-push with the failure reported
 /// as a timeout the plugin had explicitly not asked for.
 ///
-/// So `exec` takes the plugin's own budget as given, bounded by one number:
-/// the same [`BACKGROUND_TIMEOUT`] that already bounds every command this
-/// process starts and does not wait for. A plugin is not more trusted than
-/// that and does not need to be.
-///
-/// [`BACKGROUND_TIMEOUT`]: crate::tools::tasks::BACKGROUND_TIMEOUT
-const MAX_EXEC_TIMEOUT: Duration = crate::tools::tasks::BACKGROUND_TIMEOUT;
+/// So `exec` takes the plugin's own budget as given, bounded by half an hour.
+const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The live agent behind `wizard.*`, as much of it as the host needs.
 ///

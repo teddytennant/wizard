@@ -109,12 +109,6 @@ fn short_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct StepUsage {
-    input: u64,
-    output: u64,
-}
-
 /// One content block waiting to become an `assistant` message.
 enum Block {
     Thinking(String),
@@ -133,7 +127,7 @@ pub struct ClaudeRun {
     block_index: usize,
     text: String,
     thinking: String,
-    step_usage: StepUsage,
+    step_usage: crate::llm::usage::TurnTokens,
     /// `(tool name, tool_use id, parent)` of calls started and not yet answered.
     pending: Vec<(String, String, Option<String>)>,
     subagent_parent: HashMap<u64, Option<String>>,
@@ -163,7 +157,7 @@ impl ClaudeRun {
             block_index: 0,
             text: String::new(),
             thinking: String::new(),
-            step_usage: StepUsage::default(),
+            step_usage: Default::default(),
             pending: Vec::new(),
             subagent_parent: HashMap::new(),
             last_text: String::new(),
@@ -279,12 +273,14 @@ impl ClaudeRun {
         self.envelope(map, parent)
     }
 
+    /// Claude Code's shape: `input_tokens` is the uncached part, and the two
+    /// cache counts sit beside it.
     fn usage_json(&self) -> Value {
         json!({
-            "input_tokens": self.step_usage.input,
-            "output_tokens": self.step_usage.output,
-            "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0,
+            "input_tokens": meter::fresh_input(&self.step_usage),
+            "output_tokens": self.step_usage.completion,
+            "cache_creation_input_tokens": self.step_usage.cache_write,
+            "cache_read_input_tokens": self.step_usage.cache_read,
         })
     }
 
@@ -407,7 +403,7 @@ impl ClaudeRun {
         self.flush_blocks(frames);
         self.close_message(frames, stop_reason);
         self.message_id = short_id("msg");
-        self.step_usage = StepUsage::default();
+        self.step_usage = Default::default();
         self.step_started = Instant::now();
     }
 
@@ -442,17 +438,12 @@ impl ClaudeRun {
                 self.message_open = false;
                 self.block_index = 0;
             }
-            AgentEvent::Usage {
-                prompt_tokens,
-                completion_tokens,
-            } => {
+            AgentEvent::Usage { .. } => {
+                let tokens = meter::tokens(event).unwrap_or_default();
                 self.calls += 1;
-                self.meter.add(*prompt_tokens, *completion_tokens);
+                self.meter.add(tokens);
                 self.api_ms += self.step_started.elapsed().as_millis();
-                self.step_usage = StepUsage {
-                    input: *prompt_tokens,
-                    output: *completion_tokens,
-                };
+                self.step_usage = tokens;
                 self.remember_text();
                 self.flush_blocks(&mut frames);
             }
@@ -653,12 +644,13 @@ impl ClaudeRun {
     pub fn result(&self, reason: &str, extra: Map<String, Value>) -> Value {
         let subtype = subtype_for(reason, self.meter.exceeded());
         let is_error = subtype != "success";
+        let total = self.meter.total;
         let model_usage = json!({
             self.info.model.clone(): {
-                "inputTokens": self.meter.prompt_tokens,
-                "outputTokens": self.meter.completion_tokens,
-                "cacheReadInputTokens": 0,
-                "cacheCreationInputTokens": 0,
+                "inputTokens": meter::fresh_input(&total),
+                "outputTokens": total.completion,
+                "cacheReadInputTokens": total.cache_read,
+                "cacheCreationInputTokens": total.cache_write,
                 "webSearchRequests": 0,
                 "costUSD": self.cost_usd(),
                 "contextWindow": 0,
@@ -697,10 +689,10 @@ impl ClaudeRun {
         map.insert(
             "usage".into(),
             json!({
-                "input_tokens": self.meter.prompt_tokens,
-                "cache_creation_input_tokens": 0,
-                "cache_read_input_tokens": 0,
-                "output_tokens": self.meter.completion_tokens,
+                "input_tokens": meter::fresh_input(&total),
+                "cache_creation_input_tokens": total.cache_write,
+                "cache_read_input_tokens": total.cache_read,
+                "output_tokens": total.completion,
                 "output_tokens_details": {"thinking_tokens": 0},
                 "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
                 "service_tier": "standard",
@@ -709,8 +701,8 @@ impl ClaudeRun {
                 "iterations": [],
                 "speed": "standard",
                 "fallback_credit": null,
-                "prompt_tokens": self.meter.prompt_tokens,
-                "completion_tokens": self.meter.completion_tokens,
+                "prompt_tokens": total.prompt,
+                "completion_tokens": total.completion,
             }),
         );
         map.insert("model_usage_since_last_result".into(), model_usage.clone());

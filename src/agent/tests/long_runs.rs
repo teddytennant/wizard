@@ -320,40 +320,95 @@ async fn an_unattended_run_does_not_wait_on_an_error_that_cannot_fix_itself() {
     }
 }
 
-/// Finishing a headless run kills its background work. The model is told
-/// once, so it can wait for a result it still needs.
+/// A headless run ends when the model finishes, and its background work with
+/// it. The first finish over a running command is told so; a second is a
+/// wait: the run sleeps until the command is over and hands the model its
+/// note, as `claude -p` does. Before, the model was told to wait itself and
+/// polled with `task_output` and `sleep`, 6 to 17 calls a run.
 #[tokio::test]
-async fn a_finish_over_running_background_work_is_sent_back_once() {
+async fn a_finish_over_running_background_work_waits_for_it() {
     let tmp = TempDir::new();
     let (mut agent, provider) = test_agent_in(
         &tmp,
         vec![
-            vec![final_chunk("Started the build. Done.")],
-            vec![final_chunk("Done; the build is not needed.")],
+            vec![final_chunk("Started the build.")],
+            vec![final_chunk("Waiting for the build.")],
+            vec![final_chunk("The build printed built.")],
         ],
         Vec::new(),
         ToolRegistry::new(),
     );
-    agent.set_unattended(true);
-    let id = agent.ctx.tasks.add("cargo build --release");
+    agent.set_print(true);
+    let id = agent
+        .ctx
+        .tasks
+        .spawn("cargo build", sh("sleep 1; echo built"));
 
     let (tx, _rx) = mpsc::channel(64);
     let reason = agent.run_turn("build it", tx).await.expect("turn ok");
-    assert_eq!(
-        reason,
-        DoneReason::Completed,
-        "told once, then it may finish"
-    );
+    assert_eq!(reason, DoneReason::Completed);
     let requests = provider.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    let note = format!("task #{id} `cargo build --release`");
+    assert_eq!(requests.len(), 3, "start, the note, then after the build");
+    let note = format!("task #{id} `cargo build`");
     assert!(
         requests[1]
             .messages
             .iter()
             .any(|message| message.role == Role::User && message.text().contains(&note)),
-        "the second request does not name the running task"
+        "the second request names the running task"
     );
+    let last = requests[2]
+        .messages
+        .iter()
+        .map(|m| m.text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        last.contains(&format!("[background task #{id} finished (exit 0)]"))
+            && last.contains("built"),
+        "the second request carries the build's note: {last}"
+    );
+}
+
+/// The wait is a wait on the run, so stopping the run ends it.
+#[tokio::test]
+async fn stopping_the_run_ends_the_wait_for_background_work() {
+    let tmp = TempDir::new();
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![final_chunk("Started the server.")],
+            vec![final_chunk("Waiting on it.")],
+        ],
+        Vec::new(),
+        ToolRegistry::new(),
+    );
+    agent.set_print(true);
+    agent.ctx.tasks.spawn("serve", sh("sleep 60"));
+    let cancel = agent.cancel_handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel.cancel();
+    });
+
+    let started = Instant::now();
+    let (tx, _rx) = mpsc::channel(64);
+    let reason = agent.run_turn("serve it", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Stopped);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A background child the way `execute` starts one.
+fn sh(script: &str) -> tokio::process::Child {
+    use crate::platform::process::ProcessGroupExt;
+    crate::platform::shell::tokio_command(script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .own_process_group()
+        .spawn()
+        .expect("spawn")
 }
 
 /// In a chat the agent outlives the turn and so does the command, so a

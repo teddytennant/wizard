@@ -270,6 +270,8 @@ async fn two_nodes_stream_a_session_and_a_revocation_kills_both_directions() {
         AgentEvent::Usage {
             prompt_tokens: 1200,
             completion_tokens: 34,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         },
         AgentEvent::Done {
             reason: DoneReason::Completed,
@@ -341,7 +343,9 @@ async fn two_nodes_stream_a_session_and_a_revocation_kills_both_directions() {
         usage.report(),
         Some(AgentEvent::Usage {
             prompt_tokens: 1200,
-            completion_tokens: 34
+            completion_tokens: 34,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         })
     ));
 

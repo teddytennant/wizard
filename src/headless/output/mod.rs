@@ -189,12 +189,8 @@ impl EventSink for BudgetSink {
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if let AgentEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
-        } = &event
-        {
-            self.meter.add(*prompt_tokens, *completion_tokens);
+        if let Some(tokens) = crate::claude::stream::meter::tokens(&event) {
+            self.meter.add(tokens);
         }
         self.inner.event(event);
     }
@@ -434,6 +430,7 @@ impl EventSink for TextSink {
             AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } => {
                 self.prompt_tokens += prompt_tokens;
                 self.completion_tokens += completion_tokens;
@@ -619,6 +616,8 @@ pub(crate) mod tests {
             AgentEvent::Usage {
                 prompt_tokens: 100,
                 completion_tokens: 20,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -834,10 +833,14 @@ pub(crate) mod tests {
         sink.event(AgentEvent::Usage {
             prompt_tokens: 7,
             completion_tokens: 3,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
             completion_tokens: 1,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

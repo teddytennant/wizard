@@ -189,6 +189,12 @@ pub enum AgentEvent {
     Usage {
         prompt_tokens: u64,
         completion_tokens: u64,
+        /// The part of `prompt_tokens` read from the provider's cache.
+        #[serde(default)]
+        cache_read_tokens: u64,
+        /// The part of `prompt_tokens` written to the provider's cache.
+        #[serde(default)]
+        cache_write_tokens: u64,
     },
     /// Tokens that will load into the next model call after history shrank
     /// (`/compact`, auto-compaction). Replaces the context meter without

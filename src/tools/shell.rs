@@ -492,12 +492,7 @@ async fn run_capturing(
             let id = tasks.add(label);
             let (stdout, out_reader) = stdout.hand_over(tasks, id);
             let (stderr, err_reader) = stderr.hand_over(tasks, id);
-            tasks.attach(
-                id,
-                child,
-                vec![out_reader, err_reader],
-                super::tasks::BACKGROUND_TIMEOUT,
-            );
+            tasks.attach(id, child, vec![out_reader, err_reader], None);
             Ok(CommandResult {
                 stdout,
                 stderr,
@@ -858,7 +853,7 @@ pub(crate) async fn run_command_interactive(
                 }
             })
         };
-        tasks.attach(id, child, vec![drain], super::tasks::BACKGROUND_TIMEOUT);
+        tasks.attach(id, child, vec![drain], None);
         gate.cancel();
         let _ = events.send(AgentEvent::ConsoleClosed { gate }).await;
         return Ok(CommandResult {
@@ -943,17 +938,10 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
         }
         content.push_str(&format!(
             "[still running after {}s; moved to background task #{}. Output above is \
-             what it had produced by then, and you will be notified when it exits — \
-             but background tasks do not outlive the turn and are killed after {} \
-             minutes, so do not finish on an answer this one still owes you. \
-             task_output({}, wait_secs=N) blocks until it lands; task_output({}) \
+             what it had produced by then, and you will be notified when it exits. \
+             task_output({}, wait=true) blocks until it lands; task_output({}) \
              reads the tail now; task_kill({}) stops it.]",
-            detached.after,
-            detached.id,
-            super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60,
-            detached.id,
-            detached.id,
-            detached.id
+            detached.after, detached.id, detached.id, detached.id, detached.id
         ));
         return ToolOutput::ok(truncate_output(content, execute_cap()));
     }
@@ -1115,8 +1103,8 @@ impl Tool for ExecuteTool {
     fn description(&self) -> &str {
         r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
-- The foreground wait is 30s by default (`timeout_secs`, up to 600). A command still running then is not killed: it becomes a background task, you get its id and a notification when it ends, and `task_output(id, wait_secs=N)` waits for it. `run_in_background=true` starts it that way from the start.
-- Background tasks end with the agent and are killed after 30 minutes. A server, VM or anything else that must outlive you, or a job that needs longer: `nohup <cmd> > log 2>&1 &`, then check it with `curl`, `ss` or `pgrep`.
+- The foreground wait is 30s by default (`timeout_secs`, up to 600). A command still running then is not killed: it becomes a background task, you get its id and a notification when it ends, and `task_output(id, wait=true)` waits for it. `run_in_background=true` starts it that way from the start.
+- A background task has no time limit and ends with the session. You get a note when it finishes, so do not poll it or `sleep`: do something else, or block on it with `task_output(id, wait=true)`. Only a server, VM or anything else that must outlive the session goes under `nohup <cmd> > log 2>&1 &`.
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
 - stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
 - A non-zero exit is information: read stderr and adapt.
@@ -1192,10 +1180,8 @@ impl Tool for ExecuteTool {
             }
             return Ok(ToolOutput::ok(format!(
                 "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 use task_output to inspect it or task_kill to stop it. It is killed if it \
-                 runs longer than {} minutes.",
+                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it.",
                 args.command,
-                super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60
             )));
         }
 
@@ -2406,13 +2392,12 @@ mod tests {
         );
     }
 
-    /// A 33 minute test suite was killed at 30 with the model never having
-    /// been told there was a limit, so its natural move was to start it again.
+    /// Told background tasks died at 30 minutes and that a job needing longer
+    /// belonged under `nohup`, a model killed its queued build and restarted
+    /// it detached, where it outlived the run. A long build is a background
+    /// task like any other, and the way to wait for one is `wait=true`.
     #[test]
-    fn the_model_is_told_how_long_a_background_task_may_run() {
-        let minutes = crate::tools::tasks::BACKGROUND_TIMEOUT.as_secs() / 60;
-        let limit = format!("killed after {minutes} minutes");
-        assert!(ExecuteTool.description().contains(&limit));
+    fn a_long_job_is_waited_for_not_detached() {
         let moved = render_command_result(&CommandResult {
             stdout: String::new(),
             stderr: String::new(),
@@ -2420,7 +2405,11 @@ mod tests {
             timed_out: None,
             detached: Some(Detached { id: 1, after: 30 }),
         });
-        assert!(moved.content.contains(&limit), "{}", moved.content);
+        for text in [ExecuteTool.description(), moved.content.as_str()] {
+            assert!(!text.contains("killed after"), "{text}");
+            assert!(!text.contains("needs longer"), "{text}");
+            assert!(text.contains("wait=true"), "{text}");
+        }
     }
 
     #[test]

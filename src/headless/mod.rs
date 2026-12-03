@@ -1110,6 +1110,7 @@ impl Run {
         turn_began: Instant,
     ) -> Option<String> {
         let iteration = self.iteration;
+        let report = critic::last_reply(self.agent.history()).unwrap_or_default();
         let failed_at = self.review_failed.as_ref().map(|(at, _)| *at);
         if let Some(failed_at) = failed_at {
             // The rework a failed review asked for is
@@ -1120,6 +1121,7 @@ impl Run {
             // has its answer already.
             if critic::plan_review(
                 self.review_on,
+                &report,
                 self.agent.effects().saturating_sub(failed_at),
                 0,
                 secs_left(self.deadline),
@@ -1146,17 +1148,19 @@ impl Run {
         } else {
             match critic::plan_review(
                 self.review_on,
+                &report,
                 self.agent.effects().saturating_sub(self.effects_mark),
                 self.review_rounds,
                 secs_left(self.deadline),
             ) {
-                Err(_)
-                    if critic::plan_self_check(
-                        self.self_check_on,
-                        self.agent.effects().saturating_sub(self.effects_mark),
-                        self.review_rounds,
-                        turn_began.elapsed().as_secs(),
-                    ) =>
+                Err(skip)
+                    if skip != critic::ReviewSkip::Unverified
+                        && critic::plan_self_check(
+                            self.self_check_on,
+                            self.agent.effects().saturating_sub(self.effects_mark),
+                            self.review_rounds,
+                            turn_began.elapsed().as_secs(),
+                        ) =>
                 {
                     self.review_rounds = self.review_rounds.saturating_add(1);
                     Some(critic::SELF_CHECK_PROMPT.to_string())
@@ -1547,6 +1551,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     agent.set_unattended(
         config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some(),
     );
+    agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that

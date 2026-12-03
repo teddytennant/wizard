@@ -86,7 +86,7 @@ impl Inbox {
     }
 
     /// Resolves once the user has a message waiting.
-    async fn user_wrote(&self) {
+    pub(crate) async fn user_wrote(&self) {
         loop {
             let arrived = self.arrived.notified();
             if self.has_user() {
@@ -304,6 +304,19 @@ impl SubagentTaskRegistry {
             }
             finished.await;
         }
+    }
+
+    /// A future that resolves at the next finish. Enable it before checking
+    /// what to wait for, or a finish in between is missed.
+    pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.finished.notified()
+    }
+
+    /// Whether a finished run is waiting for [`Self::drain_completed`].
+    pub fn has_news(&self) -> bool {
+        self.lock()
+            .values()
+            .any(|entry| !entry.reported && entry.result.is_some())
     }
 
     /// Count of runs still in flight (registered, no result yet). Read-only

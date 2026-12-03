@@ -538,10 +538,7 @@ pub struct ShellConfig {
     /// cost two minutes and then died anyway. With the handover in place the
     /// two questions come apart: this one is only "how long is it worth
     /// blocking the turn for an answer", and half a minute is a generous
-    /// answer to that. The command itself gets [`BACKGROUND_TIMEOUT`] either
-    /// way.
-    ///
-    /// [`BACKGROUND_TIMEOUT`]: crate::tools::tasks::BACKGROUND_TIMEOUT
+    /// answer to that. The command itself runs on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
     /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on
