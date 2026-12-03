@@ -48,6 +48,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 - After a kill, a resumed session no longer tells the model the interrupted command "was not executed", and it gets its todo list back.
 - The scheduler does not start an entry while its previous run is still going.
 - The tool breaker no longer ends a run that keeps trying new things. Eight failures in a row with a new command and a new error each time, like a proof or compile loop, used to end it; now only a repeated command or a repeated error counts. A run about to be stopped is warned first and asked to save its notes.
+- The time budget's late note no longer names an output path that cannot be created here, such as `/code/train.py` from an example on a host whose root is read-only.
 
 ## [2026.11.27] - 2026-11-27
 

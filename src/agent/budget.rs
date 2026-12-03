@@ -128,16 +128,21 @@ impl TimeBudget {
         }
     }
 
-    /// The paths the task named that are not on disk yet. Empty in
-    /// [`Stage::Working`], which is what keeps an ordinary step free of
-    /// filesystem work.
+    /// The paths the task named that are not on disk yet and could be
+    /// written. Empty in [`Stage::Working`], which is what keeps an ordinary
+    /// step free of filesystem work.
+    ///
+    /// A path nobody can create here is left out: a task can name one from an
+    /// example, or one that only exists inside a container or a cluster job,
+    /// and repeating it every step sent a model back to `/code/train.py` on a
+    /// read-only root again and again.
     pub fn missing(&self, now: Instant) -> Vec<&Path> {
         if self.stage(now) == Stage::Working {
             return Vec::new();
         }
         self.deliverables
             .iter()
-            .filter(|path| !path.exists())
+            .filter(|path| !path.exists() && can_create(path))
             .map(PathBuf::as_path)
             .take(MAX_DELIVERABLES)
             .collect()
@@ -171,6 +176,33 @@ impl TimeBudget {
             line.push_str(&format!(" Not written yet: {names}."));
         }
         line
+    }
+}
+
+/// Whether `path` could be created: its nearest existing ancestor is a
+/// directory this process may write to. Missing directories in between are
+/// fine, since `mkdir -p` makes them.
+fn can_create(path: &Path) -> bool {
+    let Some(dir) = path.ancestors().skip(1).find(|dir| dir.exists()) else {
+        return false;
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // access(2) also answers for a read-only mount, which the mode bits
+        // do not show.
+        // SAFETY: `dir` is a valid NUL-terminated string for the whole call.
+        unsafe { libc::access(dir.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(dir).is_ok_and(|meta| !meta.permissions().readonly())
     }
 }
 
@@ -451,7 +483,8 @@ mod tests {
     #[test]
     fn nothing_is_named_before_the_wrap_up_stage() {
         let (start, budget) = budget(900);
-        let budget = budget.with_deliverables(vec![PathBuf::from("/nonexistent/out.txt")]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let budget = budget.with_deliverables(vec![dir.path().join("out/out.txt")]);
         assert!(budget.missing(start + Duration::from_secs(10)).is_empty());
         assert_eq!(budget.missing(start + Duration::from_secs(700)).len(), 1);
     }
@@ -469,6 +502,37 @@ mod tests {
             budget.missing(start + Duration::from_secs(70)),
             vec![want.as_path()]
         );
+    }
+
+    /// A path that cannot be created here, like `/code/train.py` from an
+    /// example in the prompt on a host whose root is not writable, is never
+    /// named, however late it gets.
+    #[cfg(unix)]
+    #[test]
+    fn a_deliverable_that_cannot_be_created_is_not_named() {
+        use std::os::unix::fs::PermissionsExt;
+        // root may write anywhere, so the mode bits prove nothing there.
+        // SAFETY: `geteuid` takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).expect("mkdir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "x").expect("write");
+        let start = Instant::now();
+        let budget =
+            TimeBudget::new(start, Duration::from_secs(100), 0.6, 0.85).with_deliverables(vec![
+                locked.join("code/train.py"),
+                file.join("under-a-file.txt"),
+                dir.path().join("new/dir/out.txt"),
+            ]);
+        let want = dir.path().join("new/dir/out.txt");
+        let missing = budget.missing(start + Duration::from_secs(90));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(missing, vec![want.as_path()]);
     }
 
     #[test]

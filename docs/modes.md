@@ -101,7 +101,7 @@ the table below. The line is ephemeral: it rides after the cached prefix, it nev
 the session file, and a run with no deadline adds nothing, so an interactive session sends
 exactly what it sent before.
 
-If the task text named output paths that still don't exist, the late lines name them:
+If the task text named output paths that still don't exist and could be created here, the late lines name them:
 `Not written yet: /app/out.txt.` What counts as a path is deliberately narrow. Quoted
 tokens, tokens with a known file extension, and relative paths under the working
 directory are taken; URLs, globs, `$VAR` paths, `..`, `~`, email addresses and version
