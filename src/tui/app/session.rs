@@ -374,7 +374,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             adopt_provider(config, &picked);
             // Merged into the file as it is, not into `config`, which may be
             // carrying what a look handed over.
-            let mut saved = Config::load().unwrap_or_else(|_| config.clone());
+            let mut saved = Config::load().context("reading the config to save the pick")?;
             adopt_provider(&mut saved, &picked);
             saved.save().context("saving the picked provider")?;
             return Ok(client);
