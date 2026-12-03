@@ -8,6 +8,7 @@ pub mod commands;
 pub mod export;
 pub mod mock;
 pub mod procs;
+pub mod quiet;
 pub mod status;
 pub mod subagents;
 pub mod transcript;

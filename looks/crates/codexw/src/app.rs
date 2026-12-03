@@ -149,6 +149,8 @@ pub struct App<W: Write> {
     pub pending_perms: crate::ui::approval::PendingPerms,
     /// Last key press, so an approval does not land on a half-typed draft.
     pub last_input: Instant,
+    /// Keeps what was being typed from answering an approval that opens under it.
+    pub approval_quiet: agent_core::quiet::Quiet,
     /// Where a `!cmd` thread reports; `None` runs the command inline (headless tests).
     pub msg_tx: Option<UnboundedSender<Msg>>,
     pub should_exit: bool,
@@ -273,6 +275,7 @@ impl<W: Write> App<W> {
             esc_primed: false,
             pending_perms: Default::default(),
             last_input: Instant::now(),
+            approval_quiet: Default::default(),
             msg_tx: None,
             should_exit: false,
             switched: false,
@@ -834,6 +837,11 @@ impl<W: Write> App<W> {
             self.request_draw();
             return;
         }
+        // Esc and Ctrl+C refuse an approval at once; any other key waits for a quiet moment.
+        let refuses = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c'));
+        if self.pane.view.is_some() && !refuses && !self.approval_quiet.allows() {
+            return;
+        }
         // Anything but Esc resets the primed backtrack.
         if !matches!(key.code, KeyCode::Esc) {
             self.esc_primed = false;
@@ -1053,7 +1061,9 @@ impl<W: Write> App<W> {
         if let Some(ov) = &mut self.overlay {
             ov.handle_paste(text);
         } else if let Some(v) = &mut self.pane.view {
-            v.handle_paste(text);
+            if self.approval_quiet.allows() {
+                v.handle_paste(text);
+            }
         } else {
             self.pane.composer.handle_paste(text);
         }

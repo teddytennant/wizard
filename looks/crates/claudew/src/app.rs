@@ -300,6 +300,8 @@ pub struct App {
     pub blocks: Vec<Block>,
     pub todos: Vec<Todo>,
     subagents: Vec<agent_core::Subagent>,
+    /// Keeps what was being typed from answering a permission prompt that opens under it.
+    pub quiet: agent_core::quiet::Quiet,
     pub show_todos: bool,
     pub usage: Usage,
     pub editor: Editor,
@@ -462,6 +464,7 @@ impl App {
             blocks: Vec::new(),
             todos: Vec::new(),
             subagents: Vec::new(),
+            quiet: Default::default(),
             show_todos: true,
             usage: Usage::default(),
             editor: Editor::new(),
@@ -1275,6 +1278,7 @@ impl App {
                 self.feedback_cur = 0;
                 self.plan_saved = false;
                 self.dialog = Some(Dialog::Permission { req, sel: 0 });
+                self.quiet.opened();
             }
             Event::RewindPreview(_) => {}
         }
@@ -2445,6 +2449,12 @@ impl App {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        // Esc turns a permission prompt down at once; any other key waits for a quiet moment.
+        // A paste never reaches a dialog at all.
+        let asks = matches!(dialog, Dialog::Permission { .. });
+        if asks && key.code != KeyCode::Esc && !self.quiet.allows() {
+            return;
+        }
         if let Dialog::Permission { req, sel } = &dialog {
             if is_plan(req) {
                 return self.plan_key(req.clone(), *sel, key);

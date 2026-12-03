@@ -295,6 +295,38 @@ fn help_opens_the_help_panel_listing_the_menu() {
     assert!(!screen.contains("/add-dir"), "{screen}");
 }
 
+/// A permission prompt can open under the user's hands. What they were typing must not answer
+/// it: its keys count only once it has been on screen for a quiet moment. Esc refuses at once.
+#[test]
+fn keys_typed_as_a_permission_prompt_opens_do_not_answer_it() {
+    let mut hn = Harness::new("turn2-120x40.jsonl", 120, 40);
+    hn.app.quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    hn.type_str("md");
+    hn.press(KeyCode::Enter);
+    hn.play();
+    hn.type_str("git");
+    hn.press(KeyCode::Enter);
+    hn.play();
+    assert!(matches!(hn.app.dialog, Some(Dialog::Permission { .. })));
+    hn.sent();
+    for code in [KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Enter] {
+        hn.press(code);
+    }
+    hn.app.on_paste("1\n");
+    assert!(
+        hn.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+    assert!(matches!(hn.app.dialog, Some(Dialog::Permission { .. })));
+
+    hn.press(KeyCode::Esc);
+    let sent = hn.sent();
+    assert!(
+        matches!(sent.first(), Some(Request::Decide { allow: false, .. })),
+        "{sent:?}"
+    );
+}
+
 #[test]
 fn esc_on_a_permission_prompt_turns_it_down_and_stops_the_turn() {
     let mut hn = Harness::new("turn2-120x40.jsonl", 120, 40);
