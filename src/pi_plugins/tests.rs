@@ -759,3 +759,17 @@ async fn a_crashed_pi_extension_errors_and_its_tool_call_hook_fails_closed() {
     let reason = blocked(&pi_hooks(&[ext]), serde_json::json!({"path": "a.txt"})).await;
     assert!(reason.unwrap().contains("exited"));
 }
+
+#[tokio::test]
+async fn send_user_message_reaches_the_inbox() {
+    let Some(entry) = pi_example("send-user-message.ts") else {
+        return;
+    };
+    let (inbox, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    ext::set_inbox(inbox);
+    let ext = ext::start_for_test("send-test", &entry).await.unwrap();
+    ext.request(serde_json::json!({"method": "command", "name": "ask", "args": "hi there"}))
+        .await
+        .unwrap();
+    assert_eq!(messages.recv().await.unwrap(), "hi there");
+}

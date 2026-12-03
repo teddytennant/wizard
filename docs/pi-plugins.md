@@ -82,6 +82,8 @@ What works:
   names (`bash`, `read`, `write`, `edit`, `grep`, `find`) and Wizard's arguments.
   A `tool_call` handler that throws, or an extension that has exited, blocks the
   call, as in pi.
+- `pi.sendUserMessage` queues the text as your next message in the TUI (elsewhere
+  it is dropped with a warning in the log), and `ctx.isIdle()` is always true.
 - `pi.exec`, `pi.events`, and `ctx.cwd`. `ctx.hasUI` is false and `ctx.mode` is
   `"json"`, so `setStatus`, `setWidget` and `setTitle` do nothing, as in pi's JSON
   mode. Message and tool renderers are ignored.

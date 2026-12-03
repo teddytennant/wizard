@@ -444,8 +444,8 @@ export default function (pi: ExtensionAPI) {
 Supported: `pi.registerTool`, `pi.registerCommand` (output is what it passes to \
 `ctx.ui.notify`), `pi.on` for `tool_call` (block, or edit `event.input`; tools are named \
 `bash`, `read`, `write`, `edit`, `grep`, `find`), `tool_result`, `before_agent_start` \
-(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec` and \
-`pi.events`. Anything else throws \"... is not supported in Wizard\". pi's own \
+(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec`, \
+`pi.events` and `pi.sendUserMessage` (queues a message in the TUI). Anything else throws \"... is not supported in Wizard\". pi's own \
 extensions (`~/.pi/agent/extensions`, `.pi/extensions`) run only after the user approves \
 them at startup.";
 

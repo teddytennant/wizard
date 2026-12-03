@@ -114,7 +114,9 @@ const ui = strict("ctx.ui", {
 	setTitle() {},
 	setWorkingMessage() {},
 });
-const context = () => strict("ctx", { cwd: process.cwd(), mode: "json", hasUI: false, ui, signal: undefined });
+// A message sent mid-turn queues behind it, so the agent is "idle" for this.
+const context = () =>
+	strict("ctx", { cwd: process.cwd(), mode: "json", hasUI: false, ui, signal: undefined, isIdle: () => true });
 
 const handlers = new Map();
 const tools = new Map();
@@ -138,6 +140,8 @@ const pi = strict("pi", {
 	registerMessageRenderer: () => ignored.add("registerMessageRenderer"),
 	registerEntryRenderer: () => ignored.add("registerEntryRenderer"),
 	registerToolRenderer: () => ignored.add("registerToolRenderer"),
+	// Wizard queues it as the user's next message.
+	sendUserMessage: (content) => send({ message: typeof content === "string" ? content : text(content) }),
 	exec: (command, args = [], options = {}) =>
 		new Promise((done) =>
 			execFile(

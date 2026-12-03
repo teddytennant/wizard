@@ -139,6 +139,10 @@ impl Extension {
                     tracing::warn!("pi extension {label} wrote a line that isn't JSON: {line}");
                     continue;
                 };
+                if let Some(message) = reply.get("message").and_then(Value::as_str) {
+                    deliver(&label, message);
+                    continue;
+                }
                 let Some(id) = reply.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
@@ -218,6 +222,25 @@ impl Extension {
 }
 
 static RUNNING: Mutex<Vec<Arc<Extension>>> = Mutex::new(Vec::new());
+
+/// Where `pi.sendUserMessage` goes: the TUI's message queue, once it has
+/// [`set_inbox`]ed one.
+static INBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> = Mutex::new(None);
+
+/// Send every extension's `pi.sendUserMessage` to `inbox`.
+pub fn set_inbox(inbox: tokio::sync::mpsc::UnboundedSender<String>) {
+    *INBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(inbox);
+}
+
+fn deliver(extension: &str, message: &str) {
+    let inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if inbox.is_none_or(|inbox| inbox.send(message.to_string()).is_err()) {
+        tracing::warn!(
+            "pi extension {extension} called pi.sendUserMessage, which only the TUI \
+             delivers; dropped: {message}"
+        );
+    }
+}
 
 fn running() -> Vec<Arc<Extension>> {
     RUNNING

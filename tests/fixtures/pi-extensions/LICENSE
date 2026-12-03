@@ -1,5 +1,6 @@
-hello.ts, pirate.ts, protected-paths.ts and commands.ts are copied unchanged from
-the examples/extensions directory of @earendil-works/pi-coding-agent 1.7.0
+hello.ts, pirate.ts, protected-paths.ts, commands.ts and send-user-message.ts are
+copied unchanged from the examples/extensions directory of
+@earendil-works/pi-coding-agent 1.7.0
 (https://github.com/earendil-works/pi), published under the MIT license:
 
 MIT License
