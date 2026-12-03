@@ -604,16 +604,19 @@ pub struct Chain {
 }
 
 impl Chain {
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.positions.is_empty()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.positions.len()
     }
 
     /// The chain's nodes, root first. Panic-free: positions come from the
     /// session that produced the chain.
+    #[cfg(test)]
     pub fn nodes<'s>(&self, session: &'s ClaudeSession) -> Vec<&'s ClaudeNode> {
         self.positions
             .iter()
@@ -680,6 +683,7 @@ impl ClaudeSession {
     }
 
     /// Parse an already-loaded session file. `path` is recorded but not read.
+    #[cfg(test)]
     pub fn parse(path: PathBuf, text: &str) -> Self {
         let mut builder = Builder::default();
         for (index, line) in text.lines().enumerate() {
@@ -689,6 +693,7 @@ impl ClaudeSession {
     }
 
     /// The node with this uuid, if the file has one.
+    #[cfg(test)]
     pub fn node(&self, uuid: &str) -> Option<&ClaudeNode> {
         self.index.get(uuid).and_then(|&at| self.nodes.get(at))
     }
@@ -762,6 +767,7 @@ impl ClaudeSession {
 
     /// Every line with `parentUuid: null`. More than one is ordinary: Claude
     /// Code starts a fresh root after `/clear` without starting a new file.
+    #[cfg(test)]
     pub fn roots(&self) -> Vec<&ClaudeNode> {
         self.nodes
             .iter()
@@ -770,6 +776,7 @@ impl ClaudeSession {
     }
 
     /// Every line whose parent is named but absent from this file.
+    #[cfg(test)]
     pub fn orphans(&self) -> Vec<&ClaudeNode> {
         self.nodes
             .iter()
@@ -817,6 +824,7 @@ impl ClaudeSession {
     /// Every line with no children: the candidate tips a picker can offer when
     /// the user wants a branch other than the one Claude Code last used.
     /// In file order.
+    #[cfg(test)]
     pub fn leaves(&self) -> Vec<&ClaudeNode> {
         let parents: HashSet<&str> = self
             .nodes
@@ -1013,6 +1021,7 @@ pub fn project_slug(cwd: &str) -> ProjectSlug {
 /// [`PROJECT_SLUG_MAX`] slug characters) resolves to none, and
 /// [`list_sessions`] is the API that still copes, because it can check each
 /// session's recorded `cwd`.
+#[cfg(test)]
 pub fn project_dir(projects_root: &Path, cwd: &str) -> Option<PathBuf> {
     let slug = project_slug(cwd);
     let direct = projects_root.join(&slug.name);
