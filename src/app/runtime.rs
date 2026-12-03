@@ -125,6 +125,8 @@ pub async fn run_tui(
     // Shared with background rebuild tasks (model switch, crash recovery).
     let manager = Arc::new(Mutex::new(McpManager::empty()));
 
+    // pi extensions start with the MCP servers, after the first frame.
+    crate::pi_plugins::ext::defer();
     let mut agent_slot: Option<Agent> = Some(
         build_agent(
             &client,
@@ -412,8 +414,10 @@ pub async fn run_tui(
             Event::McpConnected {
                 connected: 0,
                 configured: 0,
+                extensions: 0,
             },
             async move {
+                let extensions = crate::pi_plugins::ext::start_deferred().await;
                 let mcp_config = match McpConfig::load(&mcp_path) {
                     Ok(config) => config,
                     Err(err) => {
@@ -423,6 +427,7 @@ pub async fn run_tui(
                         return Some(Event::McpConnected {
                             connected: 0,
                             configured: 0,
+                            extensions,
                         });
                     }
                 };
@@ -450,6 +455,7 @@ pub async fn run_tui(
                     return Some(Event::McpConnected {
                         connected: 0,
                         configured: 0,
+                        extensions,
                     });
                 }
                 let configured = mcp_config.servers.len();
@@ -463,6 +469,7 @@ pub async fn run_tui(
                 Some(Event::McpConnected {
                     connected,
                     configured,
+                    extensions,
                 })
             },
         );
@@ -733,6 +740,7 @@ pub async fn run_tui(
         if let Event::McpConnected {
             connected,
             configured,
+            extensions,
         } = event
         {
             app.mcp_connecting = false;
@@ -745,7 +753,7 @@ pub async fn run_tui(
                     configured - connected
                 ));
             }
-            if connected > 0 {
+            if connected > 0 || extensions > 0 {
                 if agent_slot.is_some() {
                     CommandContext {
                         app: &mut app,

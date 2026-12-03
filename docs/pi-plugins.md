@@ -28,7 +28,7 @@ package goes to Pi and Wizard, only Wizard, or only Pi, and just installs it for
 Wizard when Pi isn't installed. `/plugins list` shows what is installed and Enter
 removes one. `/plugins install <spec> [--for ...]` and `/plugins remove <name>`
 skip the pickers. When an install finishes, skills and commands reload, so you
-don't need `/reload`.
+don't need `/reload` for those. Extensions start on `/reload`.
 
 Wizard GUI does the same from Settings, Plugins, for whichever device the page
 targets.
@@ -63,8 +63,8 @@ win.
 ## Extensions
 
 Each installed extension runs in its own Node process (22.18 or newer, which strips
-TypeScript types itself), started when Wizard starts, so a new install takes a
-restart. Pi's host packages (`@earendil-works/pi-coding-agent`,
+TypeScript types itself), started when a session first needs its tools. `/reload`
+starts newly installed extensions and stops removed ones. Pi's host packages (`@earendil-works/pi-coding-agent`,
 `@earendil-works/pi-ai`, `typebox` and their old names) resolve to small built-in
 stand-ins, so write type imports as `import type`.
 
@@ -75,9 +75,10 @@ What works:
 - `pi.registerCommand`: a slash command. Whatever the handler passes to
   `ctx.ui.notify` is its output.
 - `pi.on` for `tool_call` (block, or change `event.input`), `tool_result` (read
-  only), `session_start`, `session_shutdown`, `before_agent_start` (a returned
-  `message` is added to the prompt) and `agent_end`. They run as hooks, in the same
-  chain as `hooks.toml`. In `tool_call` and `tool_result`, Wizard's tools carry pi's
+  only), `before_agent_start` (a returned `message` is added to the prompt) and
+  `agent_end`. They run as hooks, in the same chain as `hooks.toml`.
+  `session_start` fires when the extension starts and `session_shutdown` when it
+  stops. In `tool_call` and `tool_result`, Wizard's tools carry pi's
   names (`bash`, `read`, `write`, `edit`, `grep`, `find`) and Wizard's arguments.
   A `tool_call` handler that throws, or an extension that has exited, blocks the
   call, as in pi.
@@ -109,7 +110,7 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-then `wizard plugins install ./that-directory` and restart Wizard. Wizard
+then `wizard plugins install ./that-directory` and `/reload`. Wizard
 doesn't load `~/.pi/agent/extensions` or a project's `.pi/extensions`; only what was
 installed for Wizard runs.
 

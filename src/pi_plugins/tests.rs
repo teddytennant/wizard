@@ -679,23 +679,26 @@ async fn a_pi_extension_command_answers_with_its_notifications() {
         serde_json::json!(["Arrr! Pirate mode enabled!"])
     );
     // Pirate mode now rewrites the system prompt, which Wizard refuses by name.
-    let err = ext::fire(
-        "pirate-test",
-        "before_agent_start",
-        &serde_json::json!({"prompt": "hi"}),
-    )
-    .await
-    .err()
-    .unwrap();
+    ext::scope_for_test(vec![ext.clone()]);
+    let err = ext::fire("before_agent_start", &serde_json::json!({"prompt": "hi"}))
+        .await
+        .err()
+        .unwrap();
     assert!(
         err.contains("replacing the system prompt is not supported"),
         "{err}"
     );
 }
 
-fn pi_hooks(ext: &std::sync::Arc<ext::Extension>) -> crate::hooks::HookEngine {
-    let specs = ext::specs_for(std::slice::from_ref(ext));
-    crate::hooks::HookEngine::from_specs(specs, std::env::temp_dir(), "s".to_string())
+/// A hook engine with just the pi specs, firing into `extensions`.
+fn pi_hooks(extensions: &[std::sync::Arc<ext::Extension>]) -> crate::hooks::HookEngine {
+    ext::scope_for_test(extensions.to_vec());
+    crate::hooks::HookEngine::from_specs(ext::hook_specs(), std::env::temp_dir(), "s".to_string())
+}
+
+#[test]
+fn pi_hook_specs_are_invisible_while_no_extension_listens() {
+    assert!(pi_hooks(&[]).is_empty());
 }
 
 async fn blocked(engine: &crate::hooks::HookEngine, args: serde_json::Value) -> Option<String> {
@@ -714,7 +717,9 @@ async fn a_pi_tool_call_handler_blocks_through_the_hook_engine() {
         return;
     };
     let ext = ext::start_for_test("protected-test", &entry).await.unwrap();
-    let engine = pi_hooks(&ext);
+    let engine = pi_hooks(&[ext]);
+    assert!(engine.listens(crate::hooks::HookEvent::PreToolUse));
+    assert!(!engine.listens(crate::hooks::HookEvent::SessionStart));
     let reason = blocked(&engine, serde_json::json!({"path": ".env", "content": "x"})).await;
     assert!(reason.unwrap().contains(r#"Path ".env" is protected"#));
     assert_eq!(
@@ -751,6 +756,6 @@ async fn a_crashed_pi_extension_errors_and_its_tool_call_hook_fails_closed() {
         .await
         .unwrap_err();
     assert!(err.contains("pi extension crash-test exited"), "{err}");
-    let reason = blocked(&pi_hooks(&ext), serde_json::json!({"path": "a.txt"})).await;
+    let reason = blocked(&pi_hooks(&[ext]), serde_json::json!({"path": "a.txt"})).await;
     assert!(reason.unwrap().contains("exited"));
 }

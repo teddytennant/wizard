@@ -107,7 +107,7 @@ register(`data:text/javascript,${encodeURIComponent(RESOLVE)}`);
 // Lines from ctx.ui.notify, per request, so concurrent calls keep their own.
 const notes = new AsyncLocalStorage();
 const ui = strict("ctx.ui", {
-	notify: (text) => (notes.getStore() ?? []).push(String(text)),
+	notify: (text) => (notes.getStore() ?? { push: console.error }).push(String(text)),
 	// No-ops in pi's own JSON mode, which is how Wizard runs extensions.
 	setStatus() {},
 	setWidget() {},
@@ -176,8 +176,6 @@ async function fire(name, payload) {
 			content: [{ type: "text", text: payload.tool_output ?? "" }],
 			isError: Boolean(payload.is_error),
 		},
-		session_start: { reason: "startup" },
-		session_shutdown: { reason: "quit" },
 		before_agent_start: { messageType: "user", prompt: payload.prompt ?? "" },
 		agent_end: { messages: [] },
 	}[name];
@@ -238,6 +236,18 @@ send({
 	ignored: [...ignored],
 });
 
+// session_start and session_shutdown are this process's start and end.
+async function lifecycle(name, fields) {
+	for (const handler of handlers.get(name) ?? []) {
+		try {
+			await handler({ type: name, ...fields }, context());
+		} catch (err) {
+			console.error(`${name}: ${err?.message ?? err}`);
+		}
+	}
+}
+await lifecycle("session_start", { reason: "startup" });
+
 createInterface({ input: process.stdin })
 	.on("line", (line) => {
 		const request = JSON.parse(line);
@@ -249,4 +259,4 @@ createInterface({ input: process.stdin })
 				(err) => send({ id: request.id, error: err?.message ?? String(err), notes: lines }),
 			);
 	})
-	.on("close", () => process.exit(0));
+	.on("close", () => lifecycle("session_shutdown", { reason: "quit" }).then(() => process.exit(0)));

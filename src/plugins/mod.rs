@@ -304,7 +304,6 @@ pub async fn boot(project_root: Option<&Path>) {
         return;
     }
     load_user_plugins(kernel).await;
-    crate::pi_plugins::ext::boot(kernel).await;
 }
 
 /// Load every `~/.wizard/plugins/<name>/` that looks like a plugin.

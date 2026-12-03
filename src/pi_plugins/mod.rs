@@ -860,7 +860,9 @@ pub fn describe_report(report: &Report, verb: &str) -> String {
                     if works.is_empty() {
                         out.push_str("nothing in this package runs in Wizard yet\n");
                     } else if plugin.items.iter().any(|i| i.kind == ItemKind::Extension) {
-                        out.push_str("extensions start with the next Wizard process\n");
+                        out.push_str(
+                            "extensions start in new sessions, or in this one on /reload\n",
+                        );
                     } else {
                         out.push_str(
                             "new sessions load them; /reload picks them up in a running one\n",

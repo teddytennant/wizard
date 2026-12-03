@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 
 use crate::commands::PluginCommand;
 use crate::hooks::{Handler, HookEvent, HookSpec, Origin};
-use crate::kernel::{Ctx, Kernel, Plugin, PluginManifest, PluginSource};
+use crate::kernel::{Ctx, Kernel, Plugin, PluginId, PluginManifest, PluginSource};
 use crate::tools::{Tool, ToolContext, ToolError, ToolKind, ToolOutput};
 
 const HOST: &str = include_str!("host.mjs");
@@ -30,10 +30,10 @@ const HOST: &str = include_str!("host.mjs");
 /// Importing TypeScript and running the factory; past this it counts as hung.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The pi events Wizard fires, and the hook event each one rides on.
-const EVENTS: [(&str, HookEvent); 6] = [
-    ("session_start", HookEvent::SessionStart),
-    ("session_shutdown", HookEvent::SessionEnd),
+/// The pi events Wizard fires as hooks, and the hook event each one rides on.
+/// `host.mjs` itself fires `session_start` and `session_shutdown` when it
+/// starts and stops.
+const EVENTS: [(&str, HookEvent); 4] = [
     ("before_agent_start", HookEvent::UserPromptSubmit),
     ("tool_call", HookEvent::PreToolUse),
     ("tool_result", HookEvent::PostToolUse),
@@ -210,6 +210,7 @@ impl Extension {
             .events
             .iter()
             .map(String::as_str)
+            .filter(|e| !matches!(*e, "session_start" | "session_shutdown"))
             .filter(|e| !EVENTS.iter().any(|(name, _)| name == e))
             .collect()
     }
@@ -224,13 +225,60 @@ fn running() -> Vec<Arc<Extension>> {
         .clone()
 }
 
-/// Start every installed extension and load it into `kernel`.
-pub async fn boot(kernel: &Kernel) {
+/// Set by [`defer`]: tool registries are built without starting Node until
+/// [`start_deferred`].
+static DEFERRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Build tool registries without starting extensions, so the TUI's first
+/// frame never waits on Node. [`start_deferred`] starts them afterwards.
+pub fn defer() {
+    DEFERRED.store(true, Ordering::Relaxed);
+}
+
+/// Start what [`defer`] held back. Returns how many extensions are running,
+/// so the caller knows whether the registry needs rebuilding.
+pub async fn start_deferred() -> usize {
+    DEFERRED.store(false, Ordering::Relaxed);
+    ensure().await;
+    running().len()
+}
+
+/// Serializes [`ensure`], so two sessions starting at once start each
+/// extension once.
+static SYNCING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Make the running extensions match what is installed: start new ones and
+/// load them into the plugin kernel, unload and stop removed ones. Called when
+/// a session builds its tools, so commands that run no session never start
+/// Node, and `/reload` picks up installs and removals. Does nothing while the
+/// TUI has [`defer`]red it.
+pub async fn ensure() {
+    if DEFERRED.load(Ordering::Relaxed) {
+        return;
+    }
+    let _syncing = SYNCING.lock().await;
     let Ok(home) = super::wizard_home() else {
         return;
     };
-    let entries = super::installed_extensions(&home);
-    if entries.is_empty() {
+    let wanted = super::installed_extensions(&home);
+    let kernel = crate::plugins::kernel();
+    let gone: Vec<Arc<Extension>> = {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (keep, gone) = running
+            .drain(..)
+            .partition(|ext| wanted.iter().any(|(name, _)| *name == ext.name));
+        *running = keep;
+        gone
+    };
+    // Dropping the last handle closes the host's stdin, which ends it.
+    for ext in gone {
+        let _ = kernel.unload(&plugin_id(&ext.name)).await;
+    }
+    let new: Vec<_> = wanted
+        .into_iter()
+        .filter(|(name, _)| !running().iter().any(|ext| ext.name == *name))
+        .collect();
+    if new.is_empty() {
         return;
     }
     let host = home.join("extensions").join(".host.mjs");
@@ -242,17 +290,31 @@ pub async fn boot(kernel: &Kernel) {
     }
     let root = kernel.project_root().to_path_buf();
     let started = futures_util::future::join_all(
-        entries
-            .iter()
+        new.iter()
             .map(|(name, entry)| Extension::start(name, entry, &host, &root)),
     )
     .await;
-    for ((name, _), result) in entries.iter().zip(started) {
+    for ((name, _), result) in new.iter().zip(started) {
         match result {
             Ok(ext) => load(kernel, ext),
             Err(err) => tracing::warn!("pi extension {name} didn't start: {err:#}"),
         }
     }
+}
+
+/// The plugin kernel's name for an extension.
+fn plugin_id(name: &str) -> PluginId {
+    let id: String = format!("pi-{name}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    PluginId::new(id)
 }
 
 fn load(kernel: &Kernel, ext: Arc<Extension>) {
@@ -271,18 +333,8 @@ fn load(kernel: &Kernel, ext: Arc<Extension>) {
             ext.ready.ignored.join(", ")
         );
     }
-    let id: String = format!("pi-{}", ext.name)
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
     let plugin = Arc::new(PiPlugin {
-        manifest: PluginManifest::new(id),
+        manifest: PluginManifest::new(plugin_id(&ext.name).as_str()),
         ext: ext.clone(),
     });
     match kernel.load_with_source(plugin, PluginSource::Registry, None, None) {
@@ -383,39 +435,47 @@ impl Tool for PiTool {
     }
 }
 
-/// A hook spec for every event a running extension listens for and Wizard
-/// fires. A failed `tool_call` blocks the call, as it does in pi.
+/// One hook spec per pi event Wizard fires. Each runs that event's handlers
+/// in every extension listening for it, so installs and removals need no new
+/// hook engine; [`listening`] hides the spec while nobody listens. A failed
+/// `tool_call` blocks the call, as in pi.
 pub fn hook_specs() -> Vec<HookSpec> {
-    specs_for(&running())
+    EVENTS
+        .iter()
+        .map(|&(name, event)| HookSpec {
+            event,
+            matcher: None,
+            handler: Handler::Pi {
+                event: name.to_string(),
+            },
+            timeout_secs: None,
+            origin: Origin::Native,
+            json: false,
+            condition: None,
+            is_async: false,
+            block_on_failure: name == "tool_call",
+            source: "pi extensions".to_string(),
+        })
+        .collect()
 }
 
-pub(crate) fn specs_for(extensions: &[Arc<Extension>]) -> Vec<HookSpec> {
-    let mut specs = Vec::new();
-    for ext in extensions {
-        for (name, event) in EVENTS {
-            if ext.ready.events.iter().any(|e| e == name) {
-                specs.push(HookSpec {
-                    event,
-                    matcher: None,
-                    handler: Handler::Pi {
-                        extension: ext.name.clone(),
-                        event: name.to_string(),
-                    },
-                    timeout_secs: None,
-                    origin: Origin::Native,
-                    json: false,
-                    condition: None,
-                    is_async: false,
-                    block_on_failure: name == "tool_call",
-                    source: format!("pi extension {}", ext.name),
-                });
-            }
-        }
+/// The running extensions, or in a test, the ones that test started.
+fn scope() -> Vec<Arc<Extension>> {
+    #[cfg(test)]
+    if let Some(scope) = SCOPE.with(|scope| scope.borrow().clone()) {
+        return scope;
     }
-    specs
+    running()
 }
 
-/// What one extension's handlers made of a hook payload.
+/// Whether any extension listens for pi `event`.
+pub fn listening(event: &str) -> bool {
+    scope()
+        .iter()
+        .any(|ext| ext.ready.events.iter().any(|e| e == event))
+}
+
+/// What the extensions' handlers made of a hook payload.
 pub enum Fired {
     /// Block, with the reason.
     Block(String),
@@ -423,52 +483,63 @@ pub enum Fired {
     Stdout(String),
 }
 
-/// Run `event`'s handlers in `extension` on a hook payload.
-pub async fn fire(extension: &str, event: &str, payload: &Value) -> Result<Fired, String> {
-    let all = running();
-    #[cfg(test)]
-    let all = [
-        all,
-        TESTING
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-    ]
-    .concat();
-    let ext = all
-        .into_iter()
-        .find(|ext| ext.name == extension)
-        .ok_or_else(|| format!("pi extension {extension} isn't running"))?;
-    let reply = ext
-        .call(json!({ "method": "event", "event": event, "payload": payload }))
-        .await
-        .map_err(|err| format!("pi extension {extension}: {err}"))?;
-    for line in notes(&reply) {
-        tracing::info!("pi extension {extension}: {line}");
+/// Run pi `event`'s handlers on a hook payload, extension by extension in
+/// install order. The first block wins, argument changes carry over to the
+/// next extension, and added context is joined.
+pub async fn fire(event: &str, payload: &Value) -> Result<Fired, String> {
+    let mut payload = payload.clone();
+    let mut changed = false;
+    let mut added = Vec::new();
+    for ext in scope() {
+        if !ext.ready.events.iter().any(|e| e == event) {
+            continue;
+        }
+        let reply = ext
+            .call(json!({ "method": "event", "event": event, "payload": payload }))
+            .await
+            .map_err(|err| format!("pi extension {}: {err}", ext.name))?;
+        for line in notes(&reply) {
+            tracing::info!("pi extension {}: {line}", ext.name);
+        }
+        if let Some(reason) = reply["block"].as_str() {
+            return Ok(Fired::Block(reason.to_string()));
+        }
+        let stdout = reply["stdout"].as_str().unwrap_or_default();
+        match serde_json::from_str::<Value>(stdout) {
+            Ok(Value::Object(out)) if out.contains_key("updated_args") => {
+                payload["args"] = out["updated_args"].clone();
+                changed = true;
+            }
+            _ if !stdout.is_empty() => added.push(stdout.to_string()),
+            _ => {}
+        }
     }
-    Ok(match reply["block"].as_str() {
-        Some(reason) => Fired::Block(reason.to_string()),
-        None => Fired::Stdout(reply["stdout"].as_str().unwrap_or_default().to_string()),
-    })
+    Ok(Fired::Stdout(if changed {
+        json!({ "updated_args": payload["args"] }).to_string()
+    } else {
+        added.join("\n")
+    }))
 }
 
-/// Extensions tests started. [`fire`] finds them; [`hook_specs`] doesn't, so
-/// a test's extension never reaches another test's hook engine.
 #[cfg(test)]
-static TESTING: Mutex<Vec<Arc<Extension>>> = Mutex::new(Vec::new());
+thread_local! {
+    /// The extensions a test runs [`fire`] against, instead of the running ones.
+    static SCOPE: std::cell::RefCell<Option<Vec<Arc<Extension>>>> = const { std::cell::RefCell::new(None) };
+}
 
-/// Start `entry` as extension `name` and register it for [`fire`].
+/// Run [`fire`] and [`listening`] on this thread against `extensions` only.
+#[cfg(test)]
+pub(crate) fn scope_for_test(extensions: Vec<Arc<Extension>>) {
+    SCOPE.with(|scope| *scope.borrow_mut() = Some(extensions));
+}
+
+/// Start `entry` as extension `name`.
 #[cfg(test)]
 pub(crate) async fn start_for_test(name: &str, entry: &Path) -> Result<Arc<Extension>> {
     let dir = tempfile::tempdir()?;
     let host = dir.path().join("host.mjs");
     std::fs::write(&host, HOST)?;
-    let ext = Extension::start(name, entry, &host, dir.path()).await?;
-    TESTING
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(ext.clone());
-    Ok(ext)
+    Extension::start(name, entry, &host, dir.path()).await
 }
 
 #[cfg(test)]
