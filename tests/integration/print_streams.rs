@@ -558,3 +558,36 @@ fn project_mcp_servers_that_are_skipped_are_named_and_never_started() {
         json!([{"name": "crit", "status": "pending"}])
     );
 }
+
+#[test]
+fn max_turns_ends_the_run_at_once_as_an_error() {
+    let step = Reply::ToolCall {
+        thinking: "",
+        text: "",
+        command: "echo step",
+    };
+    let mock = Mock::start(vec![step.clone(), step.clone(), step]);
+    let home = Home::new(&mock);
+    // A git tree the turn leaves unchanged, which is what used to buy the run
+    // a minute's idle pause before it could report.
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&home.0)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("git runs");
+    assert!(git.success());
+    let began = std::time::Instant::now();
+    let out = home.run(&["-p", "go", "--max-turns", "2", "--output-format", "json"]);
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "took {:?}",
+        began.elapsed()
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let result: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+    assert_eq!(result["subtype"], "error_max_turns");
+    assert_eq!(result["is_error"], true);
+    assert_eq!(mock.calls(), 2);
+}
