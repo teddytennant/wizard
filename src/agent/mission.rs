@@ -48,14 +48,14 @@ pub struct Mission {
     /// Rolling progress log (most recent last), capped at [`MAX_NOTES`].
     #[serde(default)]
     pub notes: Vec<String>,
-    /// What the loop was doing when it last stamped itself — "cycle 12:
+    /// What the loop was doing when it last stamped itself, "cycle 12:
     /// running turn", "cycle 12: waiting out circuit breaker", "held by
     /// operator pause".
     ///
     /// An operator watching a perpetual run from outside cannot tell "thinking
     /// hard about a big refactor" from "wedged on a request that will never
     /// answer": both look like a process using no CPU and writing no output.
-    /// This field plus [`Mission::heartbeat`] make the difference legible —
+    /// This field plus [`Mission::heartbeat`] make the difference legible,
     /// the phase says what it *believed* it was doing and the heartbeat says
     /// how long ago it believed it. Deliberately stamped only at phase
     /// boundaries by the loop itself, never by a background timer: a timer
@@ -185,8 +185,8 @@ impl Mission {
         }
     }
 
-    /// Record a cycle that ended badly — a hard error or a tripped circuit
-    /// breaker — and return the new consecutive streak.
+    /// Record a cycle that ended badly, a hard error or a tripped circuit
+    /// breaker, and return the new consecutive streak.
     ///
     /// Deliberately not a cycle: `cycles` is the count of work the mission
     /// actually advanced by, and inflating it with failures would make the
@@ -197,7 +197,7 @@ impl Mission {
         self.consecutive_failures
     }
 
-    /// Forget the failure streak without recording a cycle — for a turn that
+    /// Forget the failure streak without recording a cycle, for a turn that
     /// ran out of steps rather than finishing. It did real work, so the run is
     /// demonstrably not wedged, but it has not completed anything to count.
     pub fn clear_failures(&mut self) {
@@ -205,8 +205,8 @@ impl Mission {
     }
 
     /// Stamp what the loop is doing now and when, so an outside observer can
-    /// tell a long turn from a hung one. Called at phase boundaries — cycle
-    /// start, turn end, before every wait — and nowhere else; see
+    /// tell a long turn from a hung one. Called at phase boundaries, cycle
+    /// start, turn end, before every wait, and nowhere else; see
     /// [`Mission::phase`] for why there is no timer behind it.
     pub fn stamp(&mut self, phase: impl Into<String>) {
         let now = Utc::now();
@@ -215,7 +215,7 @@ impl Mission {
         self.updated = now;
     }
 
-    /// Append a progress note (bumping `updated`) without counting a cycle —
+    /// Append a progress note (bumping `updated`) without counting a cycle,
     /// e.g. a checkpoint rollback after a failed cycle. The log stays capped
     /// at [`MAX_NOTES`].
     pub fn note(&mut self, note: impl Into<String>) {

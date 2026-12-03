@@ -155,8 +155,8 @@ pub fn completion_with_reasoning(
 /// OpenAI's `prompt_tokens` already contains
 /// `prompt_tokens_details.cached_tokens`, while Anthropic's `input_tokens`
 /// excludes both `cache_read_input_tokens` and `cache_creation_input_tokens`.
-/// An adapter reconciles that on the way in — it has to anyway, because the
-/// context meter needs the real prompt size — and what reaches here is always
+/// An adapter reconciles that on the way in, it has to anyway, because the
+/// context meter needs the real prompt size, and what reaches here is always
 /// the subset form. [`crate::llm::usage::TurnTokens`] states the same contract for
 /// the counters these feed.
 ///
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn decoded_len_matches_the_real_payload_at_every_padding() {
-        // 0, 1 and 2 padding chars — the three base64 alignments.
+        // 0, 1 and 2 padding chars, the three base64 alignments.
         for raw in [&b"abc"[..], &b"a"[..], &b"ab"[..]] {
             use base64::Engine as _;
             let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn provider_error_transient_classification() {
         // No status: transport failure (connect refused, timeout, dropped
-        // stream) — retryable.
+        // stream), retryable.
         assert!(ProviderError::transport("connection reset").is_transient());
         // Retryable statuses.
         for status in [408, 429, 500, 502, 503, 529] {
@@ -1160,8 +1160,8 @@ mod tests {
     /// ceiling, and the reason it needs one.
     ///
     /// A token refresh runs on the way into a model call, under the token
-    /// source's mutex. A bare `reqwest::Client::new()` — which is what every
-    /// OAuth call site used to build — has no connect timeout and no request
+    /// source's mutex. A bare `reqwest::Client::new()`, which is what every
+    /// OAuth call site used to build, has no connect timeout and no request
     /// timeout at all, so a token host that accepts the connection and then
     /// goes silent parks the turn for the lifetime of the process: no error to
     /// classify, no retry to make, and a spinner that never moves. That is
@@ -1178,7 +1178,7 @@ mod tests {
             .expect("building a client");
         // `send` resolves on the headers; the ceiling covers the whole
         // exchange, which is where a wedged endpoint actually strands a
-        // caller — headers promising a body that never comes.
+        // caller, headers promising a body that never comes.
         let response = client.get(&url).send().await.expect("headers arrive");
         let err = response
             .text()
@@ -1197,8 +1197,8 @@ mod tests {
 
     /// A context-window overflow is the one permanent failure with a
     /// mechanical remedy, so it has to be distinguishable from every other
-    /// 400. It stays permanent either way — re-sending the identical
-    /// oversized prompt cannot work — but a caller that can compact needs to
+    /// 400. It stays permanent either way, re-sending the identical
+    /// oversized prompt cannot work, but a caller that can compact needs to
     /// know which 400 this is.
     #[test]
     fn a_context_overflow_is_told_apart_from_an_ordinary_bad_request() {

@@ -14,8 +14,8 @@
 //!
 //! [`GatewaySurface`] is a [`CommandSurface`], so what `/model` *means* is
 //! written once, in [`crate::commands::surface::dispatch`], for every surface.
-//! This file supplies only the verbs — what this surface can do about a
-//! command — and the one thing that is genuinely different here: the chat has
+//! This file supplies only the verbs, what this surface can do about a
+//! command, and the one thing that is genuinely different here: the chat has
 //! no transcript to write a notice into, so [`CommandSurface::notice`] and
 //! [`CommandSurface::error`] *collect* their text and [`apply_command`] hands
 //! it back as the message that answers the command.
@@ -67,7 +67,7 @@ pub struct GatewayCtx<'a> {
 /// message that answers it. An empty string means "nothing to say".
 ///
 /// Parsing is [`SlashCommand::parse`] and nothing else, so an argument means
-/// here exactly what it means at the terminal's prompt — including the errors
+/// here exactly what it means at the terminal's prompt, including the errors
 /// it rejects a bad one with. A parse failure is a reply, never a panic: the
 /// message it produced is what the chat is told.
 ///
@@ -89,7 +89,7 @@ pub async fn apply_command(agent: &mut Agent, ctx: &mut GatewayCtx<'_>, line: &s
     // `/help` is derived from the command table on every surface, which is
     // right and is also why it cannot know about `/stop`: that control has no
     // row, because it means nothing anywhere but here. The chat's menu offers
-    // it, so the chat's help has to list it too — a help that contradicts the
+    // it, so the chat's help has to list it too, a help that contradicts the
     // autocomplete is how a user concludes the autocomplete is stale.
     let native = matches!(command, SlashCommand::Help);
 
@@ -108,7 +108,7 @@ pub async fn apply_command(agent: &mut Agent, ctx: &mut GatewayCtx<'_>, line: &s
 
 /// The chat's half of the one dispatcher: an agent, and a string to answer with.
 ///
-/// Every method is a verb — what to change, what can be seen. What a command
+/// Every method is a verb, what to change, what can be seen. What a command
 /// *means*, and every line of prose it answers with, belongs to
 /// [`dispatch`].
 struct GatewaySurface<'a, 'ctx> {
@@ -139,7 +139,7 @@ impl GatewaySurface<'_, '_> {
 
     /// The seats an `/ultra` roster is dealt across, given what is active now.
     ///
-    /// Empty unless `/fusion` is on — the same rule as the terminal's and the
+    /// Empty unless `/fusion` is on, the same rule as the terminal's and the
     /// window's, so "the two modes compose" means the same thing in a chat.
     fn ultra_seats(config: &Config, fusion_active: bool) -> Result<Vec<ultra::Seat>> {
         if !fusion_active {
@@ -190,8 +190,8 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         self.say(message);
     }
 
-    /// Commands run between turns here — the serve loop handles one message at
-    /// a time — so the agent is always in hand and nothing has to be reported
+    /// Commands run between turns here, the serve loop handles one message at
+    /// a time, so the agent is always in hand and nothing has to be reported
     /// as unknown.
     fn snapshot(&self) -> SessionSnapshot {
         let provider = self.ctx.config.active();
@@ -342,7 +342,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     }
 
     /// Runs against the live agent, between turns. The exchange never enters
-    /// history — the same contract as every other surface.
+    /// history, the same contract as every other surface.
     async fn btw(&mut self, question: String) {
         let answer = self.agent.answer_side_question(&question).await;
         match answer {
@@ -389,9 +389,9 @@ impl CommandSurface for GatewaySurface<'_, '_> {
 
     async fn publish(&mut self, branch: Option<String>) {
         let args = serde_json::json!({ "branch": branch });
-        // Both arms are already worded — the plugin writes its own failures,
+        // Both arms are already worded, the plugin writes its own failures,
         // and a build without it answers with the sentence naming the feature
-        // — so the gateway says what it is handed either way.
+        // so the gateway says what it is handed either way.
         match crate::ext::plugins::run_tool("publish", "tool-publish", args).await {
             Ok(summary) => self.say(summary),
             Err(message) => self.say(message),
@@ -456,7 +456,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         self.say(label);
     }
 
-    /// `/ultra`: mixture of agents. A plain flag on the live agent — no
+    /// `/ultra`: mixture of agents. A plain flag on the live agent, no
     /// rebuild, no session reset, and the conversation survives the toggle.
     async fn toggle_ultra(&mut self) {
         if self.agent.ultra() {
@@ -485,14 +485,14 @@ impl CommandSurface for GatewaySurface<'_, '_> {
 
     /// `/server [status|start|stop]`: a local model server's lifecycle. It is
     /// a process on the machine running the gateway, which is the machine the
-    /// chat is driving — the same command, answering into a message.
+    /// chat is driving, the same command, answering into a message.
     ///
     /// A start streams its progress to the journal through the same spinner a
     /// headless build uses (plain lines when stderr is not a terminal, which
     /// under systemd it never is); the chat gets the outcome, because there is
     /// no transcript here to trickle percentages into. The spinner is shared
     /// rather than handed over because the closing tick is this surface's to
-    /// draw — see the `Arc<ServerSpinner>` impl in [`crate::headless::progress`].
+    /// draw, see the `Arc<ServerSpinner>` impl in [`crate::headless::progress`].
     async fn server(&mut self, action: ServerAction) {
         let provider = self.ctx.config.active();
         if !provider

@@ -10,9 +10,9 @@
 //! This was `src/llm/server.rs` and is now the llama.cpp plugin's, behind
 //! `--features provider-llamacpp`. [`crate::llm::server`] has the argument for why
 //! it went here rather than into a feature of its own; the short version is
-//! that every function below names llama.cpp somewhere — a `/health` whose 503
+//! that every function below names llama.cpp somewhere, a `/health` whose 503
 //! means "still loading the GGUF", a `--n-gpu-layers`, a PID whose process name
-//! is checked before it is signalled — so a boundary between "the llama.cpp
+//! is checked before it is signalled, so a boundary between "the llama.cpp
 //! provider" and "the llama.cpp server" would have been a build flag whose
 //! whole content is which half of llama.cpp you get.
 //!
@@ -59,9 +59,9 @@ const LOG_TAIL_LINES: usize = 20;
 /// What `GET {base_url}/health` says about the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
-    /// 200 — model loaded, ready for requests.
+    /// 200, model loaded, ready for requests.
     Ready,
-    /// 503 — process up, GGUF still loading.
+    /// 503, process up, GGUF still loading.
     Loading,
     /// Nothing answering (or an unexpected status).
     Down,
@@ -88,8 +88,8 @@ pub async fn probe(base_url: &str) -> Health {
 /// Make sure a ready llama-server answers at `provider.base_url`.
 ///
 /// Already ready: returns immediately. Still loading: waits for readiness.
-/// Down: spawns one when possible — the URL points at this machine,
-/// `llama-server` is on `PATH`, and the provider has a usable `gguf_path` —
+/// Down: spawns one when possible, the URL points at this machine,
+/// `llama-server` is on `PATH`, and the provider has a usable `gguf_path`,
 /// and waits for it; anything less is an actionable error telling the user
 /// how to start the server themselves.
 pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) -> Result<()> {
@@ -121,7 +121,7 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
     };
     // Probe said Down, but if something is already bound to the port it is not a
     // ready llama-server (or `probe` would have seen its /health). Spawning here
-    // just loses a race to bind and exits — "couldn't bind HTTP server socket".
+    // just loses a race to bind and exits, "couldn't bind HTTP server socket".
     // Bail with the actionable cause instead of looping on doomed spawns.
     if port_in_use(port) {
         bail!(
@@ -138,7 +138,7 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
              in ~/.wizard/config.toml"
         );
     };
-    // A model that cannot fit in this machine's RAM is refused up front —
+    // A model that cannot fit in this machine's RAM is refused up front,
     // before a multi-GB download, and before llama-server gets OOM-killed
     // halfway through loading it. The check is a RAM-only heuristic: on GPU
     // machines [`spawn`] offloads layers to VRAM, but the model is still
@@ -244,7 +244,7 @@ pub async fn wait_ready(
 /// requests that carry tools. When `gpu` is set the model is offloaded to the
 /// GPU ([`GPU_OFFLOAD_ALL`]): the local model tier is sized to GPU VRAM
 /// ([`crate::platform::hardware::suggest_gguf`]), so a VRAM-tiered model must run on the
-/// GPU — left on the CPU it loads entirely into RAM and a large model OOMs the
+/// GPU, left on the CPU it loads entirely into RAM and a large model OOMs the
 /// host during startup.
 fn server_args(gguf_path: &str, port: u16, gpu: bool) -> Vec<String> {
     let mut args = vec![
@@ -529,7 +529,7 @@ pub fn spawn(binary: &Path, gguf_path: &str, port: u16) -> Result<u32> {
 pub enum StopOutcome {
     /// SIGTERM sent to the recorded PID.
     Stopped(u32),
-    /// No PID on record — Wizard never started a server.
+    /// No PID on record, Wizard never started a server.
     NotRecorded,
     /// The recorded PID is gone (the server already exited).
     NotRunning(u32),
@@ -538,7 +538,7 @@ pub enum StopOutcome {
 }
 
 /// Stop the llama-server recorded in [`pid_path`]. The PID is verified to
-/// still be a running `llama-server` before any signal is sent — a recycled
+/// still be a running `llama-server` before any signal is sent, a recycled
 /// PID must never kill an unrelated process.
 pub fn stop() -> Result<StopOutcome> {
     stop_at(&pid_path()?)
@@ -585,7 +585,7 @@ const BINARY_NAME: &str = "llama-server";
 const START_HINT: &str = "`llama-server -m <model.gguf> --port 11435`";
 
 /// Find `llama-server`: on `PATH`, then in the locations Wizard's own
-/// installer uses (`~/.wizard/bin`, `~/.wizard/llama.cpp`) — those are not
+/// installer uses (`~/.wizard/bin`, `~/.wizard/llama.cpp`), those are not
 /// usually on `PATH`.
 pub fn find_binary() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH")
@@ -613,12 +613,12 @@ fn port_in_use(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok()
 }
 
-/// `~/.wizard/llama-server.log` — stdout/stderr of servers Wizard spawned.
+/// `~/.wizard/llama-server.log`, stdout/stderr of servers Wizard spawned.
 pub fn log_path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("llama-server.log"))
 }
 
-/// `~/.wizard/llama-server.pid` — PID of the server Wizard spawned.
+/// `~/.wizard/llama-server.pid`, PID of the server Wizard spawned.
 pub fn pid_path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("llama-server.pid"))
 }
@@ -634,7 +634,7 @@ fn read_pid(path: &Path) -> Option<u32> {
 /// Whether a process name belongs to llama-server. Distro wrappers rename
 /// the real executable (NixOS execs `.llama-server-wrapped`, which `comm`
 /// truncates to 15 bytes), so this matches on substring rather than
-/// equality — a recycled PID with an unrelated name still never matches.
+/// equality, a recycled PID with an unrelated name still never matches.
 fn is_llama_server(name: &str) -> bool {
     name.contains(BINARY_NAME)
 }
@@ -669,7 +669,7 @@ fn process_name(pid: u32) -> Option<String> {
 /// A unit struct because a process manager has no state: everything it knows it
 /// reads back off the disk (`~/.wizard/llama-server.pid`) or off the wire
 /// (`GET /health`). Holding a handle to a spawned child instead was the obvious
-/// alternative and is wrong for the reason the PID file exists — the server
+/// alternative and is wrong for the reason the PID file exists, the server
 /// outlives the wizard that started it, on purpose, so the next wizard has to
 /// be able to find it.
 ///
@@ -717,8 +717,8 @@ impl crate::llm::server::LocalServer for LlamaCppServer {
             ));
         }
         // Said through the sink rather than returned, because everything after
-        // it can take minutes — a binary to install, several GB of weights to
-        // fetch — and a surface that only sees the return value would show
+        // it can take minutes, a binary to install, several GB of weights to
+        // fetch, and a surface that only sees the return value would show
         // nothing at all until it was over.
         progress.status(&format!("starting llama-server at {}…", provider.base_url));
         match ensure_running(&provider, &*progress).await {

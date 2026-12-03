@@ -9,7 +9,7 @@
 //!
 //! [`Capability`] answers the first. It is a superset of
 //! [`crate::ext::registry::Capability`], which today gates registry-installed
-//! scripted tools with two names — `filesystem` and `process`. Those two keep
+//! scripted tools with two names, `filesystem` and `process`. Those two keep
 //! their exact meaning here; `network`, `model`, `ui` and `agent` are new, and
 //! the two worth arguing about are `network` and `model`, because they are the
 //! ones that leak data and spend the user's money.
@@ -52,10 +52,10 @@ pub enum Capability {
     /// `wizard.http.*`, subject to the same `[web]` allowlist the native web
     /// tools already apply.
     Network,
-    /// `wizard.model.*` — inference billed to the user's account, attributed
+    /// `wizard.model.*`, inference billed to the user's account, attributed
     /// to this plugin.
     Model,
-    /// `wizard.ui.*` — write to the transcript, open a picker.
+    /// `wizard.ui.*`, write to the transcript, open a picker.
     Ui,
     /// `wizard.agent.spawn` — start subagents, which is `model` plus a loop
     /// and therefore never granted implicitly by it.
@@ -122,7 +122,7 @@ impl fmt::Display for Capability {
 /// The grants one plugin holds, as a set.
 ///
 /// A `BTreeSet` rather than a bitflag so `Debug` output and the grant prompt
-/// are ordered and stable — a prompt whose lines move between runs is a prompt
+/// are ordered and stable, a prompt whose lines move between runs is a prompt
 /// people stop reading.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapabilitySet(BTreeSet<Capability>);
@@ -161,8 +161,8 @@ impl CapabilitySet {
 
     /// Which standard library a plugin holding this set runs under.
     ///
-    /// The existing profile is binary — [`Stdlib::Sandboxed`] leaves `os` and
-    /// `io` out of the state entirely — so either of the two capabilities that
+    /// The existing profile is binary, [`Stdlib::Sandboxed`] leaves `os` and
+    /// `io` out of the state entirely, so either of the two capabilities that
     /// name functions *inside* those tables has to open both. That is coarser
     /// than the table in `docs/plugins.md` reads, and the gap is closed one
     /// level up rather than here: `filesystem` alone still gets `os.execute`,
@@ -201,7 +201,7 @@ impl fmt::Display for CapabilitySet {
 ///
 /// Not derived from the capability set: a plugin that declares nothing is not
 /// thereby trustworthy, and a first-party plugin that declares everything is
-/// still first-party. See `docs/plugins.md` — "a bound costs the JIT", so this
+/// still first-party. See `docs/plugins.md`, "a bound costs the JIT", so this
 /// is also a performance decision and it has to be made deliberately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PluginSource {
@@ -218,7 +218,7 @@ pub enum PluginSource {
 /// returns from [`crate::ext::kernel::Plugin::manifest`].
 ///
 /// Deserialized with `deny_unknown_fields` so a key that is a typo of a real
-/// one fails at load instead of being quietly dropped — the failure mode this
+/// one fails at load instead of being quietly dropped, the failure mode this
 /// exists to prevent is a `capabilties = ["network"]` that reads as a plugin
 /// declaring nothing and then dying halfway through its first fetch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

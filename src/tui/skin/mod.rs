@@ -3,13 +3,13 @@
 //! [`crate::tui::theme`] answers "what color is an accent". This module answers the
 //! other half: which look is on. Eight ship:
 //!
-//! - `wizard` — the house look, drawn in this process: one rule over the
+//! - `wizard`, the house look, drawn in this process: one rule over the
 //!   composer, `❯`/`·` gutters, a status line of facts and nothing decorative.
 //!   `docs/design.md` is its standard. It also owns the chrome tables below,
 //!   which the other looks do not use.
-//! - `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` — full terminal UIs
+//! - `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, full terminal UIs
 //!   with those layouts.
-//! - `rune` — Wizard's own full UI: the conversation above, the composer pinned
+//! - `rune`, Wizard's own full UI: the conversation above, the composer pinned
 //!   at the bottom; `--inline` writes into the terminal's scrollback instead.
 //!   `/ui` and onboarding write `[ui] skin` and start the matching
 //!   `wizard-ui-*` binary next to this one. The product name inside each is
@@ -31,7 +31,7 @@
 //! Resolution order, highest first: `[ui] skin` in `config.toml`
 //! ([`crate::config::UiConfig::skin`]), then the `WIZARD_SKIN` environment
 //! variable, then [`DEFAULT_SKIN`]. See [`resolve_name`], which mirrors
-//! [`crate::tui::theme::resolve_name`] line for line — two settings that resolve by
+//! [`crate::tui::theme::resolve_name`] line for line, two settings that resolve by
 //! different rules would be a trap, not a feature.
 
 use std::cell::RefCell;
@@ -52,7 +52,7 @@ pub use blend::Tint;
 pub use layout::{Accent, BlockKind, BlockStyle, Marker};
 
 /// Columns a skin that hangs its prompt in the margin reserves for it, and the
-/// indent everything aligned to that prompt uses — Codex's `LIVE_PREFIX_COLS`.
+/// indent everything aligned to that prompt uses, Codex's `LIVE_PREFIX_COLS`.
 pub const LIVE_PREFIX_COLS: usize = 2;
 
 /// Skin used when nothing else is chosen.
@@ -189,8 +189,8 @@ impl Skin {
     /// no theme at all (see [`crate::tui::theme::resolve_name`], which takes this as
     /// its bottom-of-the-order fallback).
     ///
-    /// Each borrowed look has a palette as recognizable as its layout —
-    /// Codex's cyan, Grok Build's violet on gray — and shipping
+    /// Each borrowed look has a palette as recognizable as its layout,
+    /// Codex's cyan, Grok Build's violet on gray, and shipping
     /// the chrome without the color would be an impression of the thing rather
     /// than the thing. But a palette is also the setting people are most
     /// likely to have already made deliberately, so this loses to `[ui] theme`
@@ -277,7 +277,7 @@ const fn plain(marker: Marker) -> BlockStyle {
 }
 
 /// A block in Grok Build's column geometry: one column of rail, two of left
-/// padding, two held back at the right. Five columns of chrome in total —
+/// padding, two held back at the right. Five columns of chrome in total,
 /// upstream's `block_pad_right` is 2, whatever its own stale doc comment and
 /// `CHROME_WIDTH` constant say.
 const fn barred(
@@ -311,9 +311,9 @@ const NO_RAIL: &str = " ";
 /// How a tool call's header reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolLabel {
-    /// `bash  ls -la` — the name, then its arguments, dim.
+    /// `bash  ls -la`, the name, then its arguments, dim.
     Plain,
-    /// `Ran ls -la` — Codex's past-tense narration.
+    /// `Ran ls -la`, Codex's past-tense narration.
     Ran,
 }
 
@@ -342,7 +342,7 @@ pub enum WelcomeStyle {
 /// How the status line narrates a turn in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusyStyle {
-    /// `step 3 · 12s` — what Wizard is doing, counted.
+    /// `step 3 · 12s`, what Wizard is doing, counted.
     Steps,
     /// `Working (12s • esc to interrupt)`.
     Working,
@@ -416,7 +416,7 @@ const WIZARD: Chrome = Chrome {
 /// OpenAI Codex's chrome.
 ///
 /// `›` for the user, `•` for everything the agent says, `Ran <cmd>` headers
-/// with a `└` arm under them, and a composer with no frame at all — Codex
+/// with a `└` arm under them, and a composer with no frame at all, Codex
 /// hangs its prompt glyph in the margin and lets the draft sit on the
 /// terminal's own background.
 const CODEX: Chrome = Chrome {
@@ -454,14 +454,14 @@ const CODEX: Chrome = Chrome {
 /// xAI Grok Build's chrome.
 ///
 /// One idea, applied everywhere: a `┃` bar down the left of every block,
-/// colored by whose block it is — the user's quiet, the agent's accented, a
+/// colored by whose block it is, the user's quiet, the agent's accented, a
 /// tool's faint and breathing while it runs. The column geometry is Grok
 /// Build's own (`scrollback/layout.rs`): one column of bar, two of padding,
 /// one held back at the right.
 ///
 /// The slabs behind the user and tool blocks are blended against the
 /// terminal's own background rather than declared as colors, so they lift off
-/// a dark theme and settle onto a light one — and vanish entirely when the
+/// a dark theme and settle onto a light one, and vanish entirely when the
 /// background cannot be known, which is the honest answer rather than a guess.
 /// See [`crate::tui::skin::blend`].
 const GROK: Chrome = Chrome {
@@ -472,7 +472,7 @@ const GROK: Chrome = Chrome {
             pad_y: 1,
             ..barred(RAIL, Token::Muted, Some(Tint::Raised), false)
         },
-        // No rail on an agent message — the column is reserved and left
+        // No rail on an agent message, the column is reserved and left
         // blank, so the prose lines up with the blocks that do have one.
         assistant: barred(NO_RAIL, Token::Accent, None, false),
         // Reasoning is the one that animates both its rail and its bullet.
@@ -515,7 +515,7 @@ pub fn available() -> Vec<&'static str> {
 /// called "": both fall through, which is what blanking a setting means.
 ///
 /// An *unknown* name is not the same as a blank one and does not fall through
-/// here — [`init`] loads it, fails, and reports the typo, because silently
+/// here, [`init`] loads it, fails, and reports the typo, because silently
 /// running the default is how a misspelled setting goes unnoticed for weeks.
 pub fn resolve_name(config: Option<&str>, env: Option<&str>) -> String {
     let pick = |value: Option<&str>| {
@@ -544,7 +544,7 @@ pub fn load(name: &str) -> Result<Skin> {
 ///
 /// `config_choice` is [`crate::config::UiConfig::skin`]; passing it is what
 /// makes this function's half of the resolution order real. Returns a warning
-/// to show the user when the named skin does not exist — the default is
+/// to show the user when the named skin does not exist, the default is
 /// installed in that case, because a typo in a config file must not cost
 /// anyone their TUI.
 ///
@@ -560,7 +560,7 @@ pub fn init(config_choice: Option<&str>) -> Option<String> {
 }
 
 /// Testable core of [`init`]: resolve and load, install nothing. Separated for
-/// the same reason `theme::init_theme` is — the whole suite writes the
+/// the same reason `theme::init_theme` is, the whole suite writes the
 /// process-wide slot, so a test that called `init` and then read [`active`]
 /// would be asserting against a value other threads are writing.
 fn init_skin(config_choice: Option<&str>, env: Option<&str>) -> (Skin, Option<String>) {

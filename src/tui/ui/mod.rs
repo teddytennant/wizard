@@ -136,7 +136,7 @@ fn reduced_motion() -> bool {
 /// Tallest the multi-line composer grows before it scrolls internally.
 const MAX_INPUT_ROWS: u16 = 10;
 
-/// Column an image block hangs in — the same two-space text column a tool
+/// Column an image block hangs in, the same two-space text column a tool
 /// card's output and a notice use, so a tool's image lines up under its card.
 const IMAGE_INDENT: u16 = 2;
 
@@ -179,9 +179,9 @@ pub(super) fn warning() -> Style {
 /// Render one frame. The only entry point the main loop calls.
 ///
 /// Each skin owns its *whole* frame, not just the glyphs inside it: Codex and
-/// Grok Build lay the screen out differently enough — where the turn status
+/// Grok Build lay the screen out differently enough, where the turn status
 /// goes, whether there is a status bar at all, what the composer's border
-/// carries — that sharing one layout and swapping markers cannot reach either
+/// carries, that sharing one layout and swapping markers cannot reach either
 /// of them. The shared parts (the transcript blocks, the pickers, the diff
 /// sidebar, a subagent pane) are helpers all three call.
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -299,7 +299,7 @@ fn draw_house(frame: &mut Frame, app: &App) {
     }
 
     // With any overlay floating above the transcript, a click belongs to the
-    // overlay — drop the card hit map so it can't toggle a card underneath.
+    // overlay, drop the card hit map so it can't toggle a card underneath.
     if overlay_open(app) {
         app.card_hits.borrow_mut().clear();
         app.group_hits.borrow_mut().clear();
@@ -307,7 +307,7 @@ fn draw_house(frame: &mut Frame, app: &App) {
     }
 
     // The selection highlight paints last so it reverses whatever ended up on
-    // screen — transcript, sidebar, or an overlay the user dragged across.
+    // screen, transcript, sidebar, or an overlay the user dragged across.
     if let Some(selection) = app.selection {
         let area = frame.area();
         let buf = frame.buffer_mut();
@@ -367,7 +367,7 @@ pub fn regions(app: &App, area: Rect) -> Regions {
     };
     // The composer grows with its content (hard line breaks plus soft-wrapped
     // continuations) up to MAX_INPUT_ROWS, then scrolls vertically. +2 for
-    // whatever frames it — rules, a border, or the blank rows Codex leaves.
+    // whatever frames it, rules, a border, or the blank rows Codex leaves.
     let budget = composer_budget(main.width);
     let input_rows =
         (wrap_rows(&composer_chars(app), budget).len() as u16).clamp(1, MAX_INPUT_ROWS) + 2;
@@ -788,7 +788,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
 
     // Stay on the welcome screen until the conversation actually begins (see
     // `App::welcome_visible`: early system notices alone don't dismiss it,
-    // but any submission — even a slash command — does).
+    // but any submission, even a slash command, does).
     if app.welcome_visible() {
         // A slash-command menu (e.g. `/provider`) or other modal floats over a
         // small centered area; the welcome card would show through around it.
@@ -907,7 +907,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
         paint_images(frame, inner, &shown.tags, &shown.images, &mut cache);
     }
 
-    // Scrolled away from the tail: a quiet hint in the top-right corner —
+    // Scrolled away from the tail: a quiet hint in the top-right corner,
     // when the top row has room for it.
     //
     // It used to `Clear` its rect and draw regardless, so on a full first line
@@ -982,9 +982,9 @@ pub(super) fn mode_span(mode: Mode) -> Span<'static> {
 }
 
 /// The status-bar model label. Loud (accent, bold) while `/fusion` or `/ultra`
-/// is on, dim otherwise. Both cost several× the tokens of a plain turn — fusion
+/// is on, dim otherwise. Both cost several× the tokens of a plain turn, fusion
 /// runs every turn through a panel of models, ultra fans the active one out over
-/// N drafting candidates — and both are sticky, so neither is left running
+/// N drafting candidates, and both are sticky, so neither is left running
 /// unnoticed. Ultra also gets its own `ULTRA ×N` chip in
 /// [`draw_status_bar`](self::draw_status_bar), because unlike fusion it does not
 /// change the model string this label renders.
@@ -1014,7 +1014,7 @@ fn thinking_text(message: &str) -> Text<'static> {
 pub(super) enum RowTag {
     /// Ordinary text.
     Text,
-    /// The *header* line of the tool card at this transcript index — the
+    /// The *header* line of the tool card at this transcript index, the
     /// click-to-toggle target.
     Card(usize),
     /// The one-line summary of a turn's work. The index is that turn's first
@@ -1028,7 +1028,7 @@ pub(super) enum RowTag {
 }
 
 /// The cells an image may take in a transcript body: the text column it hangs
-/// in, capped so it stays a thumbnail, and never more than half the viewport —
+/// in, capped so it stays a thumbnail, and never more than half the viewport,
 /// one image cannot push the conversation off the screen.
 pub(super) fn image_box(inner: Rect) -> ImageBox {
     ImageBox {
@@ -1041,8 +1041,8 @@ pub(super) fn image_box(inner: Rect) -> ImageBox {
 }
 
 /// Is a floating layer covering the transcript? Then a click belongs to the
-/// overlay rather than a card underneath, and nothing of the transcript's own —
-/// its images least of all — should paint through.
+/// overlay rather than a card underneath, and nothing of the transcript's own,
+/// its images least of all, should paint through.
 pub(super) fn overlay_open(app: &App) -> bool {
     app.picker.is_some()
         || app.plan_review.is_some()
@@ -1056,7 +1056,7 @@ pub(super) fn overlay_open(app: &App) -> bool {
 
 /// The two lines that always accompany an image, whatever the terminal can
 /// draw: what made it and how big it is, then the file itself. The path gets a
-/// line to itself so it survives a drag-select as one string — it is how the
+/// line to itself so it survives a drag-select as one string, it is how the
 /// user opens the real thing.
 fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
     let from = match source.tool() {
@@ -1285,7 +1285,7 @@ fn tool_activity(name: &str, args: &serde_json::Value) -> String {
 /// Lay a conversation out item by item, tagging each row with what it
 /// belongs to and reserving the rows an image block will be painted into.
 ///
-/// The rows come straight off [`crate::agent::transcript::TranscriptItem`]s — there
+/// The rows come straight off [`crate::agent::transcript::TranscriptItem`]s, there
 /// is no intermediate per-surface entry type any more, so a live turn and its
 /// replay cannot be drawn from two different readings of the same events.
 /// What the *view* contributes is which tool rows are folded
@@ -1293,7 +1293,7 @@ fn tool_activity(name: &str, args: &serde_json::Value) -> String {
 /// ([`TranscriptView::stamp`]): an item that did not is not laid out again.
 ///
 /// Shared by the main transcript and by a subagent's pane, which is what makes
-/// an attached pane render identically to the main chat — images included.
+/// an attached pane render identically to the main chat, images included.
 /// `width` is the body column tables may fill (see [`transcript_stack`]).
 fn items_stack(
     view: &TranscriptView,
@@ -1387,7 +1387,7 @@ fn item_rows(
 
     // Which block this is, and therefore how it is decorated. The content
     // below is built to fit *inside* that decoration and wrapped to it,
-    // because the marker and the accent column go on afterwards — see
+    // because the marker and the accent column go on afterwards, see
     // [`crate::tui::skin::layout`] for why that order is the whole point.
     let kind = match item {
         TranscriptItem::User { .. } => BlockKind::User,
@@ -1437,7 +1437,7 @@ fn item_rows(
         TranscriptItem::Images { source, images } => {
             for image in images {
                 // Reserve the block's rows as blank lines. They wrap to
-                // themselves, scroll with the text, and are painted last —
+                // themselves, scroll with the text, and are painted last,
                 // which is what keeps the pixels inside their own rows
                 // however the transcript moves. A terminal that can draw
                 // nothing reserves nothing, and the caption below stands
@@ -1493,7 +1493,7 @@ fn item_rows(
     // A tool card's header line is clickable, an image block's rows are
     // paintable, everything else is text. The header is the block's first
     // *content* row, so it sits below whatever vertical padding the skin
-    // asked for — click the slab's margin and nothing should fold.
+    // asked for, click the slab's margin and nothing should fold.
     out.tags.resize(out.lines.len(), RowTag::Text);
     let header = style.pad_y as usize;
     if header < out.lines.len() {
@@ -1520,7 +1520,7 @@ fn is_subagent_call(message: &str) -> bool {
 /// Human label + one-line summary for a tool call. `spawn_subagent` reads as
 /// "subagent <name> · <task>" so the user can see which subagent is working
 /// and on what; every other tool is its own name plus its JSON args. The
-/// summary is returned untruncated — callers clip it to their width.
+/// summary is returned untruncated, callers clip it to their width.
 ///
 /// `grammar` is the active skin's ([`ToolLabel`]), and it moves the argument
 /// summary around rather than changing it:
@@ -1530,7 +1530,7 @@ fn is_subagent_call(message: &str) -> bool {
 ///   still in the summary.
 ///
 /// All three prefer a *readable* argument to the JSON blob when the call has
-/// one obvious subject — a command, a path, a pattern. `{"command":"ls -la"}`
+/// one obvious subject, a command, a path, a pattern. `{"command":"ls -la"}`
 /// says nothing `ls -la` does not, and it costs three quarters of the width to
 /// say it.
 fn tool_label(name: &str, args: &serde_json::Value, grammar: ToolLabel) -> (String, String) {
@@ -1594,7 +1594,7 @@ fn label_for(base: &str, grammar: ToolLabel) -> String {
 /// `output` being `None`: a foreground command streams its output into the card
 /// while it runs (see [`crate::agent::transcript::ToolItem::progress`]), so a card can
 /// have a body and still be waiting.
-/// Returns the card's *content* rows, already wrapped to `width` — the block's
+/// Returns the card's *content* rows, already wrapped to `width`, the block's
 /// own decoration (accent column, pads, slab) goes on afterwards, in
 /// [`crate::tui::skin::layout::decorate`].
 fn tool_card_lines(
@@ -1608,7 +1608,7 @@ fn tool_card_lines(
 
     let (name, args) = (tool.name.as_str(), &tool.args);
     let result = tool.output.as_ref();
-    // A call with no result yet is still running — but it may already have a
+    // A call with no result yet is still running, but it may already have a
     // body, because a foreground command streams its output into the card while
     // it works (see [`crate::agent::transcript::ToolItem::progress`]). The spinner
     // keeps turning either way: a ✓ over a half-written prompt would be a lie.
@@ -1728,7 +1728,7 @@ fn tool_card_lines(
 
     let (first_arm, rest_arm) = skin::glyphs::tool_arm();
     // The arm is drawn once, on the first body row, and replaced by blanks
-    // of the same width below it — that is what makes Claude Code's `⎿`
+    // of the same width below it, that is what makes Claude Code's `⎿`
     // and Codex's `└` read as one arm rather than a column of them. The
     // body is wrapped to what is left *after* the arm and prefixed
     // afterwards, so a long output line keeps the indent when it wraps.
@@ -1945,7 +1945,7 @@ pub(super) fn prefix_rows(
 }
 
 /// Compact todo band just above the composer (`/todos`, auto-shown on the
-/// first todo update). A few rows tall, full input width — Claude Code style —
+/// first todo update). A few rows tall, full input width, Claude Code style,
 /// reserved in the layout so the transcript shrinks above it instead of being
 /// painted over. Glyphs: ✓ completed (dim, struck-through), ▸ in progress
 /// (accent), ☐ pending.
@@ -2022,7 +2022,7 @@ pub(super) fn draw_diff_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     // A titled block takes the top row for its title, so on a one-row sidebar
     // `inner` is an empty rect sitting one row *below* the frame. The overflow
     // hint further down builds a `height: 1` rect at `inner.y` and would then
-    // index a cell that does not exist — a panic, mid-draw, from nothing worse
+    // index a cell that does not exist, a panic, mid-draw, from nothing worse
     // than `/diff` on a very short terminal.
     if inner.height == 0 || inner.width == 0 {
         return;
@@ -2132,9 +2132,9 @@ pub(super) fn sep() -> Span<'static> {
 
 /// How the active skin narrates a turn in flight.
 ///
-/// The *information* is the same under all four — this is Wizard's turn, and
+/// The *information* is the same under all four, this is Wizard's turn, and
 /// the step counter is Wizard's own idea (nothing else here has a step
-/// budget) — so what a skin changes is the phrasing, not the facts. A skin
+/// budget), so what a skin changes is the phrasing, not the facts. A skin
 /// that hid the step count to look more like the thing it is imitating would
 /// be lying about which agent the user is running.
 pub(super) fn busy_spans(app: &App, elapsed: u64) -> Vec<Span<'static>> {
@@ -2166,7 +2166,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
     // A terminal too short to hold the layout does not get a smaller status
     // bar; it gets none. `Layout` satisfies what it can and hands back
     // zero-height rects for the rest, and a zero-height rect's `y` is one row
-    // past the bottom of the frame — so the right-aligned hint below, which
+    // past the bottom of the frame, so the right-aligned hint below, which
     // builds a `height: 1` sub-rect at `area.y`, addressed a cell outside the
     // buffer and ratatui panicked on the index. A panic here is not a bad
     // frame: it unwinds the draw, fires the panic hook that tears the terminal
@@ -2230,7 +2230,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
         spans.push(Span::styled("PLAN", accent().bold()));
     }
     // Ultra is the one sticky mode that changes neither the model string nor the
-    // mode word, so it needs a chip of its own — and the chip is the candidate
+    // mode word, so it needs a chip of its own, and the chip is the candidate
     // count, because that is the multiplier on what the next turn costs.
     if let Some(ultra) = &app.ultra {
         spans.push(sep());
@@ -2243,7 +2243,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
         spans.push(sep());
         spans.push(Span::styled(truncate_width(&branch, 24), dim()));
     }
-    // Context meter: tokens that will load into the next model call — last
+    // Context meter: tokens that will load into the next model call, last
     // reported prompt size, or a post-compact / post-clear estimate. Not the
     // session-lifetime sum (that double-counts multi-step history and stays
     // inflated after /clear).
@@ -2328,11 +2328,11 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
     }
     // Truncated, with the ellipsis `truncate_line` adds. Only the right-hand
     // hint was ever given a width budget; the left side was a `Paragraph` with
-    // no wrap, so ratatui hard-clipped it at the frame edge — mid-word, with no
+    // no wrap, so ratatui hard-clipped it at the frame edge, mid-word, with no
     // sign it had happened. At 60 columns the cwd chip read
     // "…/nested-subdir-level-tw", one character short of the truth and already
     // carrying its own `…` from `format_cwd`, so the second cut was invisible.
-    // At 20 columns the line ended " genie ·" — a separator with nothing after
+    // At 20 columns the line ended " genie ·", a separator with nothing after
     // it, which reads as a missing value rather than as a narrow terminal.
     //
     // Everything here is unbounded except the cwd: the model name, the vim,
@@ -2433,7 +2433,7 @@ fn draw_copied(frame: &mut Frame, app: &App, row: Rect) {
 /// what Enter is typing into.
 ///
 /// Drawn in place of the plain rule rather than as an extra row, so switching
-/// modes never reflows the transcript above — a console opens and closes at
+/// modes never reflows the transcript above, a console opens and closes at
 /// whatever moment the agent decides to run a command, and a composer that
 /// grew a line each time would make the screen jump under the reader.
 pub(super) fn console_rule(command: &str, width: u16) -> Line<'static> {
@@ -2443,7 +2443,7 @@ pub(super) fn console_rule(command: &str, width: u16) -> Line<'static> {
     // whole, so on a terminal narrower than the label the rule overflowed: the
     // trailing fill was lost and the command name was cut by the frame with no
     // ellipsis. " ▶ stdin → " plus 48 columns reaches about 59, so any pane
-    // under ~60 columns running a command hit it — and this rule exists to say
+    // under ~60 columns running a command hit it, and this rule exists to say
     // that Enter now goes somewhere different, which is the worst line to
     // render unreadably.
     //
@@ -2463,7 +2463,7 @@ pub(super) fn console_rule(command: &str, width: u16) -> Line<'static> {
 
 /// Columns available for composer text: two for the prompt glyph, one spare so
 /// the caret can sit just past a full row, and then whatever the active skin's
-/// frame costs — one column of left padding under `Rules` and `Bare`, two
+/// frame costs, one column of left padding under `Rules` and `Bare`, two
 /// border columns under `Boxed`.
 ///
 /// Skin-aware because [`regions`] sizes the composer from this and
@@ -2561,7 +2561,7 @@ pub(super) fn cursor_visual(rows: &[(usize, usize)], cursor: usize) -> (usize, u
     (rows.len().saturating_sub(1), 0)
 }
 
-/// Input: an accent prompt inside whichever frame the active skin asks for —
+/// Input: an accent prompt inside whichever frame the active skin asks for,
 /// dim rules above and below (`wizard`), a box (`claude`, `grok`), or nothing
 /// at all (`codex`). Soft-wraps long lines onto continuation rows and handles
 /// inline ghost-text completion.
@@ -2570,7 +2570,7 @@ pub(super) fn draw_input(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let chrome = skin::chrome();
-    // Too short for the full composer — rule, input, rule — but not too short
+    // Too short for the full composer, rule, input, rule, but not too short
     // to say where the prompt is. Drawing nothing meant that on a terminal
     // three or four rows tall the whole bottom of the screen was blank while
     // the status bar carried on rendering normally: no rules, no `❯`, no
@@ -2803,7 +2803,7 @@ const SUGGESTION_ROWS: u16 = 8;
 ///
 /// One function because two callers need the same answer: `draw_suggestions`,
 /// to draw it, and the status bar, to decide whether to advertise it. They used
-/// to disagree — the status bar keyed off `!app.suggestions.is_empty()` while
+/// to disagree, the status bar keyed off `!app.suggestions.is_empty()` while
 /// the popup bailed on a too-small rect, so a six-row terminal showed
 /// "↑↓ select · Tab complete · Enter run" with no list anywhere on screen and
 /// three keys that did nothing visible.
@@ -2912,7 +2912,7 @@ pub(super) fn draw_picker(frame: &mut Frame, app: &App) {
     // composer alone is `input_rows + 2` and grows with a wrapped draft, and
     // the todo band, the subagent rail and the status line are all below the
     // transcript too. Once a list was long enough to hit that cap the box ran
-    // two rows into the composer — the picker's footer and the composer's top
+    // two rows into the composer, the picker's footer and the composer's top
     // rule printed on the same line, `╰─ ↑↓ move · Enter select · Esc cancel ──╯`
     // straddling ` ❯ `. `regions` already knows where the transcript ends, and
     // it is the one place that knows, so ask it instead of guessing.
@@ -3033,7 +3033,7 @@ fn fmt_age(secs: u64) -> String {
 
 /// Machine-wide session manager (`/dashboard`): every live Wizard session on
 /// the machine, grouped by state, refreshed from the registry while open.
-/// Modal — ↑/↓ move the selection, Ctrl-X stops the selected session,
+/// Modal, ↑/↓ move the selection, Ctrl-X stops the selected session,
 /// typing + Enter dispatches a background session, Esc clears the input or
 /// closes. Attach arrives in a later milestone.
 pub(super) fn draw_dashboard(frame: &mut Frame, app: &App) {
@@ -3554,7 +3554,7 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
 
     let mut cache = app.images.borrow_mut();
     // Already wrapped and decorated per block, exactly like the main
-    // transcript — which is what keeps an attached pane looking like the chat
+    // transcript, which is what keeps an attached pane looking like the chat
     // it came out of.
     let mut stack = items_stack(
         &pane.transcript,
@@ -3610,8 +3610,8 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
             .map(|(offset, indent)| (inner.y + offset as u16, inner.x + indent, inner.right())),
     );
     frame.render_widget(Paragraph::new(Text::from(shown.lines)), inner);
-    // A subagent's images belong to its run, so they are drawn here — in its
-    // pane — and nowhere else.
+    // A subagent's images belong to its run, so they are drawn here, in its
+    // pane, and nowhere else.
     if !overlay_open(app) {
         paint_images(frame, inner, &shown.tags, &shown.images, &mut cache);
     }
@@ -3832,7 +3832,7 @@ pub(super) fn draw_interview(frame: &mut Frame, app: &App) {
 /// Paint the image blocks whose rows are on screen, into exactly those rows.
 ///
 /// `tags` are the rows of `inner` that survived the scroll, in order, so a block
-/// half-way off the top arrives here as the run of rows it has left — and
+/// half-way off the top arrives here as the run of rows it has left, and
 /// [`ImageCache::draw`] is told which row of the block that run starts at. Rows
 /// the scroll took are never painted, which is the whole reason an image here
 /// cannot smear across the screen.
@@ -3906,7 +3906,7 @@ pub(super) fn wrap_lines(text: Text<'static>, width: usize) -> Vec<Line<'static>
 }
 
 /// Hanging indent (in display columns) for wrapped continuations of `line`:
-/// its leading spaces plus one optional short gutter mark — at most two
+/// its leading spaces plus one optional short gutter mark, at most two
 /// columns of non-alphanumeric glyphs followed by a space, e.g. `❯ `, `· `,
 /// `✓ `, `  • `, `▌ `. This is how [`gutter_block`], tool cards, notices,
 /// and markdown bullets communicate their text column, so continuation
@@ -4127,7 +4127,7 @@ fn take_width(text: &str, max: usize) -> &str {
 
 /// Format the working directory for the status bar: abbreviate `$HOME` to
 /// `~`, and when wider than `max` columns drop leading components (prefixing
-/// `…/`) so the leaf directory — the part you actually care about — stays
+/// `…/`) so the leaf directory, the part you actually care about, stays
 /// visible instead of being clipped off the end.
 /// The checked-out branch of `root`, read from `.git/HEAD` (following a
 /// worktree's `gitdir:` pointer), or the short hash when detached. `None`
@@ -4305,7 +4305,7 @@ pub(crate) fn truncate_line(mut line: Line<'static>, max: usize) -> Line<'static
 }
 
 // ---------------------------------------------------------------------------
-// Syntax highlighting (syntect) — foreground colors only, never backgrounds,
+// Syntax highlighting (syntect), foreground colors only, never backgrounds,
 // so the terminal's own background always shows through.
 // ---------------------------------------------------------------------------
 
@@ -5087,14 +5087,14 @@ fn latex_to_unicode(tex: &str) -> String {
         s = strip_latex_cmd(&s, cmd);
     }
     // Blackboard / fraktur / script single-letter sets unicodeit only maps as
-    // whole commands when the argument is a bare letter — expand them first.
+    // whole commands when the argument is a bare letter, expand them first.
     s = expand_letter_set(&s, "mathbb", MATHBB);
     s = expand_letter_set(&s, "mathcal", MATHCAL);
     s = expand_letter_set(&s, "mathscr", MATHCAL);
     s = expand_letter_set(&s, "mathfrak", MATHFRAK);
     // Common aliases. Longest first so `\rightarrow` isn't half-eaten by `\to`.
     // Only replace when the match is a whole TeX control word (next char is not
-    // an ASCII letter) — otherwise `\in` would nibble `\infty`/`\int`/…
+    // an ASCII letter), otherwise `\in` would nibble `\infty`/`\int`/…
     let mut aliases = [
         ("\\Leftrightarrow", "⇔"),
         ("\\leftrightarrow", "↔"),
@@ -5305,7 +5305,7 @@ fn strip_latex_cmd(input: &str, cmd: &str) -> String {
                 rest = after;
             }
             None => {
-                // Unbalanced — keep the command literal and stop scanning.
+                // Unbalanced, keep the command literal and stop scanning.
                 out.push_str(&needle);
                 break;
             }
@@ -5455,7 +5455,7 @@ fn paren_if_needed(body: &str) -> String {
 }
 
 /// Replace every occurrence of a TeX control sequence `cmd` (e.g. `\in`) with
-/// `with`, but only at a control-word boundary — the character after the match
+/// `with`, but only at a control-word boundary, the character after the match
 /// must not be an ASCII letter. Stops `\in` from eating `\infty`/`\int`.
 fn replace_tex_cmd(input: &str, cmd: &str, with: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -5467,7 +5467,7 @@ fn replace_tex_cmd(input: &str, cmd: &str, with: &str) -> String {
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic());
         if next_is_letter {
-            // Not a whole command — copy through the match and keep scanning.
+            // Not a whole command, copy through the match and keep scanning.
             out.push_str(&rest[..at + cmd.len()]);
             rest = after_cmd;
             continue;
@@ -5507,7 +5507,7 @@ fn spans_width(spans: &[Span]) -> usize {
 
 /// Shrink `widths` in place so their sum is at most `budget`, never below 1
 /// per column. Distributes the deficit by repeatedly taking one column from
-/// the current widest — keeps relative importance, avoids starving a short
+/// the current widest, keeps relative importance, avoids starving a short
 /// column while a long one still has room.
 fn fit_column_widths(widths: &mut [usize], budget: usize) {
     if widths.is_empty() {

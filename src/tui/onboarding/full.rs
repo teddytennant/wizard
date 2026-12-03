@@ -233,7 +233,7 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
 /// Drive the full sequence of steps. Returns `Ok(None)` as soon as any step
 /// is cancelled.
 fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
-    // Step 1 — provider, xAI first, and only the ones this build can reach.
+    // Step 1, provider, xAI first, and only the ones this build can reach.
     let choices = provider_choices(&crate::llm::registry::kinds());
     if choices.is_empty() {
         anyhow::bail!(
@@ -261,20 +261,20 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 2 — model (+ key env / base url, depending on provider). The
+    // Step 2, model (+ key env / base url, depending on provider). The
     // one-click local pick asks nothing further.
     let collected = match (choices[provider].collect)(terminal)? {
         Some(collected) => collected,
         None => return Ok(None),
     };
 
-    // Step 3 — messaging gateway.
+    // Step 3, messaging gateway.
     let gateway = match collect_gateway(terminal)? {
         Some(gateway) => gateway,
         None => return Ok(None),
     };
 
-    // Step 4 — mode.
+    // Step 4, mode.
     let mode_options = [
         Opt::new(
             "Genie, interactive",
@@ -294,7 +294,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 5 — the interface. Purely how the terminal looks: the same Wizard
+    // Step 5, the interface. Purely how the terminal looks: the same Wizard
     // commands, onboarding, providers and keys under every one of them, which
     // is what the detail line has to say, because "Claude Code" in a list of
     // options otherwise reads as a choice of *agent*.
@@ -314,7 +314,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 6 — web search backend (used by the `web_search` tool). DuckDuckGo
+    // Step 6, web search backend (used by the `web_search` tool). DuckDuckGo
     // needs no key; the keyed backends prompt for one; xAI reuses an existing
     // sign-in when present so the user is not asked to authenticate twice.
     let (web_search_backend, web_search_api_key) = match collect_web_search(terminal)? {
@@ -322,7 +322,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
         None => return Ok(None),
     };
 
-    // Step 7 — optional: import artifacts from an existing Claude Code install.
+    // Step 7, optional: import artifacts from an existing Claude Code install.
     // Only shown when `~/.claude` exists. Esc here skips the import (the rest of
     // the config is already complete) rather than aborting onboarding.
     let claude_import = if import::claude_home().is_some() {
@@ -749,7 +749,7 @@ fn collect_llamacpp(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     }))
 }
 
-/// Model rows for the BYOM — Ollama picker: models already pulled first (a
+/// Model rows for the BYOM, Ollama picker: models already pulled first (a
 /// model created with `ollama create` shows up here), then the
 /// hardware-suggested tier and the remaining known tiers, which Wizard pulls
 /// on first run when missing.
@@ -1199,8 +1199,8 @@ fn print_summary(config: &Config) {
     println!("Next steps:");
 
     // The two backends with something on this machine to say a word about are
-    // still named here, because the advice is about *their* artifacts — a GGUF
-    // file, an `ollama pull` — and there is nothing on a descriptor that would
+    // still named here, because the advice is about *their* artifacts, a GGUF
+    // file, an `ollama pull`, and there is nothing on a descriptor that would
     // let a stranger's local backend produce it. Everything past them is
     // generated from the descriptor, so a new cloud provider gets the right
     // closing line without touching this function.
@@ -1453,8 +1453,8 @@ mod tests {
         // than drawing an empty picker.
         assert!(provider_choices(&[]).is_empty());
 
-        // One backend: its rows and no others. Anthropic is the narrowest —
-        // one kind, one row — so it is the sharpest version of the claim.
+        // One backend: its rows and no others. Anthropic is the narrowest,
+        // one kind, one row, so it is the sharpest version of the claim.
         let anthropic = provider_choices(&[ProviderKind::ANTHROPIC]);
         assert_eq!(anthropic.len(), 1);
         assert_eq!(anthropic[0].label, "Anthropic (Claude)");

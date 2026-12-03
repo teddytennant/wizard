@@ -9,7 +9,7 @@
 //!
 //! The process manager was `src/llm/server.rs` and the installer was
 //! `src/local_setup.rs`, both core, and the descriptor's `prepare` hook reached
-//! into them — plugin to core, which the boundary allows. Moving them out of
+//! into them, plugin to core, which the boundary allows. Moving them out of
 //! core turned that into an edge between two plugins, which it does not.
 //!
 //! Three ways out were on the table: a kernel service the provider injects, a
@@ -24,7 +24,7 @@
 //! process name is not `llama-server`. A seam between that and this file would
 //! be a cargo flag choosing which half of llama.cpp you get, and a build that
 //! chose wrong would keep answering to `kind = "llamacpp"` while quietly no
-//! longer starting anything — degrading in behaviour rather than in presence,
+//! longer starting anything, degrading in behaviour rather than in presence,
 //! which is the one degrade path `docs/plugins.md` does not have.
 //!
 //! What genuinely was shared went the other way, into core, where the other
@@ -36,8 +36,8 @@
 //! them here would have been the `src/tools/http.rs` mistake: a build without
 //! this plugin losing something that was never its.
 //!
-//! What core kept of the seam itself is [`crate::llm::server`] — a three-method
-//! trait and a name — so `/server` still works on every surface without any of
+//! What core kept of the seam itself is [`crate::llm::server`], a three-method
+//! trait and a name, so `/server` still works on every surface without any of
 //! them naming this plugin.
 //!
 //! `llama-server` exposes the OpenAI-compatible Chat Completions API under
@@ -92,7 +92,7 @@ pub struct LlamaCppProvider {
     /// GGUF it was started with regardless of the requested model.
     model: String,
     /// OpenAI-compatible client bound to `{base_url}/v1`, handling chat
-    /// streaming and `/v1/models`. Keyless — llama-server needs no auth.
+    /// streaming and `/v1/models`. Keyless, llama-server needs no auth.
     inner: OpenAiProvider,
     /// Cached result of the `GET /props` context-window probe (`n_ctx`).
     /// Probed once per provider instance; a failed probe caches `None`.
@@ -130,8 +130,8 @@ impl LlamaCppProvider {
     }
 
     /// Probe llama-server's `GET /props` for the loaded model's context size
-    /// (`default_generation_settings.n_ctx`). Any failure — server down,
-    /// older server without the endpoint, unexpected shape — yields `None`.
+    /// (`default_generation_settings.n_ctx`). Any failure, server down,
+    /// older server without the endpoint, unexpected shape, yields `None`.
     async fn fetch_n_ctx(&self) -> Option<u32> {
         let response = self
             .http
@@ -254,7 +254,7 @@ impl LlmProvider for LlamaCppProvider {
 /// How `kind = "llamacpp"` is registered.
 ///
 /// The `prepare` hook is the interesting half. `llama-server` is a process on
-/// this machine, and Wizard starts it when nothing answers — logic that used
+/// this machine, and Wizard starts it when nothing answers, logic that used
 /// to be open-coded, identically, in `app::session::try_provider` and in
 /// `agent::build_client`, both of which had to know that llama.cpp
 /// specifically needs a spawn. Both now just run the descriptor's hook, and

@@ -1,7 +1,7 @@
 //! Session-scoped image store under `~/.wizard/images/<session>/`.
 //!
-//! Every image that passes through a turn — returned by a tool, or produced by
-//! the model itself — is written here as a real file before the surfaces are
+//! Every image that passes through a turn, returned by a tool, or produced by
+//! the model itself, is written here as a real file before the surfaces are
 //! told about it, so a renderer never has to re-derive a path or handle base64:
 //!
 //! ```text
@@ -12,8 +12,8 @@
 //! same image saved twice (a model that repeats itself, a session resumed and
 //! replayed) lands on the same file instead of accumulating copies.
 //!
-//! The base64 stays in the model's [`ChatMessage`](crate::llm::ChatMessage) —
-//! a vision model needs it in history — but the surfaces only ever see an
+//! The base64 stays in the model's [`ChatMessage`](crate::llm::ChatMessage),
+//! a vision model needs it in history, but the surfaces only ever see an
 //! [`ImageRef`], which is a path. The TUI prints it when the terminal cannot
 //! draw; the GUI links to it for "open full size".
 
@@ -54,7 +54,7 @@ impl ImageStore {
         Ok(Self::in_dir(Config::images_dir()?.join(session_id)))
     }
 
-    /// A store rooted at `dir` — for callers that own their own root (tests,
+    /// A store rooted at `dir`, for callers that own their own root (tests,
     /// and any surface that keeps images outside `~/.wizard`).
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
@@ -102,7 +102,7 @@ impl ImageStore {
     ///
     /// Returns `(images, refs)`. Persistence is best-effort: an image that
     /// cannot be written is still returned (the model gets it either way, from
-    /// the base64 in history) but carries no path and no ref — a full disk
+    /// the base64 in history) but carries no path and no ref, a full disk
     /// costs the surfaces their copy, never the turn.
     pub fn save_all(&self, images: Vec<Image>) -> (Vec<Image>, Vec<ImageRef>) {
         let mut kept = Vec::with_capacity(images.len());

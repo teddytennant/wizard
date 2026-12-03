@@ -63,7 +63,7 @@ pub(super) async fn build_agent(
         SessionTarget::Latest => open_latest_or_fresh()?,
         SessionTarget::Id(id) => match Session::open_by_id(&sessions_dir, &id)? {
             Some(session) => session,
-            // The id vanished (deleted, or empty after a fallback) — degrade
+            // The id vanished (deleted, or empty after a fallback), degrade
             // to the latest session rather than silently starting blank.
             None => open_latest_or_fresh()?,
         },
@@ -116,7 +116,7 @@ pub(super) fn spawn_session_rebuild(
     // `App::rebuilding` is cleared only by the `AgentRebuilt` below, and while
     // it is set the main loop refuses to start any turn. A panic in here
     // (session decode, a provider client's model probe) therefore did not just
-    // lose the rebuild — it made every later message queue silently, forever.
+    // lose the rebuild, it made every later message queue silently, forever.
     // See [`crate::tui::app::recover::spawn_answering`].
     super::recover::spawn_answering(
         notify,
@@ -220,14 +220,14 @@ const BYOP_ENV_FALLBACKS: &[(&str, ProviderKind, &str, &str, &str)] = &[
 /// Resolve a working LLM client at startup. The active provider is tried
 /// first. A failing *local* backend (llama.cpp not installed, server not
 /// running, no model file, …) is not fatal: Wizard falls back to
-/// bring-your-own-provider — any configured cloud provider, then one
+/// bring-your-own-provider, any configured cloud provider, then one
 /// synthesized from a standard API-key env var, then (interactively) the
 /// onboarding wizard. The chosen fallback becomes the active provider in the
 /// in-memory config so the session's picker and status bar reflect it; only
 /// onboarding persists anything to disk.
 pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmProvider>> {
     let active = config.active();
-    // Cloud provider: build the client (cheap — it just reads cached
+    // Cloud provider: build the client (cheap, it just reads cached
     // credentials) and return immediately. The health probe is a network
     // round-trip that would block the first paint, so `run_tui` runs it in the
     // background and surfaces a failure as a notice. A *build* error is a config

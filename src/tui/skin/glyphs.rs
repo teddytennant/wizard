@@ -13,9 +13,9 @@ use super::Skin;
 /// Which glyph table is in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Set {
-    /// `◆` `╰` `●` `✕` — the default.
+    /// `◆` `╰` `●` `✕`, the default.
     Core,
-    /// `✦` `⎿` — kitty, Ghostty, WezTerm, iTerm2.
+    /// `✦` `⎿`, kitty, Ghostty, WezTerm, iTerm2.
     Rich,
     /// `*` `` ` `` `o` `x` — `WIZARD_GLYPHS=ascii`.
     Ascii,

@@ -5,7 +5,7 @@
 //! A dependency audit picked this one because core does not reference it at
 //! all: nothing outside `src/tools/registry.rs` named the three tool types,
 //! and the registry names every tool. What the audit also found is why this
-//! file is smaller than the `src/tools/web.rs` it came out of — the HTTP
+//! file is smaller than the `src/tools/web.rs` it came out of, the HTTP
 //! plumbing underneath the tools has three callers and only one of them is a
 //! tool.
 //!
@@ -22,7 +22,7 @@
 //! model can call `web_fetch`, and a build with `--no-default-features` still
 //! grants `Capability::Network` and still downloads images. Moving the
 //! plumbing here would mean those two silently lost their SSRF guard on the
-//! day somebody left this feature out — which is exactly the failure the
+//! day somebody left this feature out, which is exactly the failure the
 //! plugin boundary is supposed to make impossible rather than merely
 //! unlikely.
 //!
@@ -38,14 +38,14 @@
 //! predicate. `mesh` is on its way out of core too, so that was a
 //! plugin-to-plugin edge waiting to happen; the table moved down into
 //! [`crate::platform::text`] and both callers ask core. Nothing about the table changed
-//! — what is invisible is a property of Unicode, not of the mesh.
+//! what is invisible is a property of Unicode, not of the mesh.
 //!
 //! # What is still core about the web
 //!
 //! `[web]` in `config.toml` ([`WebConfig`](crate::config::WebConfig)) and its
 //! `ToolContext::web` carrier. `allow_local` and `fetch_max_bytes` are
-//! promises about what the *process* does on the network — the host bridge
-//! honours them with no web tool compiled in at all — rather than settings for
+//! promises about what the *process* does on the network, the host bridge
+//! honours them with no web tool compiled in at all, rather than settings for
 //! one tool. A build without `tool-web` still reads them and still obeys them.
 //!
 //! All three tools are [`ToolAccess::ReadOnly`], so they stay available in
@@ -115,7 +115,7 @@ fn content_region(html: &str) -> &str {
 
 /// Extract the first `<{tag} ...>...</{tag}>` subtree (tags included) from
 /// `html`, matching case-insensitively and accounting for nested elements of
-/// the same name. Returns `None` — meaning "convert the whole document" —
+/// the same name. Returns `None`, meaning "convert the whole document",
 /// when the tag is absent, self-closing, or never closed.
 fn extract_element<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
     let bytes = html.as_bytes();
@@ -295,7 +295,7 @@ struct FetchArgs {
     max_bytes: Option<usize>,
 }
 
-/// `web_fetch` — fetch a URL and return its content, HTML as markdown.
+/// `web_fetch`, fetch a URL and return its content, HTML as markdown.
 pub struct WebFetchTool;
 
 #[async_trait]
@@ -482,21 +482,21 @@ pub trait SearchBackend: Send + Sync {
 /// Send a search-backend request, following redirects by hand.
 ///
 /// Every client here comes from [`web_client`], which does not follow
-/// redirects at all — reqwest's policy callback is synchronous and cannot run
+/// redirects at all, reqwest's policy callback is synchronous and cannot run
 /// the resolving SSRF check, so the chain is always walked in the open. And
 /// `error_for_status` does not consider 3xx an error. Together those meant a
 /// redirected search parsed the *redirect's* body and reported success with
 /// nothing in it: the DuckDuckGo backend, which is the default and the one
 /// that needs no API key, answered a `302` with zero results and no error.
 ///
-/// `build` runs again for each hop, so it has to be repeatable — which is why
+/// `build` runs again for each hop, so it has to be repeatable, which is why
 /// the backends hand over a closure rather than a built request. The method
 /// and body are replayed as-is (browsers downgrade a POST to GET on 301/302;
 /// an API endpoint that redirects its own POST means the resource moved, not
 /// that it wants a GET).
 ///
 /// Only hops that stay on the host we were configured for are followed, so
-/// the request's credentials — an API key in a header or in the JSON body —
+/// the request's credentials, an API key in a header or in the JSON body,
 /// are never replayed to a host the operator did not name. A hop off the host
 /// is an error. The point of this function is that it is never silence.
 ///
@@ -535,7 +535,7 @@ where
         // first: `build` calls `.query(…)`, which *appends* through
         // `query_pairs_mut()`, and a `Location` that carries its own query
         // string is replayed as the next hop's base. Sending it as built means
-        // `?q=rust&q=rust` — two values for one parameter, resolved by
+        // `?q=rust&q=rust`, two values for one parameter, resolved by
         // whichever rule the endpoint happens to use.
         let mut request = build(client, url.clone()).build()?;
         drop_duplicate_query_keys(request.url_mut());
@@ -571,8 +571,8 @@ where
 /// Last, not first, because the backend's own `.query(…)` is appended after
 /// whatever the redirect target carried: a `Location` of
 /// `/html/?q=stale&region=us` replayed with `q=rust` must search for `rust`,
-/// while `region=us` — a parameter the endpoint added and the backend knows
-/// nothing about — is kept. A URL with no repeats is left byte-identical
+/// while `region=us`, a parameter the endpoint added and the backend knows
+/// nothing about, is kept. A URL with no repeats is left byte-identical
 /// rather than re-encoded, since round-tripping through `query_pairs` rewrites
 /// spaces and percent-escapes and nothing here is worth that risk.
 fn drop_duplicate_query_keys(url: &mut reqwest::Url) {
@@ -990,8 +990,8 @@ pub struct XaiSearch {
     tool_options: Value,
 }
 
-/// Whole-request timeout for an xAI search. Still generous — the server-side
-/// search loop is slower than a single scrape — but not the multi-minute wait
+/// Whole-request timeout for an xAI search. Still generous, the server-side
+/// search loop is slower than a single scrape, but not the multi-minute wait
 /// it used to be: with a non-reasoning search model a normal query lands in a
 /// few seconds, so anything past this is hung, not thinking.
 const XAI_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
@@ -1338,7 +1338,7 @@ fn extract_results_json(text: &str) -> Option<Vec<SearchResult>> {
 /// straight out of a search backend's answer, and getting a chosen string into
 /// one is a matter of publishing a page. `web_search` and `x_search` were
 /// putting them in the transcript, the session JSONL and `stream-json`
-/// verbatim while `web_fetch` — the same text, one hop earlier — was cleaned.
+/// verbatim while `web_fetch`, the same text, one hop earlier, was cleaned.
 /// One filter on the one function both tools render through, so a third search
 /// tool cannot forget it.
 fn render_results(results: &[SearchResult]) -> String {
@@ -1367,7 +1367,7 @@ struct SearchArgs {
     count: Option<usize>,
 }
 
-/// `web_search` — query the configured search backend.
+/// `web_search`, query the configured search backend.
 pub struct WebSearchTool;
 
 impl WebSearchTool {
@@ -2237,7 +2237,7 @@ mod tests {
     /// gave every web client `Policy::none()`, and nothing was put in their
     /// place. `error_for_status` does not treat 3xx as an error, so the
     /// backend went on to parse the redirect's empty body: `web_search`
-    /// answered "no results" — the honest-looking failure, on the backend that
+    /// answered "no results", the honest-looking failure, on the backend that
     /// is the default and the only one that needs no API key.
     #[tokio::test]
     async fn a_redirected_search_follows_the_hop_rather_than_finding_nothing() {
@@ -2504,7 +2504,7 @@ mod tests {
 
     #[test]
     fn xai_parser_falls_back_to_url_citation_annotations() {
-        // No JSON envelope — recover from annotations on the text part.
+        // No JSON envelope, recover from annotations on the text part.
         let payload = json!({
             "output": [{
                 "content": [{
@@ -2570,7 +2570,7 @@ mod tests {
     ///
     /// Titles, snippets and URLs are written by whoever published the page the
     /// backend indexed, which is anyone. `web_fetch` cleaned its body and these
-    /// two tools — the same text one hop earlier — did not, so a CSI in a
+    /// two tools, the same text one hop earlier, did not, so a CSI in a
     /// result title went into the transcript, the session JSONL and
     /// `stream-json` untouched.
     #[test]
@@ -2959,9 +2959,9 @@ mod tests {
 
     /// The search chain gets the same wall-clock budget the fetch chain does.
     ///
-    /// Separate from the fetch-side test because this is a second walker —
+    /// Separate from the fetch-side test because this is a second walker,
     /// [`send_following_redirects`] rebuilds the request per hop so the query
-    /// can be de-duplicated — and a budget added to one and not the other is
+    /// can be de-duplicated, and a budget added to one and not the other is
     /// exactly the drift two walkers invite.
     #[tokio::test]
     async fn a_search_redirect_chain_is_bounded_in_wall_clock() {

@@ -3,7 +3,7 @@
 //!
 //! The whole design rests on one line of `docs/plugins.md`: "`ctx:inject`
 //! returning `nil` is the composability rule". A plugin that wants the web tool
-//! asks for it and degrades when it is absent, rather than failing to load —
+//! asks for it and degrades when it is absent, rather than failing to load,
 //! which is what makes a `pi` profile a subset of the same tree rather than a
 //! build matrix. So the only shape [`ServiceRegistry::inject`] may have is one
 //! that returns `Option`, and the only failure mode it may have is `None`.
@@ -18,8 +18,8 @@
 //! `ctx.provide("todo", ...)` from Rust, or the composability rule quietly
 //! becomes "whichever language you happen to be in".
 //!
-//! Lua injecting a native service gets `nil`. That is the honest answer — it
-//! cannot call the thing — and it is the same answer it gets for a service
+//! Lua injecting a native service gets `nil`. That is the honest answer, it
+//! cannot call the thing, and it is the same answer it gets for a service
 //! nobody provided, which means a Lua plugin's degrade path already covers it.
 //!
 //! # Callables

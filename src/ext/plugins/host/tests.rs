@@ -1,6 +1,6 @@
 //! The host bridge, driven from a real Lua plugin.
 //!
-//! Every test below loads the same fixture — a plugin directory with a
+//! Every test below loads the same fixture, a plugin directory with a
 //! `manifest.toml` and a `plugin.lua`, exactly as one installed under
 //! `~/.wizard/plugins` — into a kernel whose host is [`WizardHost`], and calls
 //! its tools the way the agent's dispatcher would. Nothing here asserts
@@ -25,7 +25,7 @@ use crate::tools::registry::ToolRegistry;
 ///
 /// One plugin rather than six, because the interesting question is not "does
 /// `wizard.http` work in isolation" but "does a plugin that declared the whole
-/// table get the whole table" — and because the absence rule is only testable
+/// table get the whole table", and because the absence rule is only testable
 /// against the same script loaded under a *smaller* manifest, which is what
 /// the second load below does.
 const FIXTURE: &str = r#"
@@ -320,7 +320,7 @@ async fn a_plugin_fetch_stops_when_the_turn_is_cancelled() {
     host.bind(binding(local_web(&dir).with_cancel(cancel), "").0);
 
     // Nothing is listening on port 1, so a fetch that ignored the handle would
-    // still fail — with a connection error. The message is what tells the two
+    // still fail, with a connection error. The message is what tells the two
     // outcomes apart.
     let err = call(&kernel, "p_fetch", json!({ "url": "http://127.0.0.1:1/" }))
         .await
@@ -347,7 +347,7 @@ async fn a_plugin_model_call_answers_and_is_billed_to_the_agents_tracker() {
     assert_eq!(answer, "forty-two");
 
     // The whole argument for gating `model` behind a capability is that it
-    // spends the user's money, so the spend has to land where `/cost` reads —
+    // spends the user's money, so the spend has to land where `/cost` reads,
     // which is exactly these four counters.
     assert_eq!(usage.session_totals(), (11, 7));
     assert_eq!(usage.session_cache_totals(), (3, 2));
@@ -445,7 +445,7 @@ async fn a_plugin_command_runs_in_the_project_root_with_no_agent_bound() {
     std::fs::write(dir.path.join("marker.txt"), "here").expect("write");
 
     // Deliberately unbound: `process` needs no agent, and the directory it
-    // falls back to is the kernel's project root — the same root a sandboxed
+    // falls back to is the kernel's project root, the same root a sandboxed
     // plugin's file helpers are confined to.
     let out = call(&kernel, "p_run", json!({ "command": "cat marker.txt" }))
         .await
@@ -652,7 +652,7 @@ async fn a_plugin_subagent_is_refused_when_no_agent_is_bound() {
 /// and the `todo` port is where it bites: `ToolContext::todos` is the list the
 /// TUI draws, a plain subagent is deliberately given a *fresh* one
 /// (`subagent::spawn`), and a plugin reaching it through the host would write
-/// the bound agent's list from a subagent's call — the parent's todo band
+/// the bound agent's list from a subagent's call, the parent's todo band
 /// filling up with a subagent's scratch work. Closing the gap means threading
 /// the calling context through `VmRequest` into every `wizard.*` closure,
 /// which capture their host once when the VM is built; that is a kernel change

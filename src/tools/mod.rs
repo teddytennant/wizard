@@ -63,7 +63,7 @@ pub enum ToolKind {
 }
 
 /// How a tool touches the world. Drives the plan-mode read-only gate and
-/// checkpoint snapshots of `Edit`-class targets — never prompting.
+/// checkpoint snapshots of `Edit`-class targets, never prompting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ToolAccess {
     /// Observes only (reads files, queries state).
@@ -79,7 +79,7 @@ pub enum ToolAccess {
 ///
 /// A live `events` channel implies none of them: headless and gateway runs have
 /// one too, streaming to a printer that cannot apply a command. The tool gates
-/// on this so it never reports success for work that would never run — and, on a
+/// on this so it never reports success for work that would never run, and, on a
 /// surface that implements a subset, refuses the rest *in the tool result*,
 /// which is the only place the model reads before the turn ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -88,7 +88,7 @@ pub enum CommandDispatch {
     #[default]
     None,
     /// Every command [`SlashCommand::agent_runnable`](crate::commands::SlashCommand)
-    /// allows — the interactive TUI, which has a surface for all of them.
+    /// allows, the interactive TUI, which has a surface for all of them.
     All,
     /// Only these command names, in a surface whose executor implements a subset
     /// of them (the GUI: `/vim` and the interactive pickers have nowhere to land
@@ -331,7 +331,7 @@ impl ToolContext {
 /// for the same reason: only the surface knows whether there is a person in
 /// front of it, and a tool that guessed would guess wrong in the two directions
 /// that matter. Guessing *yes* in a headless run leaves a child blocked on a
-/// pipe nobody will ever write to, until the timeout kills it — which is worse
+/// pipe nobody will ever write to, until the timeout kills it, which is worse
 /// than today's behaviour, not better. Guessing *no* in the TUI is the bug this
 /// exists to fix.
 ///
@@ -372,7 +372,7 @@ pub struct ToolOutput {
     /// The agent loop takes them from here: it writes them to the session's
     /// image directory, announces them to the surfaces
     /// ([`AgentEvent::Images`](crate::agent::AgentEvent::Images)), and feeds
-    /// them back to the model on a following user message — a `tool`-role
+    /// them back to the model on a following user message, a `tool`-role
     /// message cannot carry image blocks on OpenAI, but a user message can
     /// everywhere (see [`ChatMessage::user_with_images`]).
     pub images: Vec<Image>,
@@ -625,7 +625,7 @@ fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
 /// capture at [`shell::CAPTURE_HEAD_BYTES`] + [`shell::CAPTURE_TAIL_BYTES`]
 /// while the child is still running, so a command that outruns 2 MiB reaches
 /// this function already missing its middle. Saying "full output" there sends
-/// the model looking for lines that were never captured — observed costing a
+/// the model looking for lines that were never captured, observed costing a
 /// run half a minute of reconciling a line count against the script that
 /// printed it. The bytes the capture dropped are marked in the middle of the
 /// file by [`shell::CappedBuffer::into_string`], so the text stays honest to
@@ -661,7 +661,7 @@ fn frame(text: &str, budget: usize) -> (usize, usize) {
 /// - `name` is unique within the registry (MCP tools are namespaced
 ///   `server__tool` on collision).
 /// - `parameters` returns a JSON Schema object; `execute` receives arguments
-///   already validated against nothing — implementations must deserialize
+///   already validated against nothing, implementations must deserialize
 ///   defensively and return [`ToolError::InvalidArgs`] on shape mismatch.
 /// - `access` classifies side effects conservatively: anything not provably
 ///   read-only or a path-addressed edit stays [`ToolAccess::Execute`].
@@ -677,7 +677,7 @@ pub trait Tool: Send + Sync {
     fn parameters(&self) -> serde_json::Value;
 
     /// How this tool touches the world. Drives the plan-mode read-only gate
-    /// and checkpoint snapshots — never prompting.
+    /// and checkpoint snapshots, never prompting.
     fn access(&self) -> ToolAccess {
         ToolAccess::Execute
     }
@@ -748,8 +748,8 @@ mod tests {
         path
     }
 
-    /// One cap for every tool meant one result could inject 30 KB — about
-    /// 7.5k tokens — and then ride along on every step after it. A budget is
+    /// One cap for every tool meant one result could inject 30 KB, about
+    /// 7.5k tokens, and then ride along on every step after it. A budget is
     /// per tool because the tools differ in what their output *is*: a
     /// command's stdout is the answer, a directory listing is a signpost.
     #[test]
@@ -990,7 +990,7 @@ mod tests {
         // untouched, and that is not fussiness. [`hold_sink`] serialises sink
         // *installers*; the sink itself is process-wide, so any other test
         // running concurrently that produces an oversized tool answer spills
-        // into whichever sink is installed — this one. Asserting the directory
+        // into whichever sink is installed, this one. Asserting the directory
         // is empty made this test fail on what some unrelated test did, at a
         // rate that depended on how many tests the suite happened to have.
         let spilled: Vec<String> = std::fs::read_dir(&dir)

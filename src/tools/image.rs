@@ -103,7 +103,7 @@ pub(crate) struct GeneratedImage {
     pub b64_json: Option<String>,
 }
 
-/// `generate_image` — call an OpenAI-compatible images endpoint and write the
+/// `generate_image`, call an OpenAI-compatible images endpoint and write the
 /// result to a local file.
 pub struct GenerateImageTool;
 
@@ -317,7 +317,7 @@ impl Tool for GenerateImageTool {
             // loop writes it to the session's image store, shows it inline in
             // the GUI and TUI, and hands it back to the model, which can then
             // see what it asked for. A payload the carry cap refuses (or a
-            // format we cannot name) is still on disk and still named here —
+            // format we cannot name) is still on disk and still named here,
             // it just does not ride along.
             match crate::llm::Image::from_bytes(&bytes) {
                 Ok(image) => generated.push(image),
@@ -344,7 +344,7 @@ fn resolve_endpoint() -> Result<ImageEndpoint, String> {
         // Still branching on specific kinds, and it is the one place in this
         // refactor where that could not become a descriptor lookup. The
         // question here is "does this backend serve an image API, and under
-        // which credential" — a *capability*, which the descriptor does not
+        // which credential", a *capability*, which the descriptor does not
         // carry. Adding an image field to it to satisfy one tool would put a
         // second, image-shaped protocol on a type whose whole job is the chat
         // one; the right shape is a service the provider plugin provides and
@@ -361,7 +361,7 @@ fn resolve_endpoint() -> Result<ImageEndpoint, String> {
                     auth: ImageAuth::Oauth(source),
                 });
             }
-            // Active is OAuth but no session — try key fallbacks below with
+            // Active is OAuth but no session, try key fallbacks below with
             // this provider's base URL first if a key exists.
             if let Some(endpoint) = api_key_endpoint(
                 &provider.base_url,
@@ -605,7 +605,7 @@ fn download_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 /// Download image bytes from a temporary generation URL. SSRF-guarded: https
-/// only, and the full [`http::check_url`] check — which resolves DNS — on the
+/// only, and the full [`http::check_url`] check, which resolves DNS, on the
 /// URL and on every redirect it leads through.
 ///
 /// The old guard here was neither. It matched local *names* and literal
@@ -861,7 +861,7 @@ mod tests {
     /// reqwest's default follow-10 policy, and the guard was a name/literal-IP
     /// check that ran once on the URL the API returned. So one `302` was the
     /// whole guard: the response body is attacker-influenceable text, and the
-    /// hop it named — the cloud metadata service, say — was fetched and its
+    /// hop it named, the cloud metadata service, say, was fetched and its
     /// answer written to a file in the project. The chain is walked by hand
     /// now, with the resolving check on every hop.
     #[tokio::test]
@@ -892,7 +892,7 @@ mod tests {
 
         // The redirecting hop stands in for the CDN the API named. It is on
         // loopback itself, so the test enters below the URL check and asserts
-        // on what the *redirect* does — the hop the old code followed blind.
+        // on what the *redirect* does, the hop the old code followed blind.
         let hop = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -932,8 +932,8 @@ mod tests {
     /// to `http://…`, and the bytes that got written into the project arrived
     /// in the clear, over a connection anyone on the path could rewrite.
     ///
-    /// The hop here names a public literal IP so that the SSRF guard — which
-    /// would refuse a private one for its own reasons — is not what fails, and
+    /// The hop here names a public literal IP so that the SSRF guard, which
+    /// would refuse a private one for its own reasons, is not what fails, and
     /// the connection is never made: the scheme is judged before the hop.
     #[tokio::test]
     async fn a_redirect_that_downgrades_to_http_is_refused() {

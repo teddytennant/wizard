@@ -1,5 +1,5 @@
 //! MCP *server*: exposes Wizard's native tools over stdio as a Model Context
-//! Protocol server, so any MCP client — Claude Code, Cursor, another Wizard —
+//! Protocol server, so any MCP client, Claude Code, Cursor, another Wizard,
 //! can call Wizard's tools. This is the inverse of the client in [`super`],
 //! which consumes *other* servers' tools; here Wizard is the server.
 //!
@@ -191,7 +191,7 @@ async fn tools_call(
         // error (mirrors how the client decodes remote tool results).
         Ok(output) => Ok(encode_output(output)),
         // A ToolError means the call could not be carried out at all (unknown
-        // tool, unparseable args) — that is a JSON-RPC error.
+        // tool, unparseable args), that is a JSON-RPC error.
         Err(ToolError::UnknownTool(_)) => {
             Err(RpcError::invalid_params(&format!("unknown tool: {name}")))
         }
@@ -204,7 +204,7 @@ async fn tools_call(
 fn encode_output(output: ToolOutput) -> Value {
     let mut content: Vec<Value> = Vec::new();
     // Emit a text block whenever there is text, or when there are no images to
-    // carry the result — a client expects at least one block.
+    // carry the result, a client expects at least one block.
     if !output.content.is_empty() || output.images.is_empty() {
         content.push(json!({ "type": "text", "text": output.content }));
     }

@@ -135,7 +135,7 @@ impl LlmProvider for FailingProvider {
     async fn chat_stream(&self, _request: ChatRequest) -> Result<ChatStream> {
         *self.calls.lock().unwrap() += 1;
         // A transport failure (status None) is transient, so the retry loop
-        // keeps trying — until the breaker trips.
+        // keeps trying, until the breaker trips.
         Err(crate::llm::ProviderError::transport("simulated outage").into())
     }
     async fn context_window(&self, _model: &str) -> Option<u32> {
@@ -173,7 +173,7 @@ fn agent_with(tmp: &TempDir, client: Arc<dyn LlmProvider>, config: Config) -> Ag
 /// through a provider outage, not die of one.
 ///
 /// Continuous mode has no per-turn attempt cap, so the endpoint breaker is the
-/// only thing shaping the climb — and it used to end it. Eight consecutive
+/// only thing shaping the climb, and it used to end it. Eight consecutive
 /// failures is about ten minutes on the default ladder, so a provider blip
 /// longer than a coffee break ended a mission that had been running for hours,
 /// with nobody around to restart it. Now the turn waits the outage out.
@@ -276,7 +276,7 @@ fn test_png() -> Image {
     Image::from_bytes(&bytes).expect("a PNG")
 }
 
-/// A live chunk carrying a generated image — what an image-capable provider
+/// A live chunk carrying a generated image, what an image-capable provider
 /// emits on [`ChatChunk::images`].
 fn image_chunk(images: Vec<Image>) -> ChatChunk {
     ChatChunk {
@@ -353,7 +353,7 @@ async fn model_generated_images_reach_history_disk_and_the_surfaces() {
     let (tx, mut rx) = mpsc::channel(64);
     agent.run_turn("draw a cat", tx).await.expect("turn ok");
 
-    // In history, on the assistant message, as base64 — a vision model
+    // In history, on the assistant message, as base64, a vision model
     // needs it there on the next turn.
     let assistant = agent
         .history()
@@ -577,7 +577,7 @@ fn usage_chunk(content: &str, prompt_tokens: u64, completion_tokens: u64) -> Cha
 
 /// [`usage_chunk`] whose prompt was partly served from the provider's cache.
 ///
-/// `prompt_tokens` is the whole prompt, cached portion included — the shape
+/// `prompt_tokens` is the whole prompt, cached portion included, the shape
 /// [`CacheTokens`] documents and the one every adapter reconciles to before
 /// the chunk leaves it.
 fn cached_usage_chunk(
@@ -613,7 +613,7 @@ fn reasoning_usage_chunk(
 /// `Sender` into a process-wide slot that outlives the turn, so the channel
 /// stayed open until some *other* agent in the process happened to bind and
 /// free it. `plugins::fleet::run_collect_text` drains until `recv` returns
-/// `None`, so a fleet planning turn hung — reliably when it ran alone, not at
+/// `None`, so a fleet planning turn hung, reliably when it ran alone, not at
 /// all when it ran beside enough other tests. A hang whose presence depends on
 /// the rest of the suite is the worst kind, so it is pinned here rather than
 /// left to the shape of a test run.
@@ -1007,8 +1007,8 @@ fn pause_the_loop(root: &Path) {
 /// A paused run still answers Ctrl-C and still stops at `--max-hours`.
 ///
 /// `pause` parked the loop in a two-second sleep and re-read the file,
-/// observing nothing else. So a `pause` left behind — by an operator who went
-/// home, or by a script that crashed before writing the release — outlived
+/// observing nothing else. So a `pause` left behind, by an operator who went
+/// home, or by a script that crashed before writing the release, outlived
 /// Ctrl-C and ran straight through the deadline, indefinitely: the two checks
 /// that would have ended the run are at the *top* of the step, which a paused
 /// run never reaches.
@@ -1031,7 +1031,7 @@ async fn a_paused_run_still_honors_cancellation_and_the_deadline() {
     );
 
     // A deadline that falls *during* the pause ends it too, without waiting
-    // out the poll interval — the sleep is raced against the deadline, not
+    // out the poll interval, the sleep is raced against the deadline, not
     // merely re-checked after it.
     agent.cancel_handle().clear();
     agent.set_time_budget(Some(crate::agent::budget::TimeBudget::new(
@@ -1834,14 +1834,14 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
 /// The seam this covers was built correctly on both ends and never joined in
 /// the middle: `record_cache` was defined, `ModelPrice` priced a cache read at
 /// 0.1x input and a write at 1.25x, `UsageRecord` carried both counts and
-/// `wizard usage` had a `cached` column — and no production code ever reported
+/// `wizard usage` had a `cached` column, and no production code ever reported
 /// a hit, because `ChatChunk` had nowhere to put the number the adapters were
 /// already decoding. Every turn therefore billed as all-fresh input.
 ///
 /// This drives the whole path in one go: a provider reports a split on its
 /// final chunk, the turn loop hands it to the tracker, and the record on disk
-/// carries it and is priced by it. Break any link — drop `ChatChunk::cache`,
-/// stop calling `record_cache`, stop passing the counts to `estimate_cost` —
+/// carries it and is priced by it. Break any link, drop `ChatChunk::cache`,
+/// stop calling `record_cache`, stop passing the counts to `estimate_cost`,
 /// and one of the three blocks below fails.
 #[tokio::test]
 async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
@@ -1923,7 +1923,7 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
     //      1,000 output     x $25.00  = $0.025
     //                                 = $0.12625
     //    Billed as all-fresh input the same turn is 100,000 x $5.00 + output
-    //    = $0.525, which is 4.2x too much — and up to 10x on the cached
+    //    = $0.525, which is 4.2x too much, and up to 10x on the cached
     //    portion alone.
     let billed = record.cost_usd.expect("a priced record");
     assert!((billed - 0.126_25).abs() < 1e-9, "{record:?}");
@@ -2415,7 +2415,7 @@ async fn context_pressure_bands_follow_window_fill() {
 async fn byte_threshold_never_trips_critical_when_window_is_known() {
     // Regression: with a large known window, the byte proxy (sized for
     // unknown-window setups) used to force `critical` at a few percent of
-    // real fill — nagging "call compact now" while compact_now had nothing
+    // real fill, nagging "call compact now" while compact_now had nothing
     // to fold. A known window makes the reported prompt authoritative.
     let provider = ScriptedProvider::with_context_window(vec![], 500_000);
     let tmp = TempDir::new();
@@ -2574,8 +2574,8 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
             .any(|m| m.text().contains("[Compacted progress summary]")),
         "mid-turn compaction happened"
     );
-    // The in-flight turn's tail — the big tool result the model is
-    // reasoning about — survived verbatim.
+    // The in-flight turn's tail, the big tool result the model is
+    // reasoning about, survived verbatim.
     assert!(
         agent
             .history
@@ -2887,7 +2887,7 @@ async fn spawn_subagent_background_returns_immediately_and_reports_on_a_later_tu
     let tmp = TempDir::new();
 
     // The subagent gets its own scripted provider so its chat_stream
-    // calls can't race the parent's — they're decoupled queues.
+    // calls can't race the parent's, they're decoupled queues.
     let sub_provider = ScriptedProvider::new(vec![vec![final_chunk("found the answer")]]);
     let sub_hooks = Arc::new(HookEngine::new(
         Vec::new(),
@@ -3453,7 +3453,7 @@ async fn side_question_answers_without_touching_history_or_session() {
         .expect("side question answers");
     assert_eq!(answer, "forty-two");
 
-    // History and the session file are untouched — that is the whole point.
+    // History and the session file are untouched, that is the whole point.
     assert_eq!(agent.history().len(), before, "history unchanged");
     let session_bytes_after = std::fs::metadata(agent.session().path())
         .map(|m| m.len())
@@ -3657,7 +3657,7 @@ async fn a_transient_stream_failure_emits_stream_retrying_then_recovers() {
 #[tokio::test]
 async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     // The summarization call streams an empty reply, which counts as a
-    // summary failure — the middle span is dropped instead, and a note in its
+    // summary failure, the middle span is dropped instead, and a note in its
     // place says so.
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("")]]);
     let extra = KEEP_RECENT + 5;
@@ -3849,7 +3849,7 @@ async fn ultra_guidance_lives_for_one_turn_and_is_never_persisted() {
 }
 
 /// Provider that raises the parent's cancel handle as soon as it is asked
-/// for a completion, and then never answers — the interrupt that arrives
+/// for a completion, and then never answers, the interrupt that arrives
 /// while the ultra fan-out is mid-stream, which is when a user is most
 /// likely to press Ctrl-C (nothing streams during the pre-phase).
 struct CancelOnCallProvider {
@@ -4147,13 +4147,13 @@ fn a_dropped_claim_leaves_the_gate_unanswered() {
 /// These accessors exist for exactly one reason: a turn takes the `Agent` out
 /// of its slot, so anything a surface needs *during* a turn has to be a cloned
 /// `Arc` it took beforehand. An accessor of this kind with no caller is not
-/// harmless dead code — it is a feature that silently does not work at the one
+/// harmless dead code, it is a feature that silently does not work at the one
 /// moment it was built for, and it reads as finished because the accessor,
 /// the registry and the tests around them are all present and green.
 ///
 /// `task_registry` was exactly that. It shipped with the background-task
 /// registry and was never called: `App` took `subagent_registry` and not this
-/// one, so `/bashes` answered "unavailable while a turn is running" — during a
+/// one, so `/bashes` answered "unavailable while a turn is running", during a
 /// turn, which is the only time a background task exists to list.
 ///
 /// `background_gate` was the same failure taken all the way. The gate, its
@@ -4203,9 +4203,9 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 
 /// Exactly one function composes a session's tool registry.
 ///
-/// The TUI used to have a second copy of `build_tool_registry` — same native +
+/// The TUI used to have a second copy of `build_tool_registry`, same native +
 /// scripted + MCP + spawner composition, a helper of its own for `evolve` and
-/// `publish` — and every tool added to the shared builder had to be remembered
+/// `publish`, and every tool added to the shared builder had to be remembered
 /// in it. `run_code` was not, so `code_mode = true` worked on `wizard -p`, ACP,
 /// the gateway and the GUI and did nothing at all on the default surface, with
 /// no refusal and no message, and `/reload` came back through the same copy.
@@ -4277,7 +4277,7 @@ fn advertises(registry: &ToolRegistry, name: &str) -> bool {
 ///
 /// `specs()` is the sole input to the native `tools` array and to
 /// `render_tool_protocol`, which is the JSON fallback's roster, so there is no
-/// second place to remember — but that is a property worth asserting rather
+/// second place to remember, but that is a property worth asserting rather
 /// than assuming, because a disabled code mode has to be byte-identical to a
 /// build without it.
 #[tokio::test]
@@ -4456,7 +4456,7 @@ async fn code_mode_registers_when_enabled() {
 ///
 /// Without this, switching to a small local model leaves a tool whose argument
 /// is a multi-line Lua program advertised on the JSON fallback protocol, which
-/// does not fail loudly — it stalls the turn.
+/// does not fail loudly, it stalls the turn.
 #[test]
 fn switching_to_a_fallback_model_removes_run_code_and_switching_back_restores_it() {
     let tmp = TempDir::new();
@@ -4517,7 +4517,7 @@ fn switching_to_a_fallback_model_removes_run_code_and_switching_back_restores_it
 /// That slot is replaced only by the next bind, so without an explicit
 /// release at turn end the clone outlived the turn and the channel never
 /// closed. Every caller that collects a turn by draining until the channel
-/// ends then hung — which is what the fleet's planning turn does, and it hung
+/// ends then hung, which is what the fleet's planning turn does, and it hung
 /// rather than failing, which is the worst shape a bug can take in a suite.
 ///
 /// Asserted with a timeout for exactly that reason: a regression here must

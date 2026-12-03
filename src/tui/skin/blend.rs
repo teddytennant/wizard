@@ -1,7 +1,7 @@
 //! Terminal-background detection and alpha blending.
 //!
-//! What this is for: the `codex` and `grok` skins tint blocks — a user message
-//! sits on a slightly lighter slab, a tool block on a slightly darker one —
+//! What this is for: the `codex` and `grok` skins tint blocks, a user message
+//! sits on a slightly lighter slab, a tool block on a slightly darker one,
 //! and a tint is only meaningful *relative to the background it sits on*. A
 //! hard-coded `#2a2a2a` slab is invisible on a dark theme and a black bar on a
 //! light one. So a tint here is an **alpha over the terminal's own
@@ -23,7 +23,7 @@ use ratatui::style::Color;
 /// terminals that report nothing else.
 ///
 /// The escape-sequence route (OSC 11) means putting the terminal in raw mode,
-/// writing a query, and racing a reply against a timeout on every start — for
+/// writing a query, and racing a reply against a timeout on every start, for
 /// a cosmetic slab. `COLORFGBG` is already set by a good share of terminals
 /// (xterm, konsole, rxvt, and anything that inherits their profile), and this
 /// is the explicit override for the rest.
@@ -32,7 +32,7 @@ pub const ENV_BG: &str = "WIZARD_BG";
 /// The terminal's background color, if it can be known.
 ///
 /// Order: `WIZARD_BG` (an `#rrggbb` the user set), then `COLORFGBG` (which
-/// reports palette *indices*, not colors — see [`indexed_to_rgb`]), then nothing.
+/// reports palette *indices*, not colors, see [`indexed_to_rgb`]), then nothing.
 pub fn terminal_bg() -> Option<(u8, u8, u8)> {
     if let Ok(raw) = std::env::var(ENV_BG)
         && let Some(rgb) = parse_hex(raw.trim())
@@ -61,7 +61,7 @@ fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
 /// A representative RGB value for one of the 256 palette slots.
 ///
 /// Only approximate for 0-15, because those sixteen are whatever the user's
-/// color scheme says they are and no program can know it — which is the whole
+/// color scheme says they are and no program can know it, which is the whole
 /// reason a tint is computed against this rather than assumed. The xterm
 /// defaults are close enough to decide "dark or light", which is all the
 /// blend below needs from the low slots. Same mapping grok-build uses in
@@ -188,13 +188,13 @@ impl Tint {
     /// often:
     ///
     /// 1. **Blended against the real background**, when the environment says
-    ///    what that is. This is the only route that adapts — the slab lifts
+    ///    what that is. This is the only route that adapts, the slab lifts
     ///    off a dark terminal and settles onto a light one.
     /// 2. **The theme's declared color** otherwise. Wizard cannot ask the
     ///    terminal directly: that means writing an escape query and blocking
     ///    on the reply, which this codebase removed once already for hanging
     ///    the TUI at startup. So the theme names a value, and it renders.
-    /// 3. **Nothing**, when the theme declares `reset` — which is what both
+    /// 3. **Nothing**, when the theme declares `reset`, which is what both
     ///    house themes do, and how the default look keeps its rule of never
     ///    painting a background.
     pub fn resolve(self) -> Option<Color> {

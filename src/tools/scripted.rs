@@ -1,11 +1,11 @@
 //! Scripted tools: agent-authored scripts under `~/.wizard/tools/`
 //! (the Hermes `execute_code` analog). Each tool is a script file plus a
 //! sibling `<name>.toml` manifest; `/evolve` writes them and `/reload`
-//! picks them up — no rebuild.
+//! picks them up, no rebuild.
 //!
 //! **Default runtime is embedded LuaJIT.** A `.lua` script (or
 //! `runtime = "luajit"`) runs in-process through the just-in-time compiler
-//! Wizard ships — no external interpreter on `PATH`, no Node/Python tax.
+//! Wizard ships, no external interpreter on `PATH`, no Node/Python tax.
 //! Shell/Python/JS tools still work when the manifest sets an external
 //! `interpreter`.
 
@@ -402,7 +402,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_field_forces_luajit_even_for_non_lua_extension() {
         let tmp = TempDir::new();
-        // Deliberately not .lua — runtime wins.
+        // Deliberately not .lua, runtime wins.
         std::fs::write(tmp.0.join("weird.tool"), "return args.n + 1\n").unwrap();
         std::fs::write(
             tmp.0.join("weird.toml"),

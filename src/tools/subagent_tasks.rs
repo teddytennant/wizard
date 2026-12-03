@@ -235,7 +235,7 @@ impl SubagentTaskRegistry {
     ///
     /// The split exists so the caller can announce the run (emit
     /// `AgentEvent::SubagentRunStarted`, which carries this id) *before* the
-    /// subagent starts emitting into it — `attach` can begin executing the
+    /// subagent starts emitting into it, `attach` can begin executing the
     /// future on another worker thread the instant it is called.
     pub fn reserve(&self, name: &str, task: &str) -> u32 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -330,8 +330,8 @@ impl SubagentTaskRegistry {
     }
 
     /// Abort a running subagent. Returns false when the id is unknown or the
-    /// run already finished. A killed run is marked reported — the killer
-    /// already knows — so it is never drained as a notification.
+    /// run already finished. A killed run is marked reported, the killer
+    /// already knows, so it is never drained as a notification.
     pub fn kill(&self, id: u32) -> bool {
         let mut entries = self.lock();
         let Some(entry) = entries.get_mut(&id) else {
@@ -409,7 +409,7 @@ struct SubagentStatusArgs {
 /// never returns cannot be told from a hang.
 const WAIT_CAP: Duration = Duration::from_secs(600);
 
-/// `subagent_status` — state (and report, once finished) of background
+/// `subagent_status`, state (and report, once finished) of background
 /// subagents, mirroring `task_output` for background shell tasks.
 pub struct SubagentStatusTool;
 
@@ -502,7 +502,7 @@ struct SubagentKillArgs {
     id: u32,
 }
 
-/// `subagent_kill` — abort a running background subagent.
+/// `subagent_kill`, abort a running background subagent.
 pub struct SubagentKillTool;
 
 #[async_trait]
@@ -593,7 +593,7 @@ mod tests {
             done("found X", 3)
         });
         assert_eq!(id, 1);
-        // Not finished yet — `spawn` must not block on the future.
+        // Not finished yet, `spawn` must not block on the future.
         assert!(registry.drain_completed().is_empty());
 
         let drained = wait_drained(&registry).await;

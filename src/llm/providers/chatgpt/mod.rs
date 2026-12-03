@@ -122,7 +122,7 @@ impl ChatgptTokens {
         Ok((tokens.access_token, tokens.account_id))
     }
 
-    /// Force a refresh after a 401 — unless somebody already did.
+    /// Force a refresh after a 401, unless somebody already did.
     ///
     /// The 401 being reacted to happened strictly before this call started, so
     /// a refresh that *completed* after it started has already replaced the
@@ -130,7 +130,7 @@ impl ChatgptTokens {
     /// refresh is not an optimization: OpenAI rotates the refresh token, so a
     /// burst of parallel subagents meeting one expiry would queue N refreshes
     /// here, each spending a grant the previous one had just superseded, and
-    /// the first to be judged stale comes back as a [`RevokedGrant`] — which
+    /// the first to be judged stale comes back as a [`RevokedGrant`], which
     /// *deletes the token file* and signs the user out of a session that was
     /// perfectly valid.
     ///
@@ -892,7 +892,7 @@ struct SseState<S> {
     /// `response.incomplete`, `response.failed`, or the `[DONE]` sentinel.
     /// EOF also sets [`SseState::done`], and separating the two is what stops
     /// a connection cut mid-generation from being handed to the agent as a
-    /// complete, shorter reply — a success it has no reason to retry.
+    /// complete, shorter reply, a success it has no reason to retry.
     terminated: bool,
     /// Why the reply ended, when the endpoint said it ended early.
     done_reason: Option<String>,
@@ -1706,7 +1706,7 @@ mod tests {
     /// The cached share of the prompt has to leave the adapter, because this
     /// client sends `store: false` and re-sends the whole conversation on
     /// every step of every turn. That re-send is the cached prefix, so on a
-    /// multi-step turn most of the input is a cache read — and billing it as
+    /// multi-step turn most of the input is a cache read, and billing it as
     /// fresh input is the difference between a plausible cost column and one
     /// several times too large.
     #[tokio::test]
@@ -1773,8 +1773,8 @@ mod tests {
         assert_eq!(last.reasoning_eval_count, None);
     }
 
-    /// A stream that reports no `input_tokens_details` — an older API
-    /// version, a proxy — prices as all-fresh rather than guessing.
+    /// A stream that reports no `input_tokens_details`, an older API
+    /// version, a proxy, prices as all-fresh rather than guessing.
     #[tokio::test]
     async fn a_response_without_a_cache_breakdown_prices_as_all_fresh() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -1876,7 +1876,7 @@ mod tests {
     /// failure, not a short answer.
     ///
     /// It used to be flushed into a clean `done: true` carrying whatever had
-    /// arrived — a well-formed completion the agent ends the turn on, with no
+    /// arrived, a well-formed completion the agent ends the turn on, with no
     /// error anywhere. That is what "it randomly stops" looks like from the
     /// user's side, so the cut has to be typed and transient instead.
     #[tokio::test]

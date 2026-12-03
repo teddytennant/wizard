@@ -1,9 +1,9 @@
 //! The seam `/server` goes through, when some plugin owns a model server's
 //! process.
 //!
-//! The lifecycle itself — finding `llama-server`, downloading a GGUF, spawning
+//! The lifecycle itself, finding `llama-server`, downloading a GGUF, spawning
 //! the process detached in its own group, recording its PID so a later stop
-//! kills that process and never an unrelated one — is llama.cpp's plugin
+//! kills that process and never an unrelated one, is llama.cpp's plugin
 //! (`crate::llm::providers::llamacpp::server`, `--features provider-llamacpp`). What
 //! stays here is the two things core needs to hold: the *shape* of "something
 //! that starts and stops a local model server", and the lookup that finds one
@@ -18,12 +18,12 @@
 //! `--n-gpu-layers` and a `.gguf` path; the installer downloads from
 //! `ggml-org/llama.cpp`'s release assets; `stop` refuses to signal a PID whose
 //! process name is not `llama-server`; and `/server` has always answered "the
-//! active provider is X — /server only manages a local llama.cpp server" to
+//! active provider is X, /server only manages a local llama.cpp server" to
 //! everything else.
 //!
-//! So the edge `docs/plugins.md` predicted here — a provider plugin reaching
+//! So the edge `docs/plugins.md` predicted here, a provider plugin reaching
 //! into core for `ensure_running`, which becomes plugin-to-plugin the moment
-//! core stops holding it — is not cut. It is **deleted**, because the two
+//! core stops holding it, is not cut. It is **deleted**, because the two
 //! things it ran between were one thing. A separate `local-server` feature was
 //! the alternative and is worse in a specific way rather than merely less tidy:
 //! a `provider-llamacpp` built without it would still register
@@ -36,8 +36,8 @@
 //! # What is left, and who asks
 //!
 //! Three questions and a name. The `/server` command is a built-in in
-//! `COMMANDS` and stays one — its row is core's, its verbs are core's, and it
-//! keeps parsing on every build — and its *body* on all three surfaces that
+//! `COMMANDS` and stays one, its row is core's, its verbs are core's, and it
+//! keeps parsing on every build, and its *body* on all three surfaces that
 //! have one (the TUI, the window, the gateway) is now: ask the registry whether
 //! the active provider owns a server, then ask this lookup for the thing that
 //! runs it, then print what that thing said.
@@ -64,7 +64,7 @@ pub const LOCAL_SERVER: &str = "local-server";
 
 /// Something that owns a local model server's process.
 ///
-/// Three questions, because three is what `/server` asks — and the three that
+/// Three questions, because three is what `/server` asks, and the three that
 /// a user asks return a *sentence* rather than a status enum. That is
 /// deliberate and it is most of why this is a trait rather than four free
 /// functions behind a `#[cfg]`. `Health::Loading`, the state the old enum had
@@ -75,8 +75,8 @@ pub const LOCAL_SERVER: &str = "local-server";
 /// core grow a variant for it. The plugin knows what it is running, so the
 /// plugin writes the line.
 ///
-/// The surface still decides *where* the line goes — the TUI's transcript, a
-/// chat message, the window's log — and, for [`LocalServer::start`], whether to
+/// The surface still decides *where* the line goes, the TUI's transcript, a
+/// chat message, the window's log, and, for [`LocalServer::start`], whether to
 /// await it or spawn it. That split is why `start` takes an owned [`Progress`]
 /// sink: the TUI runs it on a detached task so the composer keeps accepting
 /// keystrokes through a multi-gigabyte download.
@@ -93,7 +93,7 @@ pub trait LocalServer: Send + Sync {
     /// auto-starts its server, and the surface has to know whether it is about
     /// to do that before it says so. A tri-state would push llama.cpp's
     /// "loading" back into core for one caller that treats loading and ready
-    /// identically — both mean "do not start a second one".
+    /// identically, both mean "do not start a second one".
     async fn is_down(&self, provider: &ProviderConfig) -> bool;
 
     /// Bring the server for `provider` up, reporting slow work through
@@ -129,9 +129,9 @@ pub trait LocalServer: Send + Sync {
 /// `Arc::downcast` needs a `Sized` target, so publishing an
 /// `Arc<dyn LocalServer>` would mean the injector naming
 /// `Arc<Arc<dyn LocalServer>>` to get it back. The mesh solved the same problem
-/// by injecting a *factory*; there is nothing to build here — a process manager
+/// by injecting a *factory*; there is nothing to build here, a process manager
 /// reads a PID file and probes a URL, it holds no state a constructor would set
-/// up — so the wrapper is the whole of it.
+/// up, so the wrapper is the whole of it.
 pub struct LocalServerHandle(Box<dyn LocalServer>);
 
 impl LocalServerHandle {
@@ -161,7 +161,7 @@ impl std::fmt::Debug for LocalServerHandle {
 /// [`None`] is the whole contract, exactly as it is for a tee.
 /// In practice a surface reaches this only after `manages_local_server` has
 /// already said the active backend owns a server, and that descriptor comes
-/// from the same plugin — so the two answers agree by construction and the
+/// from the same plugin, so the two answers agree by construction and the
 /// [`None`] arm is defensive. It is still written out rather than `expect`ed,
 /// because "defensive" and "unreachable" are different claims and only one of
 /// them is true here: a second backend could register a descriptor with
@@ -176,13 +176,13 @@ pub fn installed() -> Option<std::sync::Arc<LocalServerHandle>> {
 /// What `/server` says when the active provider is not one whose process
 /// anything here manages.
 ///
-/// Core's own sentence, and it names no backend — which is what lets it be
+/// Core's own sentence, and it names no backend, which is what lets it be
 /// core's. It is reached two ways worth keeping apart in the reader's head but
 /// not in the code: the ordinary case, where the user is on a cloud provider
 /// and `/server` simply does not apply, and the stripped-build case, where the
 /// local backend is not compiled in and so its `kind` resolves to nothing. Both
-/// leave the user in the same place — this command has no server to act on, and
-/// the way to give it one is to configure a backend that brings its own — so
+/// leave the user in the same place, this command has no server to act on, and
+/// the way to give it one is to configure a backend that brings its own, so
 /// both get the same line rather than two that differ in a detail the user
 /// cannot act on.
 pub fn not_managed(name: &str, kind: &str) -> String {

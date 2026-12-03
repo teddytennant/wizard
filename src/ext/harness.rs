@@ -2,7 +2,7 @@
 //! harness-evolution loops (e.g. AHE).
 //!
 //! A *harness bundle* is a directory holding the evolvable surface of the
-//! agent as plain files — `system_prompt.md`, `tool_descriptions/<tool>.md`,
+//! agent as plain files, `system_prompt.md`, `tool_descriptions/<tool>.md`,
 //! `skills/<name>/SKILL.md`, `subagents/<name>.toml`. At runtime a bundle is
 //! activated with `--harness-dir` / `$WIZARD_HARNESS_DIR` and each present
 //! file shadows the corresponding compiled default (missing files fall back,
@@ -128,7 +128,7 @@ pub fn export(dir: &Path) -> Result<()> {
 }
 
 /// Bundled (non-user) skill roots: the repo checkout and exe-adjacent
-/// installs — the same discovery as `skills::default_roots` minus the user
+/// installs, the same discovery as `skills::default_roots` minus the user
 /// and harness roots, since export captures compiled defaults only.
 fn bundled_skill_roots() -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
@@ -247,7 +247,7 @@ mod tests {
         assert!(prompt.ends_with('\n'));
 
         // One non-empty description file per compiled-in tool, named after the
-        // tool — the "keep names stable" contract HARNESS.md documents. Built
+        // tool, the "keep names stable" contract HARNESS.md documents. Built
         // the same way the export builds it, plugin tools included, so a build
         // without `tool-web` expects no `web_fetch.md` and finds none.
         let expected: BTreeSet<String> = {

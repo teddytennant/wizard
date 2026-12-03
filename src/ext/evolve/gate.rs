@@ -254,7 +254,7 @@ fn tail_lines(text: &str, n: usize) -> String {
 pub(super) async fn smoke_test(binary: &Path) -> Result<()> {
     // Bounded and group-killed, like the two rungs before it. This starts the
     // freshly built *model-authored* binary, so "it never returns" is a thing
-    // it can choose to do — and it ran blocking, on a tokio worker thread, with
+    // it can choose to do, and it ran blocking, on a tokio worker thread, with
     // no timeout at all. A `--version` that answers is the whole test, so the
     // budget can be short.
     let child = tokio::process::Command::new(binary)
@@ -638,7 +638,7 @@ mod tests {
         // unreachable code: stderr only EOFs once every holder of the write
         // end is gone, so a build script that hangs (and the grandchild this
         // shim forks, which inherits the pipe) parks the drain forever and the
-        // whole deep evolve hangs with it — no revert, no `evolution.jsonl`
+        // whole deep evolve hangs with it, no revert, no `evolution.jsonl`
         // entry. What has to hold is that `build` *returns*, with the timeout
         // verdict, and takes the tree cargo forked with it.
         let tmp = tempfile::tempdir().unwrap();

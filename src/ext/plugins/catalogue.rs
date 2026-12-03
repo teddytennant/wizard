@@ -15,7 +15,7 @@
 //! `use crate::<plugin>`, and this file does not: every row is four string
 //! literals and a `cfg!`. That is exactly the split
 //! [`crate::cli::not_built`] and [`crate::llm::registry::unknown`] already
-//! make — core may hold the *name* a user types and the prose explaining how
+//! make, core may hold the *name* a user types and the prose explaining how
 //! to get the thing behind it, as long as it never names the type or
 //! constructs one. The difference here is only that the sentences are in one
 //! table instead of scattered across the call sites that need them.
@@ -29,8 +29,8 @@
 
 /// Which engine runs the plugin a feature brings.
 ///
-/// The kernel cannot tell these apart once a plugin is loaded — that is the
-/// claim `docs/plugins.md` opens with — but a person deciding whether to edit
+/// The kernel cannot tell these apart once a plugin is loaded, that is the
+/// claim `docs/plugins.md` opens with, but a person deciding whether to edit
 /// one very much can, because it is the difference between needing a Rust
 /// toolchain and needing a text editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,14 +284,14 @@ mod tests {
     /// here: it would load fine, work fine, and be invisible to
     /// `wizard builtins`, which is the one surface whose entire job is to be
     /// complete. Asserted against the *process* kernel rather than against
-    /// [`super::super::compiled_in`] so it covers the scripted plugins too —
+    /// [`super::super::compiled_in`] so it covers the scripted plugins too,
     /// they are a second table and would otherwise need a second test that
     /// somebody would forget in the same way.
     ///
     /// Only first-party plugins are checked. A plugin somebody dropped in
     /// `~/.wizard/plugins` has no cargo feature and must not be in this table,
-    /// and while the test suite never calls [`super::super::boot`] — so none
-    /// should be loaded here — a test that would fail on the contents of a
+    /// and while the test suite never calls [`super::super::boot`], so none
+    /// should be loaded here, a test that would fail on the contents of a
     /// developer's home directory is one nobody trusts the second time.
     #[tokio::test]
     async fn every_compiled_in_plugin_has_a_catalogue_row() {
@@ -314,7 +314,7 @@ mod tests {
     /// the kernel actually holds.
     ///
     /// `plugin-js` is the exception and it is the reason the field is an
-    /// [`Option`] — it is a backend, so there is nothing for the kernel to
+    /// [`Option`], it is a backend, so there is nothing for the kernel to
     /// hold.
     #[tokio::test]
     async fn a_row_that_says_present_names_a_plugin_the_kernel_loaded() {
@@ -348,7 +348,7 @@ mod tests {
     /// Read off the manifest at test time rather than restated, the same trick
     /// `contrib/check-tool-plugins.sh` uses: a feature added to `default` is
     /// covered the day it lands rather than the day somebody remembers this
-    /// file. Only plugin features are compared — `dep:`-only rows are not in
+    /// file. Only plugin features are compared, `dep:`-only rows are not in
     /// `[features]` at all, and the `default` list is the one place both
     /// spellings meet.
     #[test]

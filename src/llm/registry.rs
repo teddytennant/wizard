@@ -4,15 +4,15 @@
 //! twenty-three files, with one `match` in `config.rs` that imported all nine
 //! concrete provider types and constructed them. That shape has a hard
 //! consequence: a provider can only exist if core names it, so no provider can
-//! ever be a plugin. `docs/plugins.md` requires the opposite — "no core module
-//! names a plugin" — and a closed enum is the single largest thing standing in
+//! ever be a plugin. `docs/plugins.md` requires the opposite, "no core module
+//! names a plugin", and a closed enum is the single largest thing standing in
 //! the way.
 //!
 //! So the enum became a string id plus a lookup. A kind is now
 //! [`ProviderKind`], a newtype over the exact string that was already on disk,
-//! and everything the old `match` arms answered — the display name, the
+//! and everything the old `match` arms answered, the display name, the
 //! default key env var, whether a key is needed at all, how to build the
-//! client, how to get the backend ready — is a field on a
+//! client, how to get the backend ready, is a field on a
 //! [`ProviderDescriptor`] that the provider registers for itself.
 //!
 //! # Why the id is the on-disk string and nothing else
@@ -30,7 +30,7 @@
 //! profile that leaves the plugin out, and the config naming it must still
 //! load so the user can `/provider use` something else. That is the same
 //! degrade-when-missing rule `Ctx::inject` follows. Parsing therefore accepts
-//! any non-empty id and the error moves to the point of use — [`unknown`],
+//! any non-empty id and the error moves to the point of use, [`unknown`],
 //! raised by `ProviderConfig::build` and by the two places that validate a
 //! kind typed by a human. The message got better in the move: it lists the
 //! kinds actually installed rather than a hand-maintained literal.
@@ -66,7 +66,7 @@ impl ProviderKind {
         Self(Cow::Borrowed(id))
     }
 
-    /// A kind whose id was computed — read from a config file, typed at a
+    /// A kind whose id was computed, read from a config file, typed at a
     /// prompt, or supplied by a plugin.
     pub fn new(id: impl Into<String>) -> Self {
         Self(Cow::Owned(id.into()))
@@ -97,7 +97,7 @@ impl ProviderKind {
 //     hand-written *lists*: every one of them is filtered by `kinds()`, so a
 //     row is offered only where a plugin registered the kind behind it. What
 //     is left is the label and the sentence beside it, which answer "which of
-//     these should you pick" rather than "what is this backend called" — a
+//     these should you pick" rather than "what is this backend called", a
 //     question no descriptor is asked.
 //   - `tools/image.rs` picks an image endpoint per backend. That belongs on a
 //     capability the descriptor does not have yet; see the module docs there.
@@ -112,7 +112,7 @@ impl ProviderKind {
 // not.
 impl ProviderKind {
     /// Local llama.cpp `llama-server`. The default local backend, and the one
-    /// `Config::active` synthesizes when nothing is configured — so on a build
+    /// `Config::active` synthesizes when nothing is configured, so on a build
     /// without `provider-llamacpp` that synthesized entry resolves to nothing
     /// and says so, which is why the feature is on by default.
     pub const LLAMACPP: Self = Self::known("llamacpp");
@@ -123,7 +123,7 @@ impl ProviderKind {
     pub const OPENAI: Self = Self::known("openai");
     /// Anthropic Messages API. Registered by [`crate::llm::providers::anthropic`],
     /// so on a build without `provider-anthropic` this constant names a kind
-    /// nothing answers to — which is a supported state, not a bug, and is now
+    /// nothing answers to, which is a supported state, not a bug, and is now
     /// true of every constant in this block. A `kind` is a string a user
     /// writes in a file; core may hold the string (to offer it in a menu, to
     /// compare against one that was typed) as long as it never names the type
@@ -158,7 +158,7 @@ impl ProviderKind {
 ///
 /// This module exists because the alternative was `#[cfg(feature = "...")]`
 /// inside onboarding's numbered menu, the TUI provider picker and the settings
-/// sheet's preset table — the hand-written-menu problem this file flagged from
+/// sheet's preset table, the hand-written-menu problem this file flagged from
 /// the registry landing until those three menus were filtered by [`kinds`].
 /// They are now, so a stripped build no longer offers a backend it does not
 /// have; the strings here are what a row that *is* offered prefills its form
@@ -265,7 +265,7 @@ pub enum Credentials {
     /// electricity rather than money.
     Local,
     /// A bearer key, resolved from the configured env var, then
-    /// `default_env`, then `credentials.toml` — see
+    /// `default_env`, then `credentials.toml`, see
     /// [`ProviderConfig::api_key`].
     ApiKey {
         /// The env var consulted when the config names none. `None` for
@@ -302,7 +302,7 @@ pub type BuildFn = Arc<dyn Fn(&ProviderConfig) -> Result<Arc<dyn LlmProvider>> +
 /// Get the backend ready to answer, reporting progress as it goes.
 ///
 /// Owned arguments rather than references because the future has to be
-/// `'static` to be boxed, and this runs once per startup — the clone is
+/// `'static` to be boxed, and this runs once per startup, the clone is
 /// nothing against the process spawn it is about to wait on. The second
 /// argument is the *effective* model, which is not always
 /// `ProviderConfig::model`: an agent built with a `/model` override has to
@@ -428,7 +428,7 @@ impl fmt::Debug for ProviderDescriptor {
 /// A set of descriptors keyed by kind.
 ///
 /// `BTreeMap` because the only thing ever done with the whole set is to list
-/// it for a human — an error message naming the installed kinds, a picker —
+/// it for a human, an error message naming the installed kinds, a picker,
 /// and a list that reorders between runs reads as a bug.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderRegistry {
@@ -499,7 +499,7 @@ impl ProviderRegistry {
 /// inside code that has no business holding a registry handle, and because
 /// there is exactly one set of installed providers per process by
 /// construction. The kernel does not own it for the same reason: a `Kernel` is
-/// instantiable more than once — every kernel test makes its own — while the
+/// instantiable more than once, every kernel test makes its own, while the
 /// set of kinds a config file can name is a property of the process.
 /// `Ctx::provider` writes here and into the kernel's own slot in one step, so
 /// an unload withdraws the kind from both.
@@ -532,7 +532,7 @@ fn write() -> RwLockWriteGuard<'static, ProviderRegistry> {
 /// its own `OnceLock`.
 ///
 /// It is on the read side rather than at startup because `ProviderConfig::build`
-/// is reachable from twenty places, several of which run before any `main` —
+/// is reachable from twenty places, several of which run before any `main`,
 /// unit tests, `wizard doctor`, the settings sheet's probe. "Eagerly at
 /// startup" and "on the first lookup" are the same thing when the first lookup
 /// is the first thing startup does, and only the second one is true in a test
@@ -560,7 +560,7 @@ pub fn kinds() -> Vec<ProviderKind> {
 /// Register a descriptor process-wide, or refuse because its kind is taken.
 ///
 /// Ensures first, so the refusal is decided against the full set: a plugin
-/// loaded into some other kernel — a test's, a `/plugin load` — must not be
+/// loaded into some other kernel, a test's, a `/plugin load`, must not be
 /// able to take `anthropic` merely because nothing had looked a kind up yet in
 /// this process. [`crate::ext::plugins::ensure_providers`] short-circuits when the
 /// caller *is* the plugin boot, which is the only way this could re-enter.

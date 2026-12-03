@@ -5,7 +5,7 @@
 //! Hooks are declared in `~/.wizard/hooks.toml` and
 //! `<project>/.wizard/hooks.toml` (project hooks run after global ones, and
 //! only once the project is trusted, see [`crate::platform::trust`]) and
-//! receive a JSON payload on stdin. Exit 0 continues — depending on the
+//! receive a JSON payload on stdin. Exit 0 continues, depending on the
 //! event, stdout may rewrite tool arguments or append extra context. Exit 2
 //! blocks, with stderr as the reason. Any other exit code, a timeout, or a
 //! spawn failure is a logged warning and the pipeline continues: a broken
@@ -499,7 +499,7 @@ mod tests {
     /// a `pre_tool_use` payload reaches the first time a `write_file` of any
     /// real size is hooked, because the tool's arguments travel in it. The
     /// write used to sit *before* the timeout, so past the buffer it blocked
-    /// until the hook read — and this one never does. `timeout_secs` had not
+    /// until the hook read, and this one never does. `timeout_secs` had not
     /// started, so nothing bounded it: the module contract says a broken hook
     /// can never wedge the agent, and a hook that just ignores stdin did.
     #[cfg(unix)]
@@ -876,8 +876,8 @@ mod tests {
         assert_eq!(fired, 2, "one notice per session, not one in total");
     }
 
-    /// A warning describes something that varies per call — a different exit
-    /// code, a different reason — so suppressing the repeat would hide the
+    /// A warning describes something that varies per call, a different exit
+    /// code, a different reason, so suppressing the repeat would hide the
     /// occurrence that mattered. Only the append is filtered.
     #[tokio::test]
     async fn a_repeated_warning_is_reported_every_time() {

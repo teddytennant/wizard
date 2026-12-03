@@ -1,7 +1,7 @@
 //! The real [`HostBridge`]: what `wizard.http`, `wizard.model`, `wizard.ui`,
 //! `wizard.agent` and `wizard.process` actually do.
 //!
-//! `docs/plugins.md` left this as the open piece — "a Lua plugin that calls
+//! `docs/plugins.md` left this as the open piece, "a Lua plugin that calls
 //! `wizard.http` or `wizard.model` gets an error naming the reason". This
 //! module is the answer, and its whole design is a refusal to write anything
 //! twice. Every namespace below resolves to code that already exists and is
@@ -33,8 +33,8 @@
 //! behind every plugin's `wizard` table, but four of the five namespaces need
 //! something only a running agent has: a provider, a token tracker, a cancel
 //! handle, an event channel, a tool registry. The kernel is built long before
-//! any of those exist — [`super::kernel`] runs from `llm::registry`, from
-//! `wizard doctor`, from a unit test — so the host cannot be handed them at
+//! any of those exist, [`super::kernel`] runs from `llm::registry`, from
+//! `wizard doctor`, from a unit test, so the host cannot be handed them at
 //! construction.
 //!
 //! So [`WizardHost`] holds a slot that an agent fills through [`bind`]. What
@@ -52,8 +52,8 @@
 //! - Unbound, `wizard.ui.notify` logs instead of refusing. A notice is the one
 //!   call whose failure mode is nobody hearing it, and the log is a real place
 //!   for a line nobody is watching for.
-//! - Last binder wins. Two agents in one process — a fleet run, the gateway
-//!   serving two sessions — share the slot, so a plugin's `wizard.model` bills
+//! - Last binder wins. Two agents in one process, a fleet run, the gateway
+//!   serving two sessions, share the slot, so a plugin's `wizard.model` bills
 //!   whichever agent bound most recently. That is a real limitation and not a
 //!   safe one to paper over; it is recorded here rather than hidden behind a
 //!   handle that pretends otherwise.
@@ -68,8 +68,8 @@
 //!
 //! The shapes differ by what is underneath. HTTP and the model call are
 //! `tokio::select!` against [`crate::agent::cancelled`]: dropping a reqwest
-//! future or a `ChatStream` is a clean abort. A child process is not — dropping
-//! it reaps the shell and orphans whatever it forked — so `wizard.process` goes
+//! future or a `ChatStream` is a clean abort. A child process is not, dropping
+//! it reaps the shell and orphans whatever it forked, so `wizard.process` goes
 //! through [`run_command_cancellable`](crate::tools::shell::run_command_cancellable),
 //! which kills the process group from inside. The subagent path passes the
 //! handle down as `SpawnOptions::cancel`, which is what a foreground
@@ -89,7 +89,7 @@ use crate::tools::{Tool, ToolContext};
 ///
 /// This used to be `[shell].timeout_secs`, and that was a misreading of what
 /// that setting is. `[shell].timeout_secs` answers "how long is it worth
-/// blocking a *turn* for an answer" — thirty seconds by default — and the
+/// blocking a *turn* for an answer", thirty seconds by default, and the
 /// shell tool does not kill a command that outruns it, it hands the command to
 /// the background task registry and keeps going. Used as a *ceiling* it became
 /// something it never was: a hard kill, applied to a budget the plugin had
@@ -117,8 +117,8 @@ const MAX_EXEC_TIMEOUT: Duration = crate::tools::tasks::BACKGROUND_TIMEOUT;
 /// `Arc` or cheap to clone, and the agent re-binds when any of it changes.
 pub struct Binding {
     /// Carries cwd, the `[web]` and `[shell]` slices, the cancel handle, the
-    /// token tracker, the task and subagent registries, and — after the turn
-    /// has started — the event channel.
+    /// token tracker, the task and subagent registries, and, after the turn
+    /// has started, the event channel.
     pub ctx: ToolContext,
     /// The agent's live provider. Re-bound on `/model` and `/fusion`, or a
     /// plugin answers from a model the user switched away from.
@@ -170,9 +170,9 @@ impl WizardHost {
     /// The tool context a host call runs under: the agent's, or a bare one at
     /// the kernel's project root.
     ///
-    /// The bare one is not a degraded copy of the real one — it is exactly
+    /// The bare one is not a degraded copy of the real one, it is exactly
     /// what a tool gets when it is executed outside an agent, with the same
-    /// `[web]` and `[shell]` defaults — so the two paths differ in what they
+    /// `[web]` and `[shell]` defaults, so the two paths differ in what they
     /// are allowed to reach and not in how they behave.
     fn context(&self) -> ToolContext {
         match self.binding() {
@@ -196,8 +196,8 @@ impl HostBridge for WizardHost {
     /// One request, through the web tool's client and its SSRF guard.
     ///
     /// The body comes back as text rather than as the markdown `web_fetch`
-    /// renders. A plugin fetching an endpoint wants the endpoint's answer —
-    /// JSON, a header-shaped blob, a feed — and running that through an
+    /// renders. A plugin fetching an endpoint wants the endpoint's answer,
+    /// JSON, a header-shaped blob, a feed, and running that through an
     /// HTML-to-markdown converter would be the tool's presentation decision
     /// applied to a caller that is not presenting anything. Everything else is
     /// the tool's: `allow_local` decides whether loopback is reachable,
@@ -207,8 +207,8 @@ impl HostBridge for WizardHost {
     /// hostile page uses to talk to it.
     ///
     /// Redirects are followed for `GET` and refused for `POST`/`PUT`. Following
-    /// a redirect with a body means replaying that body — very possibly a
-    /// credential — to a host the plugin never named, which is the leak
+    /// a redirect with a body means replaying that body, very possibly a
+    /// credential, to a host the plugin never named, which is the leak
     /// `send_following_redirects` was written to prevent for search backends.
     /// A plugin that means to post to the new location can read the status and
     /// do it.
@@ -367,7 +367,7 @@ impl HostBridge for WizardHost {
     /// would mean making all four of those decisions again, in a second place,
     /// against a moving target.
     ///
-    /// The `worker` config is the general-purpose builtin — the same one the
+    /// The `worker` config is the general-purpose builtin, the same one the
     /// model reaches for an unspecialised sub-task. Foreground, so the plugin's
     /// `await` means what it says and Ctrl-C ends it.
     async fn spawn_agent(&self, plugin: &str, task: &str) -> anyhow::Result<String> {
@@ -405,7 +405,7 @@ impl HostBridge for WizardHost {
     /// The budget is `[shell]`'s foreground budget, and a plugin's command is
     /// killed at it rather than detached. Detaching hands the child to the
     /// agent's background task registry, whose ids are announced to the *model*
-    /// — a plugin has no way to ask about a task id and no way to be told one,
+    /// a plugin has no way to ask about a task id and no way to be told one,
     /// so a detached command would be a process nobody could reach.
     async fn run(&self, plugin: &str, command: &str) -> anyhow::Result<String> {
         let ctx = self.context();
@@ -457,15 +457,15 @@ impl HostBridge for WizardHost {
     ///
     /// The difference from [`Self::run`] is the whole reason this exists: a
     /// non-zero exit is an outcome here, not an error. A plugin that ports a
-    /// native tool has to make that call itself — `git status` outside a
+    /// native tool has to make that call itself, `git status` outside a
     /// repository exits 128 and the message the model needs is on stderr, and
     /// `grep` exits 1 for "no matches", which is not a failure either. A
     /// program that is not installed is the same kind of fact, so a spawn that
     /// fails comes back as an outcome too; see the arm below.
     ///
     /// Output comes back uncapped, unlike [`Self::run`]'s. It is not
-    /// unbounded — the runner's capture buffer holds a head and a tail and
-    /// drops the middle at two megabytes — but no *context-window* budget is
+    /// unbounded, the runner's capture buffer holds a head and a tail and
+    /// drops the middle at two megabytes, but no *context-window* budget is
     /// applied here, because that budget belongs to the answer and this is not
     /// the answer yet. A native tool caps once, at the end, choosing the cap
     /// from what it is about to say; capping here as well would frame the same
@@ -515,7 +515,7 @@ impl HostBridge for WizardHost {
             // able to render "gh is not installed, here is where to get it"
             // the way its Rust original did with `Command::…status().is_ok()`,
             // and it cannot render anything if the absence of a program
-            // arrives as `error()` — that reaches the model as "the tool
+            // arrives as `error()`, that reaches the model as "the tool
             // broke", which is the one message it will retry rather than read.
             //
             // The exit codes are the shell's, because the shell is where

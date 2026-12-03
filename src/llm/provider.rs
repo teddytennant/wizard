@@ -45,7 +45,7 @@ pub trait LlmProvider: Send + Sync {
     /// Total context window of `model` in tokens, when known. Drives
     /// token-aware history compaction; `None` means unknown, in which case
     /// only the byte threshold applies. Implementations may consult static
-    /// tables (cloud APIs) or query the backend (llama.cpp `/props`) — a
+    /// tables (cloud APIs) or query the backend (llama.cpp `/props`), a
     /// probe failure must degrade to `None`, never error.
     async fn context_window(&self, _model: &str) -> Option<u32> {
         None
@@ -60,7 +60,7 @@ pub trait LlmProvider: Send + Sync {
 /// mid-restart, the endpoint 404s, the JSON is a shape we don't know).
 ///
 /// The two mistakes are not symmetric. Driving a model that has no native tool
-/// calling as though it had it fails hard — the backend rejects the request, or
+/// calling as though it had it fails hard, the backend rejects the request, or
 /// accepts it and silently drops the tools, and the agent has no hands. Driving
 /// a native-capable model through the prompt-based JSON protocol only costs the
 /// protocol's prompt tokens; it still calls tools. So a failed probe takes the
@@ -70,7 +70,7 @@ pub const NATIVE_TOOLS_ON_PROBE_FAILURE: bool = false;
 /// Whether `model` on `client` gets native tool calls or the JSON tool protocol.
 ///
 /// Every surface resolves the question here, so a flaky probe cannot mean native
-/// tools in one and the JSON protocol in another — same model, same wire format,
+/// tools in one and the JSON protocol in another, same model, same wire format,
 /// whichever surface is driving.
 pub async fn probe_native_tools(client: &dyn LlmProvider, model: &str) -> bool {
     match client.supports_native_tools(model).await {

@@ -25,7 +25,7 @@
 //! [`Consent`] is the seam instead: one question, asked of whatever holds the
 //! answer. [`TrustLedger`] is the implementation a `Mesh` keeps in step with
 //! its own store, refreshed in the same call that records a decision, so there
-//! is no second step for a caller to forget — the same fusion
+//! is no second step for a caller to forget, the same fusion
 //! [`Mesh::set_trust`](super::Mesh::set_trust) already applies to revoking and
 //! persisting.
 //!

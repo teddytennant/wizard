@@ -8,8 +8,8 @@
 //! manifest bytes), and the files under `payload/`. Trust is TOFU like SSH:
 //! the first `pull` pins the signer's key into `~/.wizard/sync/trusted_keys`;
 //! later pulls must be signed by a pinned key. Compare fingerprints out of
-//! band with `wizard sync key`. Pulls are additive/overwrite only — replaced
-//! files are backed up under `~/.wizard/sync/backups/`, nothing is deleted —
+//! band with `wizard sync key`. Pulls are additive/overwrite only, replaced
+//! files are backed up under `~/.wizard/sync/backups/`, nothing is deleted,
 //! and every verification failure aborts before a single byte is written.
 //!
 //! A pull reads the signed manifest and checks its signature *before*
@@ -44,14 +44,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Cap on the compressed bundle a pull will read at all, mirroring
 /// `update::MAX_DOWNLOAD_BYTES` and for the same reason: everything
 /// that decides whether these bytes are trustworthy happens *after* they have
-/// all arrived, so until then the source — a URL the user was talked into
-/// configuring, quite possibly — can send as much as it likes. Far above any
+/// all arrived, so until then the source, a URL the user was talked into
+/// configuring, quite possibly, can send as much as it likes. Far above any
 /// real bundle (a full `~/.wizard` is single-digit MB), far below anything
 /// that hurts.
 const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Cap on bytes the gzip layer is allowed to *produce*. The compressed cap
-/// above does not bound this at all — gzip reaches a thousand to one, so a
+/// above does not bound this at all, gzip reaches a thousand to one, so a
 /// 64 MB upload is 64 GB of `read_to_end` into this process's memory, which
 /// is a hang and an OOM from a bundle nothing has verified yet.
 const MAX_UNPACKED_BYTES: u64 = 128 * 1024 * 1024;
@@ -95,7 +95,7 @@ struct ManifestEntry {
 /// keyed by their `~/.wizard`-relative path.
 ///
 /// Test-only. Production never holds one, because holding one means the
-/// payload of an unverified bundle is already in memory — see [`pull_bundle`],
+/// payload of an unverified bundle is already in memory, see [`pull_bundle`],
 /// which reads and checks the signed manifest first and only then unpacks.
 #[cfg(test)]
 struct RawBundle {
@@ -110,8 +110,8 @@ struct RawBundle {
 
 /// The portable file set, as paths relative to `wizard_dir`. Resolved from
 /// the [`Config`] path helpers in production ([`SyncPaths::resolve`]); tests
-/// build one over a temp dir. Anything not listed here — sessions, logs,
-/// models, memory, sync state itself — never enters a bundle.
+/// build one over a temp dir. Anything not listed here, sessions, logs,
+/// models, memory, sync state itself, never enters a bundle.
 struct SyncPaths {
     wizard_dir: PathBuf,
     /// Single files (skipped silently when missing).
@@ -166,7 +166,7 @@ fn is_credential_path(path: &str) -> bool {
 
 /// Collect the bundle payload: file contents keyed by `~/.wizard`-relative
 /// path (forward slashes). Missing files and directories are skipped without
-/// error — a fresh machine packs whatever it has.
+/// error, a fresh machine packs whatever it has.
 fn collect_entries(
     paths: &SyncPaths,
     include_credentials: bool,
@@ -239,17 +239,17 @@ fn rel_string(rel: &Path) -> Result<String> {
 // Keys and trust
 // ---------------------------------------------------------------------------
 
-/// `~/.wizard/sync/` — signing key, trusted keys, pull backups.
+/// `~/.wizard/sync/`, signing key, trusted keys, pull backups.
 fn sync_dir(wizard_dir: &Path) -> PathBuf {
     wizard_dir.join("sync")
 }
 
-/// `~/.wizard/sync/key` — base64 of this machine's 32-byte ed25519 seed.
+/// `~/.wizard/sync/key`, base64 of this machine's 32-byte ed25519 seed.
 fn key_path(wizard_dir: &Path) -> PathBuf {
     sync_dir(wizard_dir).join("key")
 }
 
-/// `~/.wizard/sync/trusted_keys` — one base64 public key per line, optional
+/// `~/.wizard/sync/trusted_keys`, one base64 public key per line, optional
 /// ` # comment` suffix.
 fn trusted_keys_path(wizard_dir: &Path) -> PathBuf {
     sync_dir(wizard_dir).join("trusted_keys")
@@ -547,7 +547,7 @@ pub(crate) fn host_name() -> String {
 ///
 /// Wrapped around the gzip decoder, this is what bounds *decompressed* size.
 /// `Read::take` would do the same but ends the stream silently at the limit,
-/// which a tar reader reports as a truncated archive — the wrong diagnosis for
+/// which a tar reader reports as a truncated archive, the wrong diagnosis for
 /// what is actually a refusal, and one that reads like a corrupt file rather
 /// than a hostile one.
 struct Capped<R> {
@@ -614,12 +614,12 @@ fn entry_name<R: std::io::Read>(entry: &tar::Entry<'_, R>) -> Result<Option<Stri
 }
 
 /// Read `manifest.json` and `manifest.sig`, check the signature over the exact
-/// manifest bytes, and return the manifest — **before** a single payload byte
+/// manifest bytes, and return the manifest, **before** a single payload byte
 /// is unpacked.
 ///
 /// The order is the point. This used to unpack the whole archive into memory
-/// and verify afterwards, so a bundle from any source at all — the pull URL is
-/// TOFU, and the first pull from a new key pins whatever answers — got its
+/// and verify afterwards, so a bundle from any source at all, the pull URL is
+/// TOFU, and the first pull from a new key pins whatever answers, got its
 /// gzip stream fully expanded on the strength of nothing. A signature that
 /// does not check out now costs the attacker a few kilobytes of manifest
 /// instead of the entire archive, and the two caps bound even that.

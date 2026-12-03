@@ -5,7 +5,7 @@
 //! **messaging the bot, letting it refuse you, and reading the id out of the
 //! journal**. That last step is the reason this module exists. It asks a
 //! person to provoke an error, know that an error is expected, know where the
-//! error goes on their init system, and copy a number out of it — and it is
+//! error goes on their init system, and copy a number out of it, and it is
 //! the *only* documented way to fill a list that, left empty, makes a
 //! correctly configured bot answer nobody. So a first run reads as a broken
 //! install.
@@ -47,7 +47,7 @@ const DISCOVERY_WAIT: Duration = Duration::from_secs(180);
 ///
 /// Same rule, and the same reasoning, as [`crate::platform::trust::Console`] and
 /// `wizard skills install`: this command owns the terminal for the length of
-/// the call — no raw mode, no alternate screen, no other reader on stdin —
+/// the call, no raw mode, no alternate screen, no other reader on stdin,
 /// but only when there *is* one. Piped into a script, or run from a unit, a
 /// blocking `read_line` either never returns or takes whatever byte happens
 /// to be on stdin as consent to allow-list a chat, so the answer there is
@@ -88,7 +88,7 @@ fn ask_line(question: &str) -> Option<String> {
 }
 
 /// The gate itself, taking the verdict rather than probing for it so the
-/// refusal — the branch a service or a pipe takes — is testable without a
+/// refusal, the branch a service or a pipe takes, is testable without a
 /// terminal to take away.
 ///
 /// It refuses *first*, before the config load and long before anything is
@@ -166,7 +166,7 @@ pub async fn run() -> Result<i32> {
             // `Telegram::connect`), so a typo kept here would shadow a working
             // `WIZARD_TELEGRAM_TOKEN` and make every later command fail with
             // no clue where the bad value came from. Only the value this run
-            // wrote is removed — one that was already there is somebody else's
+            // wrote is removed, one that was already there is somebody else's
             // decision, and the failure may be a network one.
             if pasted {
                 let _ = crate::platform::credentials::remove(GATEWAY_TOKEN);
@@ -334,7 +334,7 @@ enum Edit {
 ///
 /// Text, not a `Config` round-trip, and this is the whole reason the function
 /// exists. `Config::save` serializes the in-memory struct, which drops every
-/// comment in the file and every key Wizard's structs do not model — so
+/// comment in the file and every key Wizard's structs do not model, so
 /// "let me add your chat id" would silently rewrite a config the person hand
 /// wrote. Here the only lines that move are the ones being set.
 ///
@@ -419,9 +419,9 @@ fn gateway_kind(doc: &toml::Value) -> Option<&str> {
 
 /// Every top-level key except `gateway` still has the value it had.
 ///
-/// The post-condition that matters: whatever else is in that file — providers,
+/// The post-condition that matters: whatever else is in that file, providers,
 /// keys, a `[ui]` section, something a newer Wizard writes and this one does
-/// not model — has to come out the other side identical.
+/// not model, has to come out the other side identical.
 fn untouched_elsewhere(before: &toml::Value, after: &toml::Value) -> bool {
     let (Some(before), Some(after)) = (before.as_table(), after.as_table()) else {
         return false;
@@ -442,7 +442,7 @@ fn untouched_elsewhere(before: &toml::Value, after: &toml::Value) -> bool {
 /// Three cases, in the order they are looked for: the key exists in that
 /// section (replace it, span and all, so a multi-line array is not left with
 /// orphaned lines); the section exists but the key does not (insert directly
-/// under the header — not at the end of the section, where a `[gateway.sub]`
+/// under the header, not at the end of the section, where a `[gateway.sub]`
 /// sub-table could have started and the key would land in the wrong table);
 /// neither exists (append both at the end).
 fn set_in_section(raw: &str, section: &str, key: &str, value: &str) -> String {
@@ -614,7 +614,7 @@ mod tests {
     }
 
     /// A `[gateway]` section that never had the key gets it, and a
-    /// `kind = "none"` (or absent) is turned into `"telegram"` — an id on a
+    /// `kind = "none"` (or absent) is turned into `"telegram"`, an id on a
     /// list `--gateway` refuses to read is not a working setup.
     #[test]
     fn a_section_without_the_key_gains_it_and_the_kind_is_set() {
@@ -691,7 +691,7 @@ mod tests {
 
         // And a spelling the textual rewrite does not model: a dotted
         // top-level key. Appending a `[gateway]` section under it is a
-        // duplicate-key error, which the post-parse catches — so this refuses
+        // duplicate-key error, which the post-parse catches, so this refuses
         // with instructions instead of destroying the file.
         let err = allow_chat_id("gateway.kind = \"telegram\"\n", 5)
             .expect_err("an unmodelled spelling is refused, not corrupted");
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(allowed_ids(&after), vec![1, 2]);
     }
 
-    /// Discovery reports the chat, its type and who sent it — the three facts
+    /// Discovery reports the chat, its type and who sent it, the three facts
     /// needed to recognise your own chat before allowing it.
     #[test]
     fn a_sighting_names_the_chat_its_type_and_the_sender() {
@@ -764,7 +764,7 @@ mod tests {
     /// With no terminal this refuses, and says the two things to do by hand
     /// instead. It must not hang on a `read_line` that will never return, and
     /// it must not treat whatever byte is on a pipe as consent to allow-list
-    /// a chat id — which is why the gate takes a declared [`Console`] rather
+    /// a chat id, which is why the gate takes a declared [`Console`] rather
     /// than probing, exactly as [`crate::platform::trust`] does.
     #[test]
     fn with_no_terminal_it_refuses_and_names_the_manual_route() {

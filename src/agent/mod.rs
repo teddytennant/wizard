@@ -83,7 +83,7 @@ pub struct SideQuestionContext {
 
 /// Everything a `/fork` side quest needs, owned so it can spawn without
 /// borrowing the live [`Agent`]. Surfaces snapshot this before parking the
-/// agent in a turn task so a fork can still fire mid-turn — same pattern as
+/// agent in a turn task so a fork can still fire mid-turn, same pattern as
 /// [`SideQuestionContext`], but with tools, hooks, and the background-subagent
 /// registry so the fork can work and report back.
 #[derive(Clone)]
@@ -277,7 +277,7 @@ impl ForkContext {
     ///
     /// `events` should be a channel the surface is already listening on
     /// (turn-forwarded or a dedicated idle collector). When `None`, the fork
-    /// still runs and still reports via the registry — it just has no pane.
+    /// still runs and still reports via the registry, it just has no pane.
     pub async fn spawn(self, task: &str, events: Option<mpsc::Sender<AgentEvent>>) -> Result<u32> {
         let task = task.trim();
         anyhow::ensure!(!task.is_empty(), "empty fork task");
@@ -620,7 +620,7 @@ pub(crate) async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -
     events.send(event).await.is_ok()
 }
 
-/// Take custody of images produced during a turn — the one seam every image
+/// Take custody of images produced during a turn, the one seam every image
 /// passes through, from either direction: a tool's
 /// [`ToolOutput::images`](crate::tools::ToolOutput::images) or the model's own
 /// [`ChatChunk::images`](crate::llm::ChatChunk::images).
@@ -628,7 +628,7 @@ pub(crate) async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -
 /// Images over [`crate::llm::MAX_IMAGE_BYTES`] are dropped here with a notice:
 /// an absurd image must not reach history, where it would melt the context
 /// window and bloat the session file. The rest are written to the session's
-/// image store and announced to the surfaces as `announce(refs)` — an event
+/// image store and announced to the surfaces as `announce(refs)`, an event
 /// carrying paths, never base64. Persistence is best-effort (see
 /// [`ImageStore::save_all`]); the model's copy is the base64 this returns, for
 /// the caller to attach to the message it is about to push.
@@ -672,7 +672,7 @@ pub(crate) fn error_is_transient(err: &anyhow::Error) -> bool {
     // One downcast, not one per backend. Every provider puts a
     // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
     // wraps its own error type under one deliberately, and the two
-    // classifications are the same predicate over the same statuses — so the
+    // classifications are the same predicate over the same statuses, so the
     // second arm this used to carry could never be reached, and adding one per
     // plugin is exactly the thing a plugin boundary exists to stop.
     if let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() {
@@ -685,7 +685,7 @@ pub(crate) fn error_is_transient(err: &anyhow::Error) -> bool {
 /// thread-safe: the surface keeps a clone (see [`Agent::cancel_handle`]) and
 /// calls [`CancelHandle::cancel`] (e.g. on Esc); the run loop observes it in
 /// the stream loop and between tool calls, synthesizes results for the tool
-/// calls it skips, and ends the turn with [`DoneReason::Stopped`] — without
+/// calls it skips, and ends the turn with [`DoneReason::Stopped`], without
 /// the agent (or its background tasks) being torn down. The flag auto-resets
 /// at the start of the next turn.
 #[derive(Clone, Default)]
@@ -852,7 +852,7 @@ pub struct Agent {
     /// Skills baked into the system prompt (kept for `/mode` rebuilds).
     skills: Vec<Skill>,
     /// Assembled instruction hierarchy (`WIZARD.md` / `AGENTS.md` /
-    /// `CLAUDE.md` from the project root up, plus `~/.wizard/WIZARD.md` —
+    /// `CLAUDE.md` from the project root up, plus `~/.wizard/WIZARD.md`,
     /// see [`crate::agent::instructions`]), if any file exists.
     agents_md: Option<String>,
     /// Persistent memory index (MEMORY.md) for this project, if any
@@ -880,7 +880,7 @@ pub struct Agent {
     plan_prompt_on: bool,
     /// Omakase (chef's-choice) flag, shared with the `exit_plan` and
     /// `interview` tools. While set, `exit_plan` auto-approves the plan and
-    /// `interview` declines to ask — the agent decides and proceeds.
+    /// `interview` declines to ask, the agent decides and proceeds.
     /// Implies plan mode (the read-only exploration phase).
     omakase: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the omakase instruction block is currently baked into the
@@ -891,7 +891,7 @@ pub struct Agent {
     mission: Option<String>,
     /// Token counters fed from `ChatChunk` eval counts during streaming.
     /// Shared into the tool context (`ToolContext::usage`) so a subagent's
-    /// model calls — `spawn_subagent`, and every `/ultra` candidate and judge —
+    /// model calls, `spawn_subagent`, and every `/ultra` candidate and judge,
     /// bill this agent instead of vanishing from the totals.
     usage: Arc<crate::llm::usage::UsageTracker>,
     /// Where per-turn usage records are appended
@@ -911,7 +911,7 @@ pub struct Agent {
     subagent_model: Option<subagent::SharedActiveModel>,
     /// The `/ultra` engine while mixture-of-agents mode is on: each turn first
     /// fans candidate subagents out on *this* client and model, has judges
-    /// compare their drafts, and injects the verdict — then runs normally.
+    /// compare their drafts, and injects the verdict, then runs normally.
     /// `None` (the default, and what every non-TUI surface gets) is an ordinary
     /// turn.
     ///
@@ -1195,7 +1195,7 @@ impl Agent {
             .get(crate::tools::code::RUN_CODE_TOOL_NAME)
             .cloned();
         // Inline rather than `sync_code_mode`, which recomposes the system
-        // prompt — there is no prompt yet, and the one pushed two lines down is
+        // prompt, there is no prompt yet, and the one pushed two lines down is
         // composed from the registry this leaves behind.
         if agent.code.is_some() && !(agent.native_tools && agent.config.code_mode) {
             let mut registry = agent.dispatcher.registry().snapshot();
@@ -1219,7 +1219,7 @@ impl Agent {
     /// [`crate::ext::plugins::boot`] is called from `crate::run`: every
     /// agent-bearing surface builds an `Agent`, and the surfaces that would be
     /// forgotten are the headless ones nobody watches start up. Called again
-    /// whenever the published half changes — `/model`, `/fusion`, and the top
+    /// whenever the published half changes, `/model`, `/fusion`, and the top
     /// of every turn, which is when the event channel is known.
     ///
     /// A no-op in a process whose kernel carries some other bridge, which is
@@ -1307,7 +1307,7 @@ impl Agent {
     /// [`ConsoleAccess`](crate::tools::ConsoleAccess)).
     ///
     /// Only the interactive TUI says yes. Everything else leaves it at
-    /// `None`, which keeps `/dev/null` on every child's fd 0 — the behaviour
+    /// `None`, which keeps `/dev/null` on every child's fd 0, the behaviour
     /// every surface had before consoles existed, and the only honest one when
     /// there is nobody to type an answer. Preserved across per-turn context
     /// clones (`ToolContext::with_events`).
@@ -1323,7 +1323,7 @@ impl Agent {
     /// Tokens that will load into the next model call: the backend's last
     /// reported prompt size when known, otherwise a char/4 estimate of the
     /// current history (used right after `/clear` or compaction, when the
-    /// real count is stale). This is the number the TUI status bar shows —
+    /// real count is stale). This is the number the TUI status bar shows,
     /// *not* the session-lifetime sum of every past prompt.
     pub fn context_tokens(&self) -> u64 {
         match self.usage.last_prompt_tokens() {
@@ -1333,7 +1333,7 @@ impl Agent {
     }
 
     /// Live fill of the next model call against the provider window, measured
-    /// by [`context::pressure`] — the same reading a subagent takes of its own
+    /// by [`context::pressure`], the same reading a subagent takes of its own
     /// history, from the same numbers.
     pub async fn context_pressure(&self) -> ContextPressure {
         context::measure(
@@ -1483,7 +1483,7 @@ impl Agent {
     /// [`CancelHandle::cancel`] to interrupt: the turn stops at the next
     /// stream chunk or tool boundary, answers skipped tool calls with
     /// "(not executed — interrupted by user)", emits
-    /// [`AgentEvent::Done`] with [`DoneReason::Stopped`], and returns —
+    /// [`AgentEvent::Done`] with [`DoneReason::Stopped`], and returns,
     /// no task aborts, no agent rebuild, background work keeps running.
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
@@ -1499,7 +1499,7 @@ impl Agent {
     }
 
     /// Shared handle on the background-shell-task registry, so a surface can
-    /// read it while a turn holds the agent — same pattern as
+    /// read it while a turn holds the agent, same pattern as
     /// [`Self::subagent_registry`], and taken by `App::tasks` so `/bashes`
     /// answers mid-turn, which is the only time there is anything to list.
     ///
@@ -1675,7 +1675,7 @@ impl Agent {
     /// Snapshot of everything a [`SideQuestionContext`] needs to answer a
     /// `/btw` without borrowing the agent. Surfaces clone this before parking
     /// the agent in a turn task so a side question can run *while* the turn is
-    /// in flight — the whole point of `/btw`.
+    /// in flight, the whole point of `/btw`.
     pub fn side_question_context(&self) -> SideQuestionContext {
         SideQuestionContext {
             client: Arc::clone(&self.client),
@@ -1705,7 +1705,7 @@ impl Agent {
     }
 
     /// Answer a one-shot side question (`/btw`) against the live history. Does
-    /// **not** push the exchange into history or the session file — that is
+    /// **not** push the exchange into history or the session file, that is
     /// the feature. Prefer [`SideQuestionContext`] when the agent is out of
     /// its slot mid-turn.
     pub async fn answer_side_question(&self, question: &str) -> Result<String> {
@@ -1790,7 +1790,7 @@ impl Agent {
 
     /// Swap the model client mid-session (`/fusion`: the panel answers every
     /// turn; toggling back restores the configured provider). The conversation
-    /// and the session file are untouched — on a surface whose chat *is* its
+    /// and the session file are untouched, on a surface whose chat *is* its
     /// session file (the GUI), rotating either to change what answers would
     /// strand the page on a session nothing writes to any more.
     ///
@@ -1799,7 +1799,7 @@ impl Agent {
     pub fn set_client(&mut self, client: Arc<dyn LlmProvider>, native_tools: bool) {
         self.client = client;
         self.native_tools = native_tools;
-        // A new endpoint starts with a clean breaker — don't inherit the old
+        // A new endpoint starts with a clean breaker, don't inherit the old
         // provider's failure history.
         self.llm_breaker = breaker::LlmBreaker::new();
         self.refresh_system_prompt();
@@ -1810,7 +1810,7 @@ impl Agent {
     /// Shared handle on the background-subagent registry, so a surface can
     /// kill a detached run. Cloned out rather than borrowed through the agent
     /// because the TUI parks the whole `Agent` elsewhere while a turn is in
-    /// flight — which is exactly when you want to kill a runaway subagent.
+    /// flight, which is exactly when you want to kill a runaway subagent.
     pub fn subagent_registry(&self) -> Arc<crate::tools::subagent_tasks::SubagentTaskRegistry> {
         Arc::clone(&self.ctx.subagents)
     }
@@ -1868,8 +1868,8 @@ impl Agent {
     }
 
     /// Turn `/ultra` on with a built engine, or off. Unlike `/fusion` this swaps
-    /// neither the client nor the registry — the candidates run on this agent's
-    /// own client and model — so the toggle is instant and the conversation
+    /// neither the client nor the registry, the candidates run on this agent's
+    /// own client and model, so the toggle is instant and the conversation
     /// survives it.
     pub fn set_ultra(&mut self, engine: Option<Arc<ultra::UltraEngine>>) {
         self.ultra = engine;
@@ -1911,7 +1911,7 @@ impl Agent {
     ///
     /// `/model` can flip `native_tools` mid-session, and without this a switch
     /// to a small local model would leave a tool whose argument is a multi-line
-    /// Lua program advertised on the JSON fallback protocol — where it does not
+    /// Lua program advertised on the JSON fallback protocol, where it does not
     /// fail loudly, it stalls the turn. In the shape of [`Self::sync_plan_prompt`]
     /// and for the same reason: the flag it mirrors can change without the
     /// registry being rebuilt.
@@ -2088,7 +2088,7 @@ impl Agent {
     /// Guidance is turn-scoped by nature: it is N drafts and a verdict about
     /// *one* request, and that request has now been answered. Left in history it
     /// would be re-sent on every subsequent turn and accumulate one block per
-    /// ultra turn — tens of KB each — until it filled a large fraction of the
+    /// ultra turn, tens of KB each, until it filled a large fraction of the
     /// window with stale advice, and (because a guidance block sits immediately
     /// after its user message) it would also stall the compactor, whose kept
     /// tail must start at a `Role::User` message.
@@ -2096,7 +2096,7 @@ impl Agent {
     /// It is only ever in `self.history`, never in the session file, so nothing
     /// has to be un-persisted. Compaction may have folded it into a summary
     /// mid-turn, in which case there is nothing left to find and this is a
-    /// no-op — as it is on every turn of the ordinary single-agent path, which
+    /// no-op, as it is on every turn of the ordinary single-agent path, which
     /// is why this is unconditional rather than gated on the ultra flag: the
     /// flag can be turned off between turns, and the block it left behind still
     /// has to go.
@@ -2233,7 +2233,7 @@ impl Agent {
         }
     }
 
-    /// Compact the conversation unconditionally — the `/compact` command's
+    /// Compact the conversation unconditionally, the `/compact` command's
     /// force path, the `compact` tool, and the shared core of
     /// the step loop's own pass. The cut itself is [`context::compact`]'s, under
     /// [`context::Anchor::Conversation`]; what is added here is the part that
@@ -2309,7 +2309,7 @@ impl Agent {
         if compacted.outcome != CompactOutcome::Nothing {
             // The history just shrank: the last reported prompt size is stale
             // and must not re-trigger compaction on the next step. A pass that
-            // cut nothing leaves it alone — the reading is still true, and
+            // cut nothing leaves it alone, the reading is still true, and
             // dropping it would put the status bar back on an estimate.
             self.usage.clear_last_prompt();
             let summary = compacted
@@ -2330,7 +2330,7 @@ impl Agent {
     /// the surfaces.
     ///
     /// The same drain the loop runs at the top of every step (it *is* that
-    /// drain — see [`turn::drain_background`]), exposed for the perpetual
+    /// drain, see [`turn::drain_background`]), exposed for the perpetual
     /// runner, which has to surface finished work between cycles too.
     pub(crate) async fn drain_background(&mut self, events: &mpsc::Sender<AgentEvent>) {
         let sink = turn::Sink::Turn(events.clone());
@@ -2340,8 +2340,8 @@ impl Agent {
 
     /// Collect background tasks and subagents that finished since the last
     /// check, injecting each note into history (persisted, exactly once) and
-    /// returning the batch. For surfaces to poll on their idle tick — the
-    /// same drain the turn loop runs at the top of every step — so finished
+    /// returning the batch. For surfaces to poll on their idle tick, the
+    /// same drain the turn loop runs at the top of every step, so finished
     /// work surfaces while the agent sits between turns. Cheap when nothing
     /// finished (two mutex-guarded scans, no I/O).
     pub fn drain_finished_notifications(&mut self) -> Vec<FinishedNotification> {
@@ -2388,7 +2388,7 @@ impl Drop for Agent {
 
 /// The image store for session `id` (`~/.wizard/images/<id>/`). A store that
 /// cannot be opened (no home directory) costs the surfaces their copy of an
-/// image, never the turn — the model still gets the base64 — so the failure is
+/// image, never the turn, the model still gets the base64, so the failure is
 /// logged, not fatal.
 fn open_image_store(id: &str) -> Option<Arc<ImageStore>> {
     match ImageStore::open(id) {
@@ -2414,7 +2414,7 @@ fn open_draft_store(id: &str) -> Option<Arc<drafts::DraftStore>> {
 }
 
 /// Read the persistent memory index (MEMORY.md) for `project_root`, if any
-/// memories are saved. Failures are logged, not fatal — memory is an
+/// memories are saved. Failures are logged, not fatal, memory is an
 /// enhancement, never a reason a session cannot start.
 fn read_memory_index(project_root: &Path) -> Option<String> {
     let store = match crate::agent::memory::MemoryStore::open_auto(project_root) {
@@ -2633,7 +2633,7 @@ pub fn load_skills() -> Vec<Skill> {
 }
 
 /// Connect every server in `~/.wizard/mcp.toml`. Never hard-fails: a missing or
-/// broken config, or a server that will not come up, costs its tools — not the
+/// broken config, or a server that will not come up, costs its tools, not the
 /// session.
 pub async fn connect_mcp() -> McpManager {
     let mut config = match Config::mcp_config_path().and_then(|path| McpConfig::load(&path)) {

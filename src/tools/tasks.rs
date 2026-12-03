@@ -82,7 +82,7 @@ pub struct Task {
     pub finished: Option<Instant>,
 }
 
-/// A finished task as returned by [`TaskRegistry::drain_completed`] —
+/// A finished task as returned by [`TaskRegistry::drain_completed`],
 /// reported to the model exactly once.
 #[derive(Debug, Clone)]
 pub struct FinishedTask {
@@ -344,8 +344,8 @@ impl TaskRegistry {
     /// *handover* case: `execute` runs a foreground command with its own
     /// capture already attached to those pipes, and when the command outlives
     /// its foreground budget the child is handed here rather than killed (see
-    /// [`crate::tools::shell::run_command`]). Its readers cannot be recreated —
-    /// the pipe handles moved into them when the command started — so they come
+    /// [`crate::tools::shell::run_command`]). Its readers cannot be recreated,
+    /// the pipe handles moved into them when the command started, so they come
     /// along as `readers`, already re-aimed at this task's buffer, and this
     /// function never touches `child.stdout`/`child.stderr`.
     ///
@@ -601,7 +601,7 @@ struct TaskOutputArgs {
     wait_secs: Option<u64>,
 }
 
-/// `task_output` — buffered output and status of a background task.
+/// `task_output`, buffered output and status of a background task.
 pub struct TaskOutputTool;
 
 #[async_trait]
@@ -648,7 +648,7 @@ impl Tool for TaskOutputTool {
 
         // The deliberate wait. `execute` hands a long command over rather than
         // killing it, which is right when the turn has something else to do
-        // and wrong when it does not — this is how the model says it does not,
+        // and wrong when it does not, this is how the model says it does not,
         // without re-running the command under a bigger budget. Cancellation
         // is observed here for the same reason `execute` observes it: the run
         // loop only checks between tool calls, which is too late for a call
@@ -696,7 +696,7 @@ struct TaskKillArgs {
     id: u32,
 }
 
-/// `task_kill` — terminate a running background task.
+/// `task_kill`, terminate a running background task.
 pub struct TaskKillTool;
 
 #[async_trait]
@@ -902,7 +902,7 @@ mod tests {
 
     /// The override on the other side of the handover. `execute` gives the
     /// turn back after a short budget, which is right when there is something
-    /// else to do and wrong when there is not — `wait_secs` is how the model
+    /// else to do and wrong when there is not, `wait_secs` is how the model
     /// says there is not, without re-running the command under a bigger
     /// number and paying for the first attempt twice.
     #[tokio::test]

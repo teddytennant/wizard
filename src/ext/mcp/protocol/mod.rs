@@ -4,7 +4,7 @@
 //! `~/.wizard/mcp.toml` over stdio or streamable HTTP, lists their tools, and
 //! exposes each one as a [`Tool`] for the unified registry. This is the
 //! supported path for computer use, browser control, database access, and any
-//! capability shipped as an MCP server — no rebuild needed.
+//! capability shipped as an MCP server, no rebuild needed.
 //!
 //! **Server** ([`serve`]): `wizard mcp-serve` points the same protocol the
 //! other way, so Claude Code, Cursor or another Wizard can call *Wizard's*
@@ -16,8 +16,8 @@
 //! [`PROTOCOL_VERSION`] is the revision both announce, and [`McpToolInfo`] is
 //! the `tools/list` entry the client parses and the server emits. Splitting
 //! them would leave a second feature whose entire content is a struct and a
-//! string — the objection `docs/plugins.md` already makes to a cargo flag
-//! carrying nothing but one credential variant — or would push both into
+//! string, the objection `docs/plugins.md` already makes to a cargo flag
+//! carrying nothing but one credential variant, or would push both into
 //! core, where a protocol revision this build cannot speak has no business
 //! being. So `mcp` is one feature, and the two surfaces are two
 //! registrations, which is the shape `plugins::gateway` proved.
@@ -84,7 +84,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const MAX_LIST_PAGES: usize = 64;
 /// Budget for one stdio JSON-RPC round trip, so a server that answers with
 /// the wrong ids (or nothing at all) cannot wedge a request forever. Matches
-/// the `tools/call` budget — the longest legitimate operation.
+/// the `tools/call` budget, the longest legitimate operation.
 fn stdio_request_timeout() -> Duration {
     Duration::from_secs(call_timeout_secs())
 }
@@ -112,8 +112,8 @@ const STDIO_ENV_DENYLIST: &[&str] = &[
 /// Native tool names an MCP tool must never shadow in the registry; a tool
 /// advertised under one of these is namespaced `server__tool`. Must cover
 /// everything `ToolRegistry::with_native_tools` registers plus the names the
-/// agent registers at runtime over the top of an MCP tool that took them —
-/// `spawn_subagent` and `run_code` — because that registration *replaces* the
+/// agent registers at runtime over the top of an MCP tool that took them,
+/// `spawn_subagent` and `run_code`, because that registration *replaces* the
 /// server's tool rather than colliding with it, so the server's tool goes
 /// unreachable with no warning to anyone. A unit test enforces the list.
 ///
@@ -122,7 +122,7 @@ const STDIO_ENV_DENYLIST: &[&str] = &[
 /// *names*: a name Wizard itself can register must not be claimable by an MCP
 /// server on a build that happens to have left the plugin out, or the server's
 /// `web_fetch` would work until somebody rebuilt with the feature on and then
-/// collide. Holding the string is what core is allowed to do with a plugin —
+/// collide. Holding the string is what core is allowed to do with a plugin,
 /// see the `ProviderKind::ANTHROPIC` argument in `docs/plugins.md`; what it may
 /// not do is name the type. It is also why the list says nothing about which
 /// *language* a plugin is written in: `git_status` is Lua and `json_query` is
@@ -270,7 +270,7 @@ impl McpConnection {
         Ok(())
     }
 
-    /// `tools/list` — enumerate the server's tools (follows pagination).
+    /// `tools/list`, enumerate the server's tools (follows pagination).
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
@@ -309,7 +309,7 @@ impl McpConnection {
         Ok(tools)
     }
 
-    /// `resources/list` — the server's resources (follows pagination). A server
+    /// `resources/list`, the server's resources (follows pagination). A server
     /// without resources answers method-not-found, which is an empty list.
     pub async fn list_resources(&self) -> Result<Vec<Value>> {
         let mut resources = Vec::new();
@@ -340,12 +340,12 @@ impl McpConnection {
         Ok(resources)
     }
 
-    /// `resources/read` — the contents of one resource, as the server sent them.
+    /// `resources/read`, the contents of one resource, as the server sent them.
     pub async fn read_resource(&self, uri: &str) -> Result<Value> {
         self.request("resources/read", json!({ "uri": uri })).await
     }
 
-    /// `tools/call` — invoke a tool; returns the decoded content (text, plus
+    /// `tools/call`, invoke a tool; returns the decoded content (text, plus
     /// any images the server returned) and whether the server flagged the
     /// result as an error.
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<(McpContent, bool)> {
@@ -641,7 +641,7 @@ impl McpConnection {
                     data.push_str(payload.trim_start());
                 }
                 // `event:`, `id:`, `retry:` and comment lines are irrelevant
-                // here — JSON-RPC messages ride exclusively in `data:`.
+                // here, JSON-RPC messages ride exclusively in `data:`.
             }
         }
         bail!("SSE stream from MCP server '{name}' ended without a response")
@@ -665,7 +665,7 @@ fn initialize_params() -> Value {
 /// [`McpConnection::stdio_request`] to decide the one automatic respawn.
 const STDIO_CRASH_MARKER: &str = "closed its stdout (crashed or exited)";
 
-/// True when `err`'s chain reports the child closing its stdout — the
+/// True when `err`'s chain reports the child closing its stdout, the
 /// specific failure worth one automatic respawn.
 fn is_stdio_crash(err: &anyhow::Error) -> bool {
     err.chain()
@@ -930,7 +930,7 @@ fn extract_result(mut msg: Value, server: &str) -> Result<Value> {
 /// into one text payload, and the images carried out of it whole.
 #[derive(Debug)]
 pub struct McpContent {
-    /// What the model reads — one block per line, non-text blocks as readable
+    /// What the model reads, one block per line, non-text blocks as readable
     /// placeholders. An image keeps its `[image content: <mime>]` marker here
     /// even though the image itself now rides along: a text-only model never
     /// sees the attachment, and must still be told one came back.
@@ -993,7 +993,7 @@ fn decode_content(result: &Value) -> McpContent {
                 } else if resource.is_some_and(claims_image) {
                     // An embedded binary resource that says it is an image: its
                     // `blob` is base64 like an `image` block's `data`, so take
-                    // it the same way — the sniff decides whether the claim was
+                    // it the same way, the sniff decides whether the claim was
                     // true. Anything else stays a placeholder: Wizard has no
                     // path for a binary that is not an image.
                     match block_image(resource.and_then(|r| r.get("blob"))) {
@@ -1035,7 +1035,7 @@ fn decode_content(result: &Value) -> McpContent {
 }
 
 /// True when an embedded resource declares an image media type. Only a gate on
-/// whether to *try* decoding a `blob` — what the bytes actually are is decided
+/// whether to *try* decoding a `blob`, what the bytes actually are is decided
 /// by [`block_image`], not by this claim.
 fn claims_image(resource: &Value) -> bool {
     resource
@@ -1100,7 +1100,7 @@ impl Connections {
     ///
     /// The handshakes run **concurrently**. Each one spawns a process and waits
     /// on `initialize` — `npx -y @playwright/mcp@latest` is a couple of seconds
-    /// of npm resolution before it says a word — and doing them one after
+    /// of npm resolution before it says a word, and doing them one after
     /// another made startup the *sum* of every server's cold start, with a
     /// single unreachable one contributing the whole [`connect_timeout`] to
     /// that sum. Concurrently it is the slowest one instead. Nothing about a
@@ -1258,7 +1258,7 @@ impl McpClient for Connections {
     /// the tools in the registry that is about to be rebuilt still hold
     /// `Arc`s to these connections. The stdio child is `kill_on_drop` as a
     /// backstop, but a backstop that fires whenever the last `Arc` happens to
-    /// go is not a shutdown — it is a race with whoever is still holding one.
+    /// go is not a shutdown, it is a race with whoever is still holding one.
     async fn disconnect(&self) {
         for connection in &self.connections {
             connection.shutdown().await;
@@ -1436,7 +1436,7 @@ mod tests {
         );
 
         // The other direction is not equality, because a plugin tool stays
-        // reserved on a build that left the plugin out — see the constant. So
+        // reserved on a build that left the plugin out, see the constant. So
         // the extras have to be exactly the tools of the plugins this build
         // does not have, and nothing else.
         let extra: BTreeSet<&str> = reserved.difference(&compiled).copied().collect();
@@ -1591,7 +1591,7 @@ mod tests {
     #[test]
     fn decode_content_sniffs_the_media_type_instead_of_trusting_the_server() {
         // A PNG mislabelled as text: the bytes decide, so it still reaches the
-        // model as an image — a provider handed `text/plain` would reject it.
+        // model as an image, a provider handed `text/plain` would reject it.
         let result = json!({
             "content": [{"type": "image", "mimeType": "text/plain", "data": png_b64()}],
         });
@@ -1682,7 +1682,7 @@ mod tests {
 
     /// A fake stdio MCP server implemented as a `sh` line loop: answers
     /// `initialize` (id 1), `tools/list` (id 2, one tool named `tool`), and
-    /// `tools/call` (id 3) with `content` — a JSON array of content blocks.
+    /// `tools/call` (id 3) with `content`, a JSON array of content blocks.
     fn fake_server_returning(name: &str, tool: &str, content: &str) -> McpServerConfig {
         let script = format!(
             r#"while read -r line; do

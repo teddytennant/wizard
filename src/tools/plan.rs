@@ -26,7 +26,7 @@ pub const EXIT_PLAN_TOOL_NAME: &str = "exit_plan";
 /// Where the plan markdown is persisted, relative to the project root.
 pub const PLAN_FILE: &str = ".wizard/plan.md";
 
-/// `exit_plan` — present the finished plan for review and leave plan mode on
+/// `exit_plan`, present the finished plan for review and leave plan mode on
 /// approval. Registered always (so the model can see it documented), but it
 /// only does anything while plan mode is active.
 pub struct ExitPlanTool {
@@ -97,7 +97,7 @@ impl Tool for ExitPlanTool {
             ));
         }
 
-        // Omakase: chef's choice. There is no review gate — persist the plan,
+        // Omakase: chef's choice. There is no review gate, persist the plan,
         // clear the flags, tell the surface the chef is proceeding (best
         // effort; this is informational), and let the agent execute. This
         // path also covers contexts with no surface (subagents), where a

@@ -2,7 +2,7 @@
 //! See `docs/evolve.md`.
 //!
 //! Fork-and-distribute (`/publish`) used to live here as a sibling module and
-//! is now a Lua plugin — `src/ext/plugins/lua/publish/`, behind `--features
+//! is now a Lua plugin, `src/ext/plugins/lua/publish/`, behind `--features
 //! tool-publish`. It shared two things with this module and still does: the
 //! source checkout at `~/.wizard/src` that deep evolve builds in, and the
 //! `evolution.jsonl` line format. Both cross the boundary as *data* rather

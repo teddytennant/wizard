@@ -1,12 +1,12 @@
-//! xAI (Grok), as a plugin: two kinds — `xai` with a plain API key,
+//! xAI (Grok), as a plugin: two kinds, `xai` with a plain API key,
 //! `xaioauth` with an account sign-in — behind `--features provider-xai`.
 //!
 //! # Why this file is forty lines when `xai_oauth.rs` is a thousand
 //!
 //! Because the transport is not xAI's. Both kinds speak OpenAI-compatible
 //! Chat Completions under the `xai` vendor label, so the client is
-//! [`crate::llm::wire::OpenAiProvider`] — core infrastructure, shared with
-//! five other backends — and all this plugin supplies is which token source
+//! [`crate::llm::wire::OpenAiProvider`], core infrastructure, shared with
+//! five other backends, and all this plugin supplies is which token source
 //! to hand it and whether the endpoint takes a `prompt_cache_key`. There is
 //! no xAI-shaped protocol to move.
 //!
@@ -29,7 +29,7 @@
 //!
 //! So the token store is a credential subsystem that a chat provider happens
 //! to be one consumer of, and moving it here would mean a build without
-//! `provider-xai` lost web search and image generation — two tools that have
+//! `provider-xai` lost web search and image generation, two tools that have
 //! nothing to do with which model answers a turn. What is provider-shaped
 //! about xAI is exactly what is below: two descriptors saying which credential
 //! goes with which kind.
@@ -67,7 +67,7 @@ fn with_cache_key(provider: OpenAiProvider, base_url: &str) -> OpenAiProvider {
     }
 }
 
-/// How `kind = "xai"` is registered — the plain-API-key flavor.
+/// How `kind = "xai"` is registered, the plain-API-key flavor.
 pub fn key_descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::XAI,
@@ -89,7 +89,7 @@ pub fn key_descriptor() -> ProviderDescriptor {
     )
 }
 
-/// How `kind = "xaioauth"` is registered — the account sign-in flavor, whose
+/// How `kind = "xaioauth"` is registered, the account sign-in flavor, whose
 /// credential is the token store rather than a key.
 pub fn oauth_descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(

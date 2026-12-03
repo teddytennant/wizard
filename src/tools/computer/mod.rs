@@ -1,10 +1,10 @@
 //! Native `computer` tool: control the local desktop (mouse, keyboard,
-//! screenshots) so a vision-capable model can operate GUI applications —
+//! screenshots) so a vision-capable model can operate GUI applications,
 //! "computer use".
 //!
 //! The model works in **real screen-pixel coordinates**. A `screenshot`
 //! action captures the whole virtual desktop, reports its true pixel size,
-//! and returns the image (downscaled only for transport — the coordinate
+//! and returns the image (downscaled only for transport, the coordinate
 //! space the model reasons in is always the real screen size, so clicks map
 //! back 1:1 without any stateful scaling).
 //!
@@ -27,7 +27,7 @@
 //! GUI's live screen panel, and input actions wait while the user holds the
 //! screen through that panel's "Take control".
 //!
-//! Like `execute`, this is real control of the user's machine — and, like
+//! Like `execute`, this is real control of the user's machine, and, like
 //! `execute`, nothing gates an individual action. [`ToolAccess::Execute`]
 //! here means plan mode refuses the tool, a checkpoint is taken around it,
 //! and a read-only subagent is never given it; it is not a prompt, and
@@ -242,7 +242,7 @@ impl ComputerArgs {
     }
 }
 
-/// `computer` — drive the configured desktop: screenshot, move/click the
+/// `computer`, drive the configured desktop: screenshot, move/click the
 /// mouse, type, press keys, scroll.
 #[derive(Default)]
 pub struct ComputerTool {
@@ -556,7 +556,7 @@ pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Best-effort downscale of a PNG so its longest edge is at most `max_edge`,
 /// via ImageMagick (`magick` or `convert`). The `>` geometry flag only shrinks
 /// images larger than the box, so smaller captures pass through untouched. Any
-/// failure (no ImageMagick, decode error) returns the original bytes — the
+/// failure (no ImageMagick, decode error) returns the original bytes, the
 /// screenshot is still usable, just larger.
 fn downscale_png(png: Vec<u8>, max_edge: u32) -> Vec<u8> {
     match png_dimensions(&png) {
@@ -636,8 +636,8 @@ mod tests {
     /// `.access()` call site drives plan mode, checkpointing and read-only
     /// subagent scoping, and `ToolAccess`'s own doc says "never prompting".
     /// Of everything Wizard ships this is the tool where an imagined
-    /// safeguard costs the most — it moves the reader's mouse and types on
-    /// their keyboard — so the claim is asserted rather than trusted.
+    /// safeguard costs the most, it moves the reader's mouse and types on
+    /// their keyboard, so the claim is asserted rather than trusted.
     #[test]
     fn the_docs_do_not_promise_an_approval_gate_this_tool_does_not_have() {
         assert_eq!(
@@ -674,7 +674,7 @@ mod tests {
         let changelog =
             std::fs::read_to_string(root.join("CHANGELOG.md")).expect("read CHANGELOG.md");
         // Both wordings, because fixing the first one on the module header
-        // left the second alive on `access()` — a grep guard that matches one
+        // left the second alive on `access()`, a grep guard that matches one
         // phrasing of a claim protects only that phrasing.
         for doc in [production, guide.as_str(), changelog.as_str()] {
             for claim in ["opts into the approval gate", "must prompt before it runs"] {

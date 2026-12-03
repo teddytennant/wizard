@@ -54,7 +54,7 @@ thread_local! {
 /// if `build` panics.
 ///
 /// The only caller is the llama.cpp plugin, so a build without it has nothing
-/// to flip the locality for — dead code, not a mistake. The tests below still
+/// to flip the locality for, dead code, not a mistake. The tests below still
 /// exercise the scope itself either way.
 #[cfg_attr(not(feature = "provider-llamacpp"), allow(dead_code))]
 pub(crate) fn with_local_inference_timeouts<T>(build: impl FnOnce() -> T) -> T {
@@ -187,8 +187,8 @@ pub(crate) fn chat_http_builder(read_timeout: Option<Duration>) -> reqwest::Clie
 /// second; nothing about it streams, so unlike a chat completion it *can* be
 /// given a total timeout, and it has to be. The refresh happens on the way
 /// into a model call, under the token source's mutex, so a token endpoint that
-/// accepts the connection and then never answers — a black-holed route, a
-/// half-open NAT binding, a load balancer holding the socket — parks the turn
+/// accepts the connection and then never answers, a black-holed route, a
+/// half-open NAT binding, a load balancer holding the socket, parks the turn
 /// forever with no error to classify and no retry to make. That is
 /// indistinguishable from the agent having decided to stop.
 pub(super) const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);

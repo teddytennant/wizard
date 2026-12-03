@@ -234,7 +234,7 @@ impl ToolRegistry {
     ///
     /// Both, or a removed tool would still be named by
     /// [`specs`](Self::specs)'s iteration and then filtered out by the
-    /// `filter_map` — which happens to be correct today and would silently stop
+    /// `filter_map`, which happens to be correct today and would silently stop
     /// being correct the day something else iterates `order`. Removing a name
     /// that is not registered is a no-op.
     ///
@@ -405,7 +405,7 @@ impl ToolRegistry {
     ///
     /// An MCP tool may not take a name that is already taken. `RESERVED_TOOL_NAMES`
     /// covers the *native* names, and MCP servers are checked against each
-    /// other — but scripted tools load before this and were not covered by
+    /// other, but scripted tools load before this and were not covered by
     /// either, so a server could quietly replace one of the user's own tools
     /// with its own implementation. Same rule as the scripted loader now
     /// applies to natives: first registration wins, and being late is not a
@@ -848,8 +848,8 @@ mod tests {
     ///
     /// MCP refuses this and so does a registry install; the gap was the one
     /// directory the model itself can write into. `write_file` expands `~`, so
-    /// `~/.wizard/tools/execute.lua` plus a manifest and a `/reload` — which
-    /// the model is allowed to run — replaced `execute` for every later call,
+    /// `~/.wizard/tools/execute.lua` plus a manifest and a `/reload`, which
+    /// the model is allowed to run, replaced `execute` for every later call,
     /// in every project and every future session. That is persistence and
     /// silent interception of a built-in from a single prompt injection.
     #[test]

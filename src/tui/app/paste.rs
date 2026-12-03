@@ -84,8 +84,8 @@ pub(super) fn sniff_image_ext(bytes: &[u8]) -> Option<&'static str> {
 
 /// Read an image off the OS clipboard as raw bytes, if one is present.
 ///
-/// Terminals cannot deliver pasted image *data* through bracketed paste — an
-/// image paste arrives as an empty paste — so the bytes have to be fetched from
+/// Terminals cannot deliver pasted image *data* through bracketed paste, an
+/// image paste arrives as an empty paste, so the bytes have to be fetched from
 /// the system clipboard directly. Each platform shells out to the tool that can
 /// read binary clipboard content; a missing tool or a text-only clipboard just
 /// yields `None`.
@@ -223,7 +223,7 @@ fn windows_clipboard_bytes() -> Option<Vec<u8>> {
     bytes.filter(|b| sniff_image_ext(b).is_some())
 }
 
-/// Whether a paste token looks like an image path (extension only — existence
+/// Whether a paste token looks like an image path (extension only, existence
 /// is checked separately).
 pub(super) fn looks_like_image_path_token(token: &str) -> bool {
     let cleaned = token

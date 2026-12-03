@@ -114,7 +114,7 @@ pub struct ExecOutcome {
 ///
 /// It refuses rather than no-ops. A no-op `notify` looks like a working plugin
 /// that nobody can hear, and a no-op `http` returning an empty body looks like
-/// a web page that is blank — both of which cost somebody an afternoon.
+/// a web page that is blank, both of which cost somebody an afternoon.
 pub struct UnwiredHost;
 
 #[async_trait::async_trait]
@@ -163,7 +163,7 @@ fn unwired(table: &str, what: &str) -> anyhow::Error {
 ///
 /// One struct for both scripted backends rather than one per language. An
 /// unload reports the same two facts whichever VM ran the teardowns, and the
-/// alternative — a `LuaShutdown` and a `JsShutdown` with identical fields —
+/// alternative, a `LuaShutdown` and a `JsShutdown` with identical fields,
 /// would be two things to keep in step with [`DisposalReport`] and a `match`
 /// in [`Kernel::unload`] that exists only to convert between them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -181,7 +181,7 @@ struct Owned<T> {
 /// The registries a `Ctx` writes into and an unload sweeps.
 ///
 /// One struct rather than five fields on the kernel so [`lifecycle::dispose`]
-/// can be handed the whole set without a reference to the kernel — which is
+/// can be handed the whole set without a reference to the kernel, which is
 /// what keeps the lock discipline visible: `dispose` never touches the plugin
 /// map, so it can never deadlock against the caller that is holding it.
 pub(crate) struct Slots {
@@ -223,8 +223,8 @@ impl Slots {
     /// registry on every keystroke, and it is empty because nothing loads a
     /// plugin yet, not because nothing reads it.)
     /// `SlashCommand::parse` is called from `App::submit`, from the window's
-    /// `route`, from the gateway's `apply_command` — none of which hold a
-    /// kernel handle — so the palette resolves a `/name` against the
+    /// `route`, from the gateway's `apply_command`, none of which hold a
+    /// kernel handle, so the palette resolves a `/name` against the
     /// process-wide [`crate::commands::plugin`] registry. Written and swept
     /// here together with this kernel's slot rather than by a later publish
     /// step, because a publish step is a window in which an unloaded plugin's
@@ -262,7 +262,7 @@ impl Slots {
     /// `wizard doctor`, the settings sheet's probe). So it lands in the
     /// process-wide [`registry`] as well as in this kernel's slot, and the two
     /// are written and swept together here rather than by a separate publish
-    /// step — a publish step is a window in which an unloaded plugin's
+    /// step, a publish step is a window in which an unloaded plugin's
     /// provider is still selectable, and "unload has to be exact" is the
     /// reason there is a kernel.
     pub(crate) fn insert_provider(
@@ -424,7 +424,7 @@ pub struct KernelOptions {
     /// name to that plugin's slice. What `ctx:config()` hands back.
     pub config: Value,
     /// Where Lua plugin directories live. `ctx:plugin(name)` resolves a child
-    /// under it, and nothing may escape it — see `host_api::load_child`.
+    /// under it, and nothing may escape it, see `host_api::load_child`.
     pub plugin_root: PathBuf,
     /// Where `wizard.http`, `wizard.model`, `wizard.ui`, `wizard.agent` and
     /// `wizard.process` land.
@@ -549,7 +549,7 @@ impl Kernel {
         config.get(plugin).cloned().unwrap_or(Value::Null)
     }
 
-    /// Replace the whole plugin config table. Emits nothing on its own — the
+    /// Replace the whole plugin config table. Emits nothing on its own, the
     /// caller decides whether this is a [`Event::ConfigReload`], because the
     /// same call is used to seed a kernel at startup.
     pub fn set_config(&self, config: Value) {
@@ -819,7 +819,7 @@ impl Kernel {
     ///
     /// A snapshot rather than a borrow because [`LoadedPlugin`] lives behind
     /// the plugin map's mutex, and handing out a reference into it would mean
-    /// the caller holding that lock for as long as it took to render a table —
+    /// the caller holding that lock for as long as it took to render a table,
     /// during which nothing else could load, unload, or answer
     /// [`Kernel::loaded`].
     ///
@@ -990,8 +990,8 @@ fn sorted_keys<T>(map: &Mutex<HashMap<String, Owned<T>>>) -> Vec<String> {
 /// a listing that held that mutex while it rendered would block every load and
 /// unload in the process for as long as somebody's terminal took to scroll.
 ///
-/// The registration lists are the plugin's own ledger — the record `dispose`
-/// undoes — so what this prints and what an unload would remove cannot drift.
+/// The registration lists are the plugin's own ledger, the record `dispose`
+/// undoes, so what this prints and what an unload would remove cannot drift.
 /// They are the honest answer to "what did this plugin actually do", as opposed
 /// to what its manifest says it intends to do.
 #[derive(Debug, Clone)]

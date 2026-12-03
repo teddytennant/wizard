@@ -11,9 +11,9 @@
 //! exists to prevent is: the operator exports `WIZARD_TELEGRAM_TOKEN` in their
 //! shell, `wizard --gateway` works, `wizard gateway install` succeeds, and the
 //! service crash-loops with "Telegram bot token not set" in a journal nobody
-//! is reading. The fix is *not* to put the token in the unit —
+//! is reading. The fix is *not* to put the token in the unit,
 //! `~/.config/systemd/user/*.service` is 0644 and `systemctl --user cat`
-//! prints it back — but to move it, once, into the store the service already
+//! prints it back, but to move it, once, into the store the service already
 //! reads: `~/.wizard/credentials.toml` at 0600. See [`TokenPlan`].
 
 use anyhow::{Context, Result, bail};
@@ -36,8 +36,8 @@ const DOCUMENTATION: &str = "https://github.com/teddytennant/wizard/blob/main/do
 ///
 /// The working directory is the whole reason `install` has to be run from
 /// somewhere in particular: a gateway turn edits files, and a service whose
-/// `WorkingDirectory` defaulted to `$HOME` — as the unit pasted in the old
-/// `docs/gateway.md` did — points a sovereign agent at the home directory.
+/// `WorkingDirectory` defaulted to `$HOME`, as the unit pasted in the old
+/// `docs/gateway.md` did, points a sovereign agent at the home directory.
 pub fn spec(working_dir: Option<std::path::PathBuf>) -> Result<ServiceSpec> {
     ServiceSpec::for_surface(
         SERVICE_NAME,
@@ -57,7 +57,7 @@ pub enum TokenPlan {
     Stored,
     /// It exists only in the installing shell's environment. A supervisor
     /// hands the service no environment, so the token is copied into
-    /// `credentials.toml` (0600) — the same place onboarding puts it — rather
+    /// `credentials.toml` (0600), the same place onboarding puts it, rather
     /// than written into a world-readable unit.
     AdoptFromEnv { var: String, token: String },
     /// There is no token anywhere. Refuse: an installed service that cannot
@@ -122,7 +122,7 @@ impl TokenPlan {
 /// the order an operator can act on. Returns the notes to print.
 ///
 /// This runs on `install` only. `status`, `logs` and `stop` have to keep
-/// working on a machine whose config has since been broken — being unable to
+/// working on a machine whose config has since been broken, being unable to
 /// look at a running service because its config no longer parses is exactly
 /// the wrong time to refuse.
 fn preflight() -> Result<Vec<String>> {
@@ -196,7 +196,7 @@ mod tests {
         ));
 
         // Only in the environment: adopted, with the value carried so it can
-        // be written to credentials.toml — never to the unit.
+        // be written to credentials.toml, never to the unit.
         assert_eq!(
             token_plan(None, Some(&format!(" {TOKEN} ")), "MY_VAR"),
             TokenPlan::AdoptFromEnv {

@@ -26,7 +26,7 @@ impl FleetPlugin {
                 // slot (`Ui`), and every worker it starts has the whole tool
                 // set including the network (`Network`, `Agent`).
                 //
-                // Nothing enforces this — see `native/plugin.rs` for the long
+                // Nothing enforces this, see `native/plugin.rs` for the long
                 // version. `Capability` gates the Lua host bridge, and a
                 // compiled-in Rust plugin reaches past it into the crate. The
                 // declaration is what a reader consults to find out what a
@@ -42,8 +42,8 @@ impl FleetPlugin {
                 ],
                 optional_deps: Vec::new(),
                 // In `server` as well as `full`: a fleet run is headless by
-                // construction — its workers are `wizard --mode sovereign`
-                // children with no terminal — so a box with no display is
+                // construction, its workers are `wizard --mode sovereign`
+                // children with no terminal, so a box with no display is
                 // where it makes the most sense, not the least. Out of `pi`
                 // and `minimal`, where N parallel agents and N git worktrees
                 // are not what the machine is for.

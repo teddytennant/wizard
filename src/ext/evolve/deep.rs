@@ -234,7 +234,7 @@ impl Evolver {
     /// Diff proposal in two steps: a file-selection turn picks the files
     /// whose contents matter (falling back to a keyword heuristic when that
     /// turn fails), then the diff-authoring turn sees those files' actual
-    /// contents — without them the model hallucinates context lines and
+    /// contents, without them the model hallucinates context lines and
     /// `git apply --check` rejects nearly every diff.
     async fn propose_diff(&self, description: &str, source_dir: &Path) -> Result<String> {
         let listing = source_file_listing(source_dir);
@@ -351,7 +351,7 @@ impl Evolver {
             return Ok(());
         }
         // rustup may be on PATH (or only as a proxy under ~/.cargo/bin) with
-        // no default toolchain — try to finish that install before downloading
+        // no default toolchain, try to finish that install before downloading
         // a fresh rustup. Skip on Termux: rustup's host triples target glibc
         // desktop Linux, not Android/Bionic (`pkg install rust` is the path).
         //

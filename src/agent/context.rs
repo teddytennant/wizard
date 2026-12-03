@@ -16,8 +16,8 @@
 //! # What differs between a conversation and a sub-loop
 //!
 //! One thing: where the kept tail is allowed to begin (see [`Anchor`]). Every
-//! other rule — the low-water mark the tail is cut to, the rolling summary,
-//! the fallback to truncation — is the same, because the constraint behind
+//! other rule, the low-water mark the tail is cut to, the rolling summary,
+//! the fallback to truncation, is the same, because the constraint behind
 //! them (a request the provider will still accept, carrying what the model
 //! needs to keep working) is the same.
 
@@ -38,7 +38,7 @@ use crate::llm::{
 ///
 /// A ceiling, and no longer the rule. [`Budget::low_water_tokens`] is what
 /// decides how much of the tail survives, and it cuts deeper than this
-/// whenever ten messages are too many tokens — which is the case that
+/// whenever ten messages are too many tokens, which is the case that
 /// mattered. This stays because it is also what a `/compact` over a half-empty
 /// window folds away: under the low-water mark there is nothing the budget
 /// wants cut, and the request is still to cut something.
@@ -89,7 +89,7 @@ pub(crate) const MIN_RECLAIM_CHARS: usize = 16_384;
 /// first edit lands, so a pass that touches the oldest result in a 150k-token
 /// history makes the next request re-prefill ~145k tokens at full price. On
 /// grok-4.6 that is $1.50 per million above the cached rate, about 22 cents,
-/// to reclaim the 4k tokens a 16k-character floor asks for — which then save
+/// to reclaim the 4k tokens a 16k-character floor asks for, which then save
 /// half a cent a step. Over a hundred steps to break even.
 ///
 /// A tenth is the break-even for a turn with roughly thirty steps left in it
@@ -258,10 +258,10 @@ pub struct ContextPressure {
 pub enum PressureLevel {
     /// Comfortable headroom.
     Ok,
-    /// Crossing ~50% of the window (or half the byte threshold) — compact when
+    /// Crossing ~50% of the window (or half the byte threshold), compact when
     /// convenient.
     Elevated,
-    /// Crossing ~70% — compact before more tool work.
+    /// Crossing ~70%, compact before more tool work.
     High,
     /// At or past the auto-compact trigger (~80% / byte threshold).
     Critical,
@@ -345,10 +345,10 @@ pub fn effective_window(window: Option<u32>, max_tokens: u32) -> Option<u32> {
 /// pressure signal and the `compact` tool's reply.
 ///
 /// Soft bands (`elevated` / `high`) may use a char/4 estimate when the backend
-/// has not reported a prompt size yet. The `critical` band — which drives
-/// auto-compaction — needs a *reported* last prompt over 80% of a known
+/// has not reported a prompt size yet. The `critical` band, which drives
+/// auto-compaction, needs a *reported* last prompt over 80% of a known
 /// window; the byte threshold is only the fallback gate when the window is
-/// unknown. A known window makes tokens the authoritative measure — the byte
+/// unknown. A known window makes tokens the authoritative measure, the byte
 /// proxy (48 KB default, sized for small local models) would otherwise scream
 /// "critical" at a few percent of a large window. Estimates never trip
 /// auto-compact on their own (they would fire on the system prompt alone and
@@ -452,7 +452,7 @@ impl Budget {
     /// This exists because [`KEEP_RECENT`] is a *count*, and a count is not a
     /// size. Ten messages are 2 KB of conversation or 300 KB of tool results,
     /// so a pass that kept ten of them could finish with the history still
-    /// over the [`COMPACT_WINDOW_FRACTION`] trigger — which fires compaction
+    /// over the [`COMPACT_WINDOW_FRACTION`] trigger, which fires compaction
     /// again on the very next step, and the step after that. One real session
     /// took 302 passes in 63 minutes that way; each one is an LLM call, and
     /// each one also rewrites the middle of the history and so throws away the
@@ -556,7 +556,7 @@ impl CompactOutcome {
 /// separated from the assistant message that asked for it is rejected by every
 /// provider, and Anthropic additionally takes the system prompt as a top-level
 /// field, so its adapter hoists every `Role::System` message out of the
-/// history — which means the first message left standing has to be one the API
+/// history, which means the first message left standing has to be one the API
 /// accepts as an opener. [`compact`] picks the note's role from whatever the
 /// tail now starts with, so a tail that begins on an assistant turn still
 /// opens with a user message.
@@ -576,7 +576,7 @@ pub enum Anchor {
     Conversation,
     /// The tail begins at the nearest message that is not a tool result.
     ///
-    /// A sub-loop's history has exactly *one* user message — the task at index
+    /// A sub-loop's history has exactly *one* user message, the task at index
     /// 1, so even the conversation rule above would sometimes rather start
     /// there. Allowing a system note as well lets a sub-run that already
     /// compacted keep that note as the opener instead of walking onto the
@@ -606,8 +606,8 @@ impl Anchor {
 /// counter and no line of `~/.wizard/usage.jsonl`. On a run that compacted
 /// every few steps that is not a rounding error, and the number it hid was
 /// specifically the number a user checks to find out why compaction is
-/// expensive. So the pass hands its bill back and the caller — which does have
-/// the tracker and the log — records it.
+/// expensive. So the pass hands its bill back and the caller, which does have
+/// the tracker and the log, records it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CompactUsage {
     pub prompt: u64,
@@ -748,7 +748,7 @@ impl Pass<'_> {
 /// The note's role follows the message the tail now starts with: a system note
 /// when that is a user message (the conversation case, where the note is
 /// context *about* the transcript), and a user message when it is not, because
-/// then the note is the only thing left that can open the request — see
+/// then the note is the only thing left that can open the request, see
 /// [`Anchor`].
 ///
 /// # The free passes run first
@@ -1036,8 +1036,8 @@ fn cut_boundary(history: &[ChatMessage], anchor: Anchor, low_water: u64) -> Opti
 
     // A span whose only real content is the note an earlier pass wrote is the
     // one span never worth summarizing. Every trip through the model loses a
-    // little of a summary — that is what makes repeated passes decay into
-    // 1.5 KB of vagueness — and here it would be spending a call to lose it,
+    // little of a summary, that is what makes repeated passes decay into
+    // 1.5 KB of vagueness, and here it would be spending a call to lose it,
     // since the handful of messages that joined the note since are smaller
     // than the note itself. Leaving them costs nothing measurable and keeps
     // the note verbatim, and it is also the last thing standing between a
@@ -1890,7 +1890,7 @@ mod tests {
     }
 
     /// Every summarization call is billed back to the caller. Nothing here
-    /// can record usage itself — that is the point of the module — so a pass
+    /// can record usage itself, that is the point of the module, so a pass
     /// that did not hand its bill back would spend tokens that appear in no
     /// counter and no line of `usage.jsonl`.
     #[tokio::test]
@@ -2602,7 +2602,7 @@ mod tests {
     /// and the conversation behind it is a quarter of a million characters
     /// that all become uncacheable the moment that result is touched. The old
     /// rule said yes to that trade. The tail test says wait, and the same pass
-    /// inside a compaction — which is paying for the tail regardless — still
+    /// inside a compaction, which is paying for the tail regardless, still
     /// cuts.
     #[test]
     fn a_pass_that_would_reclaim_a_sliver_of_a_long_history_waits() {

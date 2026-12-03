@@ -52,8 +52,8 @@
 //! sentence false, and the honest response to that would be to delete the
 //! exception and take the advisory, not to quietly widen it.
 //!
-//! So the framing is binary — a fixed six-byte header, a hard length cap, no
-//! delimiter scanning, no text parsing before the bound is applied — and the
+//! So the framing is binary, a fixed six-byte header, a hard length cap, no
+//! delimiter scanning, no text parsing before the bound is applied, and the
 //! body inside it is JSON. The part of "binary framing" that matters for safety
 //! is the framing.
 //!
@@ -89,9 +89,9 @@ pub const HEADER_LEN: usize = 6;
 /// [`PeerTurn::MAX_TEXT`](super::turn::PeerTurn::MAX_TEXT) at 16,384
 /// characters. JSON's worst case for a character is the six bytes of a
 /// `\uXXXX` escape, which puts the text at 96 KiB even for an event made
-/// entirely of control characters, and the structure around it —
+/// entirely of control characters, and the structure around it,
 /// [`MAX_ITEMS`](super::turn::PeerTurn::MAX_ITEMS) entries per container,
-/// member names capped at [`PeerText::MAX_CHARS`](super::PeerText::MAX_CHARS) —
+/// member names capped at [`PeerText::MAX_CHARS`](super::PeerText::MAX_CHARS),
 /// is what the remaining 160 KiB is for.
 ///
 /// So a legitimate frame is comfortably inside this and a hostile one is
@@ -128,7 +128,7 @@ pub enum Kind {
     /// granted-but-idle subscription are the same bytes. Without it
     /// [`Mesh::subscribe`](super::Mesh::subscribe) would return `Ok` for a
     /// stream the far end had refused, and the refusal would surface later as
-    /// a subscription that mysteriously ended — which is the shape of bug an
+    /// a subscription that mysteriously ended, which is the shape of bug an
     /// operator cannot debug from either side.
     Watching = 6,
     /// One [`PeerEvent`](super::PeerEvent) from a watched session, as JSON.
@@ -187,8 +187,8 @@ pub struct Frame {
 impl Frame {
     /// The body as JSON.
     ///
-    /// Every decoder this reaches sanitises on the way in — [`super::PeerText`]
-    /// and [`super::turn::PeerTurn`] both do it inside `Deserialize` — so a
+    /// Every decoder this reaches sanitises on the way in, [`super::PeerText`]
+    /// and [`super::turn::PeerTurn`] both do it inside `Deserialize`, so a
     /// value that comes back from here has already been through the boundary.
     pub fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_slice(&self.body)
@@ -394,8 +394,8 @@ mod tests {
     async fn an_oversized_body_is_refused_at_the_header_without_allocating() {
         // The obligation this module exists for: the cap is applied to the
         // length field, not to the bytes that follow it. There are no bytes
-        // following it here at all — the frame is six bytes long and claims a
-        // gigabyte — so a reader that allocated first would allocate a gigabyte
+        // following it here at all, the frame is six bytes long and claims a
+        // gigabyte, so a reader that allocated first would allocate a gigabyte
         // for a six-byte input.
         let mut header = Vec::new();
         header.push(WIRE_VERSION);

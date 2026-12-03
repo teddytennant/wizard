@@ -1,8 +1,8 @@
 //! Text predicates shared by everything that puts somebody else's words on a
 //! screen.
 //!
-//! There is one question here — *is a conforming renderer entitled to draw this
-//! character as nothing at all* — and three callers that have to agree about
+//! There is one question here, *is a conforming renderer entitled to draw this
+//! character as nothing at all*, and three callers that have to agree about
 //! the answer: the mesh plugin sanitising a peer-chosen name at the wire
 //! boundary, [`crate::agent::memory`] storing a note, and [`crate::tools::http`]
 //! defanging a fetched page. They agreed by accident before, because the table
@@ -11,7 +11,7 @@
 //! That accident does not survive the plugin boundary. `mesh` is a subsystem on
 //! its way out of core and the web tools are already out; an edge from one to
 //! the other is a plugin-to-plugin dependency, which `docs/plugins.md` rules
-//! out for the reason it always gives — deleting one plugin would break the
+//! out for the reason it always gives, deleting one plugin would break the
 //! other. So the predicate moves down instead of sideways. Core holds the one
 //! audited answer and everybody asks core.
 //!

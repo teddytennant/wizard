@@ -133,21 +133,21 @@ impl UsageTracker {
         self.turn_billed_ticks.fetch_add(ticks, Ordering::Relaxed);
     }
 
-    /// Record the usage of one *delegated* model call — a subagent run the
+    /// Record the usage of one *delegated* model call, a subagent run the
     /// parent paid for (`spawn_subagent`, or one of `/ultra`'s candidates and
     /// judges).
     ///
     /// It lands on the session and turn totals, because the tokens are spent
     /// either way, but deliberately not on `last_prompt`: that one is the
     /// *parent's* own prompt size and is what decides when to compact, and a
-    /// candidate's prompt — a different history, a different system prompt —
+    /// candidate's prompt, a different history, a different system prompt,
     /// says nothing about how full the parent's context window is.
     ///
     /// **The cache split of a delegated call goes through
     /// [`record_cache`](Self::record_cache), called beside this**, exactly as
     /// the parent's own calls do. There is no `record_delegated_cache` and
     /// there should not be: `record_cache` touches only the cache counters,
-    /// which have no parent/delegated distinction to draw — the whole reason
+    /// which have no parent/delegated distinction to draw, the whole reason
     /// this method exists separately is `last_prompt`, and `record_cache`
     /// does not write it. A delegated call that reports a cache hit and does
     /// not reach `record_cache` bills as all-fresh, which under-states the
@@ -430,7 +430,7 @@ pub fn unix_now() -> u64 {
 /// bill every token of it at the full input rate, while the per-turn writer
 /// two functions down priced the same session's cache reads at a tenth of
 /// that. `/cost` and `wizard usage` then reported different numbers for
-/// identical work, and the gap was not small — a long session resends the
+/// identical work, and the gap was not small, a long session resends the
 /// whole conversation every step, so cache reads dominate the prompt side and
 /// `/cost` could overstate it by close to tenfold.
 ///
@@ -458,7 +458,7 @@ pub fn cost_usd(
 
 /// Token counts to dollars, at one price. The only place that arithmetic
 /// lives, so the session total and the per-turn total cannot disagree about
-/// what a cached token costs — which is exactly how they came apart.
+/// what a cached token costs, which is exactly how they came apart.
 fn price_tokens(tokens: TurnTokens, price: ModelPrice) -> f64 {
     let cached = tokens.cache_read.saturating_add(tokens.cache_write);
     // Tokens billed at the full input rate. When the caller reported a prompt
@@ -500,7 +500,7 @@ fn price_tokens(tokens: TurnTokens, price: ModelPrice) -> f64 {
 //
 // Still deliberately absent, as of 2026-08-07: Cloudflare Workers AI (prices
 // in neurons, no published per-token table), Z.AI, MiniMax, Together,
-// Fireworks and Cerebras (no per-token rate found on a first-party page —
+// Fireworks and Cerebras (no per-token rate found on a first-party page,
 // aggregator blogs quote numbers, and a number sourced from a blog would be
 // flagged `table` and read as fact). Leaving them on the fallback is the
 // stated policy, not an oversight.
@@ -572,8 +572,8 @@ impl ModelPrice {
 /// nothing else.
 ///
 /// 1. **A model id does not name a seller.** `gpt-oss-120b` is on Groq,
-///    Together, Fireworks and Cerebras — four rows in [`crate::llm::compat`]
-///    alone — at four prices, so any single number for it is wrong for three
+///    Together, Fireworks and Cerebras, four rows in [`crate::llm::compat`]
+///    alone, at four prices, so any single number for it is wrong for three
 ///    of them, and wrong while flagged [`PriceSource::Table`], which reads as
 ///    fact. Every id *below* is one that exactly one vendor sells, so it needs
 ///    no seller to be priced. The ids several vendors sell live in
@@ -590,8 +590,8 @@ impl ModelPrice {
 ///    fails if one is ever added.
 /// 3. **It has no per-request prompt size.** xAI and Google both bill a
 ///    second, higher rate above a 200k-token request, and the number reaching
-///    [`estimate_cost`] is a whole *turn* — the sum over every model call in
-///    it — so a five-step turn of 50k-token calls would trip a 200k threshold
+///    [`estimate_cost`] is a whole *turn*, the sum over every model call in
+///    it, so a five-step turn of 50k-token calls would trip a 200k threshold
 ///    that no single request crossed. Tiering on that total would over-charge
 ///    ordinary multi-step turns to avoid under-charging rare long ones, so
 ///    the tiered models below carry their standard (under-200k) rate and a
@@ -617,7 +617,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("claude-haiku-4-5", ModelPrice::per_mtok(1.0, 5.0)),
     // OpenAI: checked 2026-08-07 against developers.openai.com/api/docs/pricing.
     // Cached input is a flat 0.1x of input across the whole family, and the
-    // cache is automatic with no write fee — the rates are carried explicitly
+    // cache is automatic with no write fee, the rates are carried explicitly
     // anyway so a future divergence is a one-line edit rather than a silent
     // inheritance of Anthropic's multipliers.
     //
@@ -652,7 +652,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     // standard (non-batch) tier, text rates. The Pro models tier at 200k; see
     // hazard 3. Gemini's context cache also bills storage by the hour, which
     // is not a token rate and has no counter on a chat response, so it is not
-    // and cannot be represented here — a heavy cache user pays slightly more
+    // and cannot be represented here, a heavy cache user pays slightly more
     // than this column says.
     //
     // Every `-lite` id is listed beside its non-lite sibling because it
@@ -711,7 +711,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     // than `mistral-medium` on that page; that is Mistral's repricing of
     // Large 3, not a transcription slip.
     //
-    // `devstral-2512` — offered by Wizard's Mistral preset — is not on the
+    // `devstral-2512`, offered by Wizard's Mistral preset, is not on the
     // pricing page under that name, so it is not here and falls back.
     (
         "mistral-medium",
@@ -731,7 +731,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
         ModelPrice::per_mtok_cached(0.1, 0.3, 0.01),
     ),
     // Groq: checked 2026-08-07 against console.groq.com/docs/models. This is
-    // the only Groq id that belongs in the *open* table — the `-versatile`
+    // the only Groq id that belongs in the *open* table, the `-versatile`
     // suffix is Groq's own routing tag, so it names exactly one seller, while
     // the rest of Groq's catalogue is open-weight models three other presets
     // also serve (hazard 1) and is priced per seller in [`SELLER_PRICES`].
@@ -756,8 +756,8 @@ const PRICES: &[(&str, ModelPrice)] = &[
 ///
 /// This is hazard 1 above, closed for the pairings whose rate is published
 /// and left open for the ones whose rate is not. An open-weight model has no
-/// single list price — `gpt-oss-120b` is $0.15/$0.60 on Groq, Together and
-/// Fireworks and $0.35/$0.75 on Cerebras — so pricing it needs to know who
+/// single list price, `gpt-oss-120b` is $0.15/$0.60 on Groq, Together and
+/// Fireworks and $0.35/$0.75 on Cerebras, so pricing it needs to know who
 /// sold the tokens, and [`PRICES`] cannot say.
 ///
 /// **Why a second table rather than a seller column on every row.** Almost
@@ -766,7 +766,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
 /// and `grok-4.6` is xAI's whether it arrives as `grok-4.6` or
 /// `grok-4.6-0309-reasoning`. Stamping a seller onto those rows would be
 /// noise on 30 entries to make four legible, and worse, it would invite the
-/// lookup to *require* a seller — turning every unrecognised endpoint (a
+/// lookup to *require* a seller, turning every unrecognised endpoint (a
 /// gateway, a mirror, a Bedrock ARN) into a fallback for models whose price
 /// never depended on the endpoint. Rows here are the exception, and they read
 /// as one.
@@ -779,7 +779,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
 /// who invoiced it. It also survives the harmless case the name does not: a
 /// second Groq provider named `groq-fast` still prices as Groq. Matching is
 /// exact host equality (see [`api_host`]), never a substring, so
-/// `api.groq.com.someone-else.example` is a different seller — which it is.
+/// `api.groq.com.someone-else.example` is a different seller, which it is.
 ///
 /// A row here must not duplicate a model that [`PRICES`] already covers: the
 /// open row would answer for every *other* seller of that id, which is the
@@ -790,7 +790,7 @@ const SELLER_PRICES: &[(&str, &str, ModelPrice)] = &[
     // Groq: checked 2026-08-07 against console.groq.com/docs/models
     // ($0.15 in / $0.60 out) and console.groq.com/docs/prompt-caching, which
     // gives cached input a 50% discount ($0.075) and lists `gpt-oss-120b` as
-    // one of the three models caching is supported on — so unlike Groq's
+    // one of the three models caching is supported on, so unlike Groq's
     // llama row above, this cache discount is one the vendor really applies.
     (
         "api.groq.com",
@@ -807,7 +807,7 @@ const SELLER_PRICES: &[(&str, &str, ModelPrice)] = &[
         ModelPrice::per_mtok_cached(0.15, 0.6, 0.15),
     ),
     // Fireworks: checked 2026-08-07 against docs.fireworks.ai/serverless/pricing,
-    // whose row reads "$0.15 / $0.015 / $0.60" — input / cached input /
+    // whose row reads "$0.15 / $0.015 / $0.60", input / cached input /
     // output. That is the Standard tier, not Priority ($0.18 / $0.018 /
     // $0.72): Priority is opt-in per request through the `service_tier`
     // parameter, which Wizard never sends.
@@ -817,7 +817,7 @@ const SELLER_PRICES: &[(&str, &str, ModelPrice)] = &[
         ModelPrice::per_mtok_cached(0.15, 0.6, 0.015),
     ),
     // Cerebras: checked 2026-08-07 against
-    // inference-docs.cerebras.ai/models/openai-oss ($0.35 in / $0.75 out) —
+    // inference-docs.cerebras.ai/models/openai-oss ($0.35 in / $0.75 out),
     // more than twice the others, which is the entire argument for this
     // table. The page lists prompt caching as a capability of the model but
     // publishes no cached-input rate, so a cache read costs fresh input.
@@ -903,7 +903,7 @@ pub struct PricedTurn {
 /// electricity rather than dollars.
 ///
 /// The backend still declares which side of the bill it is on rather than
-/// inheriting "free" from a wildcard — it is just that it now declares it once,
+/// inheriting "free" from a wildcard, it is just that it now declares it once,
 /// on its own descriptor, instead of in an exhaustive match here that a new
 /// backend had to remember to edit. A kind nothing has registered is billed:
 /// "unknown" must never read as "free", because the number this feeds is a
@@ -913,7 +913,7 @@ pub fn self_hosted(kind: &ProviderKind) -> bool {
         .is_some_and(|descriptor| descriptor.credentials().is_local())
 }
 
-/// The host a base URL addresses, lowercased — the seller [`SELLER_PRICES`]
+/// The host a base URL addresses, lowercased, the seller [`SELLER_PRICES`]
 /// is keyed by. `None` when the string carries no authority at all (empty, or
 /// a bare path), which reads as "seller unknown".
 ///
@@ -951,8 +951,8 @@ fn api_host(base_url: &str) -> Option<String> {
 /// host is the host of `endpoint`: a row for a seller this turn did not use
 /// is not a candidate at all, so an untabled seller of a tabled id falls
 /// through to [`FALLBACK_PRICE`] instead of quietly matching a rival. Length
-/// still decides first — hazard 2 does not care who is selling, and a longer
-/// open key is still the more specific id — with seller-qualified winning
+/// still decides first, hazard 2 does not care who is selling, and a longer
+/// open key is still the more specific id, with seller-qualified winning
 /// only a tie, where it is the strictly better-informed row.
 fn lookup_price(model: &str, endpoint: &str) -> Option<ModelPrice> {
     let id = model.trim().to_ascii_lowercase();
@@ -1115,7 +1115,7 @@ fn estimate_list_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTur
 }
 
 // ---------------------------------------------------------------------------
-// `wizard usage` — rollup over ~/.wizard/usage.jsonl
+// `wizard usage`, rollup over ~/.wizard/usage.jsonl
 // ---------------------------------------------------------------------------
 
 /// Read-side view of one usage.jsonl line. Liberal on purpose (missing
@@ -1227,13 +1227,13 @@ fn format_usd(usd: f64) -> String {
 ///
 /// The keys are project paths, and one deep path used to set the width of
 /// every row: a 110-character `/tmp/...` directory made all five other columns
-/// start at column 112, so every row wrapped — including the short ones, which
+/// start at column 112, so every row wrapped, including the short ones, which
 /// were the readable ones. Same failure the mesh peer list already guards
 /// against, and the same fix.
 ///
 /// 40 rather than something that fits 80 columns. The five numeric columns and
 /// their gaps are a fixed 57 characters, so an 80-column table would leave the
-/// name 23 — enough to elide `/home/user/projects/web/dashboard` down to its
+/// name 23, enough to elide `/home/user/projects/web/dashboard` down to its
 /// last two components. 40 puts the worst case at 97, which fits the terminal
 /// most people run and keeps a path recognisable. The column is still sized to
 /// the longest name present, so this only binds when something pathological is
@@ -1593,8 +1593,8 @@ mod tests {
     /// `/cost` and the per-turn writer price the same session identically.
     ///
     /// They did not. `cost_usd` took a flat prompt count and billed all of it
-    /// at the input rate, while `estimate_cost` — the function that writes
-    /// every line of `usage.jsonl`, and so the one `wizard usage` sums —
+    /// at the input rate, while `estimate_cost`, the function that writes
+    /// every line of `usage.jsonl`, and so the one `wizard usage` sums,
     /// priced a cache read at a tenth of that. A long session is mostly cache
     /// reads, because the whole conversation is resent every step, so the two
     /// numbers for identical work came apart by nearly the full 10x.
@@ -1700,7 +1700,7 @@ mod tests {
         priced_from(model, "", tokens)
     }
 
-    /// The same, for a turn bought from a named endpoint — the only way to
+    /// The same, for a turn bought from a named endpoint, the only way to
     /// reach a [`SELLER_PRICES`] row.
     fn priced_from(model: &str, endpoint: &str, tokens: TurnTokens) -> PricedTurn {
         estimate_cost(
@@ -1837,7 +1837,7 @@ mod tests {
         );
 
         // What that difference is worth on the bill. The second figure is the
-        // same turn with the delegated split dropped — what this priced as
+        // same turn with the delegated split dropped, what this priced as
         // before the threading existed.
         let (prompt, completion) = tracker.turn_totals();
         let (cache_read, cache_write) = tracker.turn_cache_totals();
@@ -1997,7 +1997,7 @@ mod tests {
         assert_rate(warm("gpt-5.6-sol"), 0.4 + 0.36, "gpt-5.6-sol cache read");
 
         // A cache *write* on an automatic cache costs exactly what a fresh
-        // input token costs — there is no seeding premium to charge, unlike
+        // input token costs, there is no seeding premium to charge, unlike
         // Anthropic's 1.25x.
         let seeding = priced(
             "gpt-5.6-sol",
@@ -2163,7 +2163,7 @@ mod tests {
     /// Two ways a table entry can be worse than no entry. The first is
     /// [`lookup_price`] matching on a substring of the id; the second is it
     /// having no idea who sold the tokens, which [`SELLER_PRICES`] answers
-    /// only for the pairings with a published rate — every other seller of a
+    /// only for the pairings with a published rate, every other seller of a
     /// multi-seller id still has to land here.
     #[test]
     fn models_with_a_pricier_sibling_stay_on_the_fallback() {
@@ -2236,7 +2236,7 @@ mod tests {
         );
 
         // And the cached-input rates, which differ even where the headline
-        // rates agree — three sellers at the same $0.15/$0.60 and three
+        // rates agree, three sellers at the same $0.15/$0.60 and three
         // different answers for a 90%-cached turn. 100k fresh + 900k cached:
         //   Groq      0.015 + 0.9 * 0.075  (50% off, docs/prompt-caching)
         //   Fireworks 0.015 + 0.9 * 0.015  (its own cached column)
@@ -2297,7 +2297,7 @@ mod tests {
 
         // The converse, and the reason the seller column is not on every row:
         // an id that one vendor sells still prices from an endpoint nobody
-        // tabled. Bedrock, Vertex, a corporate gateway — none of them change
+        // tabled. Bedrock, Vertex, a corporate gateway, none of them change
         // what Anthropic charges, and requiring a known host would have
         // turned all of them into fallbacks.
         for endpoint in [
@@ -2410,7 +2410,7 @@ mod tests {
     }
 
     /// The invariant that keeps the split honest. An id in both tables would
-    /// price from the open row for every seller that has no row of its own —
+    /// price from the open row for every seller that has no row of its own,
     /// which is precisely hazard 1, re-opened by the table that exists to
     /// close it. Overlap either way round (`gpt-oss` shadowing
     /// `gpt-oss-120b`, or the reverse) is the same bug.
@@ -2486,7 +2486,7 @@ mod tests {
         assert!((plain.usd - 0.0).abs() < f64::EPSILON);
 
         // `self_hosted` reads the descriptor's `Credentials`, so a kind whose
-        // plugin this build left out answers `false` — correctly, since there
+        // plugin this build left out answers `false`, correctly, since there
         // is no such backend to be self-hosted.
         #[cfg(feature = "provider-llamacpp")]
         assert!(self_hosted(&ProviderKind::LLAMACPP));
@@ -2605,7 +2605,7 @@ mod tests {
     ///
     /// The first column used to be as wide as the longest key, unbounded. A
     /// 110-character temp directory in the log pushed the five number columns
-    /// out to column 112, so every row wrapped in an 80-column terminal —
+    /// out to column 112, so every row wrapped in an 80-column terminal,
     /// including the short ones, which were the readable ones. The mesh peer
     /// list already had this guard; this table did not.
     #[test]

@@ -8,8 +8,8 @@
 //! opens.
 //!
 //! Before it existed the parent turn had all of that and
-//! [`subagent::spawn`](super::subagent::spawn) had a hand-copied half of it —
-//! the backoff, but no breaker — so a sub-run kept dialing an endpoint the
+//! [`subagent::spawn`](super::subagent::spawn) had a hand-copied half of it,
+//! the backoff, but no breaker, so a sub-run kept dialing an endpoint the
 //! parent had already given up on. `/ultra` fans N candidates at that one
 //! endpoint per turn, which is N loops discovering the same outage
 //! independently and N × 7 requests spent proving it.
@@ -33,8 +33,8 @@ use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
 /// before it gives up, even when the run asked to wait outages out.
 ///
 /// A ceiling is needed because [`error_is_transient`] *defaults* an error
-/// nothing recognizes to transient — the right default, since the alternative
-/// is ending a run over an error we simply have not met before — and some
+/// nothing recognizes to transient, the right default, since the alternative
+/// is ending a run over an error we simply have not met before, and some
 /// genuinely permanent failures arrive unrecognized. An adapter that reports
 /// "not signed in; run `wizard --login` first" as a bare `anyhow` error is
 /// indistinguishable, from here, from a provider that is down, and it will go
@@ -67,12 +67,12 @@ pub(super) struct Ladder<'a> {
     /// so they can go and do something else; ending the climb is the honest
     /// answer. A continuous run, or a one-shot run started by a timer, has
     /// nobody watching and nothing else to do, and its whole promise is to
-    /// keep working through exactly this — so for it, the breaker's job is to
+    /// keep working through exactly this, so for it, the breaker's job is to
     /// stop the *hammering*, not to stop the *run*.
     ///
     /// It used to stop the run. Eight consecutive failures spaced by the
     /// default ladder (5s doubling to a 300s cap) is about ten minutes, so any
-    /// provider blip longer than a coffee break ended a perpetual agent —
+    /// provider blip longer than a coffee break ended a perpetual agent,
     /// which is one of the likeliest reasons one is found stopped in the
     /// morning. With this set the climb sleeps the breaker's (escalating)
     /// cooldown and takes the half-open probe when it comes up, which is the
@@ -83,7 +83,7 @@ pub(super) struct Ladder<'a> {
     /// The run's own wall-clock cap, when it has one, so that waiting out an
     /// outage cannot outlive it.
     ///
-    /// The loop checks the deadline between steps, which is where it belongs —
+    /// The loop checks the deadline between steps, which is where it belongs,
     /// but a climb that may now sleep for hours is a step that can straddle it,
     /// and `--max-hours 8` has to mean eight hours even when hour seven is the
     /// one the provider went down in. Reaching it ends the climb the same way
@@ -91,12 +91,12 @@ pub(super) struct Ladder<'a> {
     /// loop gets its turn to notice the deadline and say so properly.
     pub deadline: Option<std::time::Instant>,
     /// Raised mid-wait, ends the climb. `None` where something outside owns
-    /// the interrupt — [`subagent::spawn`](super::subagent::spawn) races the
+    /// the interrupt, [`subagent::spawn`](super::subagent::spawn) races the
     /// whole sub-loop against the handle, so a second observation inside it
     /// would only decide the same thing later.
     pub cancel: Option<&'a CancelHandle>,
-    /// Where this run reports. A turn's wait is the turn — the user is staring
-    /// at a spinner that owes them an explanation — while a sub-run's is a log
+    /// Where this run reports. A turn's wait is the turn, the user is staring
+    /// at a spinner that owes them an explanation, while a sub-run's is a log
     /// line, because its run-scoped events all belong to its own pane and there
     /// is no shape among them for "still waiting". Reporting one on the
     /// parent's channel would put N candidates' backoff notices into the
@@ -235,9 +235,9 @@ impl Ladder<'_> {
     /// parent's streams one and stops mid-chunk, while a sub-loop's cannot be
     /// interrupted from in here at all.
     ///
-    /// Errors come back exactly as `call` raised them — the ladder adds no
+    /// Errors come back exactly as `call` raised them, the ladder adds no
     /// context of its own, so a caller can still name the run in the message
-    /// its own way — except when the breaker ends the climb, which is
+    /// its own way, except when the breaker ends the climb, which is
     /// [`breaker::LlmBreakerOpen`] and is a *clean* stop rather than a
     /// failure.
     ///
@@ -260,7 +260,7 @@ impl Ladder<'_> {
         loop {
             // Whether an open breaker is still something to sit out, or whether
             // this climb has now spent as long in front of a silent endpoint as
-            // it is ever going to — either its own patience, or the whole run's.
+            // it is ever going to, either its own patience, or the whole run's.
             let patient = self.wait_out_outage
                 && waited < OUTAGE_PATIENCE
                 && self
@@ -340,7 +340,7 @@ impl Ladder<'_> {
                     // If that failure just tripped the breaker, stop climbing
                     // the ladder now rather than sleeping a full backoff before
                     // the next `check` would catch it. For a budgeted climb
-                    // that is the end of it — this is what bounds an unbudgeted
+                    // that is the end of it, this is what bounds an unbudgeted
                     // one too when nobody asked us to wait. A run that did ask
                     // goes back to the top, where the cooldown is waited out.
                     if self.breaker.is_open() {
@@ -553,9 +553,9 @@ mod tests {
     /// Patience is not infinite, and it must not be.
     ///
     /// `error_is_transient` defaults an unrecognized error to transient, which
-    /// is the right default and means some permanent failures — an adapter
+    /// is the right default and means some permanent failures, an adapter
     /// reporting "not signed in" as a bare error, a proxy 5xx-ing a request it
-    /// will never accept — are indistinguishable from an outage and will stay
+    /// will never accept, are indistinguishable from an outage and will stay
     /// that way. A run that waited on one forever would be stopped in every
     /// sense that matters while looking like it was still going.
     #[tokio::test(start_paused = true)]
@@ -586,7 +586,7 @@ mod tests {
     /// `--max-hours 8` has to mean eight hours even when hour seven is the one
     /// the provider went down in. The step loop checks the deadline between
     /// steps, which was fine when no step could sleep for long, and is not now
-    /// that one can sit out an outage — so the climb observes it too.
+    /// that one can sit out an outage, so the climb observes it too.
     #[tokio::test(start_paused = true)]
     async fn waiting_out_an_outage_never_outlives_the_runs_deadline() {
         let breaker = breaker::LlmBreaker::new();

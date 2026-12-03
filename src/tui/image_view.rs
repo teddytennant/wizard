@@ -1,14 +1,14 @@
 //! Drawing an [`ImageRef`] inside the ratatui transcript.
 //!
 //! The agent already wrote every image to disk ([`crate::agent::images::ImageStore`]),
-//! so this module never sees base64 — it opens a file, scales it into the cells
+//! so this module never sees base64, it opens a file, scales it into the cells
 //! the transcript gave it, and paints those cells.
 //!
 //! # Why this is not just "print the escape codes"
 //!
 //! A ratatui app rewrites its whole buffer every frame and lets the backend
-//! diff it against the last one. Terminal graphics that are *out of band* —
-//! sixel, iTerm2 — paint pixels the buffer knows nothing about, so a naive
+//! diff it against the last one. Terminal graphics that are *out of band*,
+//! sixel, iTerm2, paint pixels the buffer knows nothing about, so a naive
 //! blast survives the redraw that was supposed to erase it and smears down the
 //! screen on the next scroll. Everything here is arranged so that cannot
 //! happen:
@@ -17,7 +17,7 @@
 //!   so it scrolls, wraps and clips like any other content. The renderer is only
 //!   ever handed rows that are actually on screen.
 //! - A graphics protocol is used **only when the whole block is on screen**, and
-//!   the protocol is built at exactly the size of the rect it is rendered into —
+//!   the protocol is built at exactly the size of the rect it is rendered into,
 //!   it can never overdraw a neighbouring row.
 //! - The moment a block straddles the edge of the viewport, the visible slice is
 //!   drawn in **half-blocks** instead: `▀`/`▄` cells with 24-bit colour, which
@@ -25,7 +25,7 @@
 //!   and they cannot leave anything behind. This is also the floor for every
 //!   terminal that has no graphics protocol at all.
 //! - When the terminal has no colour to draw with, [`ImageCache::layout`]
-//!   reserves nothing and the image is its caption line — the mime, the size and
+//!   reserves nothing and the image is its caption line, the mime, the size and
 //!   the path (see [`crate::tui::ui`]), which is never omitted whatever the terminal.
 //!
 //! Decoding and scaling happen once per image per block size and are cached; a
@@ -67,7 +67,7 @@ const CACHE_CAP: usize = 8;
 const FILTER: FilterType = FilterType::Triangle;
 
 /// Overrides the detected protocol: `off`, `halfblocks`, `kitty`, `sixel`,
-/// `iterm2`, or `auto` (the default — ask the terminal).
+/// `iterm2`, or `auto` (the default, ask the terminal).
 const PROTOCOL_ENV: &str = "WIZARD_IMAGE_PROTOCOL";
 
 /// How long [`Query::answer`] waits for the terminal, and again for every
@@ -88,7 +88,7 @@ pub struct ImageBox {
 
 /// An image laid out in the transcript: the file, and the cells it was given.
 /// Produced by [`ImageCache::layout`] and handed straight back to
-/// [`ImageCache::draw`] — the rows in between are the transcript's to scroll.
+/// [`ImageCache::draw`], the rows in between are the transcript's to scroll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageBlock {
     pub path: PathBuf,
@@ -98,7 +98,7 @@ pub struct ImageBlock {
 
 /// Everything one image keeps between frames.
 struct Entry {
-    /// Pixel size of the file, or `None` when it will not decode — remembered
+    /// Pixel size of the file, or `None` when it will not decode, remembered
     /// either way, so a broken file is not re-read frame after frame.
     pixels: Option<(u32, u32)>,
     /// The file scaled into the block it was last given. Rebuilt when the block
@@ -112,13 +112,13 @@ struct Scaled {
     rows: u16,
     /// The file, resized to fit `cols × rows` cells and padded out to exactly
     /// that many pixels. Transparent padding: the terminal's own background
-    /// shows through a graphics protocol, and half-blocks read it as black —
+    /// shows through a graphics protocol, and half-blocks read it as black,
     /// at most half a cell of it, since the block was rounded to the image.
     pixels: DynamicImage,
     /// The whole block in the terminal's protocol, built on the first frame it
     /// is fully on screen.
     whole: Option<Protocol>,
-    /// Half-blocks for a slice of the block, keyed by `(top, height)` — what a
+    /// Half-blocks for a slice of the block, keyed by `(top, height)`, what a
     /// block straddling the edge of the viewport is drawn with.
     slices: HashMap<(u16, u16), Protocol>,
 }
@@ -133,7 +133,7 @@ pub struct ImageCache {
     /// image is only its caption.
     picker: Option<Picker>,
     entries: HashMap<PathBuf, Entry>,
-    /// Paths in least-recently-drawn order — the eviction queue for [`CACHE_CAP`].
+    /// Paths in least-recently-drawn order, the eviction queue for [`CACHE_CAP`].
     order: Vec<PathBuf>,
 }
 
@@ -323,7 +323,7 @@ impl ImageCache {
     /// Runs after raw mode is on, before the alternate screen, and returns at
     /// once: the query goes out, the reply is read by [`Query::answer`] once
     /// the first frame is painted and before the event stream starts. A terminal that does not answer is not
-    /// assumed to be capable — it gets half-blocks, which every terminal can
+    /// assumed to be capable, it gets half-blocks, which every terminal can
     /// draw.
     pub fn detect() -> Detection {
         match std::env::var(PROTOCOL_ENV).ok().as_deref() {
@@ -337,7 +337,7 @@ impl ImageCache {
                     // guess at what they meant and corrupt the screen.
                     return Self::query(None);
                 };
-                // Still ask, for the terminal's real cell size — an image only
+                // Still ask, for the terminal's real cell size, an image only
                 // lands on a whole number of rows if we know how tall one is.
                 // Except under a multiplexer, where asking costs the keyboard;
                 // see `multiplexer`.
@@ -351,7 +351,7 @@ impl ImageCache {
             _ => {}
         }
         // A multiplexer is not asked. This is the whole reason `multiplexer`
-        // exists — see its comment. Half-blocks, which need no query and which
+        // exists, see its comment. Half-blocks, which need no query and which
         // tmux passes through fine.
         if let Some(which) = multiplexer() {
             tracing::debug!("{which} detected: skipping the image query, using half-blocks");
@@ -383,7 +383,7 @@ impl ImageCache {
         Detection::Done(Self::new(Some(picker)))
     }
 
-    /// Half-blocks against an assumed cell size — no I/O, no terminal query.
+    /// Half-blocks against an assumed cell size, no I/O, no terminal query.
     ///
     /// Also what a multiplexed terminal gets, deliberately: see [`multiplexer`].
     /// What [`App`](crate::tui::app::App) starts with (and what tests draw against),
@@ -398,7 +398,7 @@ impl ImageCache {
     }
 
     /// The cells `image` gets in the transcript, or `None` when it has none to
-    /// give — the terminal cannot draw, the budget is empty, or the file will
+    /// give, the terminal cannot draw, the budget is empty, or the file will
     /// not decode. Its caption is printed either way; this is only the pixels.
     ///
     /// Cheap enough to call for every image in the transcript on every frame:
@@ -421,7 +421,7 @@ impl ImageCache {
     ///
     /// `at` is exactly the rows of the block the transcript kept on screen, so
     /// the whole block being visible means `top == 0` and `at.height ==
-    /// block.rows` — the one case a graphics protocol is trusted with (see the
+    /// block.rows`, the one case a graphics protocol is trusted with (see the
     /// module docs). Anything else is drawn in half-blocks.
     pub fn draw(&mut self, buf: &mut Buffer, at: Rect, block: &ImageBlock, top: u16) {
         let Some(font) = self.font() else {
@@ -435,8 +435,8 @@ impl ImageCache {
         if self.scaled(block, font).is_none() {
             return;
         }
-        // Now split the borrow — the picker is read while the image's cache line
-        // is written — and encode. Both branches cache, so a redrawn frame only
+        // Now split the borrow, the picker is read while the image's cache line
+        // is written, and encode. Both branches cache, so a redrawn frame only
         // clones an already-encoded protocol.
         let Self {
             picker, entries, ..
@@ -458,7 +458,7 @@ impl ImageCache {
             if scaled.whole.is_none() {
                 let area = Rect::new(0, 0, scaled.cols, scaled.rows);
                 // The pixels already measure exactly `area`, so `Crop` resizes
-                // nothing — it only takes the size we chose.
+                // nothing, it only takes the size we chose.
                 scaled.whole = picker
                     .new_protocol(scaled.pixels.clone(), area, Resize::Crop(None))
                     .inspect_err(|err| tracing::warn!("cannot encode image: {err}"))
@@ -499,7 +499,7 @@ impl ImageCache {
     }
 
     /// The terminal's cell size, and `None` when there is no terminal support to
-    /// have one — which is also when nothing is measured or drawn.
+    /// have one, which is also when nothing is measured or drawn.
     fn font(&self) -> Option<FontSize> {
         self.picker.as_ref().map(Picker::font_size)
     }
@@ -601,7 +601,7 @@ fn decode(path: &Path) -> Result<DynamicImage, image::ImageError> {
 ///
 /// Measured on this tree before the fix: twenty keystrokes sent into a tmux
 /// pane, four tenths of a second apart, produced exactly **one** character in
-/// the composer. Arrow keys came through shredded — the ESC went to the thief
+/// the composer. Arrow keys came through shredded, the ESC went to the thief
 /// and the rest landed as literal `[[D`. With the query skipped, all twenty
 /// land. The symptom is a terminal agent that ignores you, which reads as a
 /// hang rather than as a missing feature, and nothing on screen points at
@@ -639,7 +639,7 @@ fn parse_protocol(name: &str) -> Option<ProtocolType> {
 
 /// The cell size an image of `pixels` gets inside `budget`.
 ///
-/// The image's aspect ratio is preserved (in *cell* space — a cell is roughly
+/// The image's aspect ratio is preserved (in *cell* space, a cell is roughly
 /// twice as tall as it is wide, so the same picture is about half as many rows
 /// as columns), it is fitted to whichever side of the budget binds first, and it
 /// is never enlarged past its natural size: a 16×16 icon stays a 16×16 icon
@@ -732,7 +732,7 @@ mod tests {
     /// A multiplexer is recognised from any of the three things that mark one.
     ///
     /// This is the guard on `Picker::from_query_stdio`, and what it prevents is
-    /// not a missing image — it is a terminal agent that ignores the keyboard.
+    /// not a missing image, it is a terminal agent that ignores the keyboard.
     /// The query's reader thread is detached and never joined, so under tmux
     /// (where `allow-passthrough` is off by default and no reply can arrive) it
     /// sits on stdin forever and races crossterm for the user's keystrokes.
@@ -772,8 +772,8 @@ mod tests {
         unsafe { std::env::set_var("STY", "1234.pts-0.host") };
         assert_eq!(multiplexer(), Some("screen"), "GNU screen sets $STY");
 
-        // TERM alone, for the case where the variables were scrubbed — a
-        // sudo, a `env -i`, a service manager — but TERM survived.
+        // TERM alone, for the case where the variables were scrubbed, a
+        // sudo, a `env -i`, a service manager, but TERM survived.
         clear();
         unsafe { std::env::set_var("TERM", "screen-256color") };
         assert_eq!(multiplexer(), Some("screen"));
@@ -851,7 +851,7 @@ mod tests {
     /// The colour a half-block cell reads as: the crate puts the brighter of the
     /// cell's two halves in the foreground, and that is the quadrant's colour.
     /// Compared loosely, because resampling bleeds the quadrant boundaries by a
-    /// few units — "recognisably red" is the claim, not "bit-for-bit red".
+    /// few units, "recognisably red" is the claim, not "bit-for-bit red".
     #[track_caller]
     fn assert_colour(buf: &Buffer, (x, y): (u16, u16), want: (u8, u8, u8), what: &str) {
         let got = buf.cell((x, y)).expect("a cell in the buffer").fg;
@@ -909,12 +909,12 @@ mod tests {
 
         // The top two rows of the block have scrolled off the viewport: only the
         // bottom two are drawn, and what they hold is the *bottom* of the
-        // picture — blue on the left — not the top of it drawn again.
+        // picture, blue on the left, not the top of it drawn again.
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 10));
         cache.draw(&mut buf, Rect::new(0, 0, block.cols, 2), &block, 2);
         assert_colour(&buf, (0, 0), (0, 0, 255), "the bottom-left quadrant");
 
-        // The rows the scroll took are not painted — this is what keeps an image
+        // The rows the scroll took are not painted, this is what keeps an image
         // from smearing over the transcript around it.
         for y in 2..10 {
             assert_eq!(
@@ -1008,7 +1008,7 @@ mod tests {
             "and a unicode placeholder: {first:?}"
         );
 
-        // Straddling, it falls back to half-blocks — which is the whole point:
+        // Straddling, it falls back to half-blocks, which is the whole point:
         // a partly-scrolled image is never a graphics escape.
         let mut sliced = Buffer::empty(Rect::new(0, 0, 20, 10));
         cache.draw(&mut sliced, Rect::new(0, 0, block.cols, 2), &block, 1);

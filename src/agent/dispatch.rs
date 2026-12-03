@@ -10,8 +10,8 @@
 //!
 //! Which of those stages a call passes through is [`Pipeline`], and it is the
 //! only thing that differs between a turn's call and a sub-run's. A sub-run
-//! used to run a hand-copied half of the block instead — the hooks and the
-//! checkpoint, and none of the rest — which is how it came to have no idea what
+//! used to run a hand-copied half of the block instead, the hooks and the
+//! checkpoint, and none of the rest, which is how it came to have no idea what
 //! a repeatedly failing tool was, and how each fix to this file had to be
 //! remembered twice.
 
@@ -39,7 +39,7 @@ use crate::tools::{ToolAccess, ToolContext, ToolOutput, registry::ToolRegistry};
 /// run was found stopped. Three is a perfectly ordinary number of times to run
 /// the same failing build: a `cargo test` that fails the same way three times
 /// while the model reads the output between runs produces three byte-identical
-/// results, and the third one ended the turn — and [`crate::headless`] ends the
+/// results, and the third one ended the turn, and [`crate::headless`] ends the
 /// whole run on a circuit breaker. Saying "stop doing that" is what was wanted;
 /// it just was not what happened.
 pub(crate) const IDENTICAL_FAILURE_NUDGE: u32 = 3;
@@ -49,7 +49,7 @@ pub(crate) const IDENTICAL_FAILURE_NUDGE: u32 = 3;
 ///
 /// Only faults reach this (see [`Grade`]). Six is far enough past the nudge to
 /// mean the nudge was read and ignored, and by then the call has failed
-/// identically — same tool, same arguments, same message — six times with
+/// identically, same tool, same arguments, same message, six times with
 /// nothing whatsoever succeeding in between, which is not a model working on a
 /// hard problem, it is a model in a loop.
 pub(crate) const IDENTICAL_FAULT_TRIP: u32 = 6;
@@ -63,7 +63,7 @@ const TOOL_FAILURE_NUDGE: u32 = 5;
 /// [`ToolFailureCounter::record`].
 ///
 /// "Consecutive" now means *nothing at all succeeded in between* rather than
-/// "this tool did not succeed in between" — see [`ToolFailureCounter`]. Under
+/// "this tool did not succeed in between", see [`ToolFailureCounter`]. Under
 /// the old reading, eight failing `cargo test` runs spread across an afternoon
 /// of successful edits ended the run, because the successes were `write_file`'s
 /// and the failures were `execute`'s and the two counters never met. Under this
@@ -125,8 +125,8 @@ enum Pipeline {
     /// The user's turn: every stage.
     Turn,
     /// A delegated sub-run: the pre-hooks, the checkpoint, the call, and the
-    /// post-hooks — the part that decides what actually happens on the
-    /// machine — and nothing that belongs to a session.
+    /// post-hooks, the part that decides what actually happens on the
+    /// machine, and nothing that belongs to a session.
     ///
     /// Two callers, and everything below describes both: a subagent
     /// ([`crate::agent::subagent::spawn`]) and one `run_code` program
@@ -144,7 +144,7 @@ enum Pipeline {
     ///   deadline, and a breaker trip here would end the run with the parent
     ///   holding nothing at all instead of a partial report.
     /// - **No surface events on the tools themselves.** The lifecycle events
-    ///   are still reported — as the run's own, through [`Sink`] — but the
+    ///   are still reported, as the run's own, through [`Sink`], but the
     ///   tool context stays unwired, so a tool that converses with the user
     ///   (`interview`, `exit_plan`'s approval round-trip) declines instead of
     ///   asking a question nobody is positioned to answer.
@@ -391,7 +391,7 @@ impl Dispatcher {
 
         // Plan-mode gate, first stage: while planning, only read-only tools
         // and exit_plan may run. The block feeds back to the model as an
-        // ordinary tool error but is exempt from the failure breakers — a
+        // ordinary tool error but is exempt from the failure breakers, a
         // model probing for write access mid-plan must not end the turn.
         // Unknown tools fall through so the real "unknown tool" error
         // surfaces instead. Delegation stays available but demoted: the
@@ -474,8 +474,8 @@ impl Dispatcher {
         // Checkpoint stage: snapshot the target of an Edit-class tool so the
         // turn can be rewound. Runs after the pre-hooks (which may have
         // rewritten the path) and never fails the call. A sub-run's edits are
-        // snapshotted under the parent's current turn — the context carries
-        // the parent's store — so `/rewind` undoes delegated work too.
+        // snapshotted under the parent's current turn, the context carries
+        // the parent's store, so `/rewind` undoes delegated work too.
         crate::agent::checkpoint::snapshot_edit_target(&self.registry, &name, &args, ctx);
 
         let Some((mut output, grade)) = self.execute(&name, args.clone(), ctx, sink).await else {
@@ -586,7 +586,7 @@ impl Dispatcher {
         }
         // On a turn, tools run with the turn's event channel in their context,
         // so a tool that converses with the surface (exit_plan's approval
-        // round-trip) can reach it. A sub-run leaves the context unwired — see
+        // round-trip) can reach it. A sub-run leaves the context unwired, see
         // [`Pipeline::SubRun`].
         let ctx = match self.surface(sink) {
             Some(events) => ctx.with_events(events.clone()),
@@ -596,7 +596,7 @@ impl Dispatcher {
         // thing however alike they look once both are a `ToolOutput` with
         // `is_error` set. `ToolOutput::is_error` is documented as "the tool ran
         // but reported failure ... distinct from `ToolError`, which means the
-        // call itself could not be carried out" — the distinction existed all
+        // call itself could not be carried out", the distinction existed all
         // along and was thrown away exactly here, one line before the breakers
         // that most needed it.
         let timed = crate::platform::logging::timing::span(
@@ -636,9 +636,9 @@ impl Dispatcher {
     ///
     /// Both of them now nudge before they trip, and neither trips on a result
     /// that merely *says* something went wrong. Between them they answer two
-    /// different questions — "is this one call stuck?" ([`Self::track_identical`])
+    /// different questions, "is this one call stuck?" ([`Self::track_identical`])
     /// and "has this run stopped getting anywhere at all?"
-    /// ([`ToolFailureCounter`]) — and a trip from either still ends the run
+    /// ([`ToolFailureCounter`]), and a trip from either still ends the run
     /// once [`crate::headless`] sees it, which is why the bar for one is where
     /// it is.
     async fn bookkeep(
@@ -764,9 +764,9 @@ impl Dispatcher {
     /// this tool, so a length of `n` means: the same tool, with the same
     /// arguments, answered with the same bytes, `n` times, and in between them
     /// nothing anywhere succeeded. That last clause is what makes the count
-    /// mean something. A build-fix-build loop cannot produce it — the model has
+    /// mean something. A build-fix-build loop cannot produce it, the model has
     /// to successfully edit *something* between two runs for the second one to
-    /// be worth making — while a model that has stopped reading its own tool
+    /// be worth making, while a model that has stopped reading its own tool
     /// results produces it immediately.
     ///
     /// Only a [`Grade::Fault`] streak may trip. A repeated [`Grade::Reported`]
@@ -809,14 +809,14 @@ impl Dispatcher {
 
 /// How a dispatched call went, as the failure breakers read it.
 ///
-/// The old code had two states — the output's `is_error` flag was either set or
-/// it was not — and treated `execute("cargo test")` returning exit 3 exactly
+/// The old code had two states, the output's `is_error` flag was either set or
+/// it was not, and treated `execute("cargo test")` returning exit 3 exactly
 /// like `execute` not existing. Those are opposite situations. One is the
 /// machine answering a question the model asked, which is the entire job; the
 /// other is the model failing to ask a question at all.
 ///
 /// The `execute` tool's own description tells the model "non-zero exit is
-/// diagnostic signal — read stderr and adapt". A run that ends because the
+/// diagnostic signal, read stderr and adapt". A run that ends because the
 /// model took that advice three times is a run that punished it for reading
 /// the manual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -830,7 +830,7 @@ pub enum Grade {
     /// The call could not be carried out: no such tool, arguments that would
     /// not parse, a tool that timed out or panicked, a hook that refused it.
     /// Nothing happened on the machine, so nothing in the result is news about
-    /// the world — which is what makes an identical repeat of one meaningful in
+    /// the world, which is what makes an identical repeat of one meaningful in
     /// a way an identical repeat of a diagnostic is not.
     Fault,
 }
@@ -856,7 +856,7 @@ enum FailureAction {
 /// file (succeeds), edit it (succeeds), run the build (fails), … Under the old
 /// rule the successes landed on `read_file` and `write_file` while `execute`'s
 /// count climbed monotonically across the entire session, so the eighth failing
-/// build of a long debugging afternoon ended the run — with seven successful
+/// build of a long debugging afternoon ended the run, with seven successful
 /// edits sitting between them, every one of them evidence that the agent was
 /// working exactly as intended.
 ///
@@ -1324,8 +1324,8 @@ mod tests {
         );
     }
 
-    /// The counts are still per tool — one unhappy tool must not spend another
-    /// tool's leash — but any success at all clears every one of them.
+    /// The counts are still per tool, one unhappy tool must not spend another
+    /// tool's leash, but any success at all clears every one of them.
     ///
     /// The second half is the fix for the complaint. `execute` fails, the model
     /// edits a file successfully, `execute` fails again: that is a debugging
@@ -1345,7 +1345,7 @@ mod tests {
             FailureAction::Nudge
         );
 
-        // Now a success — of a *different* tool — and everything resets.
+        // Now a success, of a *different* tool, and everything resets.
         assert_eq!(
             counter.record("read_file", Grade::Fine, 0, 0),
             FailureAction::Continue
@@ -1616,7 +1616,7 @@ mod tests {
     }
 
     /// **The complaint, reproduced.** A build that fails the same way three
-    /// times running used to end the turn — and a sovereign turn ending on a
+    /// times running used to end the turn, and a sovereign turn ending on a
     /// circuit breaker ends the whole run.
     ///
     /// A non-zero exit is a `ToolOutput::error`, so three `cargo test` runs

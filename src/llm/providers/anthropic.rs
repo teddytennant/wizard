@@ -7,15 +7,15 @@
 //! in either direction: nothing in `src/llm/` reached into it, and it reaches
 //! back only for the streaming helpers every adapter shares
 //! (`chat_http_builder`, `retry_after_from_headers`, `ensure_tool_call_ids`).
-//! Everything Anthropic-shaped — the block translation, the SSE decoder, the
-//! cache-breakpoint arithmetic — is in this file and nowhere else, which is
+//! Everything Anthropic-shaped, the block translation, the SSE decoder, the
+//! cache-breakpoint arithmetic, is in this file and nowhere else, which is
 //! what makes `--no-default-features` a build that simply does not have
 //! Anthropic rather than a build with a hole in it.
 //!
 //! Nothing about the transport changed in the move. `kind = "anthropic"` in an
 //! existing `config.toml` resolves to the same descriptor, builds the same
 //! client and puts the same bytes on the wire; the only difference is *who*
-//! registered it, and the day it is registered — see [`crate::ext::plugins`].
+//! registered it, and the day it is registered, see [`crate::ext::plugins`].
 //!
 //! Thin `reqwest` wrapper with manual SSE parsing. Wizard's native
 //! [`ChatRequest`] is translated to the Messages request shape (block-array
@@ -273,7 +273,7 @@ impl AnthropicProvider {
 /// * The preamble (tool schemas, then the system prompt) is byte-identical
 ///   from the first step of a session to the last. It is written once and
 ///   read on every request after that, so the only thing that ever ends it is
-///   the clock — and a user who reads a diff, takes a call, or thinks for six
+///   the clock, and a user who reads a diff, takes a call, or thinks for six
 ///   minutes drops a five-minute entry and pays a full cold write to get it
 ///   back. That is the case the extra 0.75x buys out, and the preamble is
 ///   also the largest of the four prefixes, so it is the one where a cold
@@ -493,8 +493,8 @@ fn strip_thinking_blocks(messages: &mut [Value]) {
 /// whose streamed arguments never parsed by degrading them to
 /// `Value::String(raw)`, so the model can at least see what it tried to send.
 /// Passing that straight through produced `"input": "not json"`, which is a
-/// hard 400 from the Messages API — classified permanent, so the turn died
-/// with no retry — and because the assistant message was already persisted,
+/// hard 400 from the Messages API, classified permanent, so the turn died
+/// with no retry, and because the assistant message was already persisted,
 /// it came back on every `/resume` of that session. `openai.rs` has handled
 /// exactly this since its own `arguments` became a `Value`.
 ///
@@ -1099,7 +1099,7 @@ struct SseState<S> {
     done_reason: Option<String>,
     /// Saw `message_stop` or EOF: drain, then emit the final chunk.
     saw_stop: bool,
-    /// The API *said* the message was over — `message_stop`, or the
+    /// The API *said* the message was over, `message_stop`, or the
     /// `stop_reason` that rides on `message_delta`. EOF also sets
     /// [`SseState::saw_stop`], and telling the two apart is what stops a
     /// connection cut mid-generation from being handed to the agent as a
@@ -1484,7 +1484,7 @@ mod tests {
     /// `build_final` degrades unparseable streamed arguments to
     /// `Value::String(raw)` so the model can see what it tried to send.
     /// `build_messages` then emitted `"input": "not json"`, which the Messages
-    /// API answers with a 400 — a status this client classifies permanent, so
+    /// API answers with a 400, a status this client classifies permanent, so
     /// the turn ended with no retry. And the assistant message was already in
     /// the session by then, so every `/resume` of it reproduced the same 400
     /// on the first request.
@@ -2653,7 +2653,7 @@ mod tests {
     /// `done: true` chunk was synthesized with no `stop_reason`, and the agent
     /// took the half-sentence that had arrived as the model's reply and
     /// stopped. Nothing anywhere reported a problem, because from the agent's
-    /// side nothing had gone wrong — which is precisely why "it randomly
+    /// side nothing had gone wrong, which is precisely why "it randomly
     /// stops" was the only description anyone could give of it. The failure
     /// has to be typed and transient so the retry ladder re-runs the call.
     ///

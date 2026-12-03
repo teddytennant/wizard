@@ -7,16 +7,16 @@
 //! The chat transport is a plugin; this is not, and the split is by consumer
 //! rather than by subject. Five of the six things that read this module are
 //! not the chat provider: `plugins/web.rs` authenticates xAI's server-side
-//! **search** API with these tokens and `tools/image.rs` its **image** API —
-//! both core tools, both reaching for xAI whatever backend is configured —
+//! **search** API with these tokens and `tools/image.rs` its **image** API,
+//! both core tools, both reaching for xAI whatever backend is configured,
 //! `sync.rs` backs the token file up, and onboarding and `app/prompts.rs` ask
 //! whether a session exists. Moving the store into the plugin would mean a
 //! build without `provider-xai` lost web search and image generation, which
 //! have nothing to do with which model answers a turn.
 //!
 //! So the token store is a credential subsystem that a chat provider happens
-//! to be one consumer of. What is provider-shaped — the two descriptors
-//! saying which credential goes with `kind = "xai"` and `kind = "xaioauth"` —
+//! to be one consumer of. What is provider-shaped, the two descriptors
+//! saying which credential goes with `kind = "xai"` and `kind = "xaioauth"`,
 //! is in [`crate::llm::providers::xai`], and nothing here names it.
 //!
 //! The wire protocol is handled by [`super::wire::OpenAiProvider`]; this
@@ -354,7 +354,7 @@ async fn complete_login(pending: PendingLogin, code: &str, state: &str) -> Resul
     Ok(stored)
 }
 
-/// The provider entry a completed sign-in earns: no key, no env var — the token
+/// The provider entry a completed sign-in earns: no key, no env var, the token
 /// store is the credential.
 pub fn provider_config() -> crate::config::ProviderConfig {
     crate::config::ProviderConfig {
@@ -506,13 +506,13 @@ pub async fn refresh_unpinned_flagship(config: &mut crate::config::Config) -> bo
 /// A browser sign-in in flight, holding the listener the redirect will land on.
 ///
 /// xAI sends the browser to the one loopback address registered for
-/// [`CLIENT_ID`] and nowhere else, so *every* caller — the terminal flows and
-/// the GUI alike — must own that listener rather than serve the redirect on an
+/// [`CLIENT_ID`] and nowhere else, so *every* caller, the terminal flows and
+/// the GUI alike, must own that listener rather than serve the redirect on an
 /// origin of its own. [`wait_and_complete`] consumes this.
 pub struct PendingBrowserLogin {
     /// Send the user here.
     pub authorize_url: String,
-    /// The port the redirect will come back on — needed to explain the flow to
+    /// The port the redirect will come back on, needed to explain the flow to
     /// a session whose browser is on another machine.
     pub port: u16,
     listener: TcpListener,
@@ -542,7 +542,7 @@ pub async fn begin_browser_login() -> Result<PendingBrowserLogin> {
 /// Wait for the browser to hit the callback, exchange the code, and persist the
 /// tokens. Consumes the pending login (and its listener).
 ///
-/// `cancel` abandons the wait and gives the port back at once — the GUI fires
+/// `cancel` abandons the wait and gives the port back at once, the GUI fires
 /// it when a second sign-in replaces this one. A caller with no competition for
 /// the port passes [`Cancel::never`].
 pub async fn wait_and_complete(
@@ -553,7 +553,7 @@ pub async fn wait_and_complete(
 }
 
 /// [`wait_and_complete`], with the option of taking the redirect off stdin as
-/// well as off the listener — the only way through for a session whose browser
+/// well as off the listener, the only way through for a session whose browser
 /// is on another machine and no tunnel between them.
 pub async fn wait_and_complete_with_paste(
     pending: PendingBrowserLogin,
@@ -627,12 +627,12 @@ fn callback_port() -> u16 {
     CALLBACK_PORT
 }
 
-/// Under test, a private port stands in for the registered one — chosen once,
+/// Under test, a private port stands in for the registered one, chosen once,
 /// so it behaves exactly like the fixed port it replaces (tests that bind it
 /// still queue on [`oauth_callback::serial_callback_port`]).
 ///
 /// [`CALLBACK_PORT`] is machine-wide, and a sign-in the user actually has in
-/// flight — a `wizard gui` holding it for its five-minute callback window — owns
+/// flight, a `wizard gui` holding it for its five-minute callback window, owns
 /// it for real. The suite must neither take it from them nor fail because they
 /// have it, and it has no business binding a port a browser might be redirected
 /// to. Nothing here changes production: xAI still redirects only to
@@ -725,7 +725,7 @@ pub struct XaiTokenSource {
     /// The tokens, and when they were last replaced. Both live under the one
     /// lock, which is held *across* the refresh HTTP call: a refresh token is
     /// single-use, so two concurrent refreshes would spend the same one and
-    /// the loser would be told its grant was revoked — and then delete the
+    /// the loser would be told its grant was revoked, and then delete the
     /// token file. `/ultra` fans several candidates at one endpoint per turn,
     /// so concurrent is the ordinary case, not the exotic one.
     cache: Mutex<TokenCache>,
@@ -748,7 +748,7 @@ struct TokenCache {
 /// every model call, so whatever it raises is what the agent sees, and an
 /// untyped `anyhow` error reaches
 /// [`error_is_transient`](crate::agent::error_is_transient)'s permissive
-/// fallback and is retried — including the one case that must never be
+/// fallback and is retried, including the one case that must never be
 /// retried, a grant the user has to sign in again to replace. Naming a status
 /// makes each outcome say what it is: `None` for a transport failure that a
 /// retry may well fix, 401 for a session that is gone, the endpoint's own
@@ -795,7 +795,7 @@ impl XaiTokenSource {
 
     /// Refresh the access token via the stored refresh token. On a 400/401
     /// from the token endpoint the stored tokens are cleared (the grant is
-    /// gone for good) and the user is told to log in again — unless the file
+    /// gone for good) and the user is told to log in again, unless the file
     /// on disk is already a different grant, which is a sibling Wizard that
     /// signed in or refreshed while this one was holding a spent token.
     async fn refresh(&self, cache: &mut TokenCache) -> Result<()> {
@@ -904,7 +904,7 @@ impl TokenSource for XaiTokenSource {
             .map(|tokens| tokens.access_token.clone()))
     }
 
-    /// Force a refresh after the API answered 401 — unless somebody already
+    /// Force a refresh after the API answered 401, unless somebody already
     /// did.
     ///
     /// The 401 this reacts to happened strictly before this call started, so a
@@ -917,7 +917,7 @@ impl TokenSource for XaiTokenSource {
     /// just superseded; the first to be judged stale takes the whole session
     /// down, because a rejected refresh deletes the token file.
     ///
-    /// Timing is read before the lock deliberately — the wait *is* the window
+    /// Timing is read before the lock deliberately, the wait *is* the window
     /// in which someone else's refresh lands.
     async fn refresh_after_unauthorized(&self) -> Result<bool> {
         let entered = Instant::now();
@@ -1395,7 +1395,7 @@ mod tests {
     #[test]
     fn an_occupied_callback_port_fails_instead_of_falling_back() {
         // xAI redirects only to the callback port, so an ephemeral fallback
-        // could never receive the browser — it would hang until the timeout.
+        // could never receive the browser, it would hang until the timeout.
         // The bind must fail loudly, naming the port that is in the way.
         let _serial = oauth_callback::serial_callback_port();
         let port = callback_port();
@@ -1527,7 +1527,7 @@ mod tests {
     /// xAI rotates the refresh token, so N parallel subagents meeting one
     /// expiry queue N refreshes on this mutex, each spending a grant the
     /// previous one just superseded. The first the server judges stale comes
-    /// back as "revoked" — and a revoked refresh *deletes the token file*, so
+    /// back as "revoked", and a revoked refresh *deletes the token file*, so
     /// a burst of concurrency signs the user out of a session that was fine.
     ///
     /// The stored endpoint is deliberately not an x.ai host: a refresh that
@@ -1570,7 +1570,7 @@ mod tests {
         // taken before that, which is the whole point.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // The sibling's refresh lands and the lock is handed over — the exact
+        // The sibling's refresh lands and the lock is handed over, the exact
         // sequence a real one goes through.
         held.refreshed_at = Some(Instant::now());
         drop(held);

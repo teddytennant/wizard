@@ -46,7 +46,7 @@ pub fn path() -> Result<PathBuf> {
 }
 
 /// Read and parse the store at `path`. A missing file yields an empty store;
-/// a parse error is logged and also yields an empty store — reads never
+/// a parse error is logged and also yields an empty store, reads never
 /// hard-fail, so a corrupt file degrades to "no stored keys" rather than
 /// breaking provider setup.
 fn load_at(path: &Path) -> Store {
@@ -151,8 +151,8 @@ pub fn remove(name: &str) -> Result<()> {
 }
 
 /// Strictly parse the store at `path` for diagnostics (`wizard doctor`),
-/// returning the number of stored keys. Unlike normal reads — which degrade a
-/// corrupt file to "no stored keys" — read and parse failures are errors here.
+/// returning the number of stored keys. Unlike normal reads, which degrade a
+/// corrupt file to "no stored keys", read and parse failures are errors here.
 pub fn parse_strict(path: &Path) -> Result<usize> {
     let raw =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;

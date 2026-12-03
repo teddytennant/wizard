@@ -22,7 +22,7 @@
 //! reads as `B` (so the handshake succeeds) and that this module reads as `A`
 //! (so the connection is filed under somebody else's identity). DER is
 //! canonical and [`read`] refuses everything non-canonical, which makes that
-//! disagreement very hard to construct — but "very hard" is not the property
+//! disagreement very hard to construct, but "very hard" is not the property
 //! this wants.
 //!
 //! So [`identity_of`] closes it outright: it verifies the certificate's own
@@ -39,7 +39,7 @@
 //! Both directions are small, fixed and total. One key algorithm (Ed25519), one
 //! subject, two extensions, no chains, no CAs, no revocation lists, no
 //! algorithm agility. A certificate-generation crate brings a general X.509
-//! writer, an ASN.1 framework and a parser combinator library behind it — nine
+//! writer, an ASN.1 framework and a parser combinator library behind it, nine
 //! packages, none of which this file would use more than a corner of, all of
 //! which would sit in the supply chain of a binary whose whole selling point is
 //! that it is one static file.

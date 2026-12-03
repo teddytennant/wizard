@@ -223,7 +223,7 @@ fn fallback_models() -> Vec<String> {
 }
 
 /// Context windows for the common Workers AI text models. Deliberately
-/// conservative — underestimating only makes history compaction engage a little
+/// conservative, underestimating only makes history compaction engage a little
 /// earlier, whereas overestimating risks overflowing the real window. Unknown
 /// tags report `None` so compaction falls back to the byte threshold.
 fn context_window(model: &str) -> Option<u32> {
@@ -240,14 +240,14 @@ fn context_window(model: &str) -> Option<u32> {
     None
 }
 
-/// Envelope of `GET /ai/models/search` (Cloudflare v4 API — subset).
+/// Envelope of `GET /ai/models/search` (Cloudflare v4 API, subset).
 #[derive(Debug, Deserialize)]
 struct ModelSearch {
     #[serde(default)]
     result: Vec<ModelInfo>,
 }
 
-/// One entry in the model catalog (subset — only the `@cf/...` name is used).
+/// One entry in the model catalog (subset, only the `@cf/...` name is used).
 #[derive(Debug, Deserialize)]
 struct ModelInfo {
     #[serde(default)]

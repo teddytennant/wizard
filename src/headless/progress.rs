@@ -1,8 +1,8 @@
 //! Progress reporting: the shape of it, and the plain-terminal implementation.
 //!
 //! Two halves, and the split matters because a plugin depends on the first. The
-//! *shape* is [`Progress`] and [`ByteProgress`] — how any surface says "this is
-//! going to take a while, here is how far it has got" — and it is core because
+//! *shape* is [`Progress`] and [`ByteProgress`], how any surface says "this is
+//! going to take a while, here is how far it has got", and it is core because
 //! its implementors and its callers are scattered on both sides of the plugin
 //! boundary: the TUI, the window and the gateway each implement one that writes
 //! into a transcript, the Ollama plugin reports a model pull through it, and
@@ -10,8 +10,8 @@
 //!
 //! The *implementation* below is the plain-terminal one. The interactive genie
 //! TUI draws its own spinner (`src/tui/ui/mod.rs`); everything here covers the paths
-//! that print to a normal terminal instead — headless sovereign turns, fleet
-//! workers, and llama-server startup waits — with one shared look: the TUI's
+//! that print to a normal terminal instead, headless sovereign turns, fleet
+//! workers, and llama-server startup waits, with one shared look: the TUI's
 //! braille frames, white accent, dim text.
 //!
 //! All drawing goes to stderr and indicatif hides itself when stderr is not
@@ -67,7 +67,7 @@ const TICK_CHARS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✓";
 /// Steady-tick cadence, close to the TUI's redraw feel.
 const TICK_INTERVAL: Duration = Duration::from_millis(80);
 
-/// Spinner style: accent (white) spinner, dim message — the plain-terminal
+/// Spinner style: accent (white) spinner, dim message, the plain-terminal
 /// cousin of the TUI busy line.
 fn spinner_style() -> ProgressStyle {
     ProgressStyle::with_template("{spinner:.white} {msg:.dim}")
@@ -192,7 +192,7 @@ impl Default for TurnSpinner {
     }
 }
 
-/// Progress reporter for slow setup waits — llama-server startup (spawn +
+/// Progress reporter for slow setup waits, llama-server startup (spawn +
 /// model load) and Ollama model pulls: a spinner whose message tracks the
 /// latest status on a terminal, plain stderr lines otherwise.
 ///
@@ -205,7 +205,7 @@ pub struct ServerSpinner {
     bar: ProgressBar,
     /// Closing message shown when the wait succeeded and actually waited.
     ready: String,
-    /// Whether any status line arrived — i.e. the server was actually
+    /// Whether any status line arrived, i.e. the server was actually
     /// spawned or waited on rather than already answering.
     waited: AtomicBool,
     /// Whether stderr is a terminal. When false the spinner draws nothing
@@ -237,7 +237,7 @@ impl ServerSpinner {
 
     /// Finish the wait. A successful wait that actually had to spawn or
     /// poll leaves the closing status (a plain stderr line on non-terminals);
-    /// the fast path and failures clear silently — errors are reported by the
+    /// the fast path and failures clear silently, errors are reported by the
     /// caller.
     pub fn finish(&self, ok: bool) {
         if ok && self.waited.load(Ordering::SeqCst) {
@@ -258,8 +258,8 @@ impl ServerSpinner {
 /// [`crate::llm::server::LocalServer::start`] takes an owned `Box<dyn Progress>`,
 /// because the surfaces that background it need a future that outlives the
 /// call. The plain-terminal callers still want to say
-/// [`ServerSpinner::finish`] afterwards — the closing tick is theirs to draw,
-/// since only they know the wait is over — so they keep an
+/// [`ServerSpinner::finish`] afterwards, the closing tick is theirs to draw,
+/// since only they know the wait is over, so they keep an
 /// [`Arc`](std::sync::Arc) and hand a clone of it down. Six lines rather than a
 /// second lifetime on the trait.
 impl Progress for std::sync::Arc<ServerSpinner> {

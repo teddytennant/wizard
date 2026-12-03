@@ -1,5 +1,5 @@
 //! The one step loop, top to bottom: stream a completion, report it, execute
-//! the tool calls it made, feed the results back — until the model stops
+//! the tool calls it made, feed the results back, until the model stops
 //! calling tools, or a step cap, the time limit, a circuit breaker or an
 //! interrupt ends the run.
 //!
@@ -12,11 +12,11 @@
 //! and the second one was the first one as it had been some months earlier: no
 //! compaction, no circuit breaker, no deadline, no way to interrupt it. Each of
 //! those was found and fixed once, in the parent, and then found again in the
-//! sub-loop — and a council fans N sub-runs out per turn, so every one of them
+//! sub-loop, and a council fans N sub-runs out per turn, so every one of them
 //! was worth N.
 //!
-//! What differs between the two is [`Policy`] — data, decided by the caller,
-//! read by the loop — and the few operations that need whatever owns the
+//! What differs between the two is [`Policy`], data, decided by the caller,
+//! read by the loop, and the few operations that need whatever owns the
 //! history, which is [`Host`]. Everything else, including the tool-execution
 //! block ([`Dispatcher::dispatch`]), is the same code running twice. A
 //! capability a sub-run does not want is a field on the policy set to `false`
@@ -24,8 +24,8 @@
 //! of the body; `steps_do_not_fork` in the tests below is what keeps it that
 //! way.
 //!
-//! Only the loop and its immediate drivers live here. The machinery it calls —
-//! prompt assembly, the compactor, the tool registry, usage recording — stays
+//! Only the loop and its immediate drivers live here. The machinery it calls,
+//! prompt assembly, the compactor, the tool registry, usage recording, stays
 //! in [`super`] and its siblings.
 
 use std::sync::Arc;
@@ -60,7 +60,7 @@ use super::{
 /// Two shapes, and they are not interchangeable. A turn's progress *is* the
 /// session: the user is watching it stream and the surface renders every
 /// character. A sub-run's belongs to its own pane, keyed by a run id, and there
-/// may be no pane at all (a background subagent on a surface with no rail) —
+/// may be no pane at all (a background subagent on a surface with no rail),
 /// which is why the channel is optional on that arm and mandatory on this one.
 ///
 /// Anything with no run-scoped shape (a finished background task, a retry
@@ -111,8 +111,8 @@ impl Sink {
     }
 
     /// An event only a turn produces (a finished background task, the context
-    /// size after a compaction). A run reaches none of these — the policy that
-    /// would have to be on for it to try is off — so there is nothing to
+    /// size after a compaction). A run reaches none of these, the policy that
+    /// would have to be on for it to try is off, so there is nothing to
     /// translate.
     pub(super) async fn turn_event(&self, event: AgentEvent) -> bool {
         match self {
@@ -218,8 +218,8 @@ impl Sink {
     }
 
     /// Tokens this call was billed for. A run reports them on the same event a
-    /// turn does — they bill the same parent, and the status bar has to add
-    /// them up — rather than on a run-scoped one.
+    /// turn does, they bill the same parent, and the status bar has to add
+    /// them up, rather than on a run-scoped one.
     pub(super) async fn usage(&self, prompt_tokens: u64, completion_tokens: u64) -> bool {
         self.emit(AgentEvent::Usage {
             prompt_tokens,
@@ -251,7 +251,7 @@ impl Sink {
     }
 
     /// Take custody of images this run produced and announce them where they
-    /// belong — see [`absorb_images`], which does the keeping; this decides
+    /// belong, see [`absorb_images`], which does the keeping; this decides
     /// which event carries the news.
     async fn absorb(
         &self,
@@ -287,7 +287,7 @@ impl Sink {
 ///
 /// This is where a sub-run's differences from a turn live, all of them, in one
 /// readable place. Each `false` below is a capability declined on purpose and
-/// for a reason that is written down beside it — which is the difference
+/// for a reason that is written down beside it, which is the difference
 /// between a sub-run that does not honour operator control and a sub-run that
 /// *forgot* to, and the whole reason there is a policy here instead of a second
 /// copy of the loop with a few blocks missing.
@@ -388,7 +388,7 @@ impl Policy {
             // there is to space the retries out, not to end the run. So does
             // a one-shot run started by a timer or a script, which used to
             // lose hours of work to a seven-minute rate limit. An interactive
-            // turn does the opposite — somebody is waiting, and being told
+            // turn does the opposite, somebody is waiting, and being told
             // the provider is down beats a silent quarter-hour.
             wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
@@ -455,8 +455,8 @@ impl Policy {
             wait_out_outage: false,
             // Declined: a sub-run's failure is not the end of anything.
             // `spawn` hands it back to the parent as the result of the
-            // `spawn_subagent` call, and the parent — which has the whole
-            // picture, and is where the recovery is on — decides whether to
+            // `spawn_subagent` call, and the parent, which has the whole
+            // picture, and is where the recovery is on, decides whether to
             // ask again and how. Spending a second full prompt inside each of
             // `/ultra`'s N candidates to work around a cutoff the parent is
             // going to hear about regardless is N times the cost for a
@@ -482,7 +482,7 @@ impl Policy {
             // first, and the parent would never see it.
             operator_control: false,
             // Declined: the note's whole content is advice to call `compact`,
-            // and `compact` is parent-loop only — it is not in a sub-run's
+            // and `compact` is parent-loop only, it is not in a sub-run's
             // scope, and a fork's denylist strips it outright. The compactor
             // still runs on every step (see [`Host::compact`]); what a sub-run
             // does without is being *told* about the pressure it cannot act on.
@@ -507,13 +507,13 @@ pub(super) const RETRY_ATTEMPTS: u32 = 6;
 /// body never ends: a proxy that dropped the connection without sending a FIN,
 /// a load balancer that idled the socket out, a local runtime that died with
 /// the socket still open. `stream.next()` on any of those never resolves and
-/// never errors, so the turn parks there for as long as the process lives —
+/// never errors, so the turn parks there for as long as the process lives,
 /// which is exactly what "sovereign mode randomly stops" looks like from a
 /// terminal.
 ///
-/// The HTTP layer already answers this for hosted endpoints — a cloud chat
+/// The HTTP layer already answers this for hosted endpoints, a cloud chat
 /// client carries a five-minute `read_timeout` (see
-/// [`client_read_timeout_for`](crate::llm)) — and deliberately does not for
+/// [`client_read_timeout_for`](crate::llm)), and deliberately does not for
 /// local ones, because a large model prefilling a full context on CPU can
 /// legitimately produce nothing for a long time and killing *that* would be a
 /// regression traded for a fix. So this is not a second copy of the socket
@@ -567,7 +567,7 @@ pub(super) trait Host: Send {
     /// registries and the project root off it.
     fn ctx(&self) -> &ToolContext;
 
-    /// Tool specs advertised on each request (empty under the JSON protocol —
+    /// Tool specs advertised on each request (empty under the JSON protocol,
     /// the loop applies that rule, not the host).
     fn tool_specs(&self) -> Vec<ToolSpec>;
 
@@ -591,14 +591,14 @@ pub(super) trait Host: Send {
     /// inside the retry ladder, which bills an attempt before judging it.
     async fn record_usage(&self, usage: &StepUsage, sink: &Sink);
 
-    /// Cut the history down, unconditionally — the loop has already decided
+    /// Cut the history down, unconditionally, the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
     /// the owner (see [`context::Anchor`]). `refused` is the estimated size of
     /// a prompt the provider just refused as too long
     /// ([`context::Pass::refused`]).
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
-    /// Run one tool call through [`Dispatcher::dispatch`] — the same pipeline
+    /// Run one tool call through [`Dispatcher::dispatch`], the same pipeline
     /// for both hosts, under the [`Pipeline`](crate::agent::dispatch) each was built
     /// with.
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome;
@@ -860,7 +860,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // One reading of how full the next call's prompt is, and both things
         // that are done about it. Taken before the request rather than after
         // the step, so a reading from the previous call is acted on before the
-        // next one is billed — and so a `/fork` that inherited an already-full
+        // next one is billed, and so a `/fork` that inherited an already-full
         // parent history is cut before it sends anything.
         let mut reading = measure(host, policy).await;
         if reading.level == PressureLevel::Critical && policy.auto_compact {
@@ -1259,8 +1259,8 @@ pub(super) async fn honor_loop_control(
                 // A pause is the operator asking the run to wait, not asking it
                 // to stop obeying everything else. This loop observed neither
                 // the cancel handle nor the deadline, so a `pause` left in
-                // `.wizard/loop-control` — by an operator, or by a crashed
-                // script that never wrote the release — survived Ctrl-C and
+                // `.wizard/loop-control`, by an operator, or by a crashed
+                // script that never wrote the release, survived Ctrl-C and
                 // sailed straight past `--max-hours`, forever, in a two-second
                 // sleep nothing could interrupt.
                 if let Some(deadline) = policy.deadline
@@ -1319,7 +1319,7 @@ enum Wake {
     Deadline,
 }
 
-/// Resolves at `deadline`, or never when there is none — the counterpart of
+/// Resolves at `deadline`, or never when there is none, the counterpart of
 /// [`super::cancelled`] for a run with no wall-clock cap.
 async fn sleep_until_deadline(deadline: Option<Instant>) {
     match deadline {
@@ -1341,8 +1341,8 @@ async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
     )
 }
 
-/// Push the ephemeral notes the next completion rides with — how full the
-/// context is, and how much of the run's clock is left — and report how many
+/// Push the ephemeral notes the next completion rides with, how full the
+/// context is, and how much of the run's clock is left, and report how many
 /// went on.
 ///
 /// Each is a **user** message at the very end of the history, and that is
@@ -1442,12 +1442,12 @@ async fn nudge_once(
 /// answered, the answer was just unusable, and re-sending the identical request
 /// re-bills the whole prompt to be cut off at the identical byte. What it got
 /// wrong was the conclusion. A truncation used to be a hard `Err` out of the
-/// loop, which [`crate::headless`] turns into a dead run — so a model that
+/// loop, which [`crate::headless`] turns into a dead run, so a model that
 /// wrote one over-long `write_file` call ended a standing mission that had been
 /// going for hours, over a request it could have restated in two calls.
 ///
 /// The re-ask is not the same request, and *how* it differs depends on which
-/// ceiling was hit — the two have opposite remedies, which is the whole reason
+/// ceiling was hit, the two have opposite remedies, which is the whole reason
 /// [`crate::llm::is_context_overflow`] exists:
 ///
 /// - **The output-token ceiling.** A per-reply budget the next request gets
@@ -1464,7 +1464,7 @@ async fn nudge_once(
 /// retried step lands exactly where the first one would have.
 ///
 /// Exactly once. If the second reply is *also* cut off, the error surfaces as
-/// it did before — another attempt costs another full prompt to learn the same
+/// it did before, another attempt costs another full prompt to learn the same
 /// thing, and in the overflow case there is now nothing left to compact.
 async fn recover_truncated(
     host: &mut impl Host,
@@ -2010,7 +2010,7 @@ pub(super) fn tool_feedback(native_tools: bool, results: Vec<ToolResultBlock>) -
 /// surface is reading.
 ///
 /// A struct rather than an `impl Host for Agent`, because the loop's reporting
-/// is per-run and an agent outlives its turns — the channel is armed once per
+/// is per-run and an agent outlives its turns, the channel is armed once per
 /// turn and must not be a field the next turn can inherit.
 pub(super) struct TurnHost<'a> {
     pub agent: &'a mut Agent,
@@ -2175,7 +2175,7 @@ impl Host for TurnHost<'_> {
     }
 
     /// `compact` mutates the history the loop is standing on, through
-    /// [`Agent::compact_now`] — intercepted so it runs mid-turn on every
+    /// [`Agent::compact_now`], intercepted so it runs mid-turn on every
     /// surface. The tool's own execute path only runs outside this loop.
     async fn intercept(&mut self, call: &ToolCall, sink: &Sink) -> Option<CallOutcome> {
         if call.function.name != crate::tools::compact::COMPACT_TOOL_NAME
@@ -2190,7 +2190,7 @@ impl Host for TurnHost<'_> {
 impl Agent {
     /// Run one user turn: append `input`, then loop
     /// (stream completion → emit deltas → execute tool calls → feed results
-    /// back) until the model stops calling tools — or, when `max_steps` is
+    /// back) until the model stops calling tools, or, when `max_steps` is
     /// capped, until the budget runs out.
     /// Always finishes with [`AgentEvent::Done`]. Each message is appended
     /// to the session file as it lands.
@@ -2263,9 +2263,9 @@ impl Agent {
         // Not tidiness: [`crate::ext::plugins::host::bind`] stores the binding in a
         // process-wide slot that outlives the turn, so the `Sender` cloned into
         // it above is a sender that never drops. Every caller who waits for the
-        // channel to *close* — `fleet::run_collect_text` collects a turn's text
+        // channel to *close*, `fleet::run_collect_text` collects a turn's text
         // by draining until `recv` returns `None`, and it is not the only shape
-        // like that — then waits forever, unless some other agent in the
+        // like that, then waits forever, unless some other agent in the
         // process happens to bind afterwards and free it. That is a hang whose
         // presence depends on what else is running, which is the worst kind.
         //
@@ -2334,15 +2334,15 @@ impl Agent {
         self.hooks.turn_start(&input).await;
         // Turn boundary: a fresh checkpoint turn for the dispatcher's
         // snapshots, anchored in the session file so /rewind can truncate
-        // here. Best-effort — a marker failure never blocks the turn.
+        // here. Best-effort, a marker failure never blocks the turn.
         let turn = self.checkpoints.begin_turn();
         if let Err(err) = self.session.append_marker(turn, &input) {
             tracing::warn!("could not append turn marker: {err}");
         }
         let routed = self.route(&input, events).await;
         // Images the user attached (pasted into the TUI, passed on the command
-        // line). They are read off disk here — size-capped and media-typed from
-        // their bytes — and ride the user message as `Image`s, the same shape a
+        // line). They are read off disk here, size-capped and media-typed from
+        // their bytes, and ride the user message as `Image`s, the same shape a
         // tool's or the model's own images travel in. One that cannot be read
         // is reported and skipped: the rest of the turn still runs.
         let mut attachments: Vec<crate::llm::Image> = Vec::with_capacity(images.len());
@@ -2367,8 +2367,8 @@ impl Agent {
 
         // Ultra: the mixture-of-agents pre-phase. Candidates propose and judges
         // compare *before* the main loop starts, so their conclusions enter the
-        // turn as one system note and the loop below — the only thing in this
-        // session that may write — proceeds unchanged.
+        // turn as one system note and the loop below, the only thing in this
+        // session that may write, proceeds unchanged.
         //
         // Position is load-bearing. After the user push, so a cancellation here
         // leaves history exactly as a cancelled model stream does. Before
@@ -2877,7 +2877,7 @@ mod tests {
     }
 
     /// A reply cut off mid tool call used to be a hard error out of the loop,
-    /// and [`crate::headless`] turns a hard error into a dead run — so a model
+    /// and [`crate::headless`] turns a hard error into a dead run, so a model
     /// that wrote one over-long `write_file` call ended a mission that had been
     /// running for hours.
     ///
@@ -2983,7 +2983,7 @@ mod tests {
     ///
     /// `is_context_overflow` has always existed and has always said it was
     /// "exposed so a caller that can drive compaction, rather than only report,
-    /// can tell them apart" — and there was no such caller: both cutoffs ended
+    /// can tell them apart", and there was no such caller: both cutoffs ended
     /// the run identically. A history that no longer fits gets smaller by being
     /// compacted, not by the model writing a shorter tool call, and telling it
     /// to write a shorter one is advice that cannot work.
@@ -3658,7 +3658,7 @@ mod tests {
     ///
     /// A step loop counts a budget, so the name alone is not enough to be one.
     /// `for step ` matched anything that happened to iterate something called
-    /// steps — `for step in sudo_install_plan(…)` in `update.rs` walks two
+    /// steps, `for step in sudo_install_plan(…)` in `update.rs` walks two
     /// `sudo` argv vectors, and the guard read it as a second agent loop and
     /// forced a rename that had nothing to do with the thing being guarded.
     /// Under the name-only rule the binding must therefore also range over
@@ -3706,7 +3706,7 @@ mod tests {
     /// no deadline, nothing that could interrupt it. Each of those was found
     /// and fixed in the parent and then found again in the copy, and a council
     /// fans N sub-runs out per turn, so every one of them was worth N. The
-    /// fixes eventually landed in both — and the *body* stayed forked, which is
+    /// fixes eventually landed in both, and the *body* stayed forked, which is
     /// how the next one would have gone the same way.
     ///
     /// Grepping is the honest instrument here, for the same reason it is in
@@ -3773,7 +3773,7 @@ mod tests {
         assert!(!is_a_step_loop("    for _step in recipe.iter() {"));
     }
 
-    /// A second loop that talks to a model has to climb the retry ladder — or
+    /// A second loop that talks to a model has to climb the retry ladder, or
     /// it is a loop with no circuit breaker, which is the worse bug and the one
     /// that made `/ultra` spend N × 7 requests proving one outage. Pinning the
     /// call site is what makes "one loop" mean "one place that dials", the way
@@ -3807,7 +3807,7 @@ mod tests {
     /// And a second loop that runs tools has to go through the one dispatcher.
     /// Only this module (the loop, and the turn's host), the sub-run's host and
     /// code mode's bridge may hand it a call; anything else is a caller quietly
-    /// running a tool with some pipeline stage missing — a hook, a checkpoint, a
+    /// running a tool with some pipeline stage missing, a hook, a checkpoint, a
     /// breaker.
     ///
     /// `tools/code.rs` is on the list for the same reason `agent/subagent.rs`

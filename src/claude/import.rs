@@ -46,8 +46,8 @@ impl ImportSelection {
 }
 
 /// What an import actually did, for a user-facing summary. Counts are of items
-/// added; `*_skipped` names anything left untouched (already present, or — for
-/// MCP — an unsupported transport).
+/// added; `*_skipped` names anything left untouched (already present, or, for
+/// MCP, an unsupported transport).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportOutcome {
     /// Spinner verbs read from Claude Code (empty unless `verbs` was selected).
@@ -98,7 +98,7 @@ impl ImportOutcome {
 // Detection
 // ---------------------------------------------------------------------------
 
-/// `~/.claude` if it exists — the marker that Claude Code is installed.
+/// `~/.claude` if it exists, the marker that Claude Code is installed.
 pub fn claude_home() -> Option<PathBuf> {
     let dir = crate::claude::dir::user_dir()?;
     dir.is_dir().then_some(dir)
@@ -115,7 +115,7 @@ pub fn claude_json_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// `~/.claude/projects` if it exists — one subdirectory per working directory,
+/// `~/.claude/projects` if it exists, one subdirectory per working directory,
 /// each holding that project's session transcripts. Read by
 /// [`crate::claude::session`], which never writes there.
 pub fn claude_projects_dir() -> Option<PathBuf> {
@@ -136,7 +136,7 @@ pub fn claude_command_files() -> Vec<(PathBuf, String)> {
 }
 
 /// How many MCP servers, command files, and spinner verbs are available to
-/// import — used to label the picker rows (`"MCP servers (12)"`).
+/// import, used to label the picker rows (`"MCP servers (12)"`).
 pub fn counts() -> (usize, usize, usize) {
     let mcp = claude_json_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -159,7 +159,7 @@ pub fn counts() -> (usize, usize, usize) {
 /// `projects.<path>.mcpServers` map) into [`McpServerConfig`] entries.
 ///
 /// Returns `(servers, unsupported)` where `unsupported` names servers that
-/// could not be represented — `sse` transports and entries with no usable
+/// could not be represented, `sse` transports and entries with no usable
 /// `command`/`url` (Wizard's [`McpTransport`] has only `Stdio` and `Http`).
 /// HTTP `headers` (auth tokens) carry over. Duplicate names across maps keep
 /// the first occurrence.
@@ -276,7 +276,7 @@ pub fn parse_spinner_verbs(settings_json: &str) -> Vec<String> {
 }
 
 /// Merge `incoming` MCP servers into `existing`, **skipping any whose name is
-/// already present** (Wizard's config wins — an import never overwrites a
+/// already present** (Wizard's config wins, an import never overwrites a
 /// server the user configured). Returns `(merged, added, skipped_names)`.
 pub fn merge_mcp(
     existing: &McpConfig,

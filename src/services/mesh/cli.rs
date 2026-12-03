@@ -1,7 +1,7 @@
 //! `wizard peers`: the terminal surface over [`super::Mesh`].
 //!
 //! Two halves. Most of it is a read of the local store or a decision written
-//! back to it, and needs no network at all. Three commands — `ping`, `refresh`
+//! back to it, and needs no network at all. Three commands, `ping`, `refresh`
 //! and `watch` — reach an actual machine over [`QuicTransport`], which is what
 //! makes the store's other columns fillable: a pasted address carries no name
 //! and no capability, so a mesh that could never fetch an announcement would
@@ -126,8 +126,8 @@ fn long_about() -> String {
 /// as `["trust", "<peer>", "trusted"]`.
 ///
 /// `about` and `long_about` are spelled out rather than left to this doc
-/// comment because clap would otherwise print the paragraph above — an
-/// argument about where a plugin boundary goes — to somebody who typed
+/// comment because clap would otherwise print the paragraph above, an
+/// argument about where a plugin boundary goes, to somebody who typed
 /// `wizard peers --help` wanting to know what `refresh` does.
 #[derive(Debug, clap::Parser)]
 #[command(
@@ -237,7 +237,7 @@ pub enum PeersCmd {
     ///
     /// Read-only in both senses: this cannot drive the peer's session, and
     /// nothing arriving on the stream drives this one. Trusted peers only,
-    /// on both machines — the far end decides separately whether this one may
+    /// on both machines, the far end decides separately whether this one may
     /// watch it.
     ///
     /// Every line the peer wrote is marked with the peer's address, and every
@@ -256,8 +256,8 @@ pub enum PeersCmd {
 
 /// Parse `wizard peers`'s argument list and run it.
 ///
-/// A parse failure — a misspelled subcommand, a trust state the store cannot
-/// hold, `--help` — is clap's to render, and it renders it against *this*
+/// A parse failure, a misspelled subcommand, a trust state the store cannot
+/// hold, `--help`, is clap's to render, and it renders it against *this*
 /// command rather than against `wizard`, so the usage line and the subcommand
 /// list are the eight below. `exit()` rather than returning the error because
 /// clap's own exit code carries the difference between help (0) and a bad
@@ -308,7 +308,7 @@ pub async fn run(cmd: PeersCmd) -> Result<i32> {
 
 /// Build the mesh this surface runs one command against.
 ///
-/// The real transport, dialling only — see the module docs for why `listen` is
+/// The real transport, dialling only, see the module docs for why `listen` is
 /// forced off here rather than honoured. The ledger is created once and handed
 /// to *both* halves: `Mesh::new` would give the transport a private empty one,
 /// which refuses everybody, and the failure would be silent and
@@ -683,7 +683,7 @@ async fn refresh(
 /// The receiving end of [`super::MeshTee`]. What arrives is
 /// [`crate::agent::AgentEvent`], so it renders through the same
 /// [`crate::agent::transcript::TranscriptModel`] the TUI uses rather than a second
-/// reducer written for peers — see [`PeerStream`], which is that model plus the
+/// reducer written for peers, see [`PeerStream`], which is that model plus the
 /// attribution a line-oriented surface needs.
 async fn watch(
     mesh: &mut Mesh,
@@ -721,7 +721,7 @@ async fn watch(
 /// events it took.
 ///
 /// `out` is a sink rather than a `println!` so a test can drive this against a
-/// real socket without a terminal — which is what makes "one node watches
+/// real socket without a terminal, which is what makes "one node watches
 /// another and sees its turns render" a test rather than a screenshot.
 ///
 /// `+ Send` on the sink keeps the future `Send`: a `&mut dyn FnMut` held
@@ -730,7 +730,7 @@ async fn watch(
 /// Two kinds of line come out of here and they are never confusable. A line
 /// derived from a peer's *content* goes through [`PeerStream::apply`], which
 /// stamps the peer's marker onto every one of its physical lines. A line wizard
-/// wrote — the session frames, the end of the stream — goes through
+/// wrote, the session frames, the end of the stream, goes through
 /// [`PeerStream::local`]. The peer chooses neither marker: one is derived from
 /// its public key and the other is a constant it never touches.
 async fn stream(

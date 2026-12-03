@@ -48,7 +48,7 @@ const UNSUPPORTED_REPLY: &str =
 /// [`super::send_reply`] sends the chunks of a long answer back to back, so a
 /// 429 on chunk two of six is the ordinary case rather than the exotic one. The
 /// old code returned that 429 to the caller, which logged it and moved on: the
-/// answer arrived with holes in it, or — for a single-chunk reply — did not
+/// answer arrived with holes in it, or, for a single-chunk reply, did not
 /// arrive at all, which from the chat is indistinguishable from a bot that has
 /// stopped working. Four attempts covers a flood-wait long enough to matter and
 /// still ends.
@@ -75,7 +75,7 @@ const SEND_RETRY_BUDGET: Duration = Duration::from_secs(10);
 /// and the update offset cursor so each update is processed once.
 pub struct Telegram {
     http: reqwest::Client,
-    /// `https://api.telegram.org/bot<token>` — the token is kept here and
+    /// `https://api.telegram.org/bot<token>`, the token is kept here and
     /// never logged.
     api_base: String,
     /// `https://api.telegram.org/file/bot<token>`: the base the downloaded
@@ -87,15 +87,15 @@ pub struct Telegram {
     file_base: String,
     /// Next `getUpdates` offset: one past the highest update id seen.
     offset: i64,
-    /// Updates Telegram has already handed over — and so will never hand over
-    /// again — that have not yet been turned into [`Inbound`]s.
+    /// Updates Telegram has already handed over, and so will never hand over
+    /// again, that have not yet been turned into [`Inbound`]s.
     ///
     /// This buffer is the whole of the cancel-safety story, and it exists
     /// because [`Telegram::poll`] is *routinely cancelled*: the serve loop
     /// selects the poll against the running turn ([`super::Pump::run_turn`]),
     /// so the moment a turn finishes the in-flight poll future is dropped
     /// wherever it happens to be. `getUpdates` advances `offset` as soon as the
-    /// batch is decoded, and conversion below it awaits — a 20 MB photo
+    /// batch is decoded, and conversion below it awaits, a 20 MB photo
     /// download can take seconds. A drop in that window used to mean the
     /// updates were confirmed to Telegram and then thrown away: messages the
     /// person had sent, gone, with the bot looking perfectly alive. Staging
@@ -178,10 +178,10 @@ impl Telegram {
     ///
     /// Every outbound method goes through here so there is exactly one place
     /// that knows what a 429 means. Before it existed, `sendMessage` mapped
-    /// straight through `error_for_status`, and a rate limit — the single most
+    /// straight through `error_for_status`, and a rate limit, the single most
     /// likely failure a chat bot meets, because Telegram allows about one
     /// message per second per chat and [`super::send_reply`] sends the chunks
-    /// of a long answer back to back — came out as an ordinary error that the
+    /// of a long answer back to back, came out as an ordinary error that the
     /// caller logged and dropped. The reader saw an answer with a hole in it,
     /// or, for a one-chunk reply, nothing at all.
     ///
@@ -276,7 +276,7 @@ impl Telegram {
     ///
     /// The point of calling this at all is *when* it fails. Without it a typo
     /// in a pasted token surfaces at the first `getUpdates` of a running
-    /// gateway — as a retried poll error in a journal — instead of at the
+    /// gateway, as a retried poll error in a journal, instead of at the
     /// moment the token was typed, which is the only moment the person can fix
     /// it. `wizard gateway setup` calls it before it offers to change
     /// anything.
@@ -333,8 +333,8 @@ impl Telegram {
             .map_err(redact)
             .context("requesting Telegram updates")?;
         // Telegram allows exactly one long-poller per bot and answers 409 to
-        // the second. Named, because the situation it describes is ordinary —
-        // running `wizard gateway setup` while the service is up — and
+        // the second. Named, because the situation it describes is ordinary,
+        // running `wizard gateway setup` while the service is up, and
         // "HTTP status client error (409 Conflict)" names nothing.
         if response.status().as_u16() == 409 {
             anyhow::bail!(
@@ -378,8 +378,8 @@ impl Telegram {
     /// in the backlog, and the backlog of a fresh bot is not reliably the
     /// operator's own message: a bot username is public, and anyone who
     /// messaged it while it was unattended is sitting in that queue. Offering
-    /// to allow-list a stranger's chat id — with the id presented as "the
-    /// message that just arrived" — is the one way this flow could hand the
+    /// to allow-list a stranger's chat id, with the id presented as "the
+    /// message that just arrived", is the one way this flow could hand the
     /// machine to somebody. So discovery starts from empty and reports only a
     /// message that arrives after the operator has been told to send one.
     pub async fn drain_pending(&mut self) -> Result<usize> {
@@ -403,7 +403,7 @@ impl Telegram {
     ///
     /// Deliberately not filtered through the allow-list: the entire point is
     /// that the chat is not on it yet. This never runs a turn, never downloads
-    /// an attachment and never replies — it reads an envelope and stops — so
+    /// an attachment and never replies, it reads an envelope and stops, so
     /// the fail-closed rule in [`super::is_authorized`] is untouched. What the
     /// caller does with the id is a separate, consented step.
     pub async fn next_chat(&mut self, wait: Duration) -> Result<Option<ChatSighting>> {
@@ -538,7 +538,7 @@ impl Telegram {
     ///
     /// The order matters more than it looks. Conversion is where this
     /// transport's `.await`s live — a `getFile`, a multi-megabyte download, the
-    /// unsupported-type reply — and the whole future is dropped whenever the
+    /// unsupported-type reply, and the whole future is dropped whenever the
     /// turn it is racing finishes. Popping the update first and converting
     /// second would lose the message on every such drop. Popping second means
     /// the worst case is repeating one download and, for an unsupported
@@ -549,7 +549,7 @@ impl Telegram {
         while let Some(update) = self.pending.front().cloned() {
             let converted = match &update.message {
                 Some(message) => self.message_to_inbound(message).await,
-                // An update with no message (an edit, a reaction — Telegram
+                // An update with no message (an edit, a reaction, Telegram
                 // sends these despite `allowed_updates`) is nothing to deliver
                 // and everything to forget.
                 None => None,
@@ -603,7 +603,7 @@ fn classify_message(message: &Message) -> Option<(String, Option<String>)> {
         }
     }
 
-    // Caption-only (no media we recognized) — still useful.
+    // Caption-only (no media we recognized), still useful.
     caption.map(|text| (text, None))
 }
 
@@ -617,7 +617,7 @@ impl Gateway for Telegram {
     ///
     /// Telegram is only asked for more when this transport owes the caller
     /// nothing, so a poll that was dropped mid-conversion (which happens every
-    /// time a turn finishes while one is in flight — see
+    /// time a turn finishes while one is in flight, see
     /// [`Telegram::pending`]) resumes exactly where it stopped instead of
     /// blocking for another long-poll window while messages the operator
     /// already sent sit unhandled in memory.
@@ -645,7 +645,7 @@ impl Gateway for Telegram {
     /// HTML, falling back to plain text if Telegram will not parse it.
     ///
     /// The fallback is the whole design. A malformed conversion is not a
-    /// cosmetic bug here — `sendMessage` answers 400 and the reply simply never
+    /// cosmetic bug here, `sendMessage` answers 400 and the reply simply never
     /// arrives, which from the chat is indistinguishable from the agent having
     /// nothing to say. So the formatted attempt is the optimistic path and the
     /// literal text is the guaranteed one, and a conversion bug costs
@@ -737,7 +737,7 @@ enum Attempt {
     /// useful response is to send something *different* (plain text instead of
     /// HTML) or to stop.
     Refused { status: u16, description: String },
-    /// Worth another go once `wait` has passed — a 429 with the deadline
+    /// Worth another go once `wait` has passed, a 429 with the deadline
     /// Telegram itself stated, or a 5xx while it is having an incident.
     Again { wait: Duration, why: String },
 }
@@ -745,8 +745,8 @@ enum Attempt {
 /// Why an outbound call did not land, in the two shapes a caller acts on
 /// differently.
 ///
-/// Split because [`Telegram::send_rich`] can *do* something about a refusal —
-/// resend the same words without the markup — and can do nothing at all about a
+/// Split because [`Telegram::send_rich`] can *do* something about a refusal,
+/// resend the same words without the markup, and can do nothing at all about a
 /// rate limit that outlasted its budget except say so. Collapsing both into one
 /// anyhow error is how the HTML fallback used to be reached for a 400 and never
 /// for anything else, with no way to tell the difference at the call site.
@@ -791,7 +791,7 @@ impl std::error::Error for CallFailure {}
 /// Pure, and separate from [`Telegram::call`], because this is the rule that
 /// decides whether a reply is delivered or quietly lost and there is no way to
 /// exercise it against the real API: reproducing a 429 means actually flooding
-/// Telegram. The interesting cases are all here — the `retry_after` inside the
+/// Telegram. The interesting cases are all here, the `retry_after` inside the
 /// body, a 429 with no body at all, a 5xx that is worth waiting out, and the
 /// 400 that must *not* be retried because the whole reply depends on the caller
 /// noticing and degrading instead.
@@ -834,7 +834,7 @@ fn classify_call(status: u16, body: &str, attempt: u32) -> Attempt {
 /// (`{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`).
 ///
 /// Read from the body rather than from a header because that is where the Bot
-/// API puts it — there is no `Retry-After` header on a Bot API 429 — and
+/// API puts it, there is no `Retry-After` header on a Bot API 429, and
 /// guessing a ladder value when the server named an exact one is how a bot gets
 /// its rate limit extended instead of served.
 fn stated_retry_after(body: &str) -> Option<Duration> {
@@ -882,7 +882,7 @@ fn redact(err: reqwest::Error) -> reqwest::Error {
 /// created through [`crate::platform::secrets`] rather than by hand: when
 /// there is no state tree at all (a systemd user unit with `ProtectHome=yes`
 /// and no `WIZARD_HOME` — which `docs/gateway.md` names as a host where no
-/// state directory resolves, not as a deployment it recommends — running on a
+/// state directory resolves, not as a deployment it recommends, running on a
 /// token from the environment) every photo an operator sends the bot lands in
 /// a directory shared with every local account, under a name that
 /// is predictable from the clock. `create_private_dir` asks for 0700 at
@@ -1016,7 +1016,7 @@ struct Update {
 struct Message {
     chat: Chat,
     /// Who sent it. Read by [`ChatSighting`] so `wizard gateway setup` can say
-    /// *whose* message it just saw, and by nothing else — in particular not by
+    /// *whose* message it just saw, and by nothing else, in particular not by
     /// [`super::is_authorized`], which authorises a chat id and consults no
     /// other field. Telegram omits it for channel posts.
     #[serde(default)]
@@ -1696,8 +1696,8 @@ mod tests {
     ///
     /// `.text()` joined the list when [`Telegram::call`] started reading error
     /// bodies to find the `retry_after` inside a 429. It is a boundary like any
-    /// other — it can fail mid-body and the error it produces carries the
-    /// request URL, and that URL is the bot token — and the scan not knowing
+    /// other, it can fail mid-body and the error it produces carries the
+    /// request URL, and that URL is the bot token, and the scan not knowing
     /// about it would have been a hole that the tripwire below could not see.
     const BOUNDARIES: [&str; 5] = [
         ".send()",
@@ -1828,8 +1828,8 @@ mod tests {
     /// (head and body, so a test can assert on what was actually sent).
     ///
     /// Returns the base URL and the log of every request, so a test can prove
-    /// what was *not* sent — that a resumed poll does not ask `getUpdates`
-    /// again, that a refused message is not retried — which is most of what
+    /// what was *not* sent, that a resumed poll does not ask `getUpdates`
+    /// again, that a refused message is not retried, which is most of what
     /// there is to check about a transport that is allowed to retry.
     async fn fake_api<H>(handler: H) -> (String, Arc<Mutex<Vec<String>>>)
     where
@@ -1905,7 +1905,7 @@ mod tests {
     ///
     /// This is not a hypothetical cancellation. [`super::Pump::run_turn`]
     /// selects the poll against the running turn, so the poll future is dropped
-    /// *every time a turn finishes* — and a turn finishing while a poll is
+    /// *every time a turn finishes*, and a turn finishing while a poll is
     /// mid-download is the ordinary case, because the poll only has anything to
     /// download when somebody messaged the bot during the turn. `getUpdates`
     /// had already advanced the cursor past the update by then, so Telegram
@@ -1957,7 +1957,7 @@ mod tests {
             "which is exactly why the update has to be held here"
         );
 
-        // The next poll finishes the job — and asks Telegram for nothing new
+        // The next poll finishes the job, and asks Telegram for nothing new
         // while it still owes the caller something.
         let batch = telegram.poll().await.expect("the resumed poll succeeds");
         assert_eq!(batch.len(), 1, "the message survived the cancellation");
@@ -2373,8 +2373,8 @@ mod tests {
 
     /// `getMe` is what turns a mistyped token into an error at the moment it
     /// was typed. The success path names the bot the operator is about to be
-    /// told to message; the 401 path says so in words, and — like every other
-    /// error in this file — without the token in it.
+    /// told to message; the 401 path says so in words, and, like every other
+    /// error in this file, without the token in it.
     #[tokio::test]
     async fn get_me_names_the_bot_and_a_rejected_token_says_so_without_quoting_it() {
         let (api, _) = scripted_api(
@@ -2401,7 +2401,7 @@ mod tests {
 
     /// Discovery starts from an empty queue on purpose. A bot username is
     /// public, so the backlog of an unattended bot can hold a stranger's
-    /// message — and reporting *that* chat id as "the message that just
+    /// message, and reporting *that* chat id as "the message that just
     /// arrived" is the one way this flow could talk somebody into allow-listing
     /// an attacker. So the backlog is drained and counted, and the id reported
     /// is the one that arrives afterwards.
