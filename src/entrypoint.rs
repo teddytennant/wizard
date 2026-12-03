@@ -224,6 +224,7 @@ impl<A: 'static> Entrypoint<A> {
     /// What this entrypoint answers to. Carried on the value as well as being
     /// the registry key so a diagnostic that has the entrypoint but not the
     /// lookup can still say which one it is.
+    #[cfg(test)]
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -337,6 +338,7 @@ impl Subcommand {
     }
 
     /// What this subcommand answers to.
+    #[cfg(test)]
     pub fn name(&self) -> &'static str {
         self.name
     }

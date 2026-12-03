@@ -339,6 +339,7 @@ pub fn all() -> Vec<PluginCommand> {
 ///
 /// The counterpart of `Kernel::command_names` for code that has no kernel
 /// handle — which, per the module docs, is most of the tree.
+#[cfg(test)]
 pub fn names() -> Vec<String> {
     read().keys().cloned().collect()
 }

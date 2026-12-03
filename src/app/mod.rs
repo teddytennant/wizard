@@ -1643,6 +1643,7 @@ impl App {
     /// there is no rail header — `draw_rail` paints rows and nothing else, and
     /// the status bar's running count comes from `status.background_subagents`,
     /// which the event handler keeps by hand. Nothing calls this.
+    #[cfg(test)]
     pub fn running_panes(&self) -> usize {
         self.panes
             .iter()

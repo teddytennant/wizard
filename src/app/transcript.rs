@@ -350,7 +350,6 @@ impl TranscriptView {
     pub fn len(&self) -> usize {
         self.items().len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.items().is_empty()
     }
@@ -1007,6 +1006,7 @@ impl PeerStream {
 
     /// The conversation so far, for a caller that wants to inspect rather than
     /// print — the equality a test asserts against the shared model.
+    #[cfg(test)]
     pub fn view(&self) -> &TranscriptView {
         &self.view
     }

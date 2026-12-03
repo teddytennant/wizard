@@ -47,6 +47,7 @@ impl MemoryType {
     }
 
     /// Every type, for schemas and error messages.
+    #[cfg(test)]
     pub const ALL: [MemoryType; 4] = [
         MemoryType::User,
         MemoryType::Feedback,

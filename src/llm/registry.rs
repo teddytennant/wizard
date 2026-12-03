@@ -481,10 +481,12 @@ impl ProviderRegistry {
         self.by_kind.keys().cloned().collect()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_kind.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.by_kind.is_empty()
     }

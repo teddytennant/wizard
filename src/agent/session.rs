@@ -533,6 +533,7 @@ impl Session {
 
     /// Load all messages back (for `--resume`). Turn markers, the header,
     /// and corrupt lines are skipped.
+    #[cfg(test)]
     pub fn load_messages(&self) -> Result<Vec<ChatMessage>> {
         let file = std::fs::File::open(&self.path)
             .with_context(|| format!("opening {}", self.path.display()))?;
