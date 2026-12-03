@@ -635,8 +635,8 @@ impl App {
         // companion palette, and that name is only consulted when the user has
         // chosen no theme at all. Resolving the theme first would leave every
         // skin looking like `minimal` on a fresh install.
-        let skin_warning = crate::tui::skin::init(config.ui.skin.as_deref());
-        let theme_warning = theme::init(crate::tui::skin::active().companion_theme());
+        let (skin, skin_warning) = crate::tui::skin::init(config.ui.skin.as_deref());
+        let theme_warning = theme::init(skin.companion_theme());
         let mode = config.mode;
         // Omakase implies plan mode (the read-only exploration phase).
         let omakase = config.omakase;
