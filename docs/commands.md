@@ -1,71 +1,253 @@
 # Commands
 
-Wizard's built-in `/commands`, the custom ones you define as markdown files, and the `@path`
-tokens that inline file contents. All three live in `src/commands/`. The TUI reads the
-built-in table from there; headless `-p` shares
-the custom-command and `@path` pipeline but does not parse built-ins (a `/word` typed there
-goes to the model unless it names a custom command).
+Everything you type as `/name`: Wizard's built-in commands, the Claude Code names it answers to,
+your own commands written as markdown files, and the `@path` tokens that put a file into the
+prompt.
+
+Type `/` in the TUI and a menu lists the commands with their arguments. It narrows as you type and
+ranks like Claude Code's: a fuzzy match on the name first, then commands whose description has a
+word starting with what you typed ([claude-code-parity.md](claude-code-parity.md#slash-menu-ranking)).
+`/help` prints the same list. A `/word` that is not a command, not one of yours, not a skill and
+not a path such as `/tmp` gets `Unknown slash command: word` instead of a model turn.
 
 ## Built-in commands
 
-`COMMANDS` in `src/commands/mod.rs` is the single source of truth: what a command is called,
-what it does, and how each surface runs it. The TUI's suggestion popup and the allowlist the
-*agent* may invoke through its `run_command` tool are both
-derived from it. Two hand-kept lists is how two surfaces drift into offering different
-commands; there is one.
+The Agent column says whether the agent may run the command itself through its `run_command`
+tool ([below](#what-the-agent-may-run)).
 
-The TUI runs every command — it is the surface they were written against. The table also
-carries a `gui` column (`Surface::Gui`, `src/commands/surface.rs`) that says how a graphical
-front end over the agent core would run each one. Both surfaces that used it, the browser GUI
-and then the iced window, are gone; Wizard GUI is a separate app that talks to Wizard over ACP.
+### Conversation and session
 
-### What the agent may run itself
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/clear` | Clear the conversation. The session file rotates; the old one stays in `~/.wizard/sessions/` | no |
+| `/compact` | Summarize older history into a progress note now, instead of waiting for the threshold ([usage.md](usage.md#compaction)) | yes |
+| `/rewind [turn]` | Restore files and history to before a turn; no argument opens the turn picker ([checkpoints.md](checkpoints.md)) | no |
+| `/resume [id]` | Reopen a past session; no argument opens the session picker | no |
+| `/resume-claude [id]` | Continue a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
+| `/btw <question>` | Ask a side question against the conversation without adding it to history. Works while a turn runs | no |
+| `/fork <task>` | Start a background side quest that inherits the whole conversation; its report comes back when it finishes. With no task it is `/branch` | no |
+| `/agents` | Browse the subagent roster; Enter pre-fills a delegation request | no |
+| `/goal [text\|clear\|resume]` | Show or set the standing goal and keep working toward it ([below](#goal)) | setting only |
 
-The `run_command` tool lets the model invoke these commands. Two gates apply, in order:
+### Model, effort and modes
 
-1. `SlashCommand::agent_runnable` — the same on every surface. It refuses the interactive
-   pickers without their argument (`/effort` alone; `/effort high` is fine, and the same for
-   `/model` and `/mode`), the editors behind `/fusion config` and `/ultra config`, the roster
-   picker `/agents`, the session-ending and destructive commands (`/quit`, `/clear`,
-   `/rewind`, `/resume`, `/resume-claude`), the ones that reach outside the session to set the tool up
-   (`/provider`, `/login`, `/publish`, `/evolve`, `/server`), `/ui` and `/view` (they
-   repaint the user's terminal), and `/btw` and `/fork` (they are the user's aside and the user's side
-   quest; the agent has the conversation already, and `spawn_subagent` for its own background
-   work).
-2. The surface's dispatch set — every command on the TUI, the `server` ones the executor
-   implements on the GUI, **none at all** headless, on the gateway, over ACP, or inside a subagent
-   (nothing there would drain the queue, so the tool refuses rather than report a success
-   that never happens).
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/model [tag]` | Show the model, or switch to `tag`; no argument opens the picker | with a tag |
+| `/effort [low\|medium\|high\|xhigh\|default]` | Reasoning effort for models that take one (xAI Grok 4.x, OpenAI o-series and gpt-5). No argument opens the picker; `default` (or `off`) goes back to the provider's default | with a level |
+| `/mode [genie\|sovereign\|chat]` | Show or switch the mode. `/genie`, `/sovereign` and `/chat` are shortcuts ([modes.md](modes.md)) | with a mode |
+| `/plan` | Toggle plan mode: read-only until a plan is approved. Shift+Tab cycles genie, plan, omakase | yes |
+| `/omakase` | Toggle omakase: plan mode where the agent decides and approves its own plan ([modes.md](modes.md)) | yes |
+| `/fusion [config]` | Toggle model fusion, or configure the panel ([fusion.md](fusion.md)) | bare toggle |
+| `/ultra [config]` | Toggle mixture of agents, or configure the roster ([ultra.md](ultra.md)) | bare toggle |
+| `/provider` | Add, remove or switch providers; no argument opens the menu. `/providers` works too | no |
+| `/login xai [force]` | xAI OAuth sign-in. A live session is kept unless you pass `force`. ChatGPT, Claude and Cursor sign in from the shell with `wizard auth login <provider>` | no |
+| `/server [status\|start\|stop]` | Manage a model server running on this machine | no |
 
-A command that fails either gate is refused **in the tool result**, which is the only thing
-the model reads before the turn ends. It is never silently dropped.
+A provider, model or effort you pick becomes your default: it is written to
+`~/.wizard/config.toml`, and every later session starts on it, in the house TUI, the full looks
+and `wizard -p`. Sessions already open keep theirs. A model you pick is pinned
+(`model_pinned = true`), so an xAI provider stops following the newest Grok. A full look's
+`--model` and `--effort` flags are for one run and are not saved. Over ACP and the gateway a pick
+is for that session only ([acp.md](acp.md)).
 
-### Reports that leave the machine
+### Screen
 
-Most reports read the session. `/usage` asks the accounts instead: one block per signed-in
-subscription (xAI, ChatGPT), whichever provider is active, plus the session's token rollup
-when the active provider is an API key. It runs the same on the TUI and over ACP, so Wizard
-GUI, Zed and the Android app get the same plain text. `wizard usage --subscriptions --json`
-is the machine-readable form ([usage.md](usage.md#subscription-limits)).
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, `rune` ([usage.md](usage.md#the-interface)) | no |
+| `/view [compact\|full]` | Fold tool calls into one line per turn, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
+| `/diff` | Toggle the git diff sidebar | yes |
+| `/todos` | Toggle the todo list above the composer | yes |
+| `/dashboard` | Toggle the session manager, the same view as `wizard agents` ([usage.md](usage.md#wizard-agents)) | yes |
+| `/vim` | Toggle vim-style editing of the composer | yes |
+| `/settings` | Open the settings menu. `/setup` is the same | yes |
+
+### Reports
+
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/status` | Model, provider, mode, effort, session id, usage, todo progress, background tasks | yes |
+| `/cost` | Session tokens, priced when the provider has rates set ([usage.md](usage.md#token-usage-and-cost)) | yes |
+| `/usage` | Plan limits of every signed-in subscription, plus the session's tokens on an API-key provider ([usage.md](usage.md#subscription-limits)) | yes |
+| `/bashes` | Background tasks started by `execute` with `run_in_background` ([tasks.md](tasks.md)) | yes |
+| `/memory [read\|forget <name>]` | List saved project memories, show one, or forget one ([memory.md](memory.md)) | yes |
+| `/turing [compile\|question\|answer\|veto\|endorse]` | The log of your judgments the agent learns preferences from | yes |
+| `/computer` | Whether computer use is set up, and how ([computer-use.md](computer-use.md)) | yes |
+| `/doctor` | The same checks as `wizard doctor` ([doctor.md](doctor.md)) | yes |
+| `/help` | The commands this surface runs, and the ones it does not | yes |
+
+### Extending Wizard
+
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/reload` | Reload skills, scripted tools, MCP servers and command files without a restart | yes |
+| `/evolve [--deep] <desc>` | Add a skill, MCP server, scripted tool or subagent; `--deep` rebuilds the binary ([evolve.md](evolve.md)) | no |
+| `/plugins [search\|list\|install <spec>\|remove <name>]` | Install Pi packages for Wizard, Pi, or both ([pi-plugins.md](pi-plugins.md)) | no |
+| `/publish [branch]` | Fork Wizard to your GitHub and get a one-line installer ([market.md](market.md)) | no |
+
+### Leaving
+
+`/quit` exits. `/exit` and `/q` do the same; the menu offers `/quit` and `/exit`.
+
+### `/goal`
+
+`/goal <text>` saves a standing goal to `.wizard/mission.toml` and starts working on it. Each time
+the agent stops, a critic that never saw the work examines the project (it can run the build and
+tests but cannot write) and returns ACHIEVED or NOT ACHIEVED. NOT ACHIEVED sends what has to
+change back and the loop goes on. A turn cut off by its step budget continues without a critic,
+since nothing is finished to judge. The status line reads `◎ /goal active (3d · round 4)`, or
+`critic reviewing` while one is out.
+
+- `/goal` alone shows the goal.
+- `/goal clear` stops the loop and deletes the goal. A running turn finishes unless you press Ctrl-C.
+- Ctrl-C on a goal turn stops the loop and keeps the goal. `/goal resume` picks it up with its
+  clock and round, as it does after a restart; a restart never resumes a loop by itself.
+- The loop also stops after three turns in a row that did no work, or three critics that could not run.
+
+The agent may set a goal but cannot clear, resume or replace one while its loop runs. The critic
+loop runs in the TUI; over ACP and the gateway the goal is only saved or cleared. The same file
+drives sovereign and continuous runs ([modes.md](modes.md)).
 
 ## Claude Code names
 
-Wizard answers to Claude Code's command names. Some are other names for commands it has (`/reset` is `/clear`, `/continue` is `/resume`, `/stats` is `/usage`, `/config` is `/settings`), some are small commands with a body in `src/commands/claude.rs` (`/permissions`, `/hooks`, `/context`, `/mcp`, `/output-style`, `/skills`, `/plugin`, `/export`, `/copy`, ...), and the rest are bundled prompts. They each have a row in the table where they run, so the agent gate, `/help` and the per-surface refusals cover them like any other command. `/permissions` and `/hooks` read `src/permissions` and `src/hooks` through the loaders a session uses: the rules grouped by where they were written, and the hooks by event with matcher, handler type and source. `/loop` writes entries for the scheduler, `/branch` and `/rename` work on the session file, `/fast`, `/sandbox` and `/privacy-settings` are small real commands (the Anthropic provider's speed tier, the sandbox deny rules, and where data leaves the machine), and the commands with no Wizard counterpart (`/voice`, `/advisor`, ...) answer with one sentence saying so. Their bodies are in `src/commands/` (`views.rs`, `loop_cmd.rs`, `session_cmds.rs`, `misc.rs`). `docs/claude-code-parity.md` lists every Claude Code command and flag, which of these it is, and what is missing and why.
+Wizard answers to Claude Code's command names, so the habits carry over.
+[claude-code-parity.md](claude-code-parity.md#slash-commands) has every Claude Code command with
+its status.
 
-## Custom slash commands
+These are other names for a Wizard command:
 
-Two ways to put reusable text in front of the model: `/commands` you define as markdown files, and `@path` tokens that inline file contents. Both work identically in the TUI and in headless `-p` runs: one shared preprocessing pipeline (`commands::preprocess`) handles them.
+| Typed | Runs |
+|-------|------|
+| `/reset`, `/new` | `/clear` |
+| `/continue` | `/resume` |
+| `/undo`, `/checkpoint` | `/rewind` |
+| `/config` | `/settings` |
+| `/stats` | `/usage` |
+| `/checkup` | `/doctor` |
+| `/tasks` | `/bashes` |
+| `/reload-plugins`, `/reload-skills` | `/reload` |
+| `/subtask` | `/fork` |
+| `/list-agents`, `/peers` | `/agents` |
+| `/allowed-tools` | `/permissions` |
+| `/bug`, `/share` | `/feedback` |
+| `/marketplace` | `/plugin marketplace` |
+| `/routines` | `/schedule` |
+| `/theme` | `/ui` |
+| `/focus` | `/view` |
+| `/rc` | `/remote-control` |
 
-A custom command is a markdown file whose body is a prompt template:
+These run a command of their own. "TUI" means the gateway and ACP refuse it; the rest run on every
+surface.
 
-- `~/.claude/commands/`, then `~/.wizard/commands/`: global, available in every project
-- `<project>/.claude/commands/`, then `<project>/.wizard/commands/`: per project, shadows a global command with the same name
-- the commands of enabled Claude-format plugins, as `/plugin:name`
-- the prompt commands that ship in the binary (`/init`, `/review`, `/security-review`, `/pr-comments`, `/simplify`, `/recap`, `/add-dir`, `/debug`, `/verify`, `/update-config`), which any of the above replaces
+| Command | What it does | Agent |
+|---------|--------------|-------|
+| `/permissions` | The permission posture: mode, plan mode, project trust, and the rules by where they were written ([permissions.md](permissions.md)) | bare form |
+| `/hooks` | The configured hooks by event, with matcher, handler and source ([hooks.md](hooks.md)) | yes |
+| `/context` | What the next request carries: model, tokens, instructions, skills | yes |
+| `/mcp [reload]` | MCP servers from `mcp.toml`, `.mcp.json` and plugins ([mcp.md](mcp.md)) | yes |
+| `/output-style [name]` | List or switch the output style | no |
+| `/release-notes` | The newest release notes | yes |
+| `/skills` | Skills and what each costs in the prompt | yes |
+| `/feedback [note]` | Where to report a bug | no |
+| `/schedule` | Scheduled runs ([scheduler.md](scheduler.md)) | yes |
+| `/loop [interval] <prompt>` | Run a prompt again and again on the scheduler; `list`, `stop <id>`. TUI | no |
+| `/branch [name]` | Copy the conversation to a new session and switch to it. TUI | no |
+| `/rename [name]` | Name this session. TUI | no |
+| `/cd <dir>` | Move the tools into another directory. TUI | no |
+| `/background [task]` | Continue this conversation in a detached session. TUI | no |
+| `/stop [id]` | List or stop background sessions. TUI | no |
+| `/statusline [command\|off]` | Show or set the `statusLine` setting. TUI | no |
+| `/autocompact [tokens\|off]` | Show or set the context size compaction aims under. TUI | no |
+| `/fast [on\|off]` | The Anthropic provider's fast speed tier | yes |
+| `/advisor [model\|off]` | Set the model the agent can ask for a second opinion | no |
+| `/voice [seconds\|stop\|status]` | Dictate into the composer with a local recorder and speech-to-text. TUI | no |
+| `/privacy-settings` | Where data leaves this machine | yes |
+| `/sandbox` | The sandbox settings and what they deny | yes |
+| `/setup-bedrock [region\|off]`, `/setup-vertex [project\|off]` | Route the Claude Code provider through AWS Bedrock or Google Vertex | no |
+| `/teleport [pack\|user@host\|file]` | Continue a session from another of your machines ([cloud-equivalents.md](cloud-equivalents.md)) | no |
+| `/artifacts [open\|delete\|pin <slug>\|serve]` | The local pages the Artifact tool wrote ([cloud-equivalents.md](cloud-equivalents.md)) | yes |
+| `/remote-control [on\|off]` | How to attach to this machine, and an HTTP trigger token. TUI | no |
+| `/remote-env` | Where triggers run on this machine | yes |
+| `/desktop [open]` | Open Wizard GUI | no |
+| `/mobile` | The Android app and how to connect it | yes |
+| `/ide` | How to use Wizard from an editor | yes |
+| `/terminal-setup` | Terminal and keyboard notes | no |
+| `/workflows [stop] [run id]` | List workflow runs, show one, stop one ([workflows.md](workflows.md)) | no |
+| `/keybindings [init]` | Show or create the keybindings file. TUI | no |
+| `/logout <xai\|chatgpt>` | Sign out of a provider account. TUI | no |
+| `/import [claude]` | Import MCP servers, commands and spinner verbs from Claude Code. TUI | no |
+| `/export [file]` | Write the conversation to a file, or the clipboard. TUI | no |
+| `/copy [N]` | Copy the Nth latest reply to the clipboard. TUI | no |
+| `/plugin [list\|install\|uninstall\|enable\|disable\|validate\|marketplace ...]` | Manage Claude-format plugins and marketplaces. TUI ([plugins.md](plugins.md)) | no |
 
-Claude Code's `.claude/commands` is read in place, so a project set up for Claude Code works with no import. At the same level a `.wizard` file beats a `.claude` one.
+These answer with one line saying the feature is not available here: `/color`, `/usage-credits`,
+`/passes`, `/upgrade`, `/rate-limit-options`, `/heapdump`, `/insights`, `/restart`, `/autofix-pr`,
+`/chrome`, `/design`, `/design-sync`, `/design-login`, `/design-consent`, `/design-revoke`,
+`/install-github-app`, `/install-slack-app`, `/powerup`, `/radio`, `/stickers`, `/tui`,
+`/web-setup`, `/claude-api`, `/dataviz`, `/plugin-authoring`, `/auto-mode-setup`.
 
-The file stem is the command name: `review.md` defines `/review`. A subfolder namespaces it, as in Claude Code: `team/deploy.md` is `/team:deploy`. An optional frontmatter block (the same `---`-fenced convention as skills) carries a `description` shown in the TUI suggestion popup:
+Claude Code's `DISABLE_<NAME>_COMMAND` variables turn the same commands off here:
+`DISABLE_LOGIN_COMMAND`, `DISABLE_LOGOUT_COMMAND`, `DISABLE_UPGRADE_COMMAND`,
+`DISABLE_FEEDBACK_COMMAND` (or `DISABLE_BUG_COMMAND`), `DISABLE_DOCTOR_COMMAND`,
+`DISABLE_EXTRA_USAGE_COMMAND` (`/usage-credits`), `DISABLE_INSTALL_GITHUB_APP_COMMAND`, and
+`DISABLE_COMPACT` for `/compact`.
+
+## Where commands run
+
+The TUI runs every command above. Over ACP (editors, Wizard GUI, the Android app) and the Telegram
+gateway, a command that needs a screen or a picker is refused, and `/help` there lists what runs
+and names the rest. Headless `wizard -p` does not run built-ins: a `/word` there goes to the model
+unless it names one of your commands.
+
+The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few of their own; see
+[ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks).
+
+## What the agent may run
+
+The agent runs commands with its `run_command` tool, passing the line as you would type it
+(`/effort high`, `/model claude-sonnet-5`, `/reload`). A command it queues runs when the current
+turn ends, so a model, mode or effort change applies from the next turn on. For context pressure
+the agent has the `compact` tool, which works mid-turn on every surface; a queued `/compact` waits
+for the turn to end ([usage.md](usage.md#agent-managed-context)).
+
+The Agent columns above are the whole list; everything else is refused, and the refusal is the
+tool's result, so the model reads why. In short, the agent cannot:
+
+- stop at a picker: `/model`, `/mode` and `/effort` need their argument, and `/fusion config`,
+  `/ultra config` and `/agents` are refused;
+- end, clear, rewind or switch the session: `/quit`, `/clear`, `/rewind`, `/resume`, `/resume-claude`;
+- set up or change the tool: `/provider`, `/login`, `/publish`, `/evolve`, `/server`, `/plugins`;
+- change your screen: `/ui`, `/view`;
+- open your side threads: `/btw`, `/fork` (it has `spawn_subagent` for its own background work);
+- clear or resume a goal, or set a new one while a goal loop runs;
+- run a plugin's command, or `/permissions` with arguments.
+
+Only the TUI applies commands the agent queues. Headless runs, the gateway, ACP and subagents
+(including `/ultra` candidates) refuse the tool.
+
+## Custom commands
+
+A custom command is a markdown file whose body is a prompt. Wizard loads them from, lowest
+priority first:
+
+1. the prompt commands built into the binary: `/init`, `/review` (also `/code-review`),
+   `/security-review`, `/pr-comments`, `/simplify`, `/recap`, `/add-dir`, `/debug`, `/verify`,
+   `/update-config`, `/run`, `/run-skill-generator`, `/team-onboarding`,
+   `/fewer-permission-prompts`, `/workflow-authoring`, and the workflow commands `/deep-research`
+   and `/batch`
+2. enabled Claude-format plugins, as `/plugin:name`
+3. `~/.claude/commands/`, then `~/.wizard/commands/`
+4. `<project>/.claude/commands/`, then `<project>/.wizard/commands/`
+
+A later source replaces a command of the same name from an earlier one, so a project command beats
+a global one, and a `.wizard` file beats a `.claude` file at the same level. A project set up for
+Claude Code works with no import. Built-in commands win a name clash with any of these.
+`CLAUDE_CODE_DISABLE_BUNDLED_SKILLS` turns off the ones in the binary, and
+`--disable-slash-commands` turns off all of them.
+
+The file name is the command: `review.md` is `/review`, and `team/deploy.md` is `/team:deploy`.
+Frontmatter can give a `description` for the menu:
 
 ```markdown
 ---
@@ -75,35 +257,39 @@ Review $1 carefully. Check it against the conventions in @WIZARD.md.
 Focus on: $ARGUMENTS
 ```
 
-### Placeholders
-
 | Placeholder | Expands to |
 |-------------|------------|
 | `$ARGUMENTS` | everything typed after the command name |
-| `$1` … `$9` | the whitespace-split positional arguments (missing ones expand to the empty string) |
+| `$1` to `$9` | the whitespace-separated arguments; a missing one is empty |
 
-Expansion is a single pass: `$`-like text inside the arguments themselves is never re-expanded.
+Expansion is one pass, so `$` text inside the arguments is never expanded again. A template with no
+placeholder still gets what you typed, appended as `ARGUMENTS: ...`. With `syntax: pi` in the
+frontmatter the body uses Pi's template syntax instead (`$@`, `${1:-default}`, `${@:2}`).
 
-### Invocation
-
-- **TUI:** type `/review src/app.rs`. Custom commands show up in the same suggestion popup as builtins (builtins win a name collision). The transcript shows what you typed; the model sees the expanded template.
-- **Headless:** `wizard -p "/review src/app.rs"` expands exactly the same way.
-- A `/word` that matches no builtin and no custom command is passed to the model as a normal prompt.
-- `/reload` picks up new and edited command files without a restart.
+`/review src/app.rs` in the TUI, `wizard -p "/review src/app.rs"` headless and the same line over
+ACP all expand the same way. The transcript shows what you typed; the model gets the expanded
+text. `/reload` picks up new and edited files.
 
 ## @file references
 
-Any whitespace-delimited token of the form `@path` whose path resolves to an existing file expands to a fenced code block with the file's contents:
+A token `@path` that names an existing file is replaced by a fenced block with the file's contents:
 
 ```
 explain @src/main.rs and how it relates to @docs/architecture.md
 ```
 
-- Paths resolve relative to the project root; absolute paths and `~/` work too.
-- Contents are capped at 50KB per file, with a truncation note when cut.
-- Image files (`.png .jpg .jpeg .gif .webp`) expand to a short `[image: name]` placeholder and are attached for vision-capable models (xAI Grok, OpenAI, Anthropic, OpenRouter, Ollama vision models). You can also paste an image path or a `data:image/...;base64,...` URL into the composer.
-- **Paste an image from the clipboard** (a screenshot, a copied picture) and it attaches directly, shown in the composer as `[Image #1]`, `[Image #2]`, … like Claude Code. If your terminal doesn't forward the paste, press **Ctrl-V** to pull the image off the clipboard. Reading the clipboard uses `wl-paste`/`xclip` on Linux and `pngpaste` or AppleScript on macOS. There is a PowerShell arm in the source, but Windows is not a supported target in this release; under WSL2 you get the Linux path.
-- A token that does not resolve to a file is left untouched, so email addresses (`user@host`) and decorators pass through. `@@path` escapes a literal `@path`.
-- **TUI:** Tab completes the path under the cursor from its directory listing after you type `@`.
+- Paths are relative to the project root; absolute paths and `~/` work too.
+- Each file is cut at 50 KB, with a note saying so.
+- An image (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) becomes an `[image: name]` placeholder and is
+  attached for models that take images. A pasted image path or `data:image/...;base64,...` URL
+  works the same way.
+- A token that is not a file stays as written, so `user@host` and decorators pass through. `@@path`
+  is never expanded.
+- In the TUI, Tab after `@` completes the path from its directory.
 
-The expansion happens before the prompt reaches the agent, so the file contents land in the conversation history (and survive into the session file) like any other user text.
+Pasting an image from the clipboard attaches it directly, shown in the composer as `[Image #1]`.
+If the terminal does not pass the paste through, Ctrl-V reads the clipboard with `wl-paste` or
+`xclip` on Linux and `pngpaste` or AppleScript on macOS.
+
+The expansion happens before the prompt reaches the agent, so the file contents are part of the
+conversation and of the session file.

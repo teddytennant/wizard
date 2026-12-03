@@ -110,7 +110,7 @@ past ~30 s means the coordinator was killed without cleaning up
 coordinator winds down on its next tick. Ctrl-c on the coordinator behaves
 the same way. When no fleet is live, `stop` prints "no fleet is running",
 writes no sentinel, and exits 1. It also clears a stale sentinel a previous
-no-op stop left behind — on that path only (none ever ran, or the last one
+no-op stop left behind, on that path only (none ever ran, or the last one
 already finished). The other one, where `fleet.toml` still says "running"
 but the coordinator's heartbeat has gone stale, refuses without touching the
 sentinel.
@@ -135,7 +135,7 @@ synthesize = true  # false: skip the merge turn, just print branches + table
 - A worker slot reuses its worktree (and branch) for consecutive tasks, so
   one `fleet/<i>-<slug>` branch can carry commits from several tasks.
 - The coordinator claims tasks; workers never touch the queue. Ending the
-  coordinator *gracefully* — ctrl-c, `wizard fleet stop`, a normal exit —
+  coordinator *gracefully* (ctrl-c, `wizard fleet stop`, a normal exit)
   also kills its workers, because the child handles are `kill_on_drop`. A
   `SIGKILL`ed or OOM-killed coordinator never runs that drop, so its workers
   are orphaned and keep going; the stale heartbeat is the only signal, and
@@ -145,7 +145,7 @@ synthesize = true  # false: skip the merge turn, just print branches + table
 
 Fleet mode is a plugin, behind `--features fleet`, on by default. Every
 published binary has it and nothing needs doing. On a build without it,
-`wizard fleet` still parses — the subcommand is part of the CLI either way —
+`wizard fleet` still parses (the subcommand is part of the CLI either way)
 and prints one line naming the flag. `[fleet]` in `config.toml` is still read
 and round-tripped there, so a shared config file works on both builds. See
 [plugins.md](plugins.md).

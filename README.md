@@ -1,18 +1,49 @@
 # Wizard
 
-The fastest agent in your terminal. One Rust binary, any model, a TUI that can look like the agent you already use, and a full harness that still finishes your task before the minimal ones do.
+A coding agent for the terminal. One Rust binary that works with any model provider, runs interactively or headless, and reads the skills, subagents, hooks, MCP servers and settings Claude Code leaves on disk.
 
 [![Wizard fixing a failing test, then the same conversation in the codex, grok, opencode, pi, jcode and claude looks](demo/wizard.webp)](demo/wizard.mp4)
+
+## Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash
 ```
 
-That's the install on macOS too. A release goes out most nights, and `wizard update` pulls it in place. Homebrew (`brew install teddytennant/tap/wizard`) works if you'd rather `brew upgrade`. Nix (`nix run github:teddytennant/wizard`), local models, Termux and building from source are in [Getting started](docs/getting-started.md#install).
+That works on Linux and macOS. Windows runs it under WSL2. Other ways in:
 
-## Faster where you wait
+```bash
+brew install teddytennant/tap/wizard     # Homebrew
+nix run github:teddytennant/wizard       # Nix
+cargo build --release                    # from a clone of this repo
+```
 
-pi is about as lean as an agent gets: four tools and a short prompt, which makes it close to the floor on tokens. Wizard carries subagents, MCP, memory, skills, checkpoints, a completion review and a clock on top of that. On the same tasks with the same model it finished every one faster, used 43% fewer output tokens, and cost less than pi on the two longest.
+`wizard update` replaces the binary with the latest release. Termux, local models and the installer's options are in [Getting started](docs/getting-started.md#install).
+
+## Run
+
+```bash
+wizard                                    # open the TUI in the current directory
+wizard fix the failing test               # open it with this task in the prompt
+wizard --print "what does src/main.rs do" # headless: print the answer and exit
+wizard resume                             # reopen this project's last session
+```
+
+The first run asks for a provider: an API key (xAI, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, anything OpenAI-compatible), a ChatGPT, Grok, Claude or Cursor subscription, or a local model through llama.cpp or Ollama. Inside the TUI, `/help` lists the commands, `/ui` switches between Wizard's own look and ones modeled on `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` and `rune`, and `/setup` changes anything the first run asked.
+
+Coming from Claude Code: `CLAUDE.md`, skills, subagents, MCP servers in `~/.claude.json`, Claude-format hooks, permission rules and plugins are read as they are, the tools answer to Claude's names (`Read`, `Bash`, `Agent`, ...), and `wizard resume --claude` continues a Claude Code conversation. [Claude Code parity](docs/claude-code-parity.md) lists every tool, flag, command and setting.
+
+Tools run with your privileges and there is no sandbox. Read [SECURITY.md](SECURITY.md) before an unattended run.
+
+## Documentation
+
+[docs/README.md](docs/README.md) is the index. [Getting started](docs/getting-started.md) covers install, providers and the first run, and [Using the TUI](docs/usage.md) the day-to-day.
+
+`wizard gui` opens [Wizard GUI](gui/README.md), a desktop app forked from [Zeron](https://github.com/zeronsh/zeron). The [Android app](android/README.md) drives Wizard over SSH ([wizard-android.apk](https://github.com/teddytennant/wizard/releases/latest/download/wizard-android.apk)).
+
+## Benchmarks against pi
+
+Measured 2026-09-26 with Wizard 3.5 (`safe` token profile) and pi 0.87.1, both on Grok 4.6.
 
 <!-- BENCH:pi -->
 | agent | passed | wall time per task | prompt tokens | output tokens | est. cost per task |
@@ -21,9 +52,9 @@ pi is about as lean as an agent gets: four tools and a short prompt, which makes
 | pi 0.87.1 | 16/16 | 460 s | **377k** | 21.6k | **$0.43** |
 <!-- /BENCH -->
 
-Wall time is what you feel. Wizard was 1.8x faster on average and up to 3x on a single task. pi sends fewer prompt tokens, but most of Wizard's input is cache reads at a quarter of the price and its output is the expensive part it writes less of, so 38% more prompt tokens came out 25% more money on average and less than pi on the two longest tasks. The 8 tasks come from a real project's history: a commit that adds failing tests, then the commit that makes them pass. Two tries each on Grok 4.6, graded on the original tests. Wizard's row was measured before MCP tools were deferred, so the shipped default sends less than it shows. [Harness engineering](docs/harness-engineering.md) has how the defaults were found and [Token profiles](docs/token-profiles.md) has `--token-profile min`, whose first request (1,724 tokens) is smaller than pi's (1,817).
+Eight tasks from a real project's history, each a commit that adds failing tests followed by the commit that makes them pass, two tries each, graded on the original tests. Wizard was 1.8x faster on average and up to 3x on one task, and wrote 43% fewer output tokens. It sent 38% more prompt tokens, most of them cache reads at a quarter of the price, so it cost 25% more on average and less than pi on the two longest tasks. The row predates deferred MCP tools, so the current default sends less than it shows. [Harness engineering](docs/harness-engineering.md) has how the defaults were chosen, and [Token profiles](docs/token-profiles.md) has `--token-profile min`, whose first request (1,724 tokens) is smaller than pi's (1,817).
 
-## Faster to start
+## Startup
 
 <!-- BENCH:startup -->
 | agent | warm start | cold start | RSS at the prompt | install |
@@ -37,23 +68,7 @@ Wall time is what you feel. Wizard was 1.8x faster on average and up to 3x on a 
 | OpenCode 1.18.30 | 2847 ms | 6230 ms | 786 MB | 185 MB |
 <!-- /BENCH -->
 
-Ten pty starts per agent in its own ubuntu:24.04 container, page cache dropped before the first. [How it was measured](bench/startup/results.md).
-
-## Eight looks
-
-`/ui` puts the TUI in another agent's chrome: Wizard's own, `codex`, `grok`, `opencode`, `pi`, `jcode` or `claude`, or in `rune`, which leaves the whole conversation in your terminal's own scrollback. The conversation, the commands and the model stay Wizard's, so switching mid-task carries the session over. Each full look is its own small binary the installer puts next to `wizard`. [The interface](docs/usage.md#the-interface)
-
-## Coming from Claude Code
-
-Wizard reads what Claude Code left on disk: `CLAUDE.md`, skills, subagents, MCP servers in `~/.claude.json`, hooks and permission rules from Claude-format `settings.json`, and Claude-format plugins. Its tools also answer to Claude's names (`Read`, `Bash`, `Agent`, `TodoWrite`, ...), and `wizard resume --claude` continues a Claude Code conversation. [Claude Code parity](docs/claude-code-parity.md) lists every flag, command and setting with its status.
-
-## Desktop app
-
-Wizard GUI runs Wizard, Pi and Claude Code side by side across your projects and on machines you reach over SSH. It can reuse a ChatGPT or Grok sign-in it finds on disk. `wizard gui` opens it: the release binaries for Linux and Apple silicon have it built in. Installers for Linux, macOS and Windows also come with every [release](https://github.com/teddytennant/wizard/releases). It is a fork of [Zeron](https://github.com/zeronsh/zeron). [gui/README.md](gui/README.md)
-
-## Android
-
-On your phone, open **[wizard-android.apk](https://github.com/teddytennant/wizard/releases/latest/download/wizard-android.apk)** and install it. It drives Wizard, Pi and Claude Code on your own machines over SSH, with a notification when a turn finishes. [android/README.md](android/README.md)
+Measured 2026-09-11: ten pty starts per agent, each in its own ubuntu:24.04 container, page cache dropped before the first. [Method, per-agent notes and the script](bench/startup/results.md).
 
 ## Terminal-Bench
 
@@ -68,21 +83,6 @@ On your phone, open **[wizard-android.apk](https://github.com/teddytennant/wizar
 
 One trial per task with every public copy of the benchmark blocked. Wizard's prompts were tuned on 10 of these 89 tasks (`terminal-bench-sample@2.0`), so its score is not a held-out result. [Per-task results](tbench/RESULTS.md).
 
-## What else is in the box
-
-Any model (xAI, OpenAI and ChatGPT sign-in, Anthropic, a Claude subscription through Claude Code, Cursor, Gemini, DeepSeek, OpenRouter, Ollama, llama.cpp, anything OpenAI-compatible). Headless `wizard -p` and `--continuous` missions. `/fusion` and `/ultra` for panels of models. `/evolve` for skills, MCP servers, Lua tools and subagents that go live on `/reload`. MCP in both directions, ACP for Zed, Neovim and Emacs, a Telegram gateway, and plain-markdown memory. Every page is in [docs/README.md](docs/README.md).
-
-## Limits
-
-No sandbox: tools run with your privileges, so read [SECURITY.md](SECURITY.md) before an autonomous run. Windows runs it under WSL2. Small local models misformat tool calls more than frontier ones.
-
-## Build
-
-```bash
-git clone https://github.com/teddytennant/wizard && cd wizard
-cargo build --release
-```
-
 ## License
 
-`MIT AND Apache-2.0`. Wizard's own code is MIT ([LICENSE-MIT](LICENSE-MIT)); terminal-UI code ported from OpenAI Codex and xAI grok-build stays Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE)). Wizard GUI is MIT, from Zeron.
+`MIT AND Apache-2.0`. Wizard's own code is MIT ([LICENSE-MIT](LICENSE-MIT)). Terminal-UI code ported from OpenAI Codex and xAI grok-build stays Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE)). Wizard GUI is MIT, from Zeron.

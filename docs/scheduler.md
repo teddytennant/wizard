@@ -29,7 +29,7 @@ They are validated on `wizard schedule add` and on `wizard schedule run`,
 and **not** on load. An entry you hand-edit into an invalid cron is not an
 error. The daemon reloads the file, logs one warning naming the entry, the
 expression and the parse error, and then never fires it. `wizard schedule
-list` is the other place it shows up — the `next` column reads `invalid
+list` is the other place it shows up; the `next` column reads `invalid
 cron`.
 
 `max_hours` is treated the same way: it must be a positive, finite number of
@@ -140,7 +140,7 @@ Semantics worth knowing:
 ## Running it in the background
 
 `wizard scheduler` stays in the foreground on purpose. To have it supervised
-instead — surviving logout and starting at boot — install it:
+instead, surviving logout and starting at boot, install it:
 
 ```bash
 wizard scheduler install     # systemd user unit, or a launchd agent on macOS
@@ -158,7 +158,7 @@ daemon that looks broken but is only idle.
 The unit points at the absolute path of the running binary and runs the daemon
 from your home directory: every entry carries its own `cwd` and each child is
 started there, so the daemon's own directory is never a project. On Linux,
-`install` also tells you whether lingering is on — without it a user service
+`install` also tells you whether lingering is on: without it a user service
 stops when you log out. On Termux or a Linux without systemd it refuses and
 names the alternative rather than writing a unit nothing will read.
 

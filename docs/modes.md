@@ -53,7 +53,7 @@ Sovereign mode is the autonomous, proactive agent. It runs headless for a single
 - Auto-approves all tool calls (no per-action y/n)
 - Temperature: 0.6 (tighter tool-call formatting)
 - Loop limit: none by default; a `max_steps` capped below 100 is raised to 100, since nobody is at the prompt to say "continue"
-- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn — at 3 the model is nudged to change approach first — or 8 consecutive failures of one tool whatever the arguments
+- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn (at 3 the model is nudged to change approach first) or 8 consecutive failures of one tool whatever the arguments
 - Best for: long-running refactors, test suites, multi-file features, CI/scripted runs
 
 ### Flags
@@ -79,9 +79,9 @@ During a long sovereign-mode run, write to `.wizard/loop-control` in the project
 
 All three are read between steps inside a turn *and* at the boundary between outer
 cycles, so a command written into the gap between one cycle finishing and the next
-starting is not lost. Every wait the loop performs — the `cycle_pause_secs` idle pause,
+starting is not lost. Every wait the loop performs (the `cycle_pause_secs` idle pause,
 the git-idle backoff after a cycle that did not move the tree, the backoff after a
-failed cycle, and a `pause` hold itself — wakes twice a second to
+failed cycle, and a `pause` hold itself) wakes twice a second to
 re-read this file, so `stop` takes effect within about a second however long the wait
 was configured to be. `--max-hours` is checked in the same places: a hold or a pause
 cannot outlive the run's deadline.
@@ -283,8 +283,8 @@ below keep it safe.
   with a cycle count, a rolling progress log, and a liveness stamp (see
   [Watching a run](#watching-a-run)). It survives restarts and binary self-replacement:
   relaunch with `--continuous` (no `-p`) and it resumes the mission.
-- **Failed cycles do not end the run.** A hard error — a malformed tool call, an
-  unreadable path, a provider error that is not transient — ends the *cycle*, not the
+- **Failed cycles do not end the run.** A hard error (a malformed tool call, an
+  unreadable path, a provider error that is not transient) ends the *cycle*, not the
   mission. The loop rolls the cycle back (if `rollback_failed_cycles` is on), records
   what happened in `mission.toml`, waits out a backoff that doubles per failure from
   `retry_base_secs` to `retry_max_secs`, and opens the next cycle with a prompt that
@@ -295,7 +295,7 @@ below keep it safe.
   in between gives up. Set it to `0` to disable the bound entirely.
 - **Circuit-breaker trips are waited out, not fatal.** The endpoint breaker opens after
   8 consecutive transient model-call failures and closes itself by admitting one
-  recovery probe once its cooldown expires — 30 seconds after a first trip, then
+  recovery probe once its cooldown expires: 30 seconds after a first trip, then
   doubling per consecutive trip up to a 15-minute cap, so a provider in a long
   outage is retried a handful of times an hour rather than a hundred. A continuous
   run sleeps out that cooldown and starts the next cycle instead of exiting;
@@ -329,7 +329,7 @@ below keep it safe.
   the wall clock left on `--max-hours` and the `--output-format` selection. An 8-hour
   run that evolves itself at hour one comes back with 7 hours, not with no deadline;
   a `--output-format json` run does not start printing prose into a consumer's stream.
-  If less than a minute of the deadline is left, the re-exec is skipped entirely — the
+  If less than a minute of the deadline is left, the re-exec is skipped entirely: the
   new binary is already on disk and the next launch picks it up.
 
 ### Watching a run
@@ -339,7 +339,7 @@ carries:
 
 | Field | Meaning |
 |-------|---------|
-| `phase` | What the loop believed it was doing — `cycle 12: running turn`, `cycle 12: backing off 40s after a failed cycle`, `held by operator pause (.wizard/loop-control)` |
+| `phase` | What the loop believed it was doing: `cycle 12: running turn`, `cycle 12: backing off 40s after a failed cycle`, `held by operator pause (.wizard/loop-control)` |
 | `heartbeat` | When `phase` was last stamped |
 | `consecutive_failures` | Failed cycles since the last one that landed, against `max_consecutive_failures` |
 
@@ -355,7 +355,7 @@ The same `.wizard/loop-control` file is the kill switch: write `stop` for a grac
 shutdown after the current step, or `pause` to hold. Otherwise a continuous run ends
 on `--max-hours`, or on `max_consecutive_failures` cycles in a row that ended in a hard
 error or a tripped breaker with nothing succeeding in between. A single circuit-breaker
-trip does not end it — see above. Deep self-modification remains gated by an automated
+trip does not end it. See above. Deep self-modification remains gated by an automated
 `cargo build --release --locked`, `cargo test --release --locked`, and `--version` smoke
 test (see [evolve.md](evolve.md#the-gate); the test rung makes it slow), with the
 previous binary kept as `wizard.prev` for one-`mv` rollback and every evolution appended

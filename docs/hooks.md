@@ -363,3 +363,15 @@ event = "turn_end"
 command = "date >> ~/.wizard/logs/turns.log"
 timeout_secs = 5
 ```
+
+Ask HOL Guard (installed separately) about every shell command, using the adapter in `contrib/`:
+
+```toml
+[[hooks]]
+event = "pre_tool_use"
+matcher = "execute"
+command = "python3 /path/to/wizard/contrib/hol-guard-hook.py"
+timeout_secs = 15
+```
+
+The adapter runs `hol-guard command test <command> --json` and exits 0 only when Guard calls the command explicitly benign with a minimum action of `allow`. Anything else, including a missing `hol-guard` or output it cannot parse, exits 2 and the call is blocked. Guard gets 10 seconds; keep `timeout_secs` above that, because a hook that times out does not block. It checks `execute` calls only.
