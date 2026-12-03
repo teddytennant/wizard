@@ -38,13 +38,13 @@ pub mod kernel;
 pub mod llm;
 pub mod mcp;
 pub mod memory;
-pub mod minihttp;
 pub mod mux;
 pub mod onboarding;
 pub mod output;
 pub mod permissions;
 pub mod pi_plugins;
 pub mod platform;
+pub mod services;
 pub mod starter;
 pub mod statusline_run;
 pub mod turing;
@@ -54,20 +54,16 @@ pub mod keybindings;
 pub mod plugins;
 pub mod progress;
 pub mod registry_client;
-pub mod schedule;
 pub mod server;
 pub mod session_flags;
 pub mod session_registry;
 pub mod skills;
 pub mod skin;
 pub mod subscription_usage;
-pub mod sync;
-pub mod teleport;
 pub mod theme;
 pub mod token_profile;
 pub mod tools;
 pub mod transcript;
-pub mod trigger;
 pub mod ui;
 pub mod usage;
 pub mod usersettings;
@@ -308,7 +304,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return sync::run(cmd.clone()).await;
+        return services::sync::run(cmd.clone()).await;
     }
 
     // Doctor diagnoses the environment, starting with "does the config
@@ -330,7 +326,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return schedule::run(cmd.clone()).await;
+        return services::schedule::run(cmd.clone()).await;
     }
     // Local artifacts read and serve ~/.wizard/artifacts and need no model.
     if let Some(cli::Command::Artifact { cmd }) = &cli.command {
@@ -344,14 +340,14 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return teleport::run(cmd.clone()).await;
+        return services::teleport::run(cmd.clone()).await;
     }
     // Triggers are schedule entries and a token-guarded listener; no model.
     if let Some(cli::Command::Trigger { cmd }) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return trigger::serve::run(cmd.clone()).await;
+        return services::trigger::serve::run(cmd.clone()).await;
     }
     // `wizard scheduler` bare is still the foreground daemon; with a
     // subcommand it manages that daemon as a background service. Both are
@@ -361,8 +357,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             std::env::set_current_dir(dir)?;
         }
         return match cmd {
-            Some(cmd) => schedule::run_service(*cmd),
-            None => schedule::run_daemon().await,
+            Some(cmd) => services::schedule::run_service(*cmd),
+            None => services::schedule::run_daemon().await,
         };
     }
 

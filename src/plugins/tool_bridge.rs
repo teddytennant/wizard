@@ -20,7 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 use crate::llm::ToolSpec;
-use crate::minihttp::{read_request, respond};
+use crate::services::minihttp::{read_request, respond};
 
 /// The name the child knows the server by.
 pub const SERVER: &str = "wizard";

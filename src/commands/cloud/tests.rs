@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::*;
-use crate::trigger::Runner;
+use crate::services::trigger::Runner;
 
 fn settings(dir: &tempfile::TempDir) -> std::path::PathBuf {
     dir.path().join("settings.json")

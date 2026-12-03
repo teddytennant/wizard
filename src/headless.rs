@@ -813,7 +813,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // outputs in a shape it recognizes just gets the clock.
     let time_budget = cli
         .max_hours
-        .map(crate::schedule::max_hours_duration)
+        .map(crate::services::schedule::max_hours_duration)
         .transpose()?
         .map(|total| {
             crate::agent::budget::TimeBudget::new(

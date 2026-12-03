@@ -414,7 +414,7 @@ fn parse_checksums(text: &str, asset: &str) -> Option<String> {
     None
 }
 
-/// sha256 of a byte slice, lowercase hex. Shared with `crate::sync`, which
+/// sha256 of a byte slice, lowercase hex. Shared with `crate::services::sync`, which
 /// hashes bundle payload files the same way.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -758,7 +758,7 @@ fn required_digest(checksums: &str, asset: &str) -> Result<String> {
 // minisign and publishes the detached `checksums.txt.minisig` beside it.
 //
 // minisign is a file format over ed25519, not a new algorithm, so verification
-// reuses the `ed25519-dalek` that `crate::sync` already verifies bundles with,
+// reuses the `ed25519-dalek` that `crate::services::sync` already verifies bundles with,
 // down to `verify_strict` (which rejects small-order keys and non-canonical
 // signatures) and to having no bypass flag. The one primitive it adds is
 // blake2b-512: since 0.10 minisign signs a prehash of the file rather than the

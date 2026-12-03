@@ -149,7 +149,7 @@ impl MeshTee {
             identity,
             store,
             &config.mesh,
-            &crate::sync::host_name(),
+            &crate::services::sync::host_name(),
             caps,
             session,
         )

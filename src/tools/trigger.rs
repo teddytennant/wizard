@@ -3,7 +3,7 @@
 //! The input schema and the reply frame (`HTTP <status>`, a JSON body, then
 //! `→` summary lines) are Claude Code's. The routines are not: a trigger is a
 //! scheduler entry or a token-guarded webhook on a machine you run, started
-//! as a headless Wizard session. See [`crate::trigger`].
+//! as a headless Wizard session. See [`crate::services::trigger`].
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
-use crate::trigger::{ApiError, Triggers, summary};
+use crate::services::trigger::{ApiError, Triggers, summary};
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(RemoteTriggerTool(None))]
@@ -79,7 +79,7 @@ impl RemoteTriggerTool {
         let need_body = |what: &str| -> Result<&Value, ToolOutput> {
             body.ok_or_else(|| ToolOutput::error(format!("{what} requires body")))
         };
-        let scheduler = crate::schedule::daemon_running();
+        let scheduler = crate::services::schedule::daemon_running();
 
         match action {
             "list" => match store.list() {
@@ -269,7 +269,7 @@ impl Tool for RemoteTriggerTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trigger::Runner;
+    use crate::services::trigger::Runner;
 
     fn tool() -> (tempfile::TempDir, RemoteTriggerTool) {
         let dir = tempfile::tempdir().unwrap();

@@ -1678,7 +1678,7 @@ impl Config {
     }
 
     /// `~/.wizard/schedule.toml` — cron schedule entries
-    /// (`crate::schedule`).
+    /// (`crate::services::schedule`).
     pub fn schedule_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("schedule.toml"))
     }

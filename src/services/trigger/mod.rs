@@ -24,7 +24,7 @@ use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::schedule::{self, ScheduleEntry};
+use crate::services::schedule::{self, ScheduleEntry};
 
 /// Runs are capped like a `CronCreate` job unless the trigger says otherwise.
 pub const DEFAULT_MAX_HOURS: f64 = 1.0;

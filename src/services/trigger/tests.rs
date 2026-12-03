@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::*;
-use crate::minihttp::Request;
+use crate::services::minihttp::Request;
 
 /// A runner that is a shell script writing its argv to stdout, so a run is
 /// observable without a model.

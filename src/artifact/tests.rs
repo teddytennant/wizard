@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::*;
-use crate::minihttp::Request;
+use crate::services::minihttp::Request;
 
 fn store() -> (tempfile::TempDir, Artifacts) {
     let dir = tempfile::tempdir().unwrap();

@@ -28,7 +28,7 @@
 //! So [`identity_of`] closes it outright: it verifies the certificate's own
 //! self-signature, over the exact `tbsCertificate` bytes, with the key it just
 //! extracted, through [`NodeId::verify`] (`verify_strict`, no bypass, the same
-//! call [`crate::sync`] makes on a bundle manifest). An attacker who does not
+//! call [`crate::services::sync`] makes on a bundle manifest). An attacker who does not
 //! hold `A`'s private key cannot produce a certificate that verifies under `A`,
 //! whatever else the bytes are shaped like. The transport's obligation that "a
 //! node's id must be verified, not accepted" is met by a signature check, and

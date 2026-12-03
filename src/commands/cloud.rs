@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::surface::CommandSurface;
 use crate::artifact::Artifacts;
-use crate::trigger::Triggers;
+use crate::services::trigger::Triggers;
 
 pub const NAMES: &[&str] = &[
     "artifacts",
@@ -198,7 +198,7 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                     ),
                 };
             let result = (|| -> anyhow::Result<std::path::PathBuf> {
-                let bytes = crate::teleport::pack(&sessions, &id)?;
+                let bytes = crate::services::teleport::pack(&sessions, &id)?;
                 let dir = crate::config::Config::wizard_dir()?.join("teleport");
                 std::fs::create_dir_all(&dir)?;
                 let out = dir.join(format!("{id}.gz"));
@@ -219,9 +219,12 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
         Some(source) => {
             let cwd = surface.project_root();
             let pulled = async {
-                let bytes = crate::teleport::fetch(&crate::teleport::parse_source(source)).await?;
-                let envelope = crate::teleport::unpack(&bytes)?;
-                let id = crate::teleport::import(&envelope, &sessions, &cwd)?;
+                let bytes = crate::services::teleport::fetch(
+                    &crate::services::teleport::parse_source(source),
+                )
+                .await?;
+                let envelope = crate::services::teleport::unpack(&bytes)?;
+                let id = crate::services::teleport::import(&envelope, &sessions, &cwd)?;
                 anyhow::Ok((id, envelope))
             }
             .await;
@@ -318,9 +321,9 @@ fn remote_control(store: &Triggers, args: &str) -> Result<String, String> {
                  call it:  curl -X POST -H 'Authorization: Bearer {}' -d 'what to do' http://{host}:{}{}\n\
                  Anyone with that token can make this machine run the agent in that directory. /remote-control off revokes it.",
                 t.cwd.display(),
-                crate::trigger::serve::DEFAULT_PORT,
+                crate::services::trigger::serve::DEFAULT_PORT,
                 t.webhook_token.unwrap_or_default(),
-                crate::trigger::serve::DEFAULT_PORT,
+                crate::services::trigger::serve::DEFAULT_PORT,
                 Triggers::webhook_path(&t.id),
             ));
         }
@@ -358,7 +361,7 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
     }
     out.push_str(&format!(
         "scheduler: {}\nParallel work on this machine: `wizard fleet` and /background.",
-        if crate::schedule::daemon_running() {
+        if crate::services::schedule::daemon_running() {
             "running"
         } else {
             "not running (scheduled triggers wait for `wizard scheduler`)"

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use chrono::{Duration as ChronoDuration, Local, Timelike, Utc};
 
-use crate::schedule::{self, ScheduleEntry};
+use crate::services::schedule::{self, ScheduleEntry};
 
 const RECURRING: &str = "cron-loop-";
 const SELF_PACED: &str = "wakeup-loop-";

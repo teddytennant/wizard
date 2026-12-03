@@ -219,7 +219,7 @@ fn record_line(level: &str, target: &str, fields: serde_json::Value) -> String {
 /// Delete session logs until at most `keep` remain, oldest first.
 ///
 /// Only this module's own files are candidates: `*.jsonl` directly inside
-/// `dir`. `crate::schedule` keeps `scheduler.log` and a `jobs/` subdirectory in
+/// `dir`. `crate::services::schedule` keeps `scheduler.log` and a `jobs/` subdirectory in
 /// the same place, and neither is ours to delete.
 ///
 /// Errors are swallowed on purpose. This runs from inside the subscriber, on
@@ -707,7 +707,7 @@ mod tests {
             let name = format!("2026-01-01T00-00-{index:02}-{index}.jsonl");
             std::fs::write(dir.path().join(name), b"{}\n").expect("write log");
         }
-        // Neighbours in ~/.wizard/logs/ that belong to `crate::schedule`.
+        // Neighbours in ~/.wizard/logs/ that belong to `crate::services::schedule`.
         std::fs::write(dir.path().join("scheduler.log"), b"started\n").expect("write log");
         std::fs::create_dir_all(dir.path().join("jobs")).expect("create jobs dir");
 

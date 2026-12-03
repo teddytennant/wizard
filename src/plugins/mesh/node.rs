@@ -7,9 +7,9 @@
 //! because the name *is* the key, so "add a peer" is a paste and a human
 //! decision rather than a query to somebody's directory service.
 //!
-//! ## Why this is not `crate::sync`'s key
+//! ## Why this is not `crate::services::sync`'s key
 //!
-//! [`crate::sync`] already does ed25519 the way this module wants it done:
+//! [`crate::services::sync`] already does ed25519 the way this module wants it done:
 //! seeds straight from the OS RNG, the key file written through
 //! [`crate::platform::secrets`], `verify_strict` on the way back in, and no
 //! flag anywhere that skips verification. This module reuses those primitives
@@ -147,7 +147,7 @@ impl NodeId {
     /// `verify_strict` and nothing else: it rejects small-order and
     /// non-canonical public keys, which is what stops one signature from
     /// verifying under two different identities. There is deliberately no
-    /// lenient variant and no bypass flag here, exactly as in [`crate::sync`].
+    /// lenient variant and no bypass flag here, exactly as in [`crate::services::sync`].
     pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<()> {
         self.0
             .verify_strict(message, signature)

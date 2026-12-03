@@ -21,7 +21,7 @@ fn parse_max_hours(raw: &str) -> Result<f64, String> {
     let hours: f64 = raw
         .parse()
         .map_err(|_| format!("`{raw}` is not a number of hours"))?;
-    crate::schedule::max_hours_duration(hours).map_err(|err| err.to_string())?;
+    crate::services::schedule::max_hours_duration(hours).map_err(|err| err.to_string())?;
     Ok(hours)
 }
 
@@ -315,7 +315,7 @@ pub enum Command {
     /// model. See docs/cloud-equivalents.md.
     Teleport {
         #[command(subcommand)]
-        cmd: crate::teleport::TeleportCmd,
+        cmd: crate::services::teleport::TeleportCmd,
     },
 
     /// Local triggers: prompts that run headlessly on a schedule or on an
@@ -323,7 +323,7 @@ pub enum Command {
     /// config, no model of its own. See docs/cloud-equivalents.md.
     Trigger {
         #[command(subcommand)]
-        cmd: crate::trigger::serve::TriggerCmd,
+        cmd: crate::services::trigger::serve::TriggerCmd,
     },
 
     /// Run the scheduler daemon in the foreground: reload

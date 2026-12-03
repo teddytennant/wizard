@@ -62,7 +62,7 @@
 //! - **The identity is the key.** A node's id must be verified, not accepted.
 //!   An announcement carries a signature over its own contents; check it with
 //!   [`NodeId::verify`] (`verify_strict`, no bypass) before the record reaches
-//!   the store, exactly as [`crate::sync`] checks a bundle manifest.
+//!   the store, exactly as [`crate::services::sync`] checks a bundle manifest.
 //! - **Everything inbound is untrusted text.** Names and capability entries
 //!   arrive as [`super::PeerText`], and a peer's turn arrives as [`PeerTurn`];
 //!   neither is a `String` for a reason. See the [`super`] and [`super::turn`]

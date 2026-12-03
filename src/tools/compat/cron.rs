@@ -21,7 +21,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, Timelike, Utc};
 use serde_json::{Value, json};
 
 use super::{invalid, str_arg};
-use crate::schedule::{self, ScheduleEntry};
+use crate::services::schedule::{self, ScheduleEntry};
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
 
 /// Recurring jobs delete themselves after this long, like Claude Code's.
