@@ -1519,7 +1519,7 @@ async fn a_tool_body_is_told_the_directory_the_call_is_about() {
 /// [`TempDir::write_plugin`] writes `plugin.lua`; this is its sibling, and the
 /// two are separate rather than parameterised because the file name is exactly
 /// what decides which backend loads a directory (see
-/// `crate::plugins::load_user_plugins`), so a helper that took the extension
+/// `crate::ext::plugins::load_user_plugins`), so a helper that took the extension
 /// as an argument would hide the one thing these tests are about.
 fn write_js_plugin(dir: &TempDir, name: &str, manifest: &str, script: &str) -> std::path::PathBuf {
     let plugin = dir.path.join("plugins").join(name);

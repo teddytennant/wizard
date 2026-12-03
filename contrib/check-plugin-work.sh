@@ -141,7 +141,7 @@ rm -f "$test_log"
 # and the tree still has to compile, still has to pass, `kind = "anthropic"`
 # still has to degrade to a named error rather than a panic, and `web_fetch`
 # still has to be absent from the roster the model is told about rather than
-# advertised-and-broken. `src/plugins/mod.rs` carries the assertions for the
+# advertised-and-broken. `src/ext/plugins/mod.rs` carries the assertions for the
 # second and third halves.
 #
 # This leg is the floor and the default build is the ceiling; the case in

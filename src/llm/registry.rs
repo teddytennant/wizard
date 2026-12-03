@@ -534,9 +534,9 @@ fn write() -> RwLockWriteGuard<'static, ProviderRegistry> {
 /// unit tests, `wizard doctor`, the settings sheet's probe. "Eagerly at
 /// startup" and "on the first lookup" are the same thing when the first lookup
 /// is the first thing startup does, and only the second one is true in a test
-/// binary. See [`crate::plugins`].
+/// binary. See [`crate::ext::plugins`].
 fn ensure() {
-    crate::plugins::ensure_providers();
+    crate::ext::plugins::ensure_providers();
 }
 
 /// The descriptor for `kind`, or `None` when nothing is registered under it.
@@ -560,7 +560,7 @@ pub fn kinds() -> Vec<ProviderKind> {
 /// Ensures first, so the refusal is decided against the full set: a plugin
 /// loaded into some other kernel — a test's, a `/plugin load` — must not be
 /// able to take `anthropic` merely because nothing had looked a kind up yet in
-/// this process. [`crate::plugins::ensure_providers`] short-circuits when the
+/// this process. [`crate::ext::plugins::ensure_providers`] short-circuits when the
 /// caller *is* the plugin boot, which is the only way this could re-enter.
 pub fn install(descriptor: ProviderDescriptor) -> Result<(), KindTaken> {
     ensure();

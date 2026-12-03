@@ -53,10 +53,10 @@ wizard/
 │   ├── headless/            # the sovereign runner, its output sinks and progress spinners
 │   ├── claude/              # Claude Code compatibility: flags, subcommands, .claude/,
 │   │                        #   settings, keybindings, statusline, transcripts, stream-json
-│   ├── ext/                 # plugin kernel, hooks, MCP, evolve, the skills registry, Pi packages
+│   ├── ext/                 # plugin kernel and loader, hooks, MCP, evolve, the skills registry,
+│   │                        #   Pi packages
 │   ├── services/            # ACP server, gateway, fleet, mesh, scheduler, triggers, sync, teleport
-│   ├── platform/            # OS seams plus update, doctor, logging, trust, credentials
-│   └── plugins/             # loads the compiled-in and script plugins into the kernel (see plugins.md)
+│   └── platform/            # OS seams plus update, doctor, logging, trust, credentials
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
 ├── looks/                   # the companion look binaries, a separate cargo workspace

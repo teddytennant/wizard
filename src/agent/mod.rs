@@ -1211,7 +1211,7 @@ impl Agent {
     /// to reach.
     ///
     /// Here rather than in each surface for the same reason
-    /// [`crate::plugins::boot`] is called from `crate::run`: every
+    /// [`crate::ext::plugins::boot`] is called from `crate::run`: every
     /// agent-bearing surface builds an `Agent`, and the surfaces that would be
     /// forgotten are the headless ones nobody watches start up. Called again
     /// whenever the published half changes — `/model`, `/fusion`, and the top
@@ -1224,7 +1224,7 @@ impl Agent {
         if let Some(events) = events {
             ctx.events = Some(events.clone());
         }
-        crate::plugins::host::bind(crate::plugins::host::Binding {
+        crate::ext::plugins::host::bind(crate::ext::plugins::host::Binding {
             ctx,
             client: Arc::clone(&self.client),
             model: self.model.clone(),
@@ -2527,11 +2527,11 @@ pub async fn build_tool_registry(
     // the call, and it is here rather than in `crate::run` because here is what
     // a test reaches too: `boot` also calls it, but nothing calls `boot` in a
     // test binary, and a first-party tool nobody could test is not shipped.
-    crate::plugins::bundled::ensure().await;
+    crate::ext::plugins::bundled::ensure().await;
     // Installed pi extensions start here, the first time a session needs
     // tools, and `/reload` comes back through to start or stop changed ones.
     let _ = crate::ext::pi::ext::ensure().await;
-    crate::plugins::install_tools_into(&mut base);
+    crate::ext::plugins::install_tools_into(&mut base);
     base.apply_harness_overrides();
 
     let subagents_dir = Config::subagents_dir()?;

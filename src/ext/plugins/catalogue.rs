@@ -20,7 +20,7 @@
 //! constructs one. The difference here is only that the sentences are in one
 //! table instead of scattered across the call sites that need them.
 //!
-//! It lives in `src/plugins/` rather than somewhere in core proper so that the
+//! It lives in `src/ext/plugins/` rather than somewhere in core proper so that the
 //! three tables sit in one directory and a plugin added to one is missing from
 //! the others at a glance. [`every_compiled_in_plugin_has_a_catalogue_row`]
 //! is what turns "at a glance" into a test failure.

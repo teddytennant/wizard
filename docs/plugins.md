@@ -2,7 +2,7 @@
 
 Every model backend, `wizard acp`, `wizard fleet`, the gateway, MCP, the mesh,
 the web tools and the `git`, `publish` and `json` tools are kernel plugins. A
-kernel plugin is either an in-tree Rust module under `src/plugins/` compiled in
+kernel plugin is either an in-tree Rust module under `src/ext/plugins/` compiled in
 behind a cargo feature, or a script (a LuaJIT `plugin.lua` or a QuickJS
 `plugin.js`) bundled in the binary or loaded from `~/.wizard/plugins/<name>/`.
 All of them register through the same `ctx` API and core names none of them, so
@@ -68,7 +68,7 @@ Where a plugin came from decides its bounds:
 
 | Source | Where | Bounds |
 | --- | --- | --- |
-| first-party | bundled in the binary (`include_str!` in `src/plugins/bundled/mod.rs`) | no per-call deadline, LuaJIT's JIT on |
+| first-party | bundled in the binary (`include_str!` in `src/ext/plugins/bundled/mod.rs`) | no per-call deadline, LuaJIT's JIT on |
 | installed | `~/.wizard/plugins/<name>/` | 30 s of compute per call, 64 MB of memory, Lua runs with the JIT off |
 
 An installed plugin gets the capabilities its manifest declares without asking
@@ -118,7 +118,7 @@ return {
 As `plugin.js`, the same plugin default-exports `{ name, apply(ctx) { ... } }`
 and calls `ctx.tool({...})` with the same fields. `wizard builtins list` then
 shows `todos` with backend `lua` and source `installed`. For longer real plugins
-read `src/plugins/lua/git/plugin.lua` and `src/plugins/js/json/plugin.js`.
+read `src/ext/plugins/lua/git/plugin.lua` and `src/ext/plugins/js/json/plugin.js`.
 
 `access` is `"read_only"`, `"edit"` or `"execute"` (the default); plan mode
 runs only `"read_only"` tools. `execute(args, call)` gets `call.cwd`. Return a string for content, a
@@ -160,7 +160,7 @@ capability, as in the table above.
 ## Bundled scripted plugins
 
 These ship inside the binary as first-party plugins, loaded by `bundled()` in
-`src/plugins/bundled/mod.rs`.
+`src/ext/plugins/bundled/mod.rs`.
 
 | Plugin | Feature | Engine | Registers | Capabilities | Profiles |
 | --- | --- | --- | --- | --- | --- |
@@ -200,7 +200,7 @@ line `wizard builtins profiles` prints. An unknown name is an error.
 | `server` | headless boxes: every provider and remote surface, no P2P mesh | `default` minus `mesh` |
 | `default` | everyone else; the stock build and every release binary | all of Cargo's `default` list, no flags |
 
-The table is in `src/plugins/profile.rs` and in `install.sh`
+The table is in `src/ext/plugins/profile.rs` and in `install.sh`
 (`profile_features`); a test fails if the two disagree. For any other set, pass
 `--no-default-features --features <list>` to cargo yourself.
 
@@ -251,8 +251,8 @@ and a `--no-default-features` build and test.
 ## Adding a plugin to the binary
 
 A Rust plugin implements `kernel::Plugin` (`manifest()` and `apply(ctx)`) and
-gets a row in `compiled_in()` in `src/plugins/mod.rs`; a bundled script gets a
-row in `bundled()` in `src/plugins/bundled/mod.rs`. Either needs a feature in
-`Cargo.toml`'s `default` list, a row in `src/plugins/catalogue.rs` (what
+gets a row in `compiled_in()` in `src/ext/plugins/mod.rs`; a bundled script gets a
+row in `bundled()` in `src/ext/plugins/bundled/mod.rs`. Either needs a feature in
+`Cargo.toml`'s `default` list, a row in `src/ext/plugins/catalogue.rs` (what
 `wizard builtins missing` prints) and a place in the profile tables. Tests fail
 if those disagree with each other or with a manifest's `profiles`.

@@ -2231,7 +2231,7 @@ impl Agent {
         self.record_turn_usage();
         // And the turn's event channel comes back out of the host bridge.
         //
-        // Not tidiness: [`crate::plugins::host::bind`] stores the binding in a
+        // Not tidiness: [`crate::ext::plugins::host::bind`] stores the binding in a
         // process-wide slot that outlives the turn, so the `Sender` cloned into
         // it above is a sender that never drops. Every caller who waits for the
         // channel to *close* — `fleet::run_collect_text` collects a turn's text

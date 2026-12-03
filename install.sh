@@ -265,7 +265,7 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 # and every one of them can be left out; asking somebody to decide eighteen
 # times while a curl pipe is running is how a feature list stays decorative.
 #
-# The same table is in src/plugins/profile.rs, which is where the rationale for
+# The same table is in src/ext/plugins/profile.rs, which is where the rationale for
 # each name lives. It has to be in two places: this script is fetched and piped
 # to bash by people who have no checkout, so it cannot read a file from the
 # repository, and that module cannot be consulted before the binary it is

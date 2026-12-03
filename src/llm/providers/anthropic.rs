@@ -15,7 +15,7 @@
 //! Nothing about the transport changed in the move. `kind = "anthropic"` in an
 //! existing `config.toml` resolves to the same descriptor, builds the same
 //! client and puts the same bytes on the wire; the only difference is *who*
-//! registered it, and the day it is registered — see [`crate::plugins`].
+//! registered it, and the day it is registered — see [`crate::ext::plugins`].
 //!
 //! Thin `reqwest` wrapper with manual SSE parsing. Wizard's native
 //! [`ChatRequest`] is translated to the Messages request shape (block-array

@@ -262,7 +262,7 @@ pub async fn ensure() -> Vec<String> {
     let Ok(home) = super::wizard_home() else {
         return Vec::new();
     };
-    let kernel = crate::plugins::kernel();
+    let kernel = crate::ext::plugins::kernel();
     let wanted = super::runnable_extensions(&home, kernel.project_root());
     let gone: Vec<Arc<Extension>> = {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);

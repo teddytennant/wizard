@@ -44,7 +44,7 @@ file_size() { stat -c%s "$1" 2>/dev/null || stat -f%z "$1"; }
 # The four sets this used to build were invented here and matched nothing a user
 # could ask for: "no-mesh" was a hand-picked feature list with the mesh in its
 # name and `graph` left in, which turns the mesh back on. The profiles are real
-# now (`src/plugins/profile.rs`), so the list is read off a *binary* rather than
+# now (`src/ext/plugins/profile.rs`), so the list is read off a *binary* rather than
 # restated in this file — build the default one, ask it what the others are,
 # then build each. A profile added to that table is measured the next time this
 # runs, and there is no copy here to go stale.

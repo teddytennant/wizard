@@ -23,5 +23,5 @@ capabilities = []
 # Raspberry Pi as anywhere. It is that this plugin is a `plugin.js`, so it needs
 # the whole QuickJS backend (`tool-json = ["plugin-js"]`), and the two small
 # profiles are exactly the builds that drop a megabyte of engine rather than
-# carry it for one tool. See `src/plugins/profile.rs`.
+# carry it for one tool. See `src/ext/plugins/profile.rs`.
 profiles = ["server", "default"]

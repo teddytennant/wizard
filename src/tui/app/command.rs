@@ -1091,7 +1091,8 @@ impl CommandContext<'_> {
         let notify = self.events.sender();
         tokio::spawn(async move {
             let args = serde_json::json!({ "branch": branch });
-            let message = match crate::plugins::run_tool("publish", "tool-publish", args).await {
+            let message = match crate::ext::plugins::run_tool("publish", "tool-publish", args).await
+            {
                 Ok(summary) => summary,
                 Err(message) => message,
             };

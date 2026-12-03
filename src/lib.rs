@@ -14,9 +14,6 @@ pub mod ext;
 pub mod headless;
 pub mod llm;
 pub mod platform;
-// Compiled-in plugins and the process kernel they load into. The one module
-// core is allowed to name, because it is the table rather than a plugin.
-pub mod plugins;
 pub mod services;
 pub mod tools;
 pub mod tui;
@@ -52,8 +49,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // further down, and the kernel needs the project root now, to confine a
     // sandboxed plugin's file helpers to the directory the user actually
     // meant. Nothing here can fail — a plugin that will not load is a warning
-    // in the log; see `plugins::boot`.
-    plugins::boot(cli.cwd.as_deref()).await;
+    // in the log; see `ext::plugins::boot`.
+    ext::plugins::boot(cli.cwd.as_deref()).await;
 
     // Top-level flags are not global: the self-contained subcommands below
     // read none of them (only --cwd). Reject the combination loudly instead
@@ -218,7 +215,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             .map(str::trim)
             .filter(|p| !p.is_empty());
         let args = serde_json::json!({ "branch": branch });
-        return match plugins::run_tool("publish", "tool-publish", args).await {
+        return match ext::plugins::run_tool("publish", "tool-publish", args).await {
             Ok(summary) => {
                 println!("{summary}");
                 Ok(0)
@@ -318,7 +315,7 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         // inspect. A bare `wizard builtins` is the listing.
         C::Plugin { cmd } => {
             let cmd = cmd.clone().unwrap_or(cli::PluginCmd::List { json: false });
-            plugins::inventory::run(cmd).await?
+            ext::plugins::inventory::run(cmd).await?
         }
         C::DesktopSetup => tools::computer::setup::run().map(|()| 0)?,
         C::Computer { cmd } => {

@@ -3,7 +3,7 @@
 //! Wizard is a plugin host. `docs/plugins.md` is the design; this is the kernel
 //! itself, built and proven alone before anything was ported into it.
 //!
-//! It is no longer dormant. [`crate::plugins`] owns the one kernel a running
+//! It is no longer dormant. [`crate::ext::plugins`] owns the one kernel a running
 //! Wizard has, loads the compiled-in Rust plugins into it and the user's
 //! scripted plugins from `~/.wizard/plugins`, and `crate::run` boots it above
 //! the dispatch chain so every surface gets the same set. Nothing in here
@@ -93,7 +93,7 @@ pub trait Plugin: Send + Sync {
 /// A trait rather than direct calls into `crate::tools::http` and friends,
 /// because the kernel has to be wireable without being wired: it is
 /// instantiated in unit tests, in `wizard doctor`, and by
-/// [`crate::plugins::kernel`] long before any surface exists to answer a
+/// [`crate::ext::plugins::kernel`] long before any surface exists to answer a
 /// `wizard.ui` write. [`UnwiredHost`] is the default and refuses everything
 /// with a message that says why, which is the honest behaviour until a bridge
 /// is attached — a plugin that calls `wizard.http.get` gets a clear error

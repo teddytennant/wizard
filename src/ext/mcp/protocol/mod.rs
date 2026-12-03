@@ -1417,9 +1417,9 @@ mod tests {
         // an MCP server would be shadowing. The Lua plugins have to be loaded
         // before they are in the kernel to be copied out of; nothing calls
         // `plugins::boot` in a test binary.
-        crate::plugins::bundled::ensure().await;
+        crate::ext::plugins::bundled::ensure().await;
         let mut registry = crate::tools::registry::ToolRegistry::with_native_tools();
-        crate::plugins::install_tools_into(&mut registry);
+        crate::ext::plugins::install_tools_into(&mut registry);
         let specs = registry.specs();
         for spec in &specs {
             compiled.insert(spec.function.name.as_str());

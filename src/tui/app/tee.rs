@@ -146,7 +146,7 @@ impl std::fmt::Debug for TeeFactory {
 /// two silent paths to keep in step, and the honest surface behaviour is
 /// identical: no socket, no notice, a session that runs normally.
 pub async fn join(config: &Config, session: &str) -> Result<Option<Box<dyn SessionTee>>> {
-    let Some(factory) = crate::plugins::kernel()
+    let Some(factory) = crate::ext::plugins::kernel()
         .services()
         .inject_as::<TeeFactory>(SESSION_TEE)
     else {
@@ -177,7 +177,7 @@ mod tests {
     /// transport sits in the binary.
     #[test]
     fn the_tee_factory_is_present_exactly_when_the_mesh_feature_is() {
-        let found = crate::plugins::kernel()
+        let found = crate::ext::plugins::kernel()
             .services()
             .inject_as::<TeeFactory>(SESSION_TEE);
         assert_eq!(found.is_some(), cfg!(feature = "mesh"));

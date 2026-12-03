@@ -51,7 +51,7 @@ pub fn export(dir: &Path) -> Result<()> {
     let descriptions = dir.join("tool_descriptions");
     std::fs::create_dir_all(&descriptions)?;
     let mut registry = ToolRegistry::with_native_tools();
-    crate::plugins::install_tools_into(&mut registry);
+    crate::ext::plugins::install_tools_into(&mut registry);
     let mut tool_count = 0usize;
     for spec in registry.specs() {
         std::fs::write(
@@ -237,7 +237,7 @@ mod tests {
         // Without this the bundle would be exported and checked against a
         // registry that was missing the same tools, and would agree with
         // itself about a bundle the real export never writes.
-        crate::plugins::bundled::ensure().await;
+        crate::ext::plugins::bundled::ensure().await;
         let dir = tempfile::tempdir().expect("tempdir");
         export(dir.path()).expect("export");
 
@@ -252,7 +252,7 @@ mod tests {
         // without `tool-web` expects no `web_fetch.md` and finds none.
         let expected: BTreeSet<String> = {
             let mut registry = ToolRegistry::with_native_tools();
-            crate::plugins::install_tools_into(&mut registry);
+            crate::ext::plugins::install_tools_into(&mut registry);
             registry
                 .specs()
                 .iter()

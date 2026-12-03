@@ -80,7 +80,7 @@ pub const MCP_CONNECTOR: &str = "mcp-connector";
 /// The cargo feature that brings the client and `wizard mcp-serve` back.
 ///
 /// Named here rather than at each call site because, unlike a tool's feature
-/// (which [`crate::plugins::run_tool`] takes as an argument so core holds no
+/// (which [`crate::ext::plugins::run_tool`] takes as an argument so core holds no
 /// table), this one has four call sites in two files and they must all print
 /// the same flag.
 const FEATURE: &str = "mcp";
@@ -189,10 +189,10 @@ impl std::fmt::Debug for McpConnectorHandle {
 /// guard stops a plugin asking this from inside its own `apply` from
 /// re-entering the kernel's `OnceLock` and deadlocking.
 pub fn installed() -> Option<Arc<McpConnectorHandle>> {
-    if crate::plugins::loading() {
+    if crate::ext::plugins::loading() {
         return None;
     }
-    crate::plugins::kernel()
+    crate::ext::plugins::kernel()
         .services()
         .inject_as::<McpConnectorHandle>(MCP_CONNECTOR)
 }

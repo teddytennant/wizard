@@ -55,7 +55,7 @@ pub async fn run(scripted: bool) -> Result<()> {
     // install. Unconditional, unlike `scripted`: a plugin was installed
     // deliberately and `--scripted` gates agent-authored tools, which is a
     // different question.
-    crate::plugins::install_tools_into(&mut registry);
+    crate::ext::plugins::install_tools_into(&mut registry);
     let ctx = ToolContext::new(std::env::current_dir()?);
     drop_unservable(&mut registry, x_search_signed_in(&ctx));
 

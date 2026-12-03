@@ -50,7 +50,7 @@ impl MeshPlugin {
                 // should be doing because nobody turned them off, and dropping
                 // it also takes `quinn`, `rustls` and `mdns-sd` out of that
                 // build. `pi` and `minimal` have no room for the largest plugin
-                // in the tree. See `src/plugins/profile.rs`.
+                // in the tree. See `src/ext/plugins/profile.rs`.
                 profiles: vec!["default".to_string()],
             },
         }

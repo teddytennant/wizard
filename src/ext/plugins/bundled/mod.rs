@@ -94,7 +94,7 @@ enum Language {
 
 /// One first-party scripted plugin, as it exists in the binary.
 struct BundledPlugin {
-    /// Path under `src/plugins/`, used as the chunk or module name so a
+    /// Path under `src/ext/plugins/`, used as the chunk or module name so a
     /// traceback names a file somebody can open.
     origin: &'static str,
     language: Language,

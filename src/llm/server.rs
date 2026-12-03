@@ -168,7 +168,7 @@ impl std::fmt::Debug for LocalServerHandle {
 /// `with_local_server` and no manager, and the honest outcome for that is a
 /// sentence.
 pub fn installed() -> Option<std::sync::Arc<LocalServerHandle>> {
-    crate::plugins::kernel()
+    crate::ext::plugins::kernel()
         .services()
         .inject_as::<LocalServerHandle>(LOCAL_SERVER)
 }

@@ -77,7 +77,7 @@ build = "build.rs"
 # entire content would be a second `Credentials` variant against the same
 # endpoint and the same wire shape is a build flag nobody wants. So `xai`
 # carries `xai` and `xaioauth`, and `openai` carries `openai` and `openrouter`.
-# See `docs/plugins.md` and `src/plugins/mod.rs`.
+# See `docs/plugins.md` and `src/ext/plugins/mod.rs`.
 default = [
   "acp",
   "fleet",
@@ -229,10 +229,10 @@ mesh = ["dep:quinn", "dep:rustls", "dep:mdns-sd"]
 # registry does not hold them, so the model is not told about them.
 tool-web = []
 
-# `git_status` and `git_diff`. `src/plugins/lua/git/`, and the first plugin
+# `git_status` and `git_diff`. `src/ext/plugins/lua/git/`, and the first plugin
 # that is written in Lua rather than in Rust.
 #
-# It ships inside the binary — `include_str!` in `src/plugins/bundled/mod.rs` —
+# It ships inside the binary — `include_str!` in `src/ext/plugins/bundled/mod.rs` —
 # rather than as a file `install.sh` copies to `~/.wizard/plugins`, so it is
 # present in a `cargo test`, in a `cargo install`, and in a downloaded release
 # alike. That is also what lets it run as `PluginSource::FirstParty`
@@ -242,11 +242,11 @@ tool-web = []
 # Leaving it out costs two tools and nothing else: the registry does not hold
 # them, so the model is not told about them. `git` itself is still what the
 # `/diff` sidebar and the GUI shell out to; those are `src/tui/app/command.rs` and
-# `src/plugins/gui/git.rs` and have never gone through the tool.
+# `src/ext/plugins/gui/git.rs` and have never gone through the tool.
 tool-git = []
 
 # `publish`: fork Wizard to the user's GitHub and hand back a one-line
-# installer for their variant. `src/plugins/lua/publish/`, in Lua.
+# installer for their variant. `src/ext/plugins/lua/publish/`, in Lua.
 #
 # The second Lua plugin, and the first one that is a *whole subsystem* rather
 # than a tool wrapper: `src/tools/publish.rs` was a twenty-line adapter over
@@ -266,7 +266,7 @@ tool-publish = []
 # This is the only plugin feature that is a *language* rather than a
 # subsystem. Leaving it out costs no tool and no command on its own — it costs
 # the ability to load a `plugin.js` at all, from `~/.wizard/plugins` and from
-# `src/plugins/js/`, which is why the bundled JS plugins name it below.
+# `src/ext/plugins/js/`, which is why the bundled JS plugins name it below.
 #
 # ON by default because it is small. QuickJS is one C file and the whole
 # backend adds under a megabyte to a release binary — see `docs/plugins.md`
@@ -277,7 +277,7 @@ tool-publish = []
 plugin-js = ["dep:rquickjs"]
 
 # `json_query`: pull one value out of a JSON document without spending the
-# context window on the rest of it. `src/plugins/js/json/`, and the first
+# context window on the rest of it. `src/ext/plugins/js/json/`, and the first
 # plugin written in JavaScript.
 #
 # It depends on `plugin-js` because it is one: a `plugin.js`

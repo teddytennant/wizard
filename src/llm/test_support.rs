@@ -10,7 +10,7 @@
 //! down: a shared fixture is not OpenAI's, it is the family's.
 //!
 //! Which is also why it stays in core now that the adapters are plugins in
-//! `src/plugins/`. A fixture module that lived in one of them would be a
+//! `src/ext/plugins/`. A fixture module that lived in one of them would be a
 //! dependency edge between plugins, and deleting that plugin would take four
 //! other plugins' tests with it.
 //!

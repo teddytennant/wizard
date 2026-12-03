@@ -392,7 +392,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         // Both arms are already worded — the plugin writes its own failures,
         // and a build without it answers with the sentence naming the feature
         // — so the gateway says what it is handed either way.
-        match crate::plugins::run_tool("publish", "tool-publish", args).await {
+        match crate::ext::plugins::run_tool("publish", "tool-publish", args).await {
             Ok(summary) => self.say(summary),
             Err(message) => self.say(message),
         }
