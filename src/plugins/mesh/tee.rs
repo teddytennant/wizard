@@ -139,10 +139,10 @@ impl MeshTee {
         let store = PeerStore::load(&wizard_dir)?;
 
         // What this node says it is, and what it says it can do. The model is
-        // worth advertising because it is what makes the graph's capability
-        // vertices mean anything; `accepts_work` is false because delegated
-        // work is not built, so a node that offered itself as compute would be
-        // offering something nothing would run.
+        // worth advertising because it is what `wizard peers refresh` on
+        // another machine lists for this node; `accepts_work` is false because
+        // delegated work is not built, so a node that offered itself as compute
+        // would be offering something nothing would run.
         let model = config.active().model;
         let caps = Capability::advertise(&[model.as_str()], &[], &[], &[], false);
         Self::assemble(

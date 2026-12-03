@@ -20,7 +20,7 @@
 //!   own other machines. Its public half is compared out of band, once, with a
 //!   person the user already is.
 //! - The node key *is* the mesh address. Its public half gets pasted into
-//!   chat windows and rendered in a graph explorer on somebody else's screen.
+//!   chat windows and printed by `wizard peers` on somebody else's screen.
 //!
 //! Sharing one key between those would mean publishing the identity that
 //! authorises writes into `~/.wizard` in order to say hello, and rotating a
@@ -135,7 +135,7 @@ impl NodeId {
         format!("SHA256:{}", BASE64_NO_PAD.encode(hasher.finalize()))
     }
 
-    /// A short label for a graph node or a log line. Never use it to *identify*
+    /// A short label for a table row or a log line. Never use it to *identify*
     /// a peer: it is a prefix, and prefixes collide.
     pub fn short(&self) -> String {
         let address = self.address();
@@ -165,8 +165,8 @@ impl NodeId {
 ///
 /// The trait methods deliberately mirror the inherent ones rather than
 /// wrapping something else: the marker on every line of a watched session has
-/// to be the same short form the graph and the log lines print, or a reader
-/// comparing two surfaces would see two different names for one machine.
+/// to be the same short form `wizard peers` and the log lines print, or a
+/// reader comparing two surfaces would see two different names for one machine.
 impl crate::app::PeerAddress for NodeId {
     fn short(&self) -> String {
         NodeId::short(self)
@@ -385,8 +385,8 @@ pub struct Node {
     #[serde(default)]
     pub caps: Capability,
     /// When this node was last *observed*, not when it was added. `None` means
-    /// never: a pasted address that has not answered yet renders as unseen,
-    /// which is the difference between a graph that is honest and a graph that
+    /// never: a pasted address that has not answered yet reads as unseen,
+    /// which is the difference between a peer list that is honest and one that
     /// is decorative.
     #[serde(default)]
     pub last_seen: Option<DateTime<Utc>>,
@@ -416,7 +416,7 @@ impl Node {
 
     /// The label to render: the node's own name when it has one, otherwise a
     /// short form of the address. Never empty, so a node with a blank or
-    /// entirely-control-character name cannot render as an unlabelled dot.
+    /// entirely-control-character name cannot render as a blank row.
     pub fn label(&self) -> String {
         if self.name.is_empty() {
             self.id.short()
@@ -629,7 +629,7 @@ mod tests {
         let mut node = Node::new(id_from(17));
         assert_eq!(node.label(), node.id.short());
         assert!(node.label().starts_with(ADDRESS_PREFIX));
-        // A name that sanitises away must not leave an unlabelled dot.
+        // A name that sanitises away must not leave a blank label.
         node.name = PeerText::sanitize("\u{202e}\u{0007}");
         assert_eq!(node.label(), node.id.short());
         node.name = PeerText::sanitize("workshop");
