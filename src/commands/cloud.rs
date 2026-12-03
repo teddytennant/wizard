@@ -314,7 +314,7 @@ fn remote_control(store: &Triggers, args: &str) -> Result<String, String> {
         Some(t) => {
             out.push_str(&format!(
                 "\nHTTP trigger (on, runs a headless sovereign session in {}):\n  \
-                 start it: wizard trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
+                 start it: wizard schedule trigger serve   (listens on 127.0.0.1:{}; tunnel it with ssh -L, or --bind a private interface)\n  \
                  call it:  curl -X POST -H 'Authorization: Bearer {}' -d 'what to do' http://{host}:{}{}\n\
                  Anyone with that token can make this machine run the agent in that directory. /remote-control off revokes it.",
                 t.cwd.display(),
@@ -339,7 +339,7 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
          directory on a machine you run: a trigger's `cwd`, `mode` and `max_hours` are its environment.\n",
     );
     if triggers.is_empty() {
-        out.push_str("no triggers yet (RemoteTrigger or `wizard trigger add`).\n");
+        out.push_str("no triggers yet (RemoteTrigger or `wizard schedule trigger add`).\n");
     }
     for t in &triggers {
         out.push_str(&format!(
@@ -361,7 +361,7 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
         if crate::schedule::daemon_running() {
             "running"
         } else {
-            "not running (scheduled triggers wait for `wizard scheduler`)"
+            "not running (scheduled triggers wait for `wizard schedule daemon`)"
         }
     ));
     Ok(out)

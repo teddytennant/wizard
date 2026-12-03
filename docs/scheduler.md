@@ -1,7 +1,7 @@
-# Scheduler: `wizard schedule` and `wizard scheduler`
+# Scheduler: `wizard schedule`
 
 Cron-style scheduled runs. Entries live in `~/.wizard/schedule.toml`; the
-`wizard scheduler` daemon fires each one as a headless wizard child process
+`wizard schedule daemon` fires each one as a headless wizard child process
 at its cron times. Like `doctor`, the schedule commands are
 self-contained: they never load `~/.wizard/config.toml`, never trigger
 onboarding, and need no LLM in this process. The spawned jobs load their
@@ -65,7 +65,7 @@ The agent can queue work itself with the Claude Code tool names (load them with
   entry 60 to 3600 seconds out, rounded up to a whole minute, replacing the last
   one for the directory. `stop: true` cancels it.
 
-These run as a headless session when `wizard scheduler` is running, not inside
+These run as a headless session when `wizard schedule daemon` is running, not inside
 the live session, and the tool result says so when no daemon holds the lock.
 
 ## CLI
@@ -103,7 +103,7 @@ without firing it (same effect as `wizard schedule disable`).
 ## The daemon
 
 ```bash
-wizard scheduler
+wizard schedule daemon
 ```
 
 A long-running foreground process. Exactly one instance runs per user: the
@@ -141,17 +141,17 @@ Semantics worth knowing:
 
 ## Running it in the background
 
-`wizard scheduler` stays in the foreground on purpose. To have it supervised
+`wizard schedule daemon` stays in the foreground on purpose. To have it supervised
 instead, surviving logout and starting at boot, install it:
 
 ```bash
-wizard scheduler install     # systemd user unit, or a launchd agent on macOS
-wizard scheduler status
-wizard scheduler logs -f     # same lines as scheduler.log
-wizard scheduler start       # stop / start / restart an installed service
-wizard scheduler stop
-wizard scheduler restart     # after replacing the binary
-wizard scheduler uninstall
+wizard schedule service install     # systemd user unit, or a launchd agent on macOS
+wizard schedule service status
+wizard schedule service logs -f     # same lines as scheduler.log
+wizard schedule service start       # stop / start / restart an installed service
+wizard schedule service stop
+wizard schedule service restart     # after replacing the binary
+wizard schedule service uninstall
 ```
 
 `install` on an empty `schedule.toml` says so rather than leaving you with a

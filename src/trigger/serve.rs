@@ -82,7 +82,7 @@ pub async fn run(cmd: TriggerCmd) -> Result<i32> {
             let all = store.list().map_err(api)?;
             if all.is_empty() {
                 println!(
-                    "no triggers. `wizard trigger add <name> --prompt ... --cron '0 9 * * 1-5'`"
+                    "no triggers. `wizard schedule trigger add <name> --prompt ... --cron '0 9 * * 1-5'`"
                 );
             }
             for t in all {

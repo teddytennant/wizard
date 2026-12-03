@@ -22,7 +22,7 @@ The same seven subcommands exist on every supervised surface:
 Surfaces with a service form today:
 
 - `wizard gateway …`: the chat gateway (`wizard --gateway`)
-- `wizard scheduler …`: the cron daemon (`wizard scheduler` with no subcommand still runs it in the foreground)
+- `wizard schedule service …`: the cron daemon (`wizard schedule daemon` runs it in the foreground)
 
 ## What gets installed, per platform
 

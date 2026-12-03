@@ -118,7 +118,7 @@ fn remote_control_prints_how_to_attach_and_on_off_manage_the_token() {
         "the user's own terminal shows the token: {on}"
     );
     assert!(
-        on.contains("wizard trigger serve") && on.contains("/v1/triggers/"),
+        on.contains("wizard schedule trigger serve") && on.contains("/v1/triggers/"),
         "{on}"
     );
     remote_control(&store, "on").unwrap();

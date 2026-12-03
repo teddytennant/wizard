@@ -110,6 +110,16 @@ fn short_help_is_a_screen_and_points_to_the_long_one() {
 }
 
 #[test]
+fn the_old_trigger_name_answers_like_the_new_one() {
+    let home = TempDir::new();
+    assert_same_output(
+        &home.0,
+        &["schedule", "trigger", "list"],
+        &["trigger", "list"],
+    );
+}
+
+#[test]
 fn schedule_add_without_cwd_uses_the_current_directory() {
     let home = TempDir::new();
     let output = run_wizard(

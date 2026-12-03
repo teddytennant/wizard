@@ -325,7 +325,7 @@ impl Triggers {
                 "webhook".into(),
                 json!({
                     "path": format!("/v1/triggers/{}/run", trigger.id),
-                    "token": "set; print it with `wizard trigger token <id>` (not shown to the model)",
+                    "token": "set; print it with `wizard schedule trigger token <id>` (not shown to the model)",
                 }),
             );
         }
@@ -722,7 +722,7 @@ pub fn summary(trigger: &Trigger, scheduler_running: bool) -> String {
     }
     if trigger.webhook_token.is_some() {
         lines.push(format!(
-            "→ Webhook: POST {} to `wizard trigger serve` with a bearer token (`wizard trigger token {}`)",
+            "→ Webhook: POST {} to `wizard schedule trigger serve` with a bearer token (`wizard schedule trigger token {}`)",
             Triggers::webhook_path(&trigger.id),
             trigger.id
         ));
@@ -730,7 +730,7 @@ pub fn summary(trigger: &Trigger, scheduler_running: bool) -> String {
     lines.push(format!(
         "→ Local: stored in ~/.wizard/triggers/triggers.json and runs on this machine.{}",
         if (trigger.cron_expression.is_some() || trigger.run_once_at.is_some()) && !scheduler_running {
-            " The scheduler is not running, so nothing fires until `wizard scheduler` is started (`wizard scheduler install` keeps it running)."
+            " The scheduler is not running, so nothing fires until `wizard schedule daemon` is started (`wizard schedule service install` keeps it running)."
         } else {
             ""
         }

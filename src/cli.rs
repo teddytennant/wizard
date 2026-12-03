@@ -295,8 +295,11 @@ pub enum Command {
         bundle: bool,
     },
 
-    /// Manage scheduled runs (~/.wizard/schedule.toml): cron entries the
-    /// `wizard scheduler` daemon fires as headless wizard runs.
+    /// Run prompts on a cron schedule, and by webhook.
+    ///
+    /// Entries live in ~/.wizard/schedule.toml. `wizard schedule daemon` fires
+    /// the due ones as headless wizard runs, `service` keeps that daemon
+    /// running in the background, and `trigger` adds webhooks to entries.
     Schedule {
         #[command(subcommand)]
         cmd: ScheduleCmd,
@@ -318,18 +321,16 @@ pub enum Command {
         cmd: crate::teleport::TeleportCmd,
     },
 
-    /// Local triggers: prompts that run headlessly on a schedule or on an
-    /// authenticated HTTP call (`wizard trigger serve`). Self-contained: no
-    /// config, no model of its own. See docs/cloud-equivalents.md.
+    /// Same as `wizard schedule trigger`: prompts that run headlessly on a
+    /// schedule or on an authenticated HTTP call. See docs/cloud-equivalents.md.
+    #[command(hide = true)]
     Trigger {
         #[command(subcommand)]
         cmd: crate::trigger::serve::TriggerCmd,
     },
 
-    /// Run the scheduler daemon in the foreground: reload
-    /// ~/.wizard/schedule.toml each pass and fire due entries as headless
-    /// wizard child processes. With a subcommand, manage that daemon as a
-    /// background service instead (`wizard scheduler install`); see
+    /// Same as `wizard schedule daemon`, and `wizard schedule service` with a
+    /// subcommand: the scheduler daemon and its background service. See
     /// docs/services.md.
     Scheduler {
         #[command(subcommand)]
@@ -1212,6 +1213,26 @@ pub enum ScheduleCmd {
 /// [`crate::run`] — and for the same reason: parsing `wizard fleet run -n 3`
 /// is core's job whether or not a fleet is compiled in, so the variants stay,
 /// and something has to join each one to the lookup that finds its body. The
+
+    /// Run the scheduler daemon in the foreground.
+    ///
+    /// Reloads ~/.wizard/schedule.toml each pass and fires due entries as
+    /// headless wizard child processes.
+    Daemon,
+
+    /// Keep the daemon running in the background: install, start, stop,
+    /// restart, status, logs, uninstall. See docs/services.md.
+    Service {
+        #[command(subcommand)]
+        cmd: crate::platform::service::ServiceCmd,
+    },
+
+    /// Triggers: prompts that run on a schedule or on an authenticated HTTP
+    /// call (`wizard schedule trigger serve`). See docs/cloud-equivalents.md.
+    Trigger {
+        #[command(subcommand)]
+        cmd: crate::trigger::serve::TriggerCmd,
+    },
 /// argument type is part of that join ([`crate::entrypoint::installed`] is a
 /// `TypeId` downcast), which is why this is four written-out lookups and not
 /// a loop over a table of names.
@@ -1961,6 +1982,47 @@ mod tests {
         assert!(matches!(
             parse(&["scheduler", "status"]).expect("status").command,
             Some(Command::Scheduler {
+    /// `schedule` carries the daemon, its service and triggers; `scheduler`
+    /// and `trigger` still parse, hidden.
+    #[test]
+    fn schedule_holds_what_scheduler_and_trigger_did() {
+        use crate::platform::service::ServiceCmd;
+
+        assert!(matches!(
+            parse(&["schedule", "daemon"]).unwrap().command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Daemon
+            })
+        ));
+        assert!(matches!(
+            parse(&["schedule", "service", "logs", "-f"])
+                .unwrap()
+                .command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Service {
+                    cmd: ServiceCmd::Logs { follow: true, .. }
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["schedule", "trigger", "list"]).unwrap().command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Trigger { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["trigger", "list"]).unwrap().command,
+            Some(Command::Trigger { .. })
+        ));
+        assert!(matches!(
+            parse(&["scheduler", "restart"]).unwrap().command,
+            Some(Command::Scheduler {
+                cmd: Some(ServiceCmd::Restart)
+            })
+        ));
+        assert_listed(&["schedule"], &["scheduler", "trigger"]);
+    }
+
                 cmd: Some(ServiceCmd::Status)
             })
         ));
