@@ -2067,7 +2067,7 @@ fn compact_view_keeps_the_conversation_and_drops_the_work() {
             "Looking at it now.",
             "Fixed it.",
             "provider-said-no",
-            "▸ ran 1 command · edited 1 file · read 1 file · 1 failed",
+            "▸ ran 1 command · edited parser.rs · read 1 file · 1 failed",
         ] {
             assert!(
                 compact.contains(kept),
@@ -2079,7 +2079,6 @@ fn compact_view_keeps_the_conversation_and_drops_the_work() {
             "diff-line",
             "test-output-failed",
             "cargo test",
-            "parser.rs",
             "mulling-it-over",
         ] {
             assert!(
@@ -2524,7 +2523,7 @@ fn compact_and_verbose_draw_different_frames() {
     let (compact, _) = screen_at(&app, 80, 24);
     let compact_text = compact.join("\n");
     assert!(
-        compact_text.contains("▸ ran 1 command · edited 1 file · read 1 file · 1 failed"),
+        compact_text.contains("▸ ran 1 command · edited parser.rs · read 1 file · 1 failed"),
         "{compact_text}"
     );
     assert!(
@@ -2597,8 +2596,9 @@ fn a_long_write_stays_one_line_until_its_card_is_clicked() {
 
     let (shut, _) = screen_at(&app, 80, 30);
     let shut_text = shut.join("\n");
-    assert!(shut_text.contains("▸ edited 1 file"), "{shut_text}");
-    assert!(!shut_text.contains("notes.md"), "{shut_text}");
+    // The summary names the one file that changed; its lines stay folded.
+    assert!(shut_text.contains("▸ edited notes.md"), "{shut_text}");
+    assert!(!shut_text.contains("notes-line-1"), "{shut_text}");
 
     let row = app.group_hits.borrow()[0].0;
     click_row(&mut app, row);

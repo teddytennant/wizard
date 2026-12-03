@@ -2635,7 +2635,13 @@ impl App {
     /// the main loop must perform (start a turn, run a slash command, ...).
     pub fn handle_event(&mut self, event: Event) -> Result<Option<AppAction>> {
         match event {
-            Event::Key(key) => self.handle_key(key),
+            Event::Key(key) => {
+                let action = self.handle_key(key)?;
+                if matches!(action, Some(AppAction::Interrupt)) {
+                    self.transcript.stop_running();
+                }
+                Ok(action)
+            }
             Event::Mouse(mouse) => {
                 let cell = (mouse.column, mouse.row);
                 match mouse.kind {
