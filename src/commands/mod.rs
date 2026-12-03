@@ -1448,7 +1448,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "plugins",
         args: "[search|list|install <spec>|remove <name>]",
-        description: "install Pi plugins for Wizard (beta), Pi, or both",
+        description: "install Pi plugins (beta)",
         takes_args: false,
         tui: Execution::Ui,
         // Wizard GUI has a Plugins page of its own.
@@ -1800,7 +1800,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     compat_row!(
         "plugin",
         "[list|install|uninstall|enable|disable|validate|marketplace ...]",
-        "manage Claude-format plugins and marketplaces",
+        "manage plugins",
         local
     ),
     CommandSpec {
@@ -1896,7 +1896,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "help",
         args: "",
-        description: "show available commands and keys",
+        description: "list the commands",
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Agent,
