@@ -133,7 +133,7 @@ impl OpenAiProvider {
     /// The client this returns speaks the protocol and nothing more — no
     /// `prompt_cache_key`, whatever `base_url` points at. A caller that owns
     /// an endpoint with one adds it with [`Self::with_prompt_cache_key`];
-    /// `crate::plugins::openai::provider` is the only place that does.
+    /// `crate::llm::providers::openai::provider` is the only place that does.
     pub fn new(
         base_url: impl Into<String>,
         model: impl Into<String>,

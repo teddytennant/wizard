@@ -123,7 +123,7 @@ async fn chatgpt(
     connection: &ConnectionTo<Client>,
     cancel: Cancel,
 ) -> Result<ProviderConfig, acp::Error> {
-    use crate::plugins::chatgpt::oauth;
+    use crate::llm::providers::chatgpt::oauth;
     let pending = oauth::begin_login().map_err(internal)?;
     announce(connection, CHATGPT_OAUTH, &pending.authorize_url)?;
     oauth::wait_and_complete(pending, cancel)

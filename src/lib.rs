@@ -439,27 +439,29 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             llm::oauth_callback::PasteChannel::Disabled
         };
         // `chatgpt` is gated because its whole sign-in lives in the plugin
-        // (`crate::plugins::chatgpt::oauth`) and a build without that feature
+        // (`crate::llm::providers::chatgpt::oauth`) and a build without that feature
         // has nothing to sign into. `xai` is not, because its token store is
         // core: `web_search` and `generate_image` authenticate with it whatever
         // chat backend is configured, so signing in stays useful even where
-        // `kind = "xai"` resolves to nothing. See `src/plugins/xai.rs`.
+        // `kind = "xai"` resolves to nothing. See `src/llm/providers/xai.rs`.
         return match provider.as_str() {
             "xai" => llm::xai_oauth::login(|line: &str| println!("{line}"), paste, false)
                 .await
                 .map(|()| 0),
             #[cfg(feature = "provider-chatgpt")]
             "chatgpt" => {
-                crate::plugins::chatgpt::oauth::login(|line: &str| println!("{line}"), paste)
+                crate::llm::providers::chatgpt::oauth::login(|line: &str| println!("{line}"), paste)
                     .await
                     .map(|()| 0)
             }
             #[cfg(feature = "provider-claude-code")]
-            "claude" => tokio::task::spawn_blocking(plugins::claude_code::setup::ensure_ready)
-                .await?
-                .map(|_| 0),
+            "claude" => {
+                tokio::task::spawn_blocking(llm::providers::claude_code::setup::ensure_ready)
+                    .await?
+                    .map(|_| 0)
+            }
             #[cfg(feature = "provider-cursor")]
-            "cursor" => tokio::task::spawn_blocking(plugins::cursor::setup::ensure_ready)
+            "cursor" => tokio::task::spawn_blocking(llm::providers::cursor::setup::ensure_ready)
                 .await?
                 .map(|_| 0),
             other => {
@@ -627,7 +629,7 @@ async fn apply_provider_name(mut config: Config, name: String, assume_yes: bool)
         #[cfg(feature = "provider-claude-code")]
         {
             return tokio::task::spawn_blocking(move || {
-                plugins::claude_code::setup::select_for_run(&mut config, assume_yes)?;
+                llm::providers::claude_code::setup::select_for_run(&mut config, assume_yes)?;
                 Ok(config)
             })
             .await?;

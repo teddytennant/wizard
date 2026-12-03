@@ -26,7 +26,7 @@
 //! plugin boundary is supposed to make impossible rather than merely
 //! unlikely.
 //!
-//! This is the same split `src/llm/wire.rs` and `src/plugins/openai/` already
+//! This is the same split `src/llm/wire.rs` and `src/llm/providers/openai/` already
 //! made: protocol machinery several unrelated callers share is core, and the
 //! vendor-facing thing built on it is the plugin. `docs/plugins.md` states the
 //! rule as "a shared transport that lived inside one plugin would be a
@@ -34,7 +34,7 @@
 //!
 //! # The one entanglement that had to be cut
 //!
-//! `defang` reached into `crate::plugins::mesh` for its "what draws as nothing"
+//! `defang` reached into `crate::services::mesh` for its "what draws as nothing"
 //! predicate. `mesh` is on its way out of core too, so that was a
 //! plugin-to-plugin edge waiting to happen; the table moved down into
 //! [`crate::platform::text`] and both callers ask core. Nothing about the table changed

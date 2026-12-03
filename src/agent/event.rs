@@ -653,7 +653,7 @@ type ConsoleSlot = (Arc<AtomicBool>, mpsc::Sender<ConsoleInput>);
 /// Serializes as its number, for the same reason and with the same consequence
 /// as [`PlanGate`]: a console is a live child process in the process that
 /// spawned it, and a peer or a replayed recording holding the number can claim
-/// nothing. `crate::plugins::mesh::turn` voids it to ticket 0 on the way out, so
+/// nothing. `crate::services::mesh::turn` voids it to ticket 0 on the way out, so
 /// watching a peer's session never becomes typing into a peer's shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConsoleGate(u64);

@@ -312,9 +312,9 @@ fn absorb(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::mesh::consent::TrustLedger;
-    use crate::plugins::mesh::node::{Identity, Node};
-    use crate::plugins::mesh::peer::{Peer, Trust};
+    use crate::services::mesh::consent::TrustLedger;
+    use crate::services::mesh::node::{Identity, Node};
+    use crate::services::mesh::peer::{Peer, Trust};
     use chrono::{DateTime, Utc};
 
     fn identity(byte: u8) -> Identity {

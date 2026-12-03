@@ -67,10 +67,6 @@
 //! [`host`] for what each namespace resolves to and what an unbound process
 //! still answers.
 
-#[cfg(feature = "acp")]
-pub mod acp;
-#[cfg(feature = "provider-anthropic")]
-pub mod anthropic;
 #[cfg(test)]
 #[cfg(any(feature = "tool-git", feature = "tool-publish"))]
 mod bench;
@@ -83,49 +79,9 @@ pub mod bundled;
 // added to `compiled_in` and missing from the catalogue is one directory
 // listing apart, and `catalogue`'s tests turn that into a failure.
 pub mod catalogue;
-#[cfg(feature = "fleet")]
-pub mod fleet;
+pub mod host;
 pub mod inventory;
 pub mod profile;
-// The messaging gateway: the transport, the setup wizard, the service
-// installer, and the two CLI surfaces that reach them. One plugin over one
-// directory, and the first to register two entrypoints.
-#[cfg(feature = "gateway")]
-pub mod gateway;
-pub mod host;
-
-#[cfg(feature = "provider-chatgpt")]
-pub mod chatgpt;
-#[cfg(feature = "provider-claude-code")]
-pub mod claude_code;
-#[cfg(feature = "provider-cloudflare")]
-pub mod cloudflare;
-#[cfg(feature = "provider-cursor")]
-pub mod cursor;
-#[cfg(feature = "provider-llamacpp")]
-pub mod llamacpp;
-// The Model Context Protocol, in both directions: the client that dials the
-// servers in `mcp.toml` and turns their tools into `Tool`s, and the
-// `wizard mcp-serve` surface that hands this binary's tools to somebody
-// else's client. One plugin over one directory, because the two halves share
-// the protocol's own vocabulary; see `plugins::mcp` for the argument.
-#[cfg(feature = "mcp")]
-pub mod mcp;
-// The mesh: peer identity, the QUIC transport under it, the consent ledger,
-// the `wizard peers` surface and the session tee. One plugin over one
-// directory, and the largest thing that has gone through the door.
-#[cfg(feature = "mesh")]
-pub mod mesh;
-#[cfg(feature = "provider-ollama")]
-pub mod ollama;
-#[cfg(feature = "provider-openai")]
-pub mod openai;
-#[cfg(any(feature = "provider-claude-code", feature = "provider-cursor"))]
-pub mod tool_bridge;
-#[cfg(feature = "tool-web")]
-pub mod web;
-#[cfg(feature = "provider-xai")]
-pub mod xai;
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -153,8 +109,8 @@ use crate::tools::registry::ToolRegistry;
 /// `wizard mcp-serve` entrypoint and the connector every surface's
 /// `McpManager` dials through. They are the reason
 /// `docs/plugins.md`'s first rule is a rule rather than an observation —
-/// `src/lib.rs` used to call `native::run`, `acp::run`, `fleet::run`,
-/// `gateway::run` and `mesh::cli::run` by name, and `src/tui/app/` held a
+/// `src/lib.rs` used to call `native::run`, `crate::services::acp::run`, `crate::services::fleet::run`,
+/// `crate::services::gateway::run` and `crate::services::mesh::cli::run` by name, and `src/tui/app/` held a
 /// `MeshTee` in a field.
 //
 // Built by pushing rather than as a `vec![]` literal because every line is
@@ -165,35 +121,47 @@ use crate::tools::registry::ToolRegistry;
 fn compiled_in() -> Vec<Arc<dyn Plugin>> {
     let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();
     #[cfg(feature = "acp")]
-    plugins.push(Arc::new(acp::AcpPlugin::new()));
+    plugins.push(Arc::new(crate::services::acp::AcpPlugin::new()));
     #[cfg(feature = "provider-anthropic")]
-    plugins.push(Arc::new(anthropic::AnthropicPlugin::new()));
+    plugins.push(Arc::new(
+        crate::llm::providers::anthropic::AnthropicPlugin::new(),
+    ));
     #[cfg(feature = "provider-chatgpt")]
-    plugins.push(Arc::new(chatgpt::ChatGptPlugin::new()));
+    plugins.push(Arc::new(
+        crate::llm::providers::chatgpt::ChatGptPlugin::new(),
+    ));
     #[cfg(feature = "provider-claude-code")]
-    plugins.push(Arc::new(claude_code::ClaudeCodePlugin::new()));
+    plugins.push(Arc::new(
+        crate::llm::providers::claude_code::ClaudeCodePlugin::new(),
+    ));
     #[cfg(feature = "provider-cloudflare")]
-    plugins.push(Arc::new(cloudflare::CloudflarePlugin::new()));
+    plugins.push(Arc::new(
+        crate::llm::providers::cloudflare::CloudflarePlugin::new(),
+    ));
     #[cfg(feature = "provider-cursor")]
-    plugins.push(Arc::new(cursor::CursorPlugin::new()));
+    plugins.push(Arc::new(crate::llm::providers::cursor::CursorPlugin::new()));
     #[cfg(feature = "fleet")]
-    plugins.push(Arc::new(fleet::FleetPlugin::new()));
+    plugins.push(Arc::new(crate::services::fleet::FleetPlugin::new()));
     #[cfg(feature = "gateway")]
-    plugins.push(Arc::new(gateway::plugin::GatewayPlugin::new()));
+    plugins.push(Arc::new(
+        crate::services::gateway::plugin::GatewayPlugin::new(),
+    ));
     #[cfg(feature = "provider-llamacpp")]
-    plugins.push(Arc::new(llamacpp::LlamaCppPlugin::new()));
+    plugins.push(Arc::new(
+        crate::llm::providers::llamacpp::LlamaCppPlugin::new(),
+    ));
     #[cfg(feature = "mcp")]
-    plugins.push(Arc::new(mcp::plugin::McpPlugin::new()));
+    plugins.push(Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()));
     #[cfg(feature = "provider-ollama")]
-    plugins.push(Arc::new(ollama::OllamaPlugin::new()));
+    plugins.push(Arc::new(crate::llm::providers::ollama::OllamaPlugin::new()));
     #[cfg(feature = "provider-openai")]
-    plugins.push(Arc::new(openai::OpenAiPlugin::new()));
+    plugins.push(Arc::new(crate::llm::providers::openai::OpenAiPlugin::new()));
     #[cfg(feature = "provider-xai")]
-    plugins.push(Arc::new(xai::XaiPlugin::new()));
+    plugins.push(Arc::new(crate::llm::providers::xai::XaiPlugin::new()));
     #[cfg(feature = "tool-web")]
-    plugins.push(Arc::new(web::WebPlugin::new()));
+    plugins.push(Arc::new(crate::tools::web::WebPlugin::new()));
     #[cfg(feature = "mesh")]
-    plugins.push(Arc::new(mesh::MeshPlugin::new()));
+    plugins.push(Arc::new(crate::services::mesh::MeshPlugin::new()));
     plugins
 }
 

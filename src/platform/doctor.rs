@@ -776,7 +776,7 @@ async fn check_provider(provider: &ProviderConfig) -> Check {
 /// its version, or the one line that says what to run.
 #[cfg(feature = "provider-claude-code")]
 async fn check_claude_code() -> Check {
-    match tokio::task::spawn_blocking(crate::plugins::claude_code::doctor).await {
+    match tokio::task::spawn_blocking(crate::llm::providers::claude_code::doctor).await {
         Ok(Ok(detail)) => Check::pass("claude code", detail),
         Ok(Err(err)) => Check::fail("claude code", format!("{err:#}")),
         Err(err) => Check::fail("claude code", format!("check panicked: {err}")),

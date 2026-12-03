@@ -173,7 +173,7 @@ impl ToolRegistry {
     /// `run_command`, `compact`, `computer`).
     ///
     /// **Native is not the whole tool set.** `web_fetch`, `web_search` and
-    /// `x_search` are `src/plugins/web.rs`; `git_status` and `git_diff` are
+    /// `x_search` are `src/tools/web.rs`; `git_status` and `git_diff` are
     /// `src/plugins/lua/git/` and `publish` is `src/plugins/lua/publish/`,
     /// both in Lua. All six arrive through
     /// [`crate::plugins::install_tools_into`], which

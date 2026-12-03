@@ -219,7 +219,7 @@ pub enum PeersCmd {
         /// blocked (never contacted), known (approved for nothing), or
         /// trusted (may exchange work, within its limits).
         #[arg(value_enum)]
-        state: crate::plugins::mesh::Trust,
+        state: crate::services::mesh::Trust,
     },
 
     /// Drop a peer's record entirely.
@@ -886,11 +886,11 @@ fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::mesh::Node;
+    use crate::services::mesh::Node;
 
     /// A mesh over an ephemeral store holding `count` deterministic peers.
     fn mesh_with(count: usize) -> Mesh {
-        let store = crate::plugins::mesh::peer::synthetic_store(count, 7, Utc::now());
+        let store = crate::services::mesh::peer::synthetic_store(count, 7, Utc::now());
         Mesh::new(
             Identity::from_seed([9u8; 32]),
             store,
@@ -1134,7 +1134,7 @@ mod tests {
     // -- The network half ------------------------------------------------
 
     use crate::agent::{AgentEvent, DoneReason};
-    use crate::plugins::mesh::{Capability, PeerEventKind};
+    use crate::services::mesh::{Capability, PeerEventKind};
     use crate::tui::app::LOCAL_MARKER;
     use std::net::SocketAddr;
 

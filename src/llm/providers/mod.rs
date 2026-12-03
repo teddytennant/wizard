@@ -1,0 +1,23 @@
+//! Every model backend Wizard ships, one module each. A config file names one
+//! by its `kind`; [`crate::llm::registry`] resolves the name.
+
+#[cfg(feature = "provider-anthropic")]
+pub mod anthropic;
+#[cfg(feature = "provider-chatgpt")]
+pub mod chatgpt;
+#[cfg(feature = "provider-claude-code")]
+pub mod claude_code;
+#[cfg(feature = "provider-cloudflare")]
+pub mod cloudflare;
+#[cfg(feature = "provider-cursor")]
+pub mod cursor;
+#[cfg(feature = "provider-llamacpp")]
+pub mod llamacpp;
+#[cfg(feature = "provider-ollama")]
+pub mod ollama;
+#[cfg(feature = "provider-openai")]
+pub mod openai;
+#[cfg(any(feature = "provider-claude-code", feature = "provider-cursor"))]
+pub mod tool_bridge;
+#[cfg(feature = "provider-xai")]
+pub mod xai;

@@ -87,7 +87,7 @@ use crate::agent::transcript::{Change, ToolItem, ToolItemOutput, TranscriptItem,
 /// transcript is allowed to know.
 ///
 /// Two derivations, both of them strings, both taken from the peer's public
-/// key and neither from anything the peer wrote. `crate::plugins::mesh`
+/// key and neither from anything the peer wrote. `crate::services::mesh`
 /// implements it on `NodeId`; core never names that type.
 ///
 /// Not `Display`, deliberately: a peer has two textual forms with different

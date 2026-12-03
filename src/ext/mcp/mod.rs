@@ -1,7 +1,7 @@
 //! The seam between Wizard and the Model Context Protocol: the `mcp.toml`
 //! format, and the lookup that finds whatever can speak the protocol.
 //!
-//! The protocol itself is not here. `src/plugins/mcp/` is, behind
+//! The protocol itself is not here. `src/ext/mcp/protocol/` is, behind
 //! `--features mcp`: the JSON-RPC framing, the stdio child and its
 //! environment scrub, the streamable-HTTP transport, the `tools/list`
 //! pagination, the image decoding, the reserved-name table, and the
@@ -54,6 +54,9 @@
 //! check per server. That is "degrade in presence, never in behaviour": the
 //! failure is loud exactly when somebody asked for something this binary
 //! cannot do, and silent when they did not.
+
+#[cfg(feature = "mcp")]
+pub mod protocol;
 
 use std::ffi::OsStr;
 use std::path::Path;

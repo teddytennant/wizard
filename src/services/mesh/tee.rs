@@ -324,7 +324,7 @@ pub fn factory() -> TeeFactory {
 mod tests {
     use super::*;
     use crate::agent::ConsoleGate;
-    use crate::plugins::mesh::{PeerEvent, Subscription, Trust};
+    use crate::services::mesh::{PeerEvent, Subscription, Trust};
     use std::time::Duration;
 
     fn identity(byte: u8) -> Identity {
@@ -620,7 +620,7 @@ mod tests {
                 !event.is_request(),
                 "a console event reports what a command did: {event:?}"
             );
-            let crossed = crate::plugins::mesh::PeerTurn::sanitize(&event)
+            let crossed = crate::services::mesh::PeerTurn::sanitize(&event)
                 .unwrap_or_else(|| panic!("{event:?} should cross the mesh"));
             let delivered = match crossed.as_event() {
                 AgentEvent::ConsoleOpened { gate, .. }

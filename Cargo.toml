@@ -101,7 +101,7 @@ default = [
 ]
 
 # `wizard acp`: the Agent Client Protocol server that lets Zed, Neovim and
-# Emacs embed Wizard over stdio. `src/plugins/acp/mod.rs`.
+# Emacs embed Wizard over stdio. `src/services/acp/mod.rs`.
 #
 # The only plugin feature that gates a *dependency*: `agent-client-protocol` has
 # exactly one consumer and a build without this feature does not link the crate
@@ -113,7 +113,7 @@ acp = ["dep:agent-client-protocol"]
 # `wizard fleet`: one planning turn decomposes a mission into independent
 # tasks, up to N headless `wizard --mode sovereign` children run them in
 # parallel over git worktrees, and a synthesis turn merges the branches back.
-# `src/plugins/fleet/`. See docs/fleet.md.
+# `src/services/fleet/`. See docs/fleet.md.
 #
 # What stays in core when this is left out is what other things use or would
 # use: `src/platform/git.rs` (async git plumbing), `progress::fleet_bars` (a
@@ -125,7 +125,7 @@ acp = ["dep:agent-client-protocol"]
 fleet = []
 
 # `wizard --gateway` and `wizard gateway <verb>`: a chat app drives one
-# autonomous agent turn per inbound message. `src/plugins/gateway/`. See
+# autonomous agent turn per inbound message. `src/services/gateway/`. See
 # docs/gateway.md.
 #
 # The first plugin that owns *two* CLI surfaces, which is what turned up the
@@ -154,7 +154,7 @@ provider-chatgpt = []
 
 # Claude on a Pro or Max subscription. `kind = "claudecode"`. Every request is
 # made by the user's own `claude` binary, run as a child process; Wizard holds
-# no Claude credential. See `src/plugins/claude_code/`.
+# no Claude credential. See `src/llm/providers/claude_code/`.
 provider-claude-code = []
 
 # Cloudflare Workers AI. `kind = "cloudflare"`.
@@ -162,7 +162,7 @@ provider-cloudflare = []
 
 # Cursor models on a Cursor subscription. `kind = "cursor"`. Every request is
 # made by the user's own `cursor-agent` binary, run as a child process; Wizard
-# holds no Cursor credential. See `src/plugins/cursor/`.
+# holds no Cursor credential. See `src/llm/providers/cursor/`.
 provider-cursor = []
 
 # Local llama.cpp `llama-server`. `kind = "llamacpp"`. This is the backend
@@ -179,7 +179,7 @@ provider-ollama = []
 # core — five backends build on it, so it is infrastructure, not a plugin.
 provider-openai = []
 
-# The Model Context Protocol, in both directions. `src/plugins/mcp/`.
+# The Model Context Protocol, in both directions. `src/ext/mcp/protocol/`.
 #
 # The *client* connects to the servers in `~/.wizard/mcp.toml` over stdio or
 # streamable HTTP and turns each of their tools into one the model can call;
@@ -211,14 +211,14 @@ mcp = []
 # The P2P mesh: node identity, the QUIC transport and its two certificate
 # verifiers, the peer store and its three-state trust decision, mDNS discovery,
 # the consent ledger, `wizard peers`, and the session tee that puts a live
-# transcript in front of a trusted watcher. `src/plugins/mesh/`.
+# transcript in front of a trusted watcher. `src/services/mesh/`.
 #
 # The largest plugin in the tree and the one with the most crates behind it, so
 # leaving it out is the one feature flag that measurably shrinks the binary:
 # `dep:quinn` and `dep:mdns-sd` go with it.
 mesh = ["dep:quinn", "dep:rustls", "dep:mdns-sd"]
 
-# `web_fetch`, `web_search` and `x_search`. `src/plugins/web.rs`.
+# `web_fetch`, `web_search` and `x_search`. `src/tools/web.rs`.
 #
 # The HTTP plumbing under them is *not* here: the client, the SSRF guard, the
 # hand-walked redirect chain and the body cap are `src/tools/http.rs` and stay
@@ -291,7 +291,7 @@ tool-json = ["plugin-js"]
 # xAI Grok, by API key (`kind = "xai"`) and by account sign-in
 # (`kind = "xaioauth"`). The token store and the sign-in flow stay in core:
 # `web_search`, `generate_image` and `sync` all use them and have nothing to do
-# with which model answers a turn. See `src/plugins/xai.rs`.
+# with which model answers a turn. See `src/llm/providers/xai.rs`.
 provider-xai = []
 
 [dependencies]
@@ -315,7 +315,7 @@ async-trait = "0.1"
 
 # Agent Client Protocol server (`wizard acp`): embeds Wizard in ACP editors
 # (Zed, Neovim, Emacs). ACP 2.0 owns stdio via its `Stdio` transport.
-# Optional, behind the `acp` feature (on by default): `src/plugins/acp/mod.rs` is
+# Optional, behind the `acp` feature (on by default): `src/services/acp/mod.rs` is
 # its only consumer, so a build without that plugin should not link it.
 agent-client-protocol = { version = "2.0.0", optional = true }
 
@@ -418,14 +418,14 @@ blake2 = "0.10"
 # manifest. Keys are seeded from getrandom — no rand/rand_core dependency.
 ed25519-dalek = "3"
 
-# The P2P mesh transport (`src/plugins/mesh/quic.rs`): QUIC with mutual TLS, where the
+# The P2P mesh transport (`src/services/mesh/quic.rs`): QUIC with mutual TLS, where the
 # certificate's key IS the node's ed25519 identity, so the handshake proves the
 # peer id rather than a signature check bolted onto a plaintext socket.
 #
 # quinn's default feature set is deliberately off. `platform-verifier` drags in
 # rustls-platform-verifier and a whole OS trust-store integration for a mesh
 # that has no CAs in it at all — every certificate here is self-signed by the
-# node it names, and `src/plugins/mesh/tls.rs` is the only verifier. `rustls-ring`
+# node it names, and `src/services/mesh/tls.rs` is the only verifier. `rustls-ring`
 # rather than `rustls-aws-lc-rs` because aws-lc-rs is a C library and this
 # project ships static musl builds; ring is already in the tree under reqwest.
 #
@@ -447,7 +447,7 @@ quinn = { version = "0.11", optional = true, default-features = false, features 
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
 # Zero-config LAN discovery for the mesh, and the second mechanism rather than
 # the first: a pasted address is still how a peer is added, and mDNS grants no
-# trust to anything it finds (see src/plugins/mesh/discovery.rs). `default-features =
+# trust to anything it finds (see src/services/mesh/discovery.rs). `default-features =
 # false` drops `logging`, which installs an env_logger the crate would then own;
 # wizard logs through `tracing` and nothing else. `async` is kept because the
 # browse channel is drained from a tokio task that has to be cancellable, which

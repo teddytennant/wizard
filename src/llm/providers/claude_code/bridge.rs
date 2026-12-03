@@ -1,5 +1,5 @@
 //! How a `claude` child's tool calls reach the agent loop, over the
-//! [`tool_bridge`](crate::plugins::tool_bridge).
+//! [`tool_bridge`](crate::llm::providers::tool_bridge).
 //!
 //! Claude Code names each call by the tool use id it already streamed, so the
 //! loop can run the tool before Claude Code asks for the result. Whichever
@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::llm::ToolSpec;
-use crate::plugins::tool_bridge;
-pub use crate::plugins::tool_bridge::SERVER;
+use crate::llm::providers::tool_bridge;
+pub use crate::llm::providers::tool_bridge::SERVER;
 
 /// Claude Code's tools reach the model as `mcp__wizard__<name>`.
 pub const TOOL_PREFIX: &str = "mcp__wizard__";
@@ -85,7 +85,7 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::tool_bridge::post;
+    use crate::llm::providers::tool_bridge::post;
 
     fn call(id: u64, tool_use: &str) -> Value {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {

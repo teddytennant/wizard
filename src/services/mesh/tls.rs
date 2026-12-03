@@ -414,10 +414,10 @@ pub fn server_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::mesh::consent::TrustLedger;
-    use crate::plugins::mesh::node::Node;
-    use crate::plugins::mesh::peer::Peer;
-    use crate::plugins::mesh::peer::Trust;
+    use crate::services::mesh::consent::TrustLedger;
+    use crate::services::mesh::node::Node;
+    use crate::services::mesh::peer::Peer;
+    use crate::services::mesh::peer::Trust;
     use chrono::{DateTime, Utc};
 
     fn identity(byte: u8) -> Identity {

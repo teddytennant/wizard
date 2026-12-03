@@ -4,7 +4,7 @@
 //! The lifecycle itself — finding `llama-server`, downloading a GGUF, spawning
 //! the process detached in its own group, recording its PID so a later stop
 //! kills that process and never an unrelated one — is llama.cpp's plugin
-//! (`crate::plugins::llamacpp::server`, `--features provider-llamacpp`). What
+//! (`crate::llm::providers::llamacpp::server`, `--features provider-llamacpp`). What
 //! stays here is the two things core needs to hold: the *shape* of "something
 //! that starts and stops a local model server", and the lookup that finds one
 //! without naming the plugin that registered it.

@@ -3,7 +3,7 @@
 //!
 //! The tee itself — a QUIC listener, an identity, a consent ledger, a peer
 //! watching a transcript — is the mesh plugin's
-//! (`crate::plugins::mesh::tee`, `--features mesh`). What stays here is the
+//! (`crate::services::mesh::tee`, `--features mesh`). What stays here is the
 //! two things core needs to hold: the *shape* of "something that takes this
 //! session's events", and the lookup that finds one without naming the plugin
 //! that registered it.

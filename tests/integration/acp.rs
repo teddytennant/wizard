@@ -1,7 +1,7 @@
 //! Integration test for `wizard acp`: its stdout is the JSON-RPC transport,
 //! so nothing else may ever be written there.
 //!
-//! The ACP server frames newline-delimited JSON-RPC on stdout (`wizard::plugins::acp`
+//! The ACP server frames newline-delimited JSON-RPC on stdout (`wizard::services::acp`
 //! hands `tokio::io::stdout()` straight to the protocol crate). Every surface
 //! shares one agent-construction path (`agent::build_headless_agent_*`), and
 //! that path used to `println!` two different things: the "using the JSON tool

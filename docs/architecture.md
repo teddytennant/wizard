@@ -45,7 +45,8 @@ wizard/
 │   ├── agent/               # the tool-calling loop: turns, dispatch, gates, checkpoints,
 │   │                        #   memory, instructions, skills, permissions, subagents,
 │   │                        #   missions, ultra, workflows
-│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry, usage
+│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry, usage,
+│   │                        #   and every provider under providers/
 │   ├── tools/               # native tools + registry + scripted + code mode (lua.rs, code.rs), http.rs
 │   ├── commands/            # slash-command registry, shared by every surface
 │   ├── tui/                 # app state and main loop, rendering, skins, theme, vim, onboarding
@@ -53,9 +54,9 @@ wizard/
 │   ├── claude/              # Claude Code compatibility: flags, subcommands, .claude/,
 │   │                        #   settings, keybindings, statusline, transcripts, stream-json
 │   ├── ext/                 # plugin kernel, hooks, MCP, evolve, the skills registry, Pi packages
-│   ├── services/            # scheduler, triggers, sync, teleport
+│   ├── services/            # ACP server, gateway, fleet, mesh, scheduler, triggers, sync, teleport
 │   ├── platform/            # OS seams plus update, doctor, logging, trust, credentials
-│   └── plugins/             # every compiled-in plugin, one per cargo feature (see plugins.md)
+│   └── plugins/             # loads the compiled-in and script plugins into the kernel (see plugins.md)
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
 ├── looks/                   # the companion look binaries, a separate cargo workspace
@@ -94,19 +95,19 @@ At TUI startup, a missing or unstartable local backend is not fatal. Wizard fall
 
 ### LLM clients (`llm/`)
 
-All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, model listing, streaming chat, optional context-window probe). Each provider is a plugin under `plugins/`, behind its own cargo feature ([plugins.md](plugins.md)):
+All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, model listing, streaming chat, optional context-window probe). Each provider is a module under `llm/providers/`, behind its own cargo feature ([plugins.md](plugins.md)):
 
 - `llm/wire.rs`: the OpenAI Chat Completions wire protocol (request shape, SSE decoding, model-family field rules). The OpenAI-protocol providers build on it
-- `plugins/llamacpp/`: the default local path, plus the `llama-server` lifecycle
-- `plugins/openai/`: OpenAI, OpenRouter and the other OpenAI-compatible endpoints
-- `plugins/anthropic.rs`, `plugins/ollama.rs`, `plugins/xai.rs`, `plugins/cloudflare.rs`
-- `plugins/chatgpt/`: ChatGPT subscription through the Codex backend
-- `plugins/claude_code/`, `plugins/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs
+- `llm/providers/llamacpp/`: the default local path, plus the `llama-server` lifecycle
+- `llm/providers/openai/`: OpenAI, OpenRouter and the other OpenAI-compatible endpoints
+- `llm/providers/anthropic.rs`, `llm/providers/ollama.rs`, `llm/providers/xai.rs`, `llm/providers/cloudflare.rs`
+- `llm/providers/chatgpt/`: ChatGPT subscription through the Codex backend
+- `llm/providers/claude_code/`, `llm/providers/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs
 - `llm/fusion.rs`: the `/fusion` panel as one `LlmProvider`
 
 Streaming tokens, native tool calls, and a prompt-based JSON fallback when the model lacks native tools all live behind the same trait.
 
-### llama-server lifecycle (`plugins/llamacpp/server.rs`)
+### llama-server lifecycle (`llm/providers/llamacpp/server.rs`)
 
 When the active provider is llama.cpp and nothing answers at its `base_url`, Wizard starts `llama-server` itself (TUI/headless/gateway startup and after `/provider use` switches to llamacpp). Requirements: the URL points at this machine, `llama-server` is on `PATH`, and the provider's `gguf_path` exists. The child is detached in its own process group, logs to `~/.wizard/llama-server.log`, and records its PID in `~/.wizard/llama-server.pid`. Readiness is polled at `GET /health` for up to 60 s. `/server status|start|stop` manages it from the TUI; `stop` verifies the recorded PID is still a `llama-server` before signalling.
 
@@ -170,14 +171,14 @@ Beyond the built-ins, the registry also serves scripted tools (`~/.wizard/tools/
 
 `run_code` is the ad hoc form of the same idea: one Lua program per call, with a bridge back into `agent/dispatch.rs` so every tool it calls is hooked, snapshotted and post-hooked exactly like a direct call. Nothing survives the call, and it is registered only when `code_mode = true` **and** the model calls tools natively. See [code-mode.md](code-mode.md).
 
-### MCP (`ext/mcp.rs`, `plugins/mcp/`)
+### MCP (`ext/mcp/`)
 
 Wizard is both an MCP client and an MCP server:
 
 - **Client:** servers in `~/.wizard/mcp.toml` (stdio or HTTP). On startup and `/reload`, tools are listed and merged into the registry. This is the path for browser control, databases, search, and similar. (Computer use is not one of them: `computer` is a native tool.)
 - **Server:** `wizard mcp-serve` exposes the native tool set over stdio. See [mcp.md](mcp.md).
 
-### Mesh (`plugins/mesh/`)
+### Mesh (`services/mesh/`)
 
 Peer-to-peer visibility between your own machines: discovery, a QUIC transport with per-peer trust, and `wizard peers` to list, trust, and watch them. It is an observation layer: a peer's turn arrives as an event you can watch. It does not distribute work: there is no task frame on the wire and nothing in a shipping path hands a peer a job. See [mesh.md](mesh.md). Nothing accepts a connection until `[mesh] listen` is configured.
 
@@ -217,8 +218,8 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 - **TUI** (`tui/`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
 - **Headless** (`headless/`): text / JSON / stream-json ([headless.md](headless.md))
 - **Wizard GUI** (`gui/`): the desktop app, its own Cargo workspace and release asset, forked from Zeron. It drives Wizard over ACP. `wizard gui` only starts it ([gui/README.md](../gui/README.md)).
-- **ACP** (`plugins/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
-- **Gateway** (`plugins/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
+- **ACP** (`services/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
+- **Gateway** (`services/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
 - **Fleet / schedule / sync / doctor / update**: see the matching docs pages
 
 ## Data on disk

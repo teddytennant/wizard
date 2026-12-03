@@ -1147,11 +1147,11 @@ async fn read_events(
 mod tests {
     use super::*;
     use crate::agent::AgentEvent;
-    use crate::plugins::mesh::capability::Capability;
-    use crate::plugins::mesh::consent::TrustLedger;
-    use crate::plugins::mesh::peer::Peer;
-    use crate::plugins::mesh::transport::PeerEventKind;
-    use crate::plugins::mesh::{PeerText, PeerTurn};
+    use crate::services::mesh::capability::Capability;
+    use crate::services::mesh::consent::TrustLedger;
+    use crate::services::mesh::peer::Peer;
+    use crate::services::mesh::transport::PeerEventKind;
+    use crate::services::mesh::{PeerText, PeerTurn};
     use chrono::{DateTime, TimeDelta, Utc};
 
     fn identity(byte: u8) -> Identity {

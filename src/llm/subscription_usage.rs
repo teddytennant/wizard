@@ -154,7 +154,7 @@ async fn optional(
 
 #[cfg(feature = "provider-chatgpt")]
 async fn chatgpt() -> Option<Subscription> {
-    crate::plugins::chatgpt::limits::subscription().await
+    crate::llm::providers::chatgpt::limits::subscription().await
 }
 
 #[cfg(not(feature = "provider-chatgpt"))]
@@ -164,7 +164,7 @@ async fn chatgpt() -> Option<Subscription> {
 
 #[cfg(feature = "provider-claude-code")]
 async fn claude() -> Option<Subscription> {
-    crate::plugins::claude_code::limits::subscription().await
+    crate::llm::providers::claude_code::limits::subscription().await
 }
 
 #[cfg(not(feature = "provider-claude-code"))]
@@ -174,7 +174,7 @@ async fn claude() -> Option<Subscription> {
 
 #[cfg(feature = "provider-cursor")]
 async fn cursor() -> Option<Subscription> {
-    crate::plugins::cursor::limits::subscription().await
+    crate::llm::providers::cursor::limits::subscription().await
 }
 
 #[cfg(not(feature = "provider-cursor"))]

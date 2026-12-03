@@ -2,10 +2,10 @@
 //! one SSRF guard, one hand-walked redirect chain, one body cap.
 //!
 //! This is core, and the `web_fetch` / `web_search` / `x_search` tools that
-//! used to live in the same file are not — they are `src/plugins/web.rs` now,
+//! used to live in the same file are not — they are `src/tools/web.rs` now,
 //! behind `--features tool-web`. The line between them is *who the caller is*,
 //! and it is the same line `src/llm/wire.rs` draws against
-//! `src/plugins/openai/`: protocol machinery that several unrelated callers
+//! `src/llm/providers/openai/`: protocol machinery that several unrelated callers
 //! share stays in core, and the vendor-facing thing built on top of it is the
 //! plugin.
 //!
@@ -18,7 +18,7 @@
 //! - **`src/tools/image.rs`** — `generate_image` downloads a provider-named URL
 //!   to the user's disk and needs the same walk with a stricter hop rule
 //!   ([`HopScheme::HttpsOnly`]).
-//! - **`src/plugins/web.rs`** — the tools.
+//! - **`src/tools/web.rs`** — the tools.
 //!
 //! Putting any of it in the plugin would mean the other two lost their guard
 //! the day somebody built without `tool-web`, which is the failure mode the
@@ -379,7 +379,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// re-listed, so there is one audited answer to "what is invisible" instead of
 /// three that can drift.
 ///
-/// That table used to live in `crate::plugins::mesh` and this function reached across
+/// That table used to live in `crate::services::mesh` and this function reached across
 /// for it. Once the web tools became a plugin that was an edge from a plugin
 /// into a subsystem on its own way out of core, so the table moved down rather
 /// than sideways: core holds the one answer and the mesh, `memory` and this all

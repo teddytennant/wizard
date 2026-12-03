@@ -458,7 +458,7 @@ fn first_run_choices(
         label: "Sign in with ChatGPT",
         detail: format!(
             "{}, on your ChatGPT plan",
-            crate::plugins::chatgpt::oauth::DEFAULT_MODEL
+            crate::llm::providers::chatgpt::oauth::DEFAULT_MODEL
         ),
         kinds: vec![ProviderKind::CHATGPT_OAUTH],
         collect: first_chatgpt,
@@ -606,7 +606,7 @@ fn first_xai_oauth(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
 
 #[cfg(feature = "provider-chatgpt")]
 fn first_chatgpt(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
-    let provider = crate::plugins::chatgpt::oauth::provider_config();
+    let provider = crate::llm::providers::chatgpt::oauth::provider_config();
     Ok(Some(FirstRunPick {
         answers: ProviderAnswers {
             provider_name: provider.name,
@@ -624,7 +624,7 @@ fn first_chatgpt(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
 
 #[cfg(feature = "provider-claude-code")]
 fn first_claude_code(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
-    let provider = crate::plugins::claude_code::provider_config();
+    let provider = crate::llm::providers::claude_code::provider_config();
     Ok(Some(FirstRunPick {
         answers: ProviderAnswers {
             provider_name: provider.name,
@@ -1046,7 +1046,7 @@ async fn sign_in(login: Login) -> Result<()> {
         #[cfg(feature = "provider-claude-code")]
         Login::ClaudeCode => (
             "claude",
-            tokio::task::spawn_blocking(crate::plugins::claude_code::setup::ensure_ready)
+            tokio::task::spawn_blocking(crate::llm::providers::claude_code::setup::ensure_ready)
                 .await
                 .context("Claude Code setup panicked")
                 .and_then(|ready| ready)
@@ -1059,7 +1059,7 @@ async fn sign_in(login: Login) -> Result<()> {
         #[cfg(feature = "provider-chatgpt")]
         Login::ChatGpt => (
             "chatgpt",
-            crate::plugins::chatgpt::oauth::login(report, paste).await,
+            crate::llm::providers::chatgpt::oauth::login(report, paste).await,
         ),
     };
     outcome.with_context(|| {
@@ -2084,7 +2084,7 @@ mod tests {
                 .iter()
                 .find(|choice| choice.label == "Sign in with ChatGPT")
                 .expect("chatgpt row");
-            let model = crate::plugins::chatgpt::oauth::provider_config().model;
+            let model = crate::llm::providers::chatgpt::oauth::provider_config().model;
             assert!(chatgpt.detail.starts_with(&model), "{}", chatgpt.detail);
         }
     }

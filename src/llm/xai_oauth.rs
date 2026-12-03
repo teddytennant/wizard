@@ -2,7 +2,7 @@
 //! `auth.x.ai`, then plain `Bearer` access tokens against the
 //! OpenAI-compatible Chat Completions API at `https://api.x.ai/v1`.
 //!
-//! # Why this is core and `src/plugins/xai.rs` is the plugin
+//! # Why this is core and `src/llm/providers/xai.rs` is the plugin
 //!
 //! The chat transport is a plugin; this is not, and the split is by consumer
 //! rather than by subject. Five of the six things that read this module are
@@ -17,7 +17,7 @@
 //! So the token store is a credential subsystem that a chat provider happens
 //! to be one consumer of. What is provider-shaped — the two descriptors
 //! saying which credential goes with `kind = "xai"` and `kind = "xaioauth"` —
-//! is in [`crate::plugins::xai`], and nothing here names it.
+//! is in [`crate::llm::providers::xai`], and nothing here names it.
 //!
 //! The wire protocol is handled by [`super::wire::OpenAiProvider`]; this
 //! module only supplies the credentials:

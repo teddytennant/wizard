@@ -584,8 +584,8 @@ impl Transport for LoopbackTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::mesh::capability::Capability;
-    use crate::plugins::mesh::node::Identity;
+    use crate::services::mesh::capability::Capability;
+    use crate::services::mesh::node::Identity;
 
     fn at(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("timestamp")

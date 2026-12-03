@@ -224,7 +224,7 @@ pub(super) fn edit_config_file(app: &mut App, terminal: &mut Tui) {
 
 #[cfg(feature = "provider-claude-code")]
 fn claude_code_setup() -> Result<Option<Config>> {
-    crate::plugins::claude_code::setup::run_blocking()
+    crate::llm::providers::claude_code::setup::run_blocking()
 }
 
 /// Never reached: the row that asks for it is offered only when the plugin is
@@ -236,7 +236,7 @@ fn claude_code_setup() -> Result<Option<Config>> {
 
 #[cfg(feature = "provider-cursor")]
 fn cursor_setup() -> Result<Option<Config>> {
-    crate::plugins::cursor::setup::run_blocking()
+    crate::llm::providers::cursor::setup::run_blocking()
 }
 
 /// Never reached: the row that asks for it is offered only when the plugin is

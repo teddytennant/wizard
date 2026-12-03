@@ -989,7 +989,7 @@ fn collect_xai(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 fn collect_claude_code(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     #[cfg(feature = "provider-claude-code")]
     {
-        let provider = crate::plugins::claude_code::provider_config();
+        let provider = crate::llm::providers::claude_code::provider_config();
         Ok(Some(ProviderAnswers {
             provider_name: provider.name,
             kind: provider.kind,
@@ -1240,7 +1240,10 @@ fn print_summary(config: &Config) {
         // the plugin there is no `kind = "ollama"` to advise about anyway, and
         // the generic credential advice below is the honest fallback.
         #[cfg(feature = "provider-ollama")]
-        if crate::plugins::ollama::model_installed(&provider.model, &installed_ollama_models()) {
+        if crate::llm::providers::ollama::model_installed(
+            &provider.model,
+            &installed_ollama_models(),
+        ) {
             println!("  • model already pulled: {}", provider.model);
         } else {
             println!(

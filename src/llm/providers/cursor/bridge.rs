@@ -1,5 +1,5 @@
 //! How a `cursor-agent` child's tool calls reach the agent loop, over the
-//! [`tool_bridge`](crate::plugins::tool_bridge).
+//! [`tool_bridge`](crate::llm::providers::tool_bridge).
 //!
 //! Cursor puts no tool use id on a call, so each one gets an id here and the
 //! caller hands results back by it.
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::llm::ToolSpec;
-use crate::plugins::tool_bridge::{self, SERVER};
+use crate::llm::providers::tool_bridge::{self, SERVER};
 
 const HOLD_LIMIT: Duration = Duration::from_secs(50);
 
@@ -102,7 +102,7 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::tool_bridge::post;
+    use crate::llm::providers::tool_bridge::post;
 
     fn call(id: u64, name: &str) -> Value {
         json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {

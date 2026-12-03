@@ -7,6 +7,7 @@ pub mod compat;
 pub mod fusion;
 pub mod oauth_callback;
 pub mod provider;
+pub mod providers;
 pub mod registry;
 pub mod server;
 pub mod sse;

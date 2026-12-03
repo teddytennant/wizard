@@ -38,6 +38,8 @@ pub mod todo;
 pub mod tool_search;
 pub mod trigger;
 pub mod turing;
+#[cfg(feature = "tool-web")]
+pub mod web;
 /// Claude Code's `Workflow` tool: a JavaScript script that fans subagents out.
 #[cfg(feature = "plugin-js")]
 pub mod workflow;

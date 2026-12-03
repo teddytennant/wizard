@@ -1,6 +1,6 @@
 //! Fixture-driven tests for the streaming provider adapters.
 //!
-//! Every SSE test inside `src/plugins/anthropic.rs` and `src/plugins/openai/` builds
+//! Every SSE test inside `src/llm/providers/anthropic.rs` and `src/llm/providers/openai/` builds
 //! its input as an inline Rust string literal and feeds it straight to
 //! `decode_sse`. That asserts what the author believed the wire format was, and
 //! it keeps asserting it forever: when a provider renames a field, adds a
@@ -52,13 +52,13 @@ use tokio::net::{TcpListener, TcpStream};
 // are not, because they only read bytes off disk and a build that dropped a
 // plugin must not drop its recordings.
 #[cfg(feature = "provider-chatgpt")]
-use wizard::plugins::chatgpt::ChatgptProvider;
+use wizard::llm::providers::chatgpt::ChatgptProvider;
 
 use wizard::llm::provider::LlmProvider;
+#[cfg(feature = "provider-anthropic")]
+use wizard::llm::providers::anthropic::AnthropicProvider;
 use wizard::llm::wire::OpenAiProvider;
 use wizard::llm::{CacheTokens, ChatChunk, ChatMessage, ChatRequest, ToolCall};
-#[cfg(feature = "provider-anthropic")]
-use wizard::plugins::anthropic::AnthropicProvider;
 
 /// How many bytes of the fixture go into each HTTP chunked frame.
 ///

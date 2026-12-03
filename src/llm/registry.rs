@@ -121,7 +121,7 @@ impl ProviderKind {
     /// Any OpenAI-compatible Chat Completions endpoint. Also how vLLM, LM
     /// Studio, DeepSeek and every `compat.rs` preset are reached.
     pub const OPENAI: Self = Self::known("openai");
-    /// Anthropic Messages API. Registered by [`crate::plugins::anthropic`],
+    /// Anthropic Messages API. Registered by [`crate::llm::providers::anthropic`],
     /// so on a build without `provider-anthropic` this constant names a kind
     /// nothing answers to — which is a supported state, not a bug, and is now
     /// true of every constant in this block. A `kind` is a string a user

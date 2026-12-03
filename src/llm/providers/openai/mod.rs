@@ -83,7 +83,7 @@ pub fn descriptor() -> ProviderDescriptor {
             let chat = provider(config.base_url.clone(), config.model.clone(), key.clone());
             #[cfg(feature = "provider-chatgpt")]
             if is_under_api_root(&config.base_url, OPENAI_API_ROOT) {
-                let responses = crate::plugins::chatgpt::ChatgptProvider::with_api_key(
+                let responses = crate::llm::providers::chatgpt::ChatgptProvider::with_api_key(
                     config.base_url.clone(),
                     config.model.clone(),
                     key,
@@ -104,7 +104,7 @@ pub fn descriptor() -> ProviderDescriptor {
 #[derive(Debug)]
 struct Routed {
     chat: OpenAiProvider,
-    responses: crate::plugins::chatgpt::ChatgptProvider,
+    responses: crate::llm::providers::chatgpt::ChatgptProvider,
 }
 
 #[cfg(feature = "provider-chatgpt")]
@@ -280,8 +280,8 @@ mod tests {
     #[cfg(feature = "provider-chatgpt")]
     #[tokio::test]
     async fn reasoning_models_are_routed_to_the_responses_api() {
+        use crate::llm::providers::chatgpt::ChatgptProvider;
         use crate::llm::test_support::{PARALLEL_TOOL_BATCH_SSE, Recorded};
-        use crate::plugins::chatgpt::ChatgptProvider;
 
         for (model, to_responses) in [
             ("gpt-6-astra", true),

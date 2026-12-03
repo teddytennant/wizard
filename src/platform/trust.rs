@@ -1803,7 +1803,7 @@ mod tests {
             // consent. Note this is the gateway's `setup.rs` and *not* its
             // `mod.rs`: the running gateway must stay structurally unable to
             // prompt.
-            Path::new("plugins/gateway/setup.rs"),
+            Path::new("services/gateway/setup.rs"),
         ];
         // Plus the files that may merely *name* the capability: this module
         // defines it, and `hooks` documents where the answer comes from.
@@ -1836,7 +1836,7 @@ mod tests {
             vec![
                 "ext/registry.rs".to_string(),
                 "headless/mod.rs".to_string(),
-                "plugins/gateway/setup.rs".to_string(),
+                "services/gateway/setup.rs".to_string(),
                 "tui/app/runtime.rs".to_string(),
             ],
             "every console-owning call site is still wired up; without the TUI and \
