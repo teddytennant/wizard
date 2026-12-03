@@ -1,59 +1,36 @@
 //! The plugin kernel: the registries, the event bus, and the plugin graph.
 //!
-//! Wizard is a plugin host. `docs/plugins.md` is the design; this is the kernel
-//! itself, built and proven alone before anything was ported into it.
+//! [`crate::ext::plugins`] owns the one kernel a running Wizard has, loads the
+//! compiled-in Rust plugins and the user's scripted ones from
+//! `~/.wizard/plugins`, and `crate::run` boots it before any surface starts.
+//! Nothing in here knows which plugins exist.
 //!
-//! It is no longer dormant. [`crate::ext::plugins`] owns the one kernel a running
-//! Wizard has, loads the compiled-in Rust plugins into it and the user's
-//! scripted plugins from `~/.wizard/plugins`, and `crate::run` boots it above
-//! the dispatch chain so every surface gets the same set. Nothing in here
-//! reaches back out: the kernel still has no idea which plugins exist, and that
-//! is what keeps a bug in a plugin from being a bug in a session.
+//! A plugin, Rust, Lua or JavaScript, is handed a [`Ctx`] and registers tools,
+//! slash commands, providers, event handlers and services through it. Each
+//! registration goes into the plugin's ledger, and unloading drops them all in
+//! one step ([`lifecycle`]). Handlers observe, rewrite or veto lifecycle events
+//! on the [`bus`]. Plugins find each other by name through `provide`/`inject`
+//! ([`services`]), where `inject` returning `None` means "degrade", not "fail".
+//! A scripted plugin gets one long-lived VM ([`vm`]) on LuaJIT ([`lua`]) or
+//! QuickJS ([`js`]), behind one API ([`host_api`]).
 //!
-//! What it is, in one paragraph. A plugin — Rust, Lua or JavaScript, and the
-//! kernel cannot tell them apart — is handed a [`Ctx`] and registers against
-//! it: tools, slash commands, providers, event handlers, services. Every one of
-//! those registrations is written into that plugin's ledger, and unloading it
-//! drops all of them in one step ([`lifecycle`]). Handlers subscribe to
-//! lifecycle events through an async bus that lets them observe, rewrite the
-//! payload, or veto, and a handler that errors or panics is logged and skipped
-//! ([`bus`]). Plugins reach each other by name through `provide`/`inject`,
-//! where `inject` returning `None` is the composability rule rather than a
-//! failure ([`services`]). A scripted plugin gets one long-lived VM, created at
-//! load and dropped at unload: LuaJIT through [`lua`], reusing the existing
-//! `src/tools/lua.rs` sandbox rather than reimplementing it, and QuickJS
-//! through [`js`].
-//!
-//! # The three things worth knowing before reading further
-//!
-//! **The `Ctx` shape is identical in all three languages.** Not similar — the
-//! same ten calls, with the same meanings, so a plugin can be ported between
-//! them without being redesigned. Every divergence is a bug, and `ctx.rs`
-//! carries the list of the two places they genuinely cannot meet (a native
-//! service is invisible to a script; a script's teardown runs inside its own
-//! VM).
-//!
-//! **Names are owned.** A tool, command or provider name may be held by exactly
-//! one plugin, and a second plugin claiming it is refused at load rather than
-//! shadowing it. Services are the exception and may be overridden, because
-//! overriding a service is a thing plugins legitimately do and because
-//! [`ServiceRegistry::withdraw_owned`] makes the override survive its
-//! predecessor's unload.
-//!
-//! **The kernel owns its own registries.** It does not reach into
-//! [`crate::tools::registry::ToolRegistry`]; it holds plugin tools separately
-//! and [`Kernel::install_tools_into`] is the one-way bridge that copies them
-//! out, called from `agent::build_tool_registry` and from `mcp serve`. A bug
-//! in here cannot deregister a native tool, because it never had one.
+//! - `Ctx` has the same calls with the same meanings in all three languages.
+//! - A tool, command or provider name belongs to one plugin; a second claim
+//!   is refused at load. A service may be overridden.
+//! - Plugin tools live here, not in [`crate::tools::registry::ToolRegistry`];
+//!   [`Kernel::install_tools_into`] copies them out, so a kernel bug cannot
+//!   remove a native tool.
 
 pub mod bus;
 pub mod ctx;
+pub(crate) mod host_api;
 #[cfg(feature = "plugin-js")]
 pub mod js;
 pub mod lifecycle;
 pub mod lua;
 pub mod manifest;
 pub mod services;
+pub mod vm;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -72,37 +49,18 @@ pub use lifecycle::{DisposalReport, Effect, Ledger, LoadedPlugin, PluginId, Plug
 pub use manifest::{Capability, CapabilitySet, PluginManifest, PluginSource};
 pub use services::{Service, ServiceRef, ServiceRegistry};
 
-/// A Rust plugin.
-///
-/// Compiled in behind a cargo feature named after the plugin. The trait is two
-/// methods because a plugin has exactly two jobs: say what it needs, and
-/// register. Anything a plugin wants to keep — a store, a socket, a handle to
-/// a service it injected — lives in the implementor, and anything the kernel
-/// has to undo goes through the [`Ctx`].
-///
-/// `apply` takes `&self` rather than `self` so the same plugin value can be
-/// applied again after an unload, which is what makes reload cheap.
+/// A Rust plugin, compiled in behind a cargo feature named after it. State
+/// lives in the implementor; anything the kernel must undo goes through the
+/// [`Ctx`]. `apply` takes `&self` so a reload applies the same value again.
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> &PluginManifest;
     fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()>;
 }
 
-/// Host facilities a plugin reaches through `wizard.*`, behind the capability
-/// that names each one.
-///
-/// A trait rather than direct calls into `crate::tools::http` and friends,
-/// because the kernel has to be wireable without being wired: it is
-/// instantiated in unit tests, in `wizard doctor`, and by
-/// [`crate::ext::plugins::kernel`] long before any surface exists to answer a
-/// `wizard.ui` write. [`UnwiredHost`] is the default and refuses everything
-/// with a message that says why, which is the honest behaviour until a bridge
-/// is attached — a plugin that calls `wizard.http.get` gets a clear error
-/// rather than a silent success, and the day the transport lands the plugin
-/// does not change.
-///
-/// Every method is `async` because every one of them is I/O, and because the
-/// whole reason `mlua`'s `async` feature is on is that a plugin has to be able
-/// to await these from straight-line Lua.
+/// Host facilities a plugin reaches through `wizard.*`, each behind the
+/// capability that names it. A trait so a kernel can exist before any surface
+/// does (unit tests, `wizard doctor`); [`UnwiredHost`] refuses every call with
+/// a message saying why.
 #[async_trait::async_trait]
 pub trait HostBridge: Send + Sync {
     /// Fetch a URL. Gated on [`Capability::Network`].
@@ -116,22 +74,10 @@ pub trait HostBridge: Send + Sync {
     async fn spawn_agent(&self, plugin: &str, task: &str) -> anyhow::Result<String>;
     /// Run a command. Gated on [`Capability::Process`].
     async fn run(&self, plugin: &str, command: &str) -> anyhow::Result<String>;
-    /// Run one program by argv, and hand back what it did rather than a
-    /// verdict on it. Gated on [`Capability::Process`].
-    ///
-    /// This is not a nicer [`Self::run`]; the two answer different questions,
-    /// and a plugin that reimplements a native tool needs this one. `run`
-    /// takes a *shell line* and collapses the outcome into `Ok(output)` or
-    /// `Err("exited 3")`, which is right for "do this thing and tell me if it
-    /// worked" and wrong for every tool that branches on an exit code, reads
-    /// stderr separately, or has to keep a non-zero status's stdout. `git
-    /// status` exits 128 outside a repository and says why on stderr; `git
-    /// diff` exits 0 with an empty stdout when there is nothing to show.
-    ///
-    /// The argv is the second half. A shell line means a plugin builds one by
-    /// pasting a model-supplied path into a string, and the first plugin to
-    /// forget a quote has handed the model a shell. Passing `argv` straight to
-    /// `exec` has no quoting to forget.
+    /// Run one program by argv and return its exit code, stdout and stderr
+    /// separately. Gated on [`Capability::Process`]. Unlike [`Self::run`] it
+    /// keeps a failing command's output, and an argv has no quoting for a
+    /// model-supplied path to break out of.
     async fn exec(&self, plugin: &str, request: ExecRequest) -> anyhow::Result<ExecOutcome>;
 }
 
@@ -478,7 +424,7 @@ pub struct KernelOptions {
     /// name to that plugin's slice. What `ctx:config()` hands back.
     pub config: Value,
     /// Where Lua plugin directories live. `ctx:plugin(name)` resolves a child
-    /// under it, and nothing may escape it — see `lua::host::plugin_fn`.
+    /// under it, and nothing may escape it — see `host_api::load_child`.
     pub plugin_root: PathBuf,
     /// Where `wizard.http`, `wizard.model`, `wizard.ui`, `wizard.agent` and
     /// `wizard.process` land.
@@ -571,7 +517,7 @@ impl Kernel {
         dir: &Path,
         source: PluginSource,
     ) -> Result<PluginId, KernelError> {
-        lua::load_dir(self, dir, source, None, None).await
+        vm::load_dir::<lua::LuaEngine>(self, dir, source, None, None).await
     }
 
     /// Load a JavaScript plugin from a directory holding `manifest.toml` and
@@ -582,7 +528,7 @@ impl Kernel {
     /// engine behind it, and nothing a plugin can observe through [`Ctx`].
     #[cfg(feature = "plugin-js")]
     pub async fn load_js(&self, dir: &Path, source: PluginSource) -> Result<PluginId, KernelError> {
-        js::load_dir(self, dir, source, None, None).await
+        vm::load_dir::<js::JsEngine>(self, dir, source, None, None).await
     }
 
     pub fn host(&self) -> Arc<dyn HostBridge> {

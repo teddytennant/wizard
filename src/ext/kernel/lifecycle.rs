@@ -1,35 +1,16 @@
 //! Load, unload, and the ledger that makes unload exact.
 //!
-//! From `docs/plugins.md`: "The reason to have a kernel at all is that unload
-//! has to be exact." Without a ledger, "reload" is a leak with good intentions
-//! and the third reload of a plugin in a long session is a different program
-//! from the first — a tool the model can still call whose closure points at a
-//! dropped VM, an event handler that still vetoes on behalf of nobody, a
-//! service still answering `inject` after its provider is gone.
+//! Every registration a [`Ctx`](super::Ctx) makes goes into the plugin's
+//! [`Ledger`] as it is made, and [`dispose`] undoes all of them at once, so a
+//! reload never leaves a tool pointing at a dropped VM or a handler vetoing
+//! for nobody.
 //!
-//! So every registration a [`Ctx`](super::Ctx) makes is written into that
-//! plugin's [`Ledger`] at the moment it is made, and [`dispose`] undoes all of
-//! them in one step. Three details are what make it exact rather than
-//! approximate:
-//!
-//! - **The ledger is the record, and a sweep is the backstop.** `dispose`
-//!   removes each recorded name, then asks the bus and the service registry to
-//!   sweep anything left that belongs to this plugin. A leaked handler is a
-//!   dead plugin still blocking tool calls, which is the failure worth paying
-//!   two passes for.
-//! - **Effects run last, and in reverse.** [`Ctx::effect`](super::Ctx::effect)
-//!   is the escape hatch for state the kernel cannot see: an open socket, a
-//!   temp directory, a child process. They run after the registries are clear,
-//!   so a teardown cannot be racing a tool call that is still reachable, and
-//!   LIFO like `Drop`, so a plugin that opened A then B tears down B then A.
-//! - **A teardown that panics does not stop the unload.** It is recorded and
-//!   the next one runs. A plugin gets to leak its own socket; it does not get
-//!   to leave every later plugin loaded.
-//!
-//! Children unload with their parent. `ctx:plugin(child, config)` records the
-//! child here, and disposing the parent disposes the child first, because a
-//! child that outlived its parent would hold a `Ctx` whose config slice no
-//! longer exists.
+//! - `dispose` removes each recorded name, then has the bus and the service
+//!   registry sweep anything left that belongs to the plugin.
+//! - Effects ([`Ctx::effect`](super::Ctx::effect)) run after the registries
+//!   are clear, newest first, so no tool call can race a teardown.
+//! - A teardown that panics is recorded and the next one runs.
+//! - Children recorded by `ctx.plugin` are disposed before their parent.
 
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -261,82 +242,42 @@ impl DisposalReport {
     }
 }
 
-/// Which world a loaded plugin's code lives in.
-///
-/// The kernel does not branch on this for anything a plugin can observe — that
-/// is the whole point of the `Ctx` shape being identical in all three
-/// languages — but disposal does: dropping a scripted plugin has to stop its
-/// VM task, and dropping a Rust one has to drop an `Arc`.
-///
-/// The JavaScript arm is behind its feature rather than always present with a
-/// value nothing constructs, so a build without `plugin-js` does not carry a
-/// variant that cannot happen. That costs one `#[cfg]` per `match`, which is
-/// two `match`es in the whole tree.
+/// What a loaded plugin is, which decides how it is disposed: a scripted
+/// plugin has a VM task to stop, a Rust one an `Arc` to drop.
 pub enum PluginKind {
     Rust(Arc<dyn super::Plugin>),
-    Lua(super::lua::LuaPlugin),
-    #[cfg(feature = "plugin-js")]
-    Js(super::js::JsPlugin),
+    Script(super::vm::ScriptPlugin),
 }
 
 impl fmt::Debug for PluginKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PluginKind::Rust(_) => f.write_str("Rust"),
-            PluginKind::Lua(_) => f.write_str("Lua"),
-            #[cfg(feature = "plugin-js")]
-            PluginKind::Js(_) => f.write_str("Js"),
+            PluginKind::Script(vm) => write!(f, "Script({})", vm.language()),
         }
     }
 }
 
 impl PluginKind {
-    /// Which backend runs this plugin, as one lowercase word.
-    ///
-    /// The kernel does not otherwise care — one `Ctx`, one set of registries,
-    /// and `docs/plugins.md` opens by saying a loaded plugin's language is
-    /// invisible from here. It matters to exactly one reader: the person
-    /// running `wizard builtins`, for whom the difference between `rust` and
-    /// `lua` is the difference between needing a toolchain and needing a text
-    /// editor. So the answer is spelled once, on the variant that knows it,
-    /// rather than by a `match` at the surface that would have to be found
-    /// again the day a fourth backend lands.
+    /// The backend, as `wizard builtins` prints it: `rust`, `lua` or `js`.
     pub fn language(&self) -> &'static str {
         match self {
             PluginKind::Rust(_) => "rust",
-            PluginKind::Lua(_) => "lua",
-            #[cfg(feature = "plugin-js")]
-            PluginKind::Js(_) => "js",
+            PluginKind::Script(vm) => vm.language(),
         }
     }
 
-    /// True when disposal has an async half — a VM task to stop and teardowns
-    /// to run inside it.
-    ///
-    /// A Rust plugin's teardowns are `FnOnce`s the ledger already ran
-    /// synchronously, so it answers `false` and is dropped where it stands
-    /// rather than being carried to the end of [`crate::ext::kernel::Kernel::unload`].
+    /// True when disposal has an async half: a VM to stop and teardowns to
+    /// run inside it. A Rust plugin's teardowns already ran in the ledger.
     pub(crate) fn has_vm(&self) -> bool {
-        match self {
-            PluginKind::Rust(_) => false,
-            PluginKind::Lua(_) => true,
-            #[cfg(feature = "plugin-js")]
-            PluginKind::Js(_) => true,
-        }
+        matches!(self, PluginKind::Script(_))
     }
 
     /// Run this plugin's in-VM teardowns and stop its VM.
-    ///
-    /// One method rather than a `match` at the call site because the caller —
-    /// `unload` — has nothing to say about which language a plugin is written
-    /// in, and every place that learns the answer is a place a third backend
-    /// has to be remembered.
     pub(crate) async fn shutdown(self) -> super::VmShutdown {
         match self {
             PluginKind::Rust(_) => super::VmShutdown::default(),
-            PluginKind::Lua(vm) => vm.shutdown().await,
-            #[cfg(feature = "plugin-js")]
-            PluginKind::Js(vm) => vm.shutdown().await,
+            PluginKind::Script(vm) => vm.shutdown().await,
         }
     }
 }
@@ -400,8 +341,8 @@ fn run_effects(plugin: &PluginId, effects: Vec<Effect>) -> (usize, Vec<String>) 
 /// disposing children before running the parent's effects means a child's own
 /// teardown cannot depend on state the parent has already dropped.
 ///
-/// `dispose_child` is how recursion reaches back into the kernel — it takes a
-/// child's id and returns that child's report — rather than this function
+/// `dispose_child` is how recursion reaches back into the kernel, it takes a
+/// child's id and returns that child's report, rather than this function
 /// holding a kernel reference of its own, which would make the lock discipline
 /// impossible to see from here.
 pub(crate) fn dispose(

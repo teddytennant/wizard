@@ -172,7 +172,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
             // The `@` prefix is mlua's spelling for "this chunk name is a file
             // path"; QuickJS takes the module name verbatim and needs none.
             Language::Lua => {
-                lua::load_source(
+                crate::ext::kernel::vm::load_source::<lua::LuaEngine>(
                     kernel,
                     manifest,
                     PluginSource::FirstParty,
@@ -185,7 +185,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
             }
             #[cfg(feature = "plugin-js")]
             Language::Js => {
-                crate::ext::kernel::js::load_source(
+                crate::ext::kernel::vm::load_source::<crate::ext::kernel::js::JsEngine>(
                     kernel,
                     manifest,
                     PluginSource::FirstParty,

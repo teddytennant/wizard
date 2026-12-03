@@ -50,8 +50,7 @@ pub enum Event {
 }
 
 impl Event {
-    /// Every event, in the order `docs/plugins.md` lists them. A test walks
-    /// this so a name added to the enum without a spelling fails loudly.
+    /// Every event, in the order `docs/plugins.md` lists them.
     pub const ALL: [Event; 14] = [
         Event::SessionStart,
         Event::SessionEnd,
@@ -90,10 +89,7 @@ impl Event {
         }
     }
 
-    /// Resolve a subscription written as a string. `None` for a name nothing
-    /// emits, which the caller turns into a load-time failure: a plugin that
-    /// subscribes to `"pre_tool"` and silently never fires is worse than one
-    /// that refuses to load.
+    /// The event spelled `raw`, or `None` for a name that is not one.
     pub fn parse(raw: &str) -> Option<Event> {
         Event::ALL.into_iter().find(|event| event.name() == raw)
     }
@@ -133,11 +129,8 @@ pub enum Verdict {
     Veto(String),
 }
 
-/// Default priority. Plugins that do not care sit here; a plugin that must run
-/// before or after another picks a number on one side of it.
-///
-/// Zero rather than 50 because the number is signed and "before everything" is
-/// a thing a plugin legitimately wants without knowing how many plugins exist.
+/// Default priority. Signed, so a plugin can run before everything without
+/// knowing how many others exist.
 pub const DEFAULT_PRIORITY: i32 = 0;
 
 /// Handle to one subscription, and the only way to take it back.
@@ -150,10 +143,8 @@ impl std::fmt::Display for HandlerId {
     }
 }
 
-/// The future a handler returns. Boxed because handlers come from three
-/// different worlds — a Rust closure, an `async fn`, and a message round-trip
-/// into a Lua VM task — and only a trait object can hold all three in one
-/// ordered list.
+/// The future a handler returns: a Rust closure's or a round trip into a
+/// script VM, held in one ordered list.
 pub type HandlerFuture = Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'static>>;
 
 /// Something that can be subscribed to an event.
@@ -171,19 +162,14 @@ where
     }
 }
 
-/// A handler that misbehaved and was skipped.
-///
-/// Carries the plugin as well as the message because the point of recording it
-/// is to be able to say *which* plugin to disable, and a stack of anonymous
-/// "handler errored" lines cannot.
+/// A handler that errored or panicked and was skipped, with the plugin to
+/// blame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub plugin: String,
     pub handler: HandlerId,
     pub message: String,
-    /// True when the handler panicked rather than returning an error. Worth
-    /// telling apart: an `Err` is a plugin reporting a condition, a panic is a
-    /// plugin with a bug.
+    /// A panic is a plugin bug; an `Err` is a plugin reporting a condition.
     pub panicked: bool,
 }
 
@@ -235,9 +221,7 @@ struct BusState {
     subscriptions: HashMap<Event, Vec<Subscription>>,
 }
 
-/// The bus. Cheap to clone — every clone is the same bus — because a `Ctx`
-/// hands one to every plugin and a handler that wants to emit needs one of its
-/// own.
+/// The bus. Every clone is the same bus.
 #[derive(Clone, Default)]
 pub struct EventBus {
     state: Arc<Mutex<BusState>>,
@@ -250,10 +234,6 @@ impl EventBus {
     }
 
     /// Attach `handler` to `event` on behalf of `plugin`.
-    ///
-    /// The plugin is recorded here and not only in the plugin's ledger because
-    /// a failure has to be able to name the culprit without a second lookup
-    /// that could race with an unload.
     pub fn subscribe(
         &self,
         plugin: &PluginId,
@@ -270,10 +250,8 @@ impl EventBus {
             priority,
             handler,
         };
-        // Insertion sort by (priority, id) keeps the list ordered without
-        // sorting on every emit, and the id tiebreak is what makes equal
-        // priorities run in subscription order rather than in whatever order
-        // a comparison sort happens to leave them.
+        // Insert after every handler of equal or lower priority, so ties run
+        // in subscription order.
         let at = list
             .iter()
             .position(|existing| existing.priority > priority)
@@ -282,8 +260,7 @@ impl EventBus {
         id
     }
 
-    /// Detach one subscription. Returns whether it was there, so a double
-    /// unsubscribe is observable in a test rather than silently fine.
+    /// Detach one subscription. Returns whether it was there.
     pub fn unsubscribe(&self, id: HandlerId) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for list in state.subscriptions.values_mut() {
@@ -295,13 +272,9 @@ impl EventBus {
         false
     }
 
-    /// Detach everything `plugin` subscribed, and return how many went.
-    ///
-    /// The plugin's ledger already holds every [`HandlerId`] it took, so this
-    /// is belt and braces — but it is the belt: an unload that trusted the
-    /// ledger alone would leak any subscription made through a path that
-    /// forgot to record one, and a leaked handler is a dead plugin still
-    /// vetoing tool calls.
+    /// Detach everything `plugin` subscribed, and return how many went. The
+    /// ledger has the ids too; this sweep catches any path that forgot to
+    /// record one, which would leave a dead plugin vetoing tool calls.
     pub fn unsubscribe_plugin(&self, plugin: &PluginId) -> usize {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut removed = 0;
@@ -314,8 +287,7 @@ impl EventBus {
         removed
     }
 
-    /// Total live subscriptions across every event. The residue check an
-    /// unload test asserts on.
+    /// Total live subscriptions across every event.
     pub fn len(&self) -> usize {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.subscriptions.values().map(Vec::len).sum()
@@ -331,14 +303,8 @@ impl EventBus {
         state.subscriptions.get(&event).map_or(0, Vec::len)
     }
 
-    /// Run every handler for `event` in order.
-    ///
-    /// The subscription list is copied out under the lock and the lock is
-    /// dropped before the first handler runs. Holding it across the awaits
-    /// would deadlock the first time a handler emitted — which a Lua plugin
-    /// that reacts to `pre_tool_use` by emitting its own event does on its
-    /// first call — and would serialise every concurrent turn behind the
-    /// slowest subscriber besides.
+    /// Run every handler for `event` in order. The list is copied out and the
+    /// lock dropped first: a handler that emits would otherwise deadlock.
     pub async fn emit(&self, event: Event, payload: Value) -> Dispatch {
         let handlers: Vec<(HandlerId, PluginId, Arc<dyn EventHandler>)> = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -363,11 +329,8 @@ impl EventBus {
 
         for (id, plugin, handler) in handlers {
             let payload = dispatch.payload.clone();
-            // The handler is *called* inside the guarded future, not outside
-            // it. A handler that panics while building its future — an unwrap
-            // on the arguments, a slice index — is as broken as one that
-            // panics at an await point, and `catch_unwind` around the future
-            // alone would catch only the second.
+            // Called inside the guarded future, so a panic while building the
+            // future is caught as well as one at an await.
             let outcome = AssertUnwindSafe(async move { handler.handle(event, payload).await })
                 .catch_unwind()
                 .await;
