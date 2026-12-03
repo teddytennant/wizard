@@ -191,6 +191,7 @@ pub fn active() -> Option<&'static Profile> {
 }
 
 /// The profile with this name.
+#[cfg(test)]
 pub fn by_name(name: &str) -> Option<&'static Profile> {
     PROFILES.iter().find(|profile| profile.name == name)
 }

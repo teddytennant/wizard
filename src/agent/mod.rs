@@ -1285,11 +1285,6 @@ impl Agent {
         self.ctx.web = Arc::new(web);
     }
 
-    /// The configured `web_search` backend, as set (`auto` stays `auto`).
-    pub fn search_backend(&self) -> &str {
-        &self.ctx.web.search_backend
-    }
-
     /// Set the reasoning effort (`/effort`) forwarded on subsequent turns.
     /// `None` leaves the provider default. Only reaches models that accept a
     /// `reasoning_effort` request field; others ignore it.
@@ -1822,6 +1817,7 @@ impl Agent {
 
     /// Redirect (or disable) the per-turn usage JSONL log. Defaults to
     /// `~/.wizard/usage.jsonl`; tests point it into a temp dir.
+    #[cfg(test)]
     pub fn set_usage_log(&mut self, path: Option<PathBuf>) {
         self.usage_log = path;
     }

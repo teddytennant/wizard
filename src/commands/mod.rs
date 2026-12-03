@@ -6,8 +6,7 @@
 //! called, what it does, and (through [`CommandSpec::tui`] / [`CommandSpec::gui`]
 //! / [`CommandSpec::gateway`]) how each [`Surface`] executes it. The TUI
 //! completes and dispatches from it, the GUI derives `GET /api/commands` from
-//! it, the Telegram gateway answers a chat out of it, and the agent's
-//! `run_command` allowlist ([`agent_commands`]) is filtered out of it. A second
+//! it, and the Telegram gateway answers a chat out of it. A second
 //! hand-kept list on any surface is how the surfaces drift, so there is only
 //! this one.
 //!
@@ -1014,13 +1013,6 @@ pub struct CommandSpec {
     /// Android app). Text in, text out, like the gateway, but the client draws
     /// its own thread list and model menu (see [`Surface::Acp`]).
     pub acp: Execution,
-    /// A valid argument for the commands whose bare form opens an interactive
-    /// picker (`/model`, `/mode`, `/effort`), which [`SlashCommand::agent_runnable`]
-    /// refuses for want of the choice a human would have made. [`agent_commands`]
-    /// parses `/name` plus this before asking the gate, so a picker command is
-    /// not mistaken for one the agent may never run. Empty when the bare form
-    /// already parses into what the agent would ask for.
-    pub agent_arg: &'static str,
 }
 
 /// One row of a Claude Code command with a body in `claude::run`.
@@ -1035,7 +1027,6 @@ macro_rules! compat_row {
             gui: Execution::Agent,
             gateway: compat_row!(@chat $where),
             acp: compat_row!(@chat $where),
-            agent_arg: "",
         }
     };
     (@chat everywhere) => {
@@ -1057,7 +1048,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "gpt-5",
     },
     CommandSpec {
         name: "mode",
@@ -1068,7 +1058,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "sovereign",
     },
     CommandSpec {
         name: "genie",
@@ -1079,7 +1068,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "sovereign",
@@ -1090,7 +1078,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "chat",
@@ -1101,7 +1088,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "effort",
@@ -1112,7 +1098,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "high",
     },
     CommandSpec {
         name: "plan",
@@ -1123,7 +1108,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "omakase",
@@ -1134,7 +1118,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "rewind",
@@ -1148,7 +1131,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // `/rewind <turn>` is typeable in a chat.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "resume",
@@ -1165,7 +1147,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // The client's thread history is the session list (`session/list`,
         // `session/load`), so there is nothing for a command to open.
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "resume-claude",
@@ -1180,7 +1161,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // it to show what is being taken.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "compact",
@@ -1191,7 +1171,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "btw",
@@ -1202,7 +1181,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "fork",
@@ -1213,7 +1191,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "agents",
@@ -1226,7 +1203,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the same text the picker is drawn over.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "evolve",
@@ -1237,7 +1213,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "publish",
@@ -1249,7 +1224,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // Long, but its whole result is a one-line installer: text.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "provider",
@@ -1266,7 +1240,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the way the `model` option does; `add` and `remove` write the
         // config every surface shares.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "fusion",
@@ -1277,7 +1250,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "ultra",
@@ -1288,7 +1260,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "server",
@@ -1304,7 +1275,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // gateway runs too; status/start/stop all report back as text.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "login",
@@ -1317,7 +1287,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // person in the chat is not sitting at it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "diff",
@@ -1330,7 +1299,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gateway: Execution::Unavailable,
         // No sidebar: the diff comes back as the command's answer.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "todos",
@@ -1343,7 +1311,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gateway: Execution::Unavailable,
         // No band: the list comes back as the command's answer.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "dashboard",
@@ -1355,7 +1322,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // A live, machine-wide session view. There is no screen to hold it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "cost",
@@ -1366,7 +1332,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "usage",
@@ -1377,7 +1342,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "computer",
@@ -1388,7 +1352,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "memory",
@@ -1399,7 +1362,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "turing",
@@ -1410,7 +1372,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "status",
@@ -1421,7 +1382,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "bashes",
@@ -1432,7 +1392,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "goal",
@@ -1443,7 +1402,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "plugins",
@@ -1458,7 +1416,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // terminal and the desktop app are where that is decided.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     // Claude Code commands with a body in `claude::run`. A report runs
     // everywhere; one that writes the operator's files or reaches the clipboard
@@ -1813,7 +1770,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // An in-app menu; every entry of it is a choice made at a picker.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "vim",
@@ -1825,7 +1781,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // Modal editing of a composer this surface does not have.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "ui",
@@ -1840,7 +1795,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gateway: Execution::Unavailable,
         // A full look talks to wizard over ACP, and this is its way back.
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "view",
@@ -1853,7 +1807,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // A chat only ever gets the answer.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "doctor",
@@ -1864,7 +1817,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "reload",
@@ -1875,7 +1827,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         gui: Execution::Agent,
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "clear",
@@ -1891,7 +1842,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the client owns this thread's id. A fresh conversation is a new
         // thread in the client.
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "help",
@@ -1905,7 +1855,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // the agent, like everything else here.
         gateway: Execution::Agent,
         acp: Execution::Agent,
-        agent_arg: "",
     },
     CommandSpec {
         name: "quit",
@@ -1920,7 +1869,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // machine that runs it.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
     CommandSpec {
         name: "exit",
@@ -1932,7 +1880,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         // The alias, and the same reasoning.
         gateway: Execution::Unavailable,
         acp: Execution::Unavailable,
-        agent_arg: "",
     },
 ];
 
@@ -2042,24 +1989,6 @@ pub fn unknown<'a>(text: &'a str, custom: &[CustomCommand]) -> Option<&'a str> {
     .then_some(name)
 }
 
-/// The commands the agent may queue through `run_command` on a surface that
-/// runs [`Execution::Agent`] commands against the Agent (the GUI): those
-/// entries, minus the ones [`SlashCommand::agent_runnable`] refuses whatever
-/// their arguments.
-///
-/// Derived from the one table and the one gate — never a second list — so the
-/// tool cannot promise the model a command the executor does not run, nor
-/// refuse one it does.
-pub fn agent_commands() -> &'static [&'static str] {
-    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        commands_for(Surface::Gui, Execution::Agent)
-            .filter(|spec| spec.agent_runnable())
-            .map(|spec| spec.name)
-            .collect()
-    })
-}
-
 impl CommandSpec {
     /// How `surface` runs this command.
     pub fn execution(&self, surface: Surface) -> Execution {
@@ -2086,18 +2015,6 @@ impl CommandSpec {
             (Surface::Acp, "reload") => "reload skills and scripted tools",
             _ => self.description,
         }
-    }
-
-    /// Whether the agent may queue this command at all — whether *some*
-    /// invocation of it passes [`SlashCommand::agent_runnable`]. Argument-level
-    /// gating stays in that gate; this is its by-name half, which is all a
-    /// dispatch allowlist can express.
-    fn agent_runnable(&self) -> bool {
-        let line = format!("/{} {}", self.name, self.agent_arg);
-        matches!(
-            SlashCommand::parse(&line),
-            Some(Ok(command)) if command.agent_runnable().is_ok()
-        )
     }
 }
 
@@ -2606,7 +2523,7 @@ mod tests {
                 "/{} is in the table twice",
                 spec.name
             );
-            let line = format!("/{} {}", spec.name, spec.agent_arg);
+            let line = format!("/{}", spec.name);
             match SlashCommand::parse(&line) {
                 // `/evolve` and friends parse only with the argument they exist
                 // to carry; what matters here is that the word is known.
@@ -2621,45 +2538,10 @@ mod tests {
         }
     }
 
-    /// The agent's allowlist is the intersection of what a surface runs against
-    /// the Agent and what the gate lets the model ask for — derived, so it cannot
-    /// drift from either.
     #[test]
-    fn the_agent_allowlist_is_the_server_table_minus_what_the_gate_refuses() {
-        let allowed = agent_commands();
-        assert!(allowed.contains(&"goal"), "the agent may set the mission");
+    fn clearing_or_resuming_the_goal_is_the_users_call() {
         assert!(SlashCommand::GoalClear.agent_runnable().is_err());
         assert!(SlashCommand::GoalResume.agent_runnable().is_err());
-        assert!(allowed.contains(&"model"), "and switch its own model");
-        assert!(allowed.contains(&"effort"));
-        assert!(allowed.contains(&"status"));
-
-        // Runs here, but is the user's call: restoring checkpoints, forking the
-        // tool, rebuilding the binary, or taking the local model server down.
-        for refused in ["rewind", "publish", "evolve", "server", "agents"] {
-            assert_eq!(
-                spec(refused).map(|spec| spec.gui),
-                Some(Execution::Agent),
-                "/{refused} is executed against the agent"
-            );
-            assert!(
-                !allowed.contains(&refused),
-                "/{refused} is the user's call, not the agent's"
-            );
-        }
-
-        // Nothing the page owns, or the terminal owns, is offered to the agent
-        // here — it would be queued and then answered with an error it never
-        // reads.
-        for spec in COMMANDS {
-            if spec.gui != Execution::Agent {
-                assert!(
-                    !allowed.contains(&spec.name),
-                    "/{} does not run against the Agent",
-                    spec.name
-                );
-            }
-        }
     }
 
     /// Every parsed command folds onto a row of the table, so
@@ -2755,7 +2637,6 @@ mod tests {
                 .agent_runnable()
                 .is_ok()
         );
-        assert!(agent_commands().contains(&"model"));
     }
 
     #[test]

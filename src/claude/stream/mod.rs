@@ -176,11 +176,6 @@ impl ClaudeRun {
         }
     }
 
-    /// Errors the run survived or ended on, in order.
-    pub fn errors(&self) -> &[String] {
-        &self.errors
-    }
-
     /// Cancel the turn in flight when `--max-budget-usd` is crossed.
     pub fn set_cancel(&mut self, cancel: crate::agent::CancelHandle) {
         self.meter.set_cancel(cancel);
@@ -190,6 +185,7 @@ impl ClaudeRun {
         &self.info
     }
 
+    #[cfg(test)]
     pub fn set_session_id(&mut self, id: String) {
         self.info.session_id = id;
     }

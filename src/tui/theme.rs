@@ -473,6 +473,7 @@ impl Theme {
     }
 
     /// The color as the theme file wrote it, before depth adaptation.
+    #[cfg(test)]
     pub fn declared(&self, token: Token) -> Color {
         self.declared[token.index()]
     }

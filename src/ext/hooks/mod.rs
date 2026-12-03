@@ -91,21 +91,15 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
 /// The settings that were read come back with them, for the rules, `env`
 /// and other keys.
 ///
-/// This is the single funnel every surface goes through (TUI, sovereign,
-/// gateway, GUI, fleet), so the trust gate lives here rather than at the call
-/// sites: a hook that is never loaded can never fire, on any surface, for any
-/// event. Project-owned files go through the gate once, here, and the bytes it
-/// approved are the bytes that are read. The global `hooks.toml` lives in the
-/// user's own `~/.wizard` and is theirs by construction; only the project
-/// files arrive with a `git clone`, so only they are gated.
+/// Project-owned files go through the trust gate once, here, and the bytes it
+/// approved are the bytes that are read.
 ///
-/// Never prompts, on any surface, ever. This runs again on every agent rebuild
+/// Never prompts, on any surface. This runs again on every agent rebuild
 /// (`/model`, a provider switch, `/fusion`, crash recovery), by which time the
-/// TUI owns the terminal in raw mode behind the alternate screen and a blocking
-/// stdin read would freeze the whole app, so an undecided project is refused
-/// rather than asked about. The question is settled once, earlier, by the
-/// surface that still owns its terminal (`crate::platform::trust::preflight`); by the
-/// time anything gets here the answer is on record and this only reads it.
+/// TUI owns the terminal in raw mode and a blocking stdin read would freeze
+/// it, so an undecided project is refused rather than asked about. The
+/// question is settled once, earlier, by the surface that still owns its
+/// terminal (`crate::platform::trust::preflight`).
 pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
     load_specs_with(
         project_root,

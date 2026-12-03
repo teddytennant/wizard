@@ -107,11 +107,13 @@ impl SpillSink {
 
     /// A sink writing directly into `dir`. Used by tests, which want a
     /// directory they can inspect and delete.
+    #[cfg(test)]
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
     }
 
     /// Where this sink's files land.
+    #[cfg(test)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -156,6 +158,7 @@ pub fn install(sink: SpillSink) {
 }
 
 /// Remove the installed sink, restoring the plain-truncation behaviour.
+#[cfg(test)]
 pub fn clear() {
     *lock() = None;
 }

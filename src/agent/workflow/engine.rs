@@ -24,9 +24,6 @@ use super::store::{self, JournalEntry};
 /// budget.
 pub const DEFAULT_MAX_AGENTS: u32 = 1000;
 
-/// Items one `parallel()` or `pipeline()` call takes.
-pub const MAX_ITEMS: usize = 4096;
-
 /// How many agents run at once by default: `min(16, max(2, cpus - 2))`.
 pub fn default_concurrency() -> usize {
     let cpus = std::thread::available_parallelism().map_or(4, usize::from);

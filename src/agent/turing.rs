@@ -99,6 +99,7 @@ pub enum Row {
 }
 
 impl Row {
+    #[cfg(test)]
     pub fn question(text: impl Into<String>) -> Self {
         Row::Question {
             v: SCHEMA_V,

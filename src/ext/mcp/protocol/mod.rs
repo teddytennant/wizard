@@ -371,6 +371,7 @@ impl McpConnection {
     }
 
     /// Shut down the connection (terminate the child process if stdio).
+    #[cfg(test)]
     pub async fn close(self) -> Result<()> {
         self.shutdown().await;
         Ok(())
@@ -1147,6 +1148,7 @@ impl Connections {
     }
 
     /// An empty manager (no servers configured).
+    #[cfg(test)]
     pub fn empty() -> Self {
         Self {
             connections: Vec::new(),
@@ -1154,6 +1156,7 @@ impl Connections {
     }
 
     /// Number of connected servers.
+    #[cfg(test)]
     pub fn connection_count(&self) -> usize {
         self.connections.len()
     }

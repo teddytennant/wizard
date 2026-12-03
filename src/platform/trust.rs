@@ -376,12 +376,14 @@ fn refused_before(store: &Path, root: &Path) -> bool {
 /// Record `decision` for `project_root`, replacing any previous decision for
 /// the same root. The fingerprint is taken from the surface as it is right
 /// now, which is the surface the user was shown.
+#[cfg(test)]
 pub fn record(project_root: &Path, decision: Decision) -> Result<()> {
     record_at(&store_path()?, project_root, decision)
 }
 
 /// Testable core of [`record`]: takes [`STORE`] and writes to an explicit
 /// store path.
+#[cfg(test)]
 fn record_at(store: &Path, project_root: &Path, decision: Decision) -> Result<()> {
     let _guard = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let fingerprint = Surface::read(project_root).fingerprint();
