@@ -26,16 +26,31 @@ struct Answer {
 
 type Answers = BTreeMap<String, Answer>;
 
+/// The answers on record. A missing file is none; one that cannot be read
+/// or parsed is an error, so [`record`] does not save over it.
+fn try_load(home: &Path) -> anyhow::Result<Answers> {
+    use anyhow::Context as _;
+    let path = home.join(ANSWERS_FILE);
+    match std::fs::read(&path) {
+        Ok(raw) => {
+            serde_json::from_slice(&raw).with_context(|| format!("parsing {}", path.display()))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Answers::new()),
+        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// [`try_load`], with a broken file read as no answers, which only means
+/// asking again.
 fn load(home: &Path) -> Answers {
-    std::fs::read(home.join(ANSWERS_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
+    try_load(home)
+        .inspect_err(|err| tracing::warn!("{err:#}"))
         .unwrap_or_default()
 }
 
-fn save(home: &Path, answers: &Answers) -> std::io::Result<()> {
-    let raw = serde_json::to_vec_pretty(answers).map_err(std::io::Error::other)?;
-    std::fs::write(home.join(ANSWERS_FILE), raw)
+fn save(home: &Path, answers: &Answers) -> anyhow::Result<()> {
+    let raw = serde_json::to_vec_pretty(answers)?;
+    crate::platform::secrets::write_atomic(&home.join(ANSWERS_FILE), &raw)
 }
 
 /// Entry files under an extensions directory, laid out the way pi reads one.
@@ -160,7 +175,13 @@ pub fn preflight(project: &Path) {
 }
 
 fn record(home: &Path, entries: &[PathBuf], run: bool) {
-    let mut answers = load(home);
+    let mut answers = match try_load(home) {
+        Ok(answers) => answers,
+        Err(err) => {
+            tracing::warn!("not saving pi extension answers: {err:#}");
+            return;
+        }
+    };
     for entry in entries {
         answers.insert(
             entry.to_string_lossy().into_owned(),
@@ -171,7 +192,7 @@ fn record(home: &Path, entries: &[PathBuf], run: bool) {
         );
     }
     if let Err(err) = save(home, &answers) {
-        tracing::warn!("couldn't save pi extension answers: {err}");
+        tracing::warn!("couldn't save pi extension answers: {err:#}");
     }
 }
 
@@ -209,5 +230,15 @@ mod tests {
         record(home.path(), std::slice::from_ref(&multi), false);
         assert!(undecided_here().is_empty());
         assert!(!approved(home.path(), project.path()).contains(&multi));
+    }
+
+    #[test]
+    fn a_broken_answers_file_is_not_saved_over() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(ANSWERS_FILE);
+        let broken = "{\"/p/one.ts\": {\"sha256\": \"ab\", \"run\": true},";
+        std::fs::write(&file, broken).unwrap();
+        record(home.path(), &[PathBuf::from("/p/two.ts")], true);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
     }
 }
