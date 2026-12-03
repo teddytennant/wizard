@@ -414,14 +414,7 @@ impl Tool for WriteFileTool {
     }
 
     fn description(&self) -> &str {
-        r#"Create or overwrite a file with the given content, creating parent directories as needed.
-
-Tips:
-- Use for new files or full rewrites; prefer `edit_file` for surgical changes.
-- Write required deliverables as soon as you know the path and a schema-valid payload — do not defer the only required output to a narration-only final turn.
-- When a verification script already found the answer, write the file in that same step.
-- Copy a demonstration schema exactly (key names, types, casing), and use only the IDs and labels the task lists.
-- When multiple answers or IDs are required, write them all."#
+        r#"Create or overwrite a file with the given content, creating parent directories as needed. Use it for new files and full rewrites; `edit_file` or `apply_patch` for changes to part of a file."#
     }
 
     fn parameters(&self) -> Value {

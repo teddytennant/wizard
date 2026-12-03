@@ -43,33 +43,32 @@ pub const SECTIONS: &[Section] = &[
     Section {
         id: "codebase",
         question: "The request is to change code in an existing project: fix a bug, add or change a feature, refactor, or write tests.",
-        parts: &["## Changing an existing codebase"],
+        parts: &["## Editing"],
     },
     Section {
         id: "deliverables",
         question: "The request asks for a result to be written to a named output file, or in a stated format, schema or list of allowed IDs or labels.",
         parts: &[
-            "## Required deliverables first",
-            "- When the instruction lists allowed IDs",
-            "- Match demonstration schemas",
-            "- If multiple answers or IDs",
-            "- For JSON/JSONL/fixed-format files",
+            "## Deliverables",
+            "- When it lists allowed IDs",
+            "- Copy a shown example's schema",
+            "- When several answers are asked for",
         ],
     },
     Section {
         id: "services",
         question: "The request needs a server, daemon, virtual machine or other long-running process to be started and left running after the work is done.",
-        parts: &["## Durable services"],
+        parts: &["## Services and long jobs"],
     },
     Section {
         id: "native-install",
         question: "The request involves building or installing a package from its source, or compiling a native extension (C, C++, Cython, Fortran or Rust) so that it can be imported.",
-        parts: &["## Install-from-source / native extensions"],
+        parts: &["## Installing from source"],
     },
     Section {
         id: "images",
         question: "The request involves looking at an image, screenshot, photo, diagram or chart to answer or act on it.",
-        parts: &["- Images and screenshots"],
+        parts: &["## Images"],
     },
 ];
 
@@ -413,30 +412,27 @@ mod tests {
     fn a_dropped_section_goes_whole_and_takes_nothing_else_with_it() {
         let core = sovereign_with(&[]);
         for gone in [
-            "## Durable services",
+            "## Services and long jobs",
             "nohup",
-            "## Install-from-source",
+            "## Installing from source",
             "site-packages",
-            "## Changing an existing codebase",
-            "## Required deliverables first",
-            "demonstration schemas",
-            "multiple answers or IDs",
-            "json.loads",
-            "Images and screenshots",
+            "## Editing",
+            "## Deliverables",
+            "allowed IDs",
+            "schema literally",
+            "several answers",
+            "## Images",
             "counting",
         ] {
             assert!(!core.contains(gone), "{gone:?} survived");
         }
         for kept in [
             "You are Wizard in sovereign mode",
-            "## Contract fidelity",
-            "- If a file is forbidden to modify",
-            "## Verify before finishing",
-            "- Do not claim success without evidence",
-            "## Efficiency",
-            "- Install needed tools early",
-            "## Editing discipline",
-            "- `old_string` must match exactly and uniquely.",
+            "## The request is the spec",
+            "- Never edit, rename or delete a file",
+            "## Done means checked",
+            "- Verify by running things",
+            "install and use it",
         ] {
             assert!(core.contains(kept), "{kept:?} was lost");
         }
@@ -444,13 +440,15 @@ mod tests {
         assert!(core.len() * 10 < SOVEREIGN_SYSTEM_PROMPT.len() * 7);
 
         let one = sovereign_with(&["services"]);
-        assert!(one.contains("## Durable services") && one.contains("nohup"));
-        assert!(!one.contains("## Install-from-source"));
+        assert!(one.contains("## Services and long jobs") && one.contains("nohup"));
+        assert!(!one.contains("## Installing from source"));
         assert_eq!(
-            section_text(&["images"]).lines().next(),
-            Some("- Images and screenshots: `read_file` returns the image. Look at it; don't")
+            section_text(&["images"]).lines().nth(1),
+            Some(
+                "- `read_file` on an image returns the image. Look at it; don't infer its content"
+            )
         );
-        assert!(section_text(&["services"]).ends_with("cleaned up when the agent ends."));
+        assert!(section_text(&["services"]).ends_with("for jobs you will wait on or stop."));
     }
 
     #[test]

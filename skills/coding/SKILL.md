@@ -77,8 +77,9 @@ Critical path (timeouts fail — avoid inventory greps after green):
 
 ## Editing rules
 
-- `read_file` immediately before every `edit_file`; match whitespace exactly.
-- On missing/ambiguous `old_string`, re-read and retry with more context — never guess.
+- `read_file` before your first `edit_file` to a file, then edit from what you
+  have seen; match whitespace exactly.
+- On missing/ambiguous `old_string`, re-read and retry with more context; never guess.
 - Never fabricate unread file contents. Match local style. No placeholder stubs
   or `TODO` in finished work.
 

@@ -25,12 +25,10 @@ impl Tool for CompactTool {
     }
 
     fn description(&self) -> &str {
-        "Summarize older conversation history into a progress note right now \
-         (keeps the recent tail verbatim). Runs mid-turn on every surface — \
-         TUI, GUI, headless, and gateway — so prefer this over \
-         `run_command` `/compact` (which only queues until the turn ends, and \
-         is unavailable headless). Call after a long investigation, a finished \
-         sub-goal, or when a pressure signal is elevated/high. No parameters."
+        "Summarize older conversation history into a progress note now, keeping \
+         the recent tail verbatim. Works mid-turn in every mode, unlike `/compact`. \
+         Use it after a long investigation, a finished sub-goal, or when the \
+         context pressure line says elevated or higher. No parameters."
     }
 
     fn parameters(&self) -> Value {

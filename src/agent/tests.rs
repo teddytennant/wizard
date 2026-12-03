@@ -4861,9 +4861,9 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let notices = routed_turn(&mut agent, "make the pricing page nicer on phones").await;
     let routed = agent.history[0].text();
     assert!(routed.len() < unrouted.len());
-    assert!(routed.contains("## Changing an existing codebase"));
-    assert!(!routed.contains("## Durable services"));
-    assert!(!routed.contains("## Install-from-source"));
+    assert!(routed.contains("## Editing"));
+    assert!(!routed.contains("## Services and long jobs"));
+    assert!(!routed.contains("## Installing from source"));
     assert!(routed.contains("## Skills for this task"));
     assert!(routed.contains("### frontend\n\n- Use the design tokens."));
     assert!(!routed.contains("Tag after the changelog"));
@@ -4955,7 +4955,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     let note = second.last().unwrap();
     assert_eq!(note.role, Role::System);
     assert!(note.text().starts_with("[routing] "));
-    assert!(note.text().contains("## Durable services"));
+    assert!(note.text().contains("## Services and long jobs"));
     assert!(
         note.text()
             .contains("### release\n\n- Tag after the changelog.")
