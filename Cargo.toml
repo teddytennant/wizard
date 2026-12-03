@@ -4,7 +4,7 @@ version = "2026.12.3"
 edition = "2024"
 # `AND`, not `OR`. This is not a dual-licensed crate offering the recipient a
 # choice: Wizard's own code is MIT, and the terminal-UI ports listed in NOTICE
-# (`src/tui/ui/codex.rs`, `src/tui/ui/grok/mod.rs`, `src/tui/ui/mod.rs`, `src/tui/skin/blend.rs`,
+# (`src/tui/ui/looks/codex.rs`, `src/tui/ui/looks/grok/mod.rs`, `src/tui/ui/mod.rs`, `src/tui/skin/blend.rs`,
 # `src/tui/skin/motion.rs`, `src/tui/skin/layout.rs`) came from Apache-2.0 upstreams and
 # stay under Apache-2.0 wherever they go. A binary built from this tree
 # therefore carries both sets of terms at once, and both license files ship
@@ -192,7 +192,7 @@ provider-openai = []
 # was a struct and a string is the flag this file already refuses to ship for a
 # credential variant.
 #
-# What stays in core when this is left out is `src/ext/mcp.rs`: the `mcp.toml`
+# What stays in core when this is left out is `src/ext/mcp/mod.rs`: the `mcp.toml`
 # format, the two traits and the `McpManager` four surfaces hold. The format
 # because `wizard import-claude` writes one, `/evolve` upserts into one and
 # `wizard doctor` lists one, none of which dials a server — the `[web]` rule

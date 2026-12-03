@@ -2,7 +2,7 @@
 -- installer for their variant.
 --
 -- This was two files. `src/tools/publish.rs` was a twenty-line adapter that
--- parsed one argument and formatted one string, and `src/evolve/publish.rs`
+-- parsed one argument and formatted one string, and `src/ext/evolve/publish.rs`
 -- was the body: nine steps, every one of them an argv, an exit code and a
 -- message. `docs/plugins.md` named that body "the most Lua-shaped in the tree"
 -- before the bridge existed to move it, and this is that move. Porting only
@@ -196,7 +196,7 @@ end
 ---
 --- Best-effort, and a failure is not the user's problem: the fork exists and
 --- the one-liner is in their hands whether or not a line reached a log. The
---- `event` key is the discriminator `read_events` in `src/evolve/mod.rs`
+--- `event` key is the discriminator `read_events` in `src/ext/evolve/mod.rs`
 --- already skips on, so this line is a record with no reader today and must
 --- stay one that does not break the reader it has.
 local function log_publish(record)
@@ -214,7 +214,7 @@ local function log_publish(record)
   end
   -- One write for the record and its newline. Two writes under `O_APPEND` is
   -- how two processes logging at the same moment interleave into a line
-  -- neither of them wrote, which is what `append_line` in `src/evolve/mod.rs`
+  -- neither of them wrote, which is what `append_line` in `src/ext/evolve/mod.rs`
   -- exists to explain.
   handle:write(line .. "\n")
   handle:close()

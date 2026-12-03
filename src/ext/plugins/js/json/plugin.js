@@ -11,14 +11,14 @@
 //
 // **JSON is JavaScript's value model, and it is not Lua's.** Lua has one table
 // type, so `[]` and `{}` are the same value and a serializer has to guess.
-// `src/kernel/lua/host.rs` carries an `object_schema` repair for the half of
+// `src/ext/kernel/lua/host.rs` carries an `object_schema` repair for the half of
 // that it can fix and a note saying the other half is unfixable: "a plugin
 // that genuinely needs an empty JSON array somewhere still cannot write one."
 // A tool whose entire job is to read a JSON document, select part of it, and
 // hand that part back *unchanged* cannot be written on top of a value model
 // that rewrites `{"tags": []}` into `{"tags": {}}` on the way through. In
 // JavaScript there is nothing to get right: `JSON.parse` and `JSON.stringify`
-// are the round trip, and `src/kernel/js/convert.rs` preserves both shapes
+// are the round trip, and `src/ext/kernel/js/convert.rs` preserves both shapes
 // across the host boundary.
 //
 // The second reason is smaller and still real: the query walk below is about
