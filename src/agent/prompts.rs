@@ -1783,7 +1783,7 @@ mod tests {
     /// read-the-docs rules cost ~120 tokens once and took a 14-task run on
     /// Claude Haiku from 8.3 model calls and 158k prompt tokens a task to 6.5
     /// and 113k, with the same pass rate.
-    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2298)];
+    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2020)];
 
     /// The assembled prompt for a default configuration, as
     /// `Agent::compose_system_prompt` builds it: the composed base, plus the
