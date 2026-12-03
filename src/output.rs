@@ -444,7 +444,7 @@ impl EventSink for TextSink {
                 self.spinner
                     .println(&crate::tools::todo::summary_line(&items));
             }
-            AgentEvent::TaskStarted { .. } => {}
+            AgentEvent::TaskStarted { .. } | AgentEvent::UserMessageRead(_) => {}
             AgentEvent::TaskFinished {
                 id,
                 command,

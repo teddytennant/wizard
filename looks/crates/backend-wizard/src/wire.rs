@@ -700,6 +700,25 @@ pub fn wizard_notice(chunk: &str) -> Option<(NoticeLevel, String)> {
     Some((level, rest.to_string()))
 }
 
+/// The rows of a `_wizard/subagents` notification.
+pub fn subagents(params: &Value) -> Vec<agent_core::Subagent> {
+    let rows = params.get("subagents").and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .map(|row| agent_core::Subagent {
+            name: str_of(row, "name").to_string(),
+            activity: str_of(row, "activity").to_string(),
+            background: row.get("background").and_then(Value::as_bool) == Some(true),
+            started: row.get("started").and_then(Value::as_u64).unwrap_or(0),
+            ended: row.get("ended").and_then(Value::as_u64),
+            failed: row
+                .get("failed")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -55,7 +55,8 @@ pub fn draw(buf: &mut Buffer, app: &mut App) -> u16 {
         h as usize
     };
     let chips = if app.pastes.is_empty() { 0 } else { 1 };
-    let fixed = n + 2 + above + spinner + between.len() + chips;
+    let runs = agent_core::subagents::lines(&app.subagents, (w as usize).saturating_sub(2));
+    let fixed = n + 2 + above + spinner + between.len() + runs.len() + chips;
     let footer_h = footer.len().min(cap.saturating_sub(fixed).max(1));
     let total = (fixed + footer_h).min(h as usize);
     let top = h - total as u16;
@@ -73,6 +74,10 @@ pub fn draw(buf: &mut Buffer, app: &mut App) -> u16 {
     }
     for row in &between {
         blit(buf, 0, y, row);
+        y += 1;
+    }
+    for row in &runs {
+        put(buf, 2, y, row, th.dim());
         y += 1;
     }
     match &menu {

@@ -1244,10 +1244,13 @@ impl SpawnSubagentTool {
             "Delegate a self-contained sub-task to an isolated subagent. It runs its own \
              loop with a fresh context and scoped tools, then returns one final report — \
              intermediate steps never enter your context.\n\n\
-             Default to `background: true` (returns immediately; progress streams; report \
-             lands when done). Use synchronous only when you need the report in this same \
-             turn. Don't delegate trivial one-tool actions, work that needs the user \
-             mid-flight, or a task you can't fully describe.\n\n\
+             Pass `background: true` unless you need the report in this same turn: the \
+             call returns at once, the user sees the progress, and the report is added to \
+             your context when the subagent finishes. With nothing else to do until then, \
+             call `subagent_status` with `wait: true`; don't sleep and check. Without \
+             `background` the call blocks until the report is back. Don't delegate trivial \
+             one-tool actions, work that needs the user mid-flight, or a task you can't \
+             fully describe.\n\n\
              `task` is the ONLY context the subagent gets besides its own prompt — goal, \
              paths, constraints, and exactly what to report back. One well-scoped task \
              beats a chain of follow-ups.\n\n\
@@ -1302,9 +1305,9 @@ impl Tool for SpawnSubagentTool {
                 "task": { "type": "string", "description": "Self-contained task description with all needed context" },
                 "background": {
                     "type": "boolean",
-                    "description": "Run detached and return immediately instead of waiting for \
-                        the report. Default false. Set true for self-contained, non-blocking \
-                        delegation — the common case — so the user isn't stuck waiting on you."
+                    "description": "true: return at once; the report is added to your \
+                        context when the subagent finishes. false or omitted: block until \
+                        the report is back."
                 }
             },
             "required": ["subagent", "task"]
@@ -1457,9 +1460,9 @@ impl Tool for SpawnSubagentTool {
             }
             ctx.subagents.attach(id, fut);
             return Ok(ToolOutput::ok(format!(
-                "Delegated to subagent '{name}' (#{id}): {}.\nRunning in the background — \
-                 you'll see its progress as it works, and the report lands in your context \
-                 once it's done.",
+                "Delegated to subagent '{name}' (#{id}): {}.\nRunning in the background. Its \
+                 report is added to your context when it finishes. To wait for it, call \
+                 subagent_status with id {id} and wait: true.",
                 args.task
             )));
         }

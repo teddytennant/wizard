@@ -438,6 +438,8 @@ pub struct App {
     pub dialogs: DialogStack,
     /// Permissions and questions waiting for an answer; the first one is shown.
     pub asks: std::collections::VecDeque<dialogs::ask::Ask>,
+    /// Keeps what was being typed from answering a prompt that opens under it.
+    pub quiet: agent_core::quiet::Quiet,
     /// Questions answered or dismissed, for whoever sent them (`agent-core` has no event or
     /// request for questions, so nothing here is sent to the backend).
     pub question_results: Vec<dialogs::ask::AskOutcome>,
@@ -562,6 +564,7 @@ impl App {
             prompt,
             dialogs: DialogStack::default(),
             asks: std::collections::VecDeque::new(),
+            quiet: Default::default(),
             question_results: Vec::new(),
             toasts: ToastState::default(),
             scroll: ScrollState::new(),
@@ -941,6 +944,9 @@ impl App {
                 self.menu = agent_core::commands::menu(c, &self.extras);
             }
             Event::Permission(req) => {
+                if self.asks.is_empty() {
+                    self.quiet.opened();
+                }
                 let p = dialogs::ask::PermissionPrompt::new(req.clone());
                 self.asks
                     .push_back(dialogs::ask::Ask::Permission(Box::new(p)));
@@ -1277,11 +1283,15 @@ impl App {
             AskOutcome::Stay => {}
             AskOutcome::Send(r) => {
                 self.asks.pop_front();
+                // the next prompt in line has only now come on screen
+                self.quiet.opened();
                 self.send(r);
                 self.scroll.to_bottom();
             }
             o => {
                 self.asks.pop_front();
+                // the next prompt in line has only now come on screen
+                self.quiet.opened();
                 self.question_results.push(o);
                 // only the newest answers are ever read; do not keep every one
                 if self.question_results.len() > 16 {
@@ -1334,7 +1344,12 @@ impl App {
             // The palette stays reachable; everything else is for the prompt that is waiting.
             let palette = self.keymap.resolve(false, &key) == Resolve::Action(Action::Palette);
             if !palette {
-                self.ask_key(key);
+                // Esc and Ctrl+C refuse at once; any other key waits for a quiet moment.
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let refuses = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c'));
+                if refuses || self.quiet.allows() {
+                    self.ask_key(key);
+                }
                 return;
             }
         }
@@ -1549,7 +1564,9 @@ impl App {
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
         if let (Some(a), false) = (self.asks.front_mut(), self.dialogs.is_open()) {
-            a.handle_paste(text);
+            if self.quiet.allows() {
+                a.handle_paste(text);
+            }
         } else if self.dialogs.is_open() {
             let out = match self.dialogs.top_mut() {
                 Some(d) => d.handle_paste(text),

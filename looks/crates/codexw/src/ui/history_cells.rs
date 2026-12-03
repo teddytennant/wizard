@@ -625,6 +625,8 @@ impl ChatLog {
                 self.flush_all(&mut out);
                 out.push(Box::new(ErrorCell { text: msg.clone() }));
             }
+            // the user's message comes next, after what the agent had written when it read it
+            Event::Steered { read: true, .. } => self.flush_all(&mut out),
             _ => {}
         }
         out

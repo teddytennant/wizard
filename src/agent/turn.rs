@@ -1202,6 +1202,12 @@ pub(super) async fn drain_background(host: &mut impl Host, sink: &Sink) {
     }
     let mail = host.ctx().inbox.take();
     for message in mail {
+        if message.from == crate::tools::subagent_tasks::FROM_USER {
+            host.push(ChatMessage::user(message.text.clone()));
+            sink.turn_event(AgentEvent::UserMessageRead(message.text))
+                .await;
+            continue;
+        }
         host.push(ChatMessage::system(format!(
             "[message from {}] {}",
             message.from, message.text
