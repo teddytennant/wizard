@@ -4158,8 +4158,8 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 
     // Accessor -> the file that must take it before a turn starts.
     let wiring = [
-        ("subagent_registry()", "app/runtime.rs"),
-        ("task_registry()", "app/runtime.rs"),
+        ("subagent_registry()", "tui/app/runtime.rs"),
+        ("task_registry()", "tui/app/runtime.rs"),
     ];
 
     for (accessor, expected) in wiring {

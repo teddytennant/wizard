@@ -12,11 +12,11 @@ only as one.
 
 ## What a skin controls
 
-An in-process skin is a static table (`Chrome` in `src/skin/mod.rs`) that sets:
+An in-process skin is a static table (`Chrome` in `src/tui/skin/mod.rs`) that sets:
 
 | Part | What it sets |
 |------|--------------|
-| Blocks | For each kind of transcript entry (`user`, `assistant`, `thinking`, `tool`, `notice`): the accent column, the left and right pads, vertical padding, background tint, and the marker in front of the content (`src/skin/layout.rs`) |
+| Blocks | For each kind of transcript entry (`user`, `assistant`, `thinking`, `tool`, `notice`): the accent column, the left and right pads, vertical padding, background tint, and the marker in front of the content (`src/tui/skin/layout.rs`) |
 | Tool cards | The status glyphs, the label grammar (`bash …` or `Ran …`), and the arm the output hangs off (`└`) |
 | Composer | Framed with rules, a box, or nothing; the prompt glyph |
 | Welcome | Which of three home screens |
@@ -81,11 +81,11 @@ Ported from `codex-rs/tui/src/` into the in-process skin:
 
 | Upstream | Here |
 |---|---|
-| `color.rs`: `blend`, `is_light` | `src/skin/blend.rs` |
-| `style.rs`: `user_message_bg_rgb`'s alphas (white at 0.12 over dark, black at 0.04 over light) | `src/skin/blend.rs::Tint` |
-| `shimmer.rs`: the sweeping band (raised cosine, half-width 5, 10 columns of lead-in and out, the DIM/normal/BOLD fallback) | `src/skin/motion.rs::shimmer` |
-| `render/line_utils.rs`: `prefix_lines`, and the wrap-then-prefix order | `src/ui/mod.rs::prefix_rows` |
-| `exec_cell/render.rs`: the `  └ ` output arm and the head/tail elision | `src/ui/mod.rs::tool_card_lines` |
+| `color.rs`: `blend`, `is_light` | `src/tui/skin/blend.rs` |
+| `style.rs`: `user_message_bg_rgb`'s alphas (white at 0.12 over dark, black at 0.04 over light) | `src/tui/skin/blend.rs::Tint` |
+| `shimmer.rs`: the sweeping band (raised cosine, half-width 5, 10 columns of lead-in and out, the DIM/normal/BOLD fallback) | `src/tui/skin/motion.rs::shimmer` |
+| `render/line_utils.rs`: `prefix_lines`, and the wrap-then-prefix order | `src/tui/ui/mod.rs::prefix_rows` |
+| `exec_cell/render.rs`: the `  └ ` output arm and the head/tail elision | `src/tui/ui/mod.rs::tool_card_lines` |
 | `bottom_pane/chat_composer.rs`: the unframed composer, `LIVE_PREFIX_COLS = 2`, the bold and dim `›` prompt | `ComposerFrame::Bare` |
 | `status_indicator_widget.rs`: `Working (… • esc to interrupt)` | `BusyStyle::Working` |
 
@@ -118,9 +118,9 @@ Ported from `crates/codegen/`:
 
 | Upstream | Here |
 |---|---|
-| `xai-grok-pager/src/scrollback/layout.rs`: the accent, pad, content, pad columns and their widths (left 2, right 2; the doc comment there says 1 and is stale) | `src/skin/layout.rs` |
-| `xai-grok-pager/src/scrollback/scrollback_pane.rs`: the `┃` accent column down a block's full height | `src/skin/layout.rs::decorate` |
-| `xai-grok-pager-render/src/theme/tokyonight.rs`: `wave_brightness`, `pulse_brightness` | `src/skin/motion.rs::wave`, `::pulse` |
+| `xai-grok-pager/src/scrollback/layout.rs`: the accent, pad, content, pad columns and their widths (left 2, right 2; the doc comment there says 1 and is stale) | `src/tui/skin/layout.rs` |
+| `xai-grok-pager/src/scrollback/scrollback_pane.rs`: the `┃` accent column down a block's full height | `src/tui/skin/layout.rs::decorate` |
+| `xai-grok-pager-render/src/theme/tokyonight.rs`: `wave_brightness`, `pulse_brightness` | `src/tui/skin/motion.rs::wave`, `::pulse` |
 | `theme/groknight.rs`: the neutral-gray base with violet and steel accents | `assets/themes/grok.toml` (approximated in xterm-256) |
 
 Two differences from Grok Build, both so meaning never rests on hue alone: upstream shows tool

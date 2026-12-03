@@ -9,7 +9,7 @@
 //! The module is split into **pure parsing/mapping** (fully unit-tested
 //! without touching the filesystem) and a thin [`run_import`] orchestrator that
 //! does the actual IO. Both the blocking onboarding TUI
-//! ([`crate::onboarding`]) and the in-app `/settings` menu call [`run_import`],
+//! ([`crate::tui::onboarding`]) and the in-app `/settings` menu call [`run_import`],
 //! so the import behaves identically wherever it is triggered.
 //!
 //! Claude Code's *conversations* are a separate concern with a separate,

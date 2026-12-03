@@ -538,18 +538,23 @@ pub fn check_platform() -> Check {
 /// is a fact about the host, not a fault, and the UI never encodes meaning in
 /// colour alone.
 ///
-/// [`ColorDepth::from_env`]: crate::theme::ColorDepth::from_env
+/// [`ColorDepth::from_env`]: crate::tui::theme::ColorDepth::from_env
 pub fn check_color_depth() -> Check {
-    let depth = crate::theme::ColorDepth::detect();
-    let set: Vec<String> = ["NO_COLOR", crate::theme::ENV_COLOR, "COLORTERM", "TERM"]
-        .into_iter()
-        .filter_map(|name| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .map(|value| format!("{name}={value}"))
-        })
-        .collect();
+    let depth = crate::tui::theme::ColorDepth::detect();
+    let set: Vec<String> = [
+        "NO_COLOR",
+        crate::tui::theme::ENV_COLOR,
+        "COLORTERM",
+        "TERM",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("{name}={value}"))
+    })
+    .collect();
     let detail = if set.is_empty() {
         "nothing in the environment says otherwise".to_string()
     } else {
@@ -2429,7 +2434,7 @@ mod tests {
         assert!(
             check
                 .detail
-                .starts_with(crate::theme::ColorDepth::detect().label()),
+                .starts_with(crate::tui::theme::ColorDepth::detect().label()),
             "{}",
             check.detail
         );

@@ -52,7 +52,7 @@ fn main() {
     // the process's stderr, the printed message is often never seen at all.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        wizard::app::restore_terminal_best_effort();
+        wizard::tui::app::restore_terminal_best_effort();
         wizard::platform::logging::log_panic(info);
         default_hook(info);
     }));
@@ -66,7 +66,7 @@ fn main() {
         Err(err) => {
             // Make sure the error lands on a sane terminal even when the TUI
             // errored out mid-frame.
-            wizard::app::restore_terminal_best_effort();
+            wizard::tui::app::restore_terminal_best_effort();
             eprintln!("error: {err:#}");
             1
         }

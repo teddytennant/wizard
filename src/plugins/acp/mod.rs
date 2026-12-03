@@ -88,7 +88,7 @@ mod models;
 mod subagents;
 
 use crate::permissions::PermissionMode;
-use crate::skin::handoff::Handoff;
+use crate::tui::skin::handoff::Handoff;
 use models::{Catalog, Selection};
 
 /// Cap on a tool result's text streamed to the editor, so a huge file read or

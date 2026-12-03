@@ -154,7 +154,7 @@ use crate::tools::registry::ToolRegistry;
 /// `McpManager` dials through. They are the reason
 /// `docs/plugins.md`'s first rule is a rule rather than an observation —
 /// `src/lib.rs` used to call `native::run`, `acp::run`, `fleet::run`,
-/// `gateway::run` and `mesh::cli::run` by name, and `src/app/` held a
+/// `gateway::run` and `mesh::cli::run` by name, and `src/tui/app/` held a
 /// `MeshTee` in a field.
 //
 // Built by pushing rather than as a `vec![]` literal because every line is
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(
             kernel
                 .services()
-                .inject_as::<crate::app::TeeFactory>(crate::app::tee::SESSION_TEE)
+                .inject_as::<crate::tui::app::TeeFactory>(crate::tui::app::tee::SESSION_TEE)
                 .is_some(),
             has_mesh,
             "the session tee"

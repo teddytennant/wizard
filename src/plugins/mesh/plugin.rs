@@ -12,8 +12,8 @@
 //!   [`Subcommand`] for the reason `wizard gui` is an
 //!   [`Entrypoint`](crate::entrypoint::Entrypoint): it runs before there is a
 //!   session, takes arguments core cannot type, and returns an exit code.
-//! - [`tee::SESSION_TEE`](crate::app::tee::SESSION_TEE) is the factory
-//!   [`App`](crate::app::App) opens a session's tee from. It is a service
+//! - [`tee::SESSION_TEE`](crate::tui::app::tee::SESSION_TEE) is the factory
+//!   [`App`](crate::tui::app::App) opens a session's tee from. It is a service
 //!   rather than an event handler because a tee is a *live object* with a
 //!   lifetime — bound socket, running mDNS, a `leave` that has to say goodbye
 //!   — and an event handler is a callback with nowhere to keep one.
@@ -33,9 +33,9 @@
 //! default-off posture the mesh has always had: nothing here is a reason for a
 //! wizard that was merely started to be on the network.
 
-use crate::app::tee;
 use crate::entrypoint::{self, Subcommand};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::tui::app::tee;
 
 /// The P2P mesh, as a plugin.
 ///
@@ -114,7 +114,7 @@ impl Plugin for MeshPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::TeeFactory;
+    use crate::tui::app::TeeFactory;
 
     /// `apply` registers both halves, under the names core looks up. A kernel
     /// of its own rather than the process one, so this still means something

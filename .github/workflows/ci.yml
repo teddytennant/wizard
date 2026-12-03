@@ -398,7 +398,7 @@ jobs:
   # `#[cfg(not(unix))]` arm beside them (the llama.cpp plugin's process group,
   # src/platform/trust.rs, src/platform/logging.rs, src/platform/credentials.rs and src/config.rs are
   # unpaired), plus a live `#[cfg(target_os = "windows")]` clipboard path in
-  # src/app/paste.rs that the platform layer does not know about at all.
+  # src/tui/app/paste.rs that the platform layer does not know about at all.
   # Finishing F4 (extract the platform layer) is what makes the port one entry
   # here; budget for that first, not for one `include:`.
   #

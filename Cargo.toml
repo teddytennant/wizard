@@ -4,8 +4,8 @@ version = "2026.12.3"
 edition = "2024"
 # `AND`, not `OR`. This is not a dual-licensed crate offering the recipient a
 # choice: Wizard's own code is MIT, and the terminal-UI ports listed in NOTICE
-# (`src/ui/codex.rs`, `src/ui/grok/mod.rs`, `src/ui/mod.rs`, `src/skin/blend.rs`,
-# `src/skin/motion.rs`, `src/skin/layout.rs`) came from Apache-2.0 upstreams and
+# (`src/tui/ui/codex.rs`, `src/tui/ui/grok/mod.rs`, `src/tui/ui/mod.rs`, `src/tui/skin/blend.rs`,
+# `src/tui/skin/motion.rs`, `src/tui/skin/layout.rs`) came from Apache-2.0 upstreams and
 # stay under Apache-2.0 wherever they go. A binary built from this tree
 # therefore carries both sets of terms at once, and both license files ship
 # beside it: LICENSE-MIT and LICENSE-APACHE.
@@ -46,7 +46,7 @@ categories = [
 #
 # Deliberately narrow, because one thing under `assets/` is compiled *into*
 # the binary and excluding it breaks the build rather than slimming it:
-# `assets/themes/*.toml` is `include_str!`d by `src/theme.rs`. `build.rs`,
+# `assets/themes/*.toml` is `include_str!`d by `src/tui/theme.rs`. `build.rs`,
 # `WIZARD.md` (`include_str!` in `src/agent/prompts.rs` and `src/tools/manual.rs`)
 # and `wizard-release.pub` (`include_str!` in `src/platform/update.rs`) are all load-bearing
 # too and stay in. Check for a new `include_bytes!`/`include_str!` before adding a
@@ -241,7 +241,7 @@ tool-web = []
 #
 # Leaving it out costs two tools and nothing else: the registry does not hold
 # them, so the model is not told about them. `git` itself is still what the
-# `/diff` sidebar and the GUI shell out to; those are `src/app/command.rs` and
+# `/diff` sidebar and the GUI shell out to; those are `src/tui/app/command.rs` and
 # `src/plugins/gui/git.rs` and have never gone through the tool.
 tool-git = []
 
@@ -350,7 +350,7 @@ unicode-width = "0.2"
 # Inline/display `$math$` → readable Unicode for the TUI (no TeX engine).
 unicodeit = "0.2"
 
-# Images in the TUI transcript (`src/image_view.rs`): terminal capability
+# Images in the TUI transcript (`src/tui/image_view.rs`): terminal capability
 # detection plus the kitty / sixel / iTerm2 encoders, with unicode half-blocks
 # as the universal floor. On the 10.x line to match ratatui 0.30 — 9.x still
 # pins ratatui 0.29 and would link a second copy, making its widgets untypeable

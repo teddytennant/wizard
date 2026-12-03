@@ -27,7 +27,7 @@
 //! A [`TranscriptItem`] carries the conversation, not a decision about how to
 //! draw it. Collapse state, markdown wrapping, summary lines, glyphs and colors
 //! all stay with the surface, which projects these items into its own row type
-//! (fold flags in [`crate::app::TranscriptView`] for the TUI). That is the
+//! (fold flags in [`crate::tui::app::TranscriptView`] for the TUI). That is the
 //! seam that lets one model serve several renderers without any of them
 //! leaking into the others.
 //!
@@ -49,7 +49,7 @@
 //! # Telling a renderer what moved
 //!
 //! Two surfaces now keep per-item view state next to these items — the TUI's
-//! fold flags ([`crate::app::TranscriptView`]), and whatever the native GUI
+//! fold flags ([`crate::tui::app::TranscriptView`]), and whatever the native GUI
 //! caches per row. Both need to know what the last mutation did without
 //! diffing the whole list, so every mutating entry point bumps
 //! [`TranscriptModel::revision`] and records a [`Change`].

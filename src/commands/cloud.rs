@@ -94,7 +94,7 @@ fn artifacts(args: &str) -> Result<String, String> {
 
 async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
     if args == "stop" {
-        return if crate::voice::stop() {
+        return if crate::tui::voice::stop() {
             surface.notice(
                 "stopping the recording; the text arrives in the composer in a moment".into(),
             );
@@ -102,9 +102,9 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
             surface.error("not recording".into());
         };
     }
-    let config = crate::voice::VoiceConfig::load();
+    let config = crate::tui::voice::VoiceConfig::load();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = crate::voice::detect(&config, &path, dirs::home_dir().as_deref());
+    let found = crate::tui::voice::detect(&config, &path, dirs::home_dir().as_deref());
     if args == "status" || args == "setup" {
         let mut text = format!("voice dictation\n{}", found.report());
         text.push_str(&match found.missing() {
@@ -134,7 +134,7 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
             "dictation puts text in the terminal UI's composer, and this surface has none".into(),
         );
     };
-    if crate::voice::is_recording() {
+    if crate::tui::voice::is_recording() {
         return surface.error("already recording; /voice stop ends it".into());
     }
     surface.notice(format!(
@@ -143,8 +143,8 @@ async fn voice<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S) {
         plan.transcriber.name()
     ));
     tokio::spawn(async move {
-        use crate::event::Event;
-        match crate::voice::dictate(&plan, seconds).await {
+        use crate::tui::event::Event;
+        match crate::tui::voice::dictate(&plan, seconds).await {
             Ok(text) => {
                 let _ = composer.send(Event::Notice(format!("heard: {text}"))).await;
                 let _ = composer.send(Event::Paste(text)).await;

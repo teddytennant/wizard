@@ -592,12 +592,12 @@ impl CommandSurface for AcpSurface<'_> {
             .ui
             .skin
             .as_deref()
-            .and_then(crate::skin::Skin::from_key)
+            .and_then(crate::tui::skin::Skin::from_key)
             .unwrap_or_default();
         let Some(name) = name else {
-            return self.say(crate::skin::listing(saved));
+            return self.say(crate::tui::skin::listing(saved));
         };
-        let Some(skin) = crate::skin::Skin::from_key(&name) else {
+        let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
             return self.say(format!("error: unknown skin '{name}'. /ui lists them."));
         };
         if config.ui.skin.is_some() && skin == saved {
@@ -605,7 +605,7 @@ impl CommandSurface for AcpSurface<'_> {
         }
         config.ui.skin = Some(skin.key().to_string());
         let session = self.agent.session();
-        let handoff = crate::skin::handoff::Handoff {
+        let handoff = crate::tui::skin::handoff::Handoff {
             session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
             provider: self.selection.provider.clone(),
             model: self.selection.model.clone(),
@@ -631,7 +631,7 @@ impl CommandSurface for AcpSurface<'_> {
     async fn toggle_panel(&mut self, panel: Panel) {
         match panel {
             Panel::Diff => {
-                let text = match crate::app::git_diff_text(&self.cwd).await {
+                let text = match crate::tui::app::git_diff_text(&self.cwd).await {
                     Ok(text) => super::truncate(&text, ANSWER_CAP),
                     Err(err) => format!("could not read git diff: {err:#}"),
                 };

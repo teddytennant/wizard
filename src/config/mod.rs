@@ -327,10 +327,10 @@ pub struct UiConfig {
     #[serde(default = "default_compact", skip_serializing_if = "is_true")]
     pub compact: bool,
     /// Which coding agent's terminal chrome the TUI wears: `wizard` (default),
-    /// `codex`, `grok`, `opencode`, `pi`, `jcode`, or `claude`. See [`crate::skin`], which owns the
+    /// `codex`, `grok`, `opencode`, `pi`, `jcode`, or `claude`. See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
     ///
-    /// A skin brings its own palette ([`crate::skin::Skin::companion_theme`]),
+    /// A skin brings its own palette ([`crate::tui::skin::Skin::companion_theme`]),
     /// which is now the only thing that decides the colors. There was once a
     /// separate `theme` key here, above a `WIZARD_THEME` environment variable,
     /// so the two could be set independently; in practice it meant choosing a

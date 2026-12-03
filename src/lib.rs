@@ -7,7 +7,6 @@
 
 pub mod advisor;
 pub mod agent;
-pub mod app;
 pub mod checkpoint;
 pub mod claude;
 pub mod cli;
@@ -16,22 +15,17 @@ pub mod config;
 pub mod decisions;
 pub mod dispatch;
 pub mod entrypoint;
-pub mod event;
 pub mod ext;
-pub mod fuse;
 pub mod gates;
 pub mod headless;
-pub mod image_view;
 pub mod images;
 pub mod instructions;
 pub mod llm;
 pub mod memory;
-pub mod mux;
-pub mod onboarding;
 pub mod permissions;
 pub mod platform;
 pub mod services;
-pub mod starter;
+pub mod tui;
 pub mod turing;
 // Compiled-in plugins and the process kernel they load into. The one module
 // core is allowed to name, because it is the table rather than a plugin.
@@ -39,16 +33,11 @@ pub mod plugins;
 pub mod server;
 pub mod session_registry;
 pub mod skills;
-pub mod skin;
 pub mod subscription_usage;
-pub mod theme;
 pub mod token_profile;
 pub mod tools;
 pub mod transcript;
-pub mod ui;
 pub mod usage;
-pub mod vim;
-pub mod voice;
 pub mod workflow;
 
 use std::io::IsTerminal;
@@ -242,7 +231,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             ));
         };
         let mut config = config::Config::load()?;
-        if let Some(name) = std::env::var(skin::ENV_PROVIDER)
+        if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
             .ok()
             .filter(|name| !name.is_empty())
         {
@@ -503,12 +492,12 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // First-run onboarding: one screen on a fresh install in an interactive
     // terminal; the full wizard when `--onboard` (or `wizard setup`) asked
     // for it. A cancelled wizard exits gracefully without touching anything.
-    let mut first_run: Option<onboarding::FirstRun> = None;
+    let mut first_run: Option<tui::onboarding::FirstRun> = None;
     let mut config = if should_onboard(&cli)? {
         let outcome = if cli.onboard {
-            onboarding::run_full().await?
+            tui::onboarding::run_full().await?
         } else {
-            match onboarding::run().await? {
+            match tui::onboarding::run().await? {
                 Some((config, card)) => {
                     first_run = Some(card);
                     Some(config)
@@ -651,7 +640,7 @@ async fn apply_provider_flag(config: Config, cli: &cli::Cli) -> Result<Config> {
 
 /// `--provider NAME`, by name. A full look runs `wizard acp` as a child that
 /// never sees the flag, so the launcher hands the name down in
-/// [`skin::ENV_PROVIDER`] and that child applies it here.
+/// [`tui::skin::ENV_PROVIDER`] and that child applies it here.
 async fn apply_provider_name(mut config: Config, name: String, assume_yes: bool) -> Result<Config> {
     if matches!(name.as_str(), "claude" | "claude-code" | "claudecode") {
         #[cfg(feature = "provider-claude-code")]
@@ -689,7 +678,7 @@ fn saved_sovereign_opens_the_tui(config: &Config, cli: &cli::Cli, terminal: bool
 async fn run_interactive(
     mut config: Config,
     mut cli: cli::Cli,
-    mut first_run: Option<onboarding::FirstRun>,
+    mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
     print_company_announcement();
     let mut look = startup_look(&config, &cli);
@@ -698,15 +687,17 @@ async fn run_interactive(
         if let Some(skin) = look.take() {
             let saved = config.ui.skin.clone();
             // Only what this look leaves on its way out counts.
-            let _ = skin::handoff::Handoff::take();
-            match skin::launch::run(skin, handoff.take().as_ref(), cli.provider.as_deref()).await {
+            let _ = tui::skin::handoff::Handoff::take();
+            match tui::skin::launch::run(skin, handoff.take().as_ref(), cli.provider.as_deref())
+                .await
+            {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
                     config.apply_cli(&cli);
                     if config.ui.skin == saved {
                         return Ok(code);
                     }
-                    handoff = skin::handoff::Handoff::take();
+                    handoff = tui::skin::handoff::Handoff::take();
                     look = full_look(config_skin(&config));
                     if look.is_some() {
                         continue;
@@ -720,7 +711,7 @@ async fn run_interactive(
                 }
             }
         }
-        match app::run_tui(
+        match tui::app::run_tui(
             config.clone(),
             cli.clone(),
             first_run.take(),
@@ -728,8 +719,8 @@ async fn run_interactive(
         )
         .await?
         {
-            app::TuiExit::Quit(code) => return Ok(code),
-            app::TuiExit::Look(skin, from_tui) => {
+            tui::app::TuiExit::Quit(code) => return Ok(code),
+            tui::app::TuiExit::Look(skin, from_tui) => {
                 // The prompt was this TUI's first message; the next house TUI
                 // starts clean rather than sending it again.
                 cli.prompt = None;
@@ -745,7 +736,7 @@ async fn run_interactive(
 /// The full look to start in, if any. A look is started with no arguments,
 /// so a subcommand (`wizard agents`), a prompt, `--resume` or a mode flag
 /// keeps the house TUI that knows what to do with them.
-fn startup_look(config: &Config, cli: &cli::Cli) -> Option<skin::Skin> {
+fn startup_look(config: &Config, cli: &cli::Cli) -> Option<tui::skin::Skin> {
     let asks_the_house = cli.command.is_some()
         || cli.prompt.is_some()
         || cli.resume
@@ -757,27 +748,31 @@ fn startup_look(config: &Config, cli: &cli::Cli) -> Option<skin::Skin> {
     if asks_the_house {
         return None;
     }
-    let env = std::env::var(skin::ENV_SKIN).ok();
+    let env = std::env::var(tui::skin::ENV_SKIN).ok();
     full_look(chosen_skin(config, env.as_deref()))
 }
 
 /// The skin `[ui] skin` and `WIZARD_SKIN` pick between them, in the order
-/// [`skin::resolve_name`] documents: the config key (what `/ui` saves) first.
-fn chosen_skin(config: &Config, env: Option<&str>) -> Option<skin::Skin> {
-    skin::Skin::from_key(&skin::resolve_name(config.ui.skin.as_deref(), env))
+/// [`tui::skin::resolve_name`] documents: the config key (what `/ui` saves) first.
+fn chosen_skin(config: &Config, env: Option<&str>) -> Option<tui::skin::Skin> {
+    tui::skin::Skin::from_key(&tui::skin::resolve_name(config.ui.skin.as_deref(), env))
 }
 
-fn config_skin(config: &Config) -> Option<skin::Skin> {
-    config.ui.skin.as_deref().and_then(skin::Skin::from_key)
+fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
+    config
+        .ui
+        .skin
+        .as_deref()
+        .and_then(tui::skin::Skin::from_key)
 }
 
 /// `skin` when it starts another process. Codex and Grok do only when their
 /// binary is installed; otherwise this process draws them. Opencode, Pi,
 /// Jcode, Claude and Rune always do, and a missing binary is the warning in [`run_interactive`].
-fn full_look(skin: Option<skin::Skin>) -> Option<skin::Skin> {
+fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
     let skin = skin?;
     let bin = skin.companion_bin()?;
-    (!skin.in_process() || skin::launch::companion_installed(bin)).then_some(skin)
+    (!skin.in_process() || tui::skin::launch::companion_installed(bin)).then_some(skin)
 }
 
 /// `Some(bundle)` when this invocation is a doctor run, where `bundle` is the
@@ -945,11 +940,14 @@ mod tests {
     #[test]
     fn the_saved_skin_beats_the_environment() {
         let mut config = Config::default();
-        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Pi));
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(tui::skin::Skin::Pi));
         config.ui.skin = Some("codex".to_string());
-        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Codex));
+        assert_eq!(
+            chosen_skin(&config, Some("pi")),
+            Some(tui::skin::Skin::Codex)
+        );
         config.ui.skin = Some("  ".to_string());
-        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Pi));
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(tui::skin::Skin::Pi));
     }
 
     #[test]

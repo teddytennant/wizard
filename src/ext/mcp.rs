@@ -40,7 +40,7 @@
 //! they held the plugin's own type, `mcp` would not be removable without
 //! removing them too: four plugin-to-plugin edges to buy nothing. So the
 //! holder is core's and what it holds is a `dyn` trait object, exactly as
-//! `App::mesh` holds a [`SessionTee`](crate::app::SessionTee) and for exactly
+//! `App::mesh` holds a [`SessionTee`](crate::tui::app::SessionTee) and for exactly
 //! the same reason. Every one of those four call sites is unchanged by the
 //! split, which is the receipt on the boundary being in the right place.
 //!
@@ -126,7 +126,7 @@ pub trait McpClient: Send + Sync {
 /// Owned arguments because both futures are `'static`: the TUI runs the
 /// connect on a background task, off the draw path, and a borrowed config
 /// would have to outlive a task nobody holds. Same trade
-/// [`crate::app::tee::TeeFactory`] and [`crate::server::LocalServer::start`]
+/// [`crate::tui::app::tee::TeeFactory`] and [`crate::server::LocalServer::start`]
 /// make.
 #[async_trait]
 pub trait McpConnector: Send + Sync {
@@ -236,7 +236,7 @@ pub async fn probe(server: &McpServerConfig) -> Result<String> {
 /// deliberately: it is still the thing that owns a process's connections and
 /// still what a surface holds for the life of a session. What moved out from
 /// under it is the protocol. `docs/plugins.md` calls this shape "the shape
-/// stays, the thing moves", after `src/app/tee.rs`.
+/// stays, the thing moves", after `src/tui/app/tee.rs`.
 ///
 /// One per process by convention rather than by construction — the TUI, the
 /// window and the ACP server each build exactly one and share it, because

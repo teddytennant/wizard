@@ -4,20 +4,20 @@
 //! [`super::Mesh::publish_turn`] has been built and tested since tier 2 landed
 //! and nothing called it, which is the difference between a mesh that works and
 //! a mesh that is reachable. This is the call site: one hook off
-//! [`App::handle_agent_event`](crate::app::App::handle_agent_event), where the
+//! [`App::handle_agent_event`](crate::tui::app::App::handle_agent_event), where the
 //! same [`AgentEvent`] the TUI is about to render goes to whoever is watching.
 //!
 //! # How core reaches this without naming it
 //!
 //! It does not name it. [`MeshTee`] implements
-//! [`SessionTee`](crate::app::SessionTee) — a core trait with three methods —
+//! [`SessionTee`](crate::tui::app::SessionTee) — a core trait with three methods —
 //! and [`MeshPlugin`](super::MeshPlugin) `provide`s a
-//! [`TeeFactory`](crate::app::TeeFactory) under
-//! [`SESSION_TEE`](crate::app::tee::SESSION_TEE) at kernel boot. `App::mesh` is
+//! [`TeeFactory`](crate::tui::app::TeeFactory) under
+//! [`SESSION_TEE`](crate::tui::app::tee::SESSION_TEE) at kernel boot. `App::mesh` is
 //! a `Box<dyn SessionTee>`, so a build without `--features mesh` has a `None`
 //! there and no socket, and core did not change a line to get it. Every word
 //! the user reads about this listening, or failing to, is written below rather
-//! than in `src/app/runtime.rs`.
+//! than in `src/tui/app/runtime.rs`.
 //!
 //! # Why the tee exists only when `[mesh] listen` is on
 //!
@@ -87,8 +87,8 @@ use super::quic::QuicTransport;
 use super::transport::PeerEventKind;
 use super::{Capability, Identity, Mesh, NodeId, PeerStore, Transport};
 use crate::agent::AgentEvent;
-use crate::app::{SessionTee, TeeFactory};
 use crate::config::{Config, MeshConfig};
+use crate::tui::app::{SessionTee, TeeFactory};
 
 /// This node's place on the mesh for the life of one session.
 ///
@@ -304,7 +304,7 @@ impl SessionTee for MeshTee {
 /// What [`MeshPlugin`](super::MeshPlugin) hands the kernel.
 ///
 /// The failure is worded here rather than at the call site for the reason the
-/// module docs give: `src/app/runtime.rs` prints `{err:#}` and nothing else, so
+/// module docs give: `src/tui/app/runtime.rs` prints `{err:#}` and nothing else, so
 /// the whole sentence a user reads about a mesh that meant to listen and could
 /// not has to be written by the thing that tried.
 pub fn factory() -> TeeFactory {
@@ -661,7 +661,7 @@ mod tests {
         .expect("the tee joins");
         let (watcher_transport, mut watcher_mesh) = watcher(210, &tee).await;
         let watcher_id = identity(210).id();
-        let mut app = crate::app::App::new(Config::default());
+        let mut app = crate::tui::app::App::new(Config::default());
         {
             // The publisher's own half of the decision, before the tee moves
             // into the surface.

@@ -531,7 +531,7 @@ pub trait CommandSurface {
     /// A channel into the composer and the transcript, for work that
     /// finishes after the command returns (`/voice` dictation). `None` on a
     /// surface with no composer.
-    fn composer(&self) -> Option<tokio::sync::mpsc::Sender<crate::event::Event>> {
+    fn composer(&self) -> Option<tokio::sync::mpsc::Sender<crate::tui::event::Event>> {
         None
     }
 }

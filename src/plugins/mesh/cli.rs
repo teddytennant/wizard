@@ -59,8 +59,8 @@ use chrono::Utc;
 
 use clap::Parser as _;
 
-use crate::app::PeerStream;
 use crate::config::{Config, MeshConfig};
+use crate::tui::app::PeerStream;
 
 use super::consent::TrustLedger;
 use super::discovery::Discovery;
@@ -1134,8 +1134,8 @@ mod tests {
     // -- The network half ------------------------------------------------
 
     use crate::agent::{AgentEvent, DoneReason};
-    use crate::app::LOCAL_MARKER;
     use crate::plugins::mesh::{Capability, PeerEventKind};
+    use crate::tui::app::LOCAL_MARKER;
     use std::net::SocketAddr;
 
     fn localhost() -> SocketAddr {

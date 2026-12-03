@@ -1783,7 +1783,7 @@ mod tests {
         // The call sites, each of which must keep prompting.
         let call_sites: [&Path; 4] = [
             // The TUI, before `setup_terminal` and before `EventLoop`.
-            Path::new("app/runtime.rs"),
+            Path::new("tui/app/runtime.rs"),
             // The headless runner, before the spinner and the sink start.
             Path::new("headless/mod.rs"),
             // `wizard skills install`, which owns the terminal for the length
@@ -1834,10 +1834,10 @@ mod tests {
         assert_eq!(
             wired,
             vec![
-                "app/runtime.rs".to_string(),
                 "ext/registry.rs".to_string(),
                 "headless/mod.rs".to_string(),
                 "plugins/gateway/setup.rs".to_string(),
+                "tui/app/runtime.rs".to_string(),
             ],
             "every console-owning call site is still wired up; without the TUI and \
              the headless runner a project's hooks can never be approved through the \

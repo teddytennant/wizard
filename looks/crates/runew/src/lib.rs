@@ -26,5 +26,5 @@ pub mod text;
 pub mod tint;
 pub mod transcript;
 pub mod view;
-#[path = "../../../../src/vim.rs"]
+#[path = "../../../../src/tui/vim.rs"]
 pub mod vim;

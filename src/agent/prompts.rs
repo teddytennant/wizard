@@ -707,7 +707,7 @@ fn environment_section() -> String {
         shell = crate::platform::shell::name(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        theme = crate::theme::active().name,
+        theme = crate::tui::theme::active().name,
     )
 }
 
@@ -1613,13 +1613,13 @@ mod tests {
     ///
     /// The theme is pinned to this thread first. `active()` otherwise reads a
     /// process-wide slot that every `App::new` in the suite writes (see the
-    /// note in `src/theme.rs`), so composing the prompt and then formatting the
+    /// note in `src/tui/theme.rs`), so composing the prompt and then formatting the
     /// expectation would be two reads of a value another thread can change
     /// between them: a test that fails on timing rather than on behavior.
     #[test]
     fn environment_names_the_shell_os_and_theme() {
-        let theme = crate::theme::active();
-        let _pinned = crate::theme::pin(theme.clone());
+        let theme = crate::tui::theme::active();
+        let _pinned = crate::tui::theme::pin(theme.clone());
 
         let prompt = build_system_prompt(Mode::Genie, &[], None, None);
         assert!(prompt.contains("## Environment"));
