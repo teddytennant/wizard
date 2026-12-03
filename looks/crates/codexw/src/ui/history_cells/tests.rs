@@ -1131,3 +1131,34 @@ fn notes_say_once_what_wizard_cannot_do() {
     assert_eq!(texts(&cells, 200)[1], vec![PATCH_SNIPPET_NOTE.to_string()]);
     assert_eq!(log.apply(&Event::Tool(edit("e2", Some("a")))).len(), 1);
 }
+
+#[test]
+fn an_edit_is_numbered_by_where_it_landed_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("codexw-place-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.rs"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    )
+    .unwrap();
+    let mut log = quiet_log();
+    log.set_context(120, &dir);
+    log.apply(&Event::TurnStart);
+    let cells = log.apply(&Event::Tool(ToolCall {
+        id: "e".into(),
+        name: "edit_file".into(),
+        kind: ToolKind::Edit,
+        input: json!({"path": "main.rs"}),
+        status: ToolStatus::Completed,
+        diff: Some(FileDiff {
+            path: "main.rs".into(),
+            old: Some("hello".into()),
+            new: "hi".into(),
+        }),
+        ..Default::default()
+    }));
+    let shown = texts(&cells, 120).concat().join("\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(shown.contains("2 -    println!(\"hello\");"), "{shown}");
+    assert!(shown.contains("2 +    println!(\"hi\");"), "{shown}");
+}

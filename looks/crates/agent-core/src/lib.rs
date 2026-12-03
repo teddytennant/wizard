@@ -78,6 +78,35 @@ pub struct FileDiff {
     pub new: String,
 }
 
+/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
+/// it is found in the file: the new text once the edit is made, the old text before. With the
+/// file on both sides the diff shows real line numbers and the lines around the change.
+pub fn place_diff(cwd: &std::path::Path, d: FileDiff) -> FileDiff {
+    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
+        return d;
+    };
+    // An absolute path replaces `cwd` in the join.
+    let Ok(file) = std::fs::read_to_string(cwd.join(&d.path)) else {
+        return d;
+    };
+    if file == d.new || file == old {
+        return d;
+    }
+    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
+        (file.replacen(&d.new, &old, 1), file)
+    } else if file.contains(&old) {
+        let after = file.replacen(&old, &d.new, 1);
+        (file, after)
+    } else {
+        return d;
+    };
+    FileDiff {
+        path: d.path,
+        old: Some(before),
+        new: after,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub id: String,

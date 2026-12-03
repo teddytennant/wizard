@@ -747,7 +747,7 @@ fn an_edit_snippet_is_placed_in_its_file() {
         "fn main() {\n    println!(\"hi\");\n}\n",
     )
     .unwrap();
-    let placed = claudew::app::place_diff(
+    let placed = agent_core::place_diff(
         &dir,
         agent_core::FileDiff {
             path: "main.rs".into(),

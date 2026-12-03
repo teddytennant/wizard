@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
 use agent_core::{
-    Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
+    place_diff, Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
     PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
     ToolStatus, Usage,
 };
@@ -3283,39 +3283,6 @@ pub fn permission_options(req: &PermissionRequest, auto: bool) -> Vec<(String, C
     }
     v.push(("No".to_string(), Choice::No));
     v
-}
-
-/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
-/// it is found in the file: the new text once the edit is made, the old text before. With the
-/// file on both sides the diff shows real line numbers and the lines around the change.
-pub fn place_diff(cwd: &Path, d: agent_core::FileDiff) -> agent_core::FileDiff {
-    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
-        return d;
-    };
-    let path = if Path::new(&d.path).is_absolute() {
-        PathBuf::from(&d.path)
-    } else {
-        cwd.join(&d.path)
-    };
-    let Ok(file) = std::fs::read_to_string(&path) else {
-        return d;
-    };
-    if file == d.new || file == old {
-        return d;
-    }
-    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
-        (file.replacen(&d.new, &old, 1), file)
-    } else if file.contains(&old) {
-        let after = file.replacen(&old, &d.new, 1);
-        (file, after)
-    } else {
-        return d;
-    };
-    agent_core::FileDiff {
-        path: d.path,
-        old: Some(before),
-        new: after,
-    }
 }
 
 /// `(turn, prompt)` pairs from a wizard session file, for `/rewind <turn>`.
