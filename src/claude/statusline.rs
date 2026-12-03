@@ -316,31 +316,11 @@ pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<Str
 }
 
 /// Set (`Some`) or remove (`None`) `statusLine` in the user's settings file.
-pub fn save(home: &Path, command: Option<&str>) {
-    let path = home.join(".claude/settings.json");
-    let mut doc = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(map) = doc.as_object_mut() {
-        match command {
-            Some(c) => {
-                map.insert(
-                    "statusLine".into(),
-                    serde_json::json!({ "type": "command", "command": c }),
-                );
-            }
-            None => {
-                map.remove("statusLine");
-            }
-        }
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).ok();
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&doc) {
-        std::fs::write(path, text + "\n").ok();
-    }
+/// A file that is not valid JSON is left alone and the error says so.
+pub fn save(home: &Path, command: Option<&str>) -> Result<(), String> {
+    let line = command.map(|c| serde_json::json!({ "type": "command", "command": c }));
+    crate::claude::usersettings::set_at(home.join(".claude/settings.json"), "statusLine", line)
+        .map(drop)
 }
 
 /// A line with ANSI colour codes as styled spans. Other escape sequences (cursor moves, OSC 8

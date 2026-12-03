@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::config::Config;
+use crate::platform::secrets;
 
 pub fn path() -> Result<PathBuf, String> {
     Config::wizard_dir()
@@ -38,12 +39,15 @@ pub fn load_at(path: PathBuf) -> Result<(PathBuf, Value), String> {
     Ok((path, value))
 }
 
+/// Write `value` through a scratch file and a rename, keeping the old file's
+/// permissions, so a crash never leaves half a settings file.
 pub fn save(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let text = serde_json::to_string_pretty(value).map_err(|err| err.to_string())?;
-    std::fs::write(path, format!("{text}\n")).map_err(|err| format!("{}: {err}", path.display()))
+    let text = serde_json::to_string_pretty(value).map_err(|err| err.to_string())? + "\n";
+    let written = match std::fs::metadata(path) {
+        Ok(meta) => secrets::write_atomic_as(path, text.as_bytes(), meta.permissions()),
+        Err(_) => secrets::write_atomic(path, text.as_bytes()),
+    };
+    written.map_err(|err| format!("{}: {err:#}", path.display()))
 }
 
 /// A top-level string setting, if present and non-empty.
