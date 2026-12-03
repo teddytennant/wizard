@@ -166,7 +166,7 @@ Base64 stays on the `ChatMessage` in history for vision models. A tool's images 
 | `manual` | Read one section of the charter (`WIZARD.md`) in full; the system prompt carries only its index |
 | `task_output` / `task_kill` | Background shell task controls |
 | `subagent_status` / `subagent_kill` | Background subagent controls |
-| `run_command` | Queue a Wizard slash command for the attached surface ([usage.md](usage.md#agent-run-slash-commands)) |
+| `run_command` | Queue a Wizard slash command for the attached surface ([commands.md](commands.md#what-the-agent-may-run)) |
 | `compact` | Summarize older history mid-turn on every surface ([usage.md](usage.md#agent-managed-context)) |
 | `spawn_subagent` | Fan out work to a named subagent (agent registry, not mcp-serve) |
 | `run_code` | Run a LuaJIT program that calls Wizard's own tools; off by default ([code-mode.md](code-mode.md)) |
