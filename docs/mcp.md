@@ -1,36 +1,42 @@
 # MCP
 
-Wizard speaks the [Model Context Protocol](https://modelcontextprotocol.io/)
-in **both directions**.
+Wizard speaks the [Model Context Protocol](https://modelcontextprotocol.io/) in both directions: it connects to MCP servers and adds their tools, and `wizard mcp-serve` offers its own tools to other MCP clients.
 
-- **As a client** it connects to external MCP servers declared in
-  `~/.wizard/mcp.toml` and merges their tools into the registry with no
-  rebuild. That is the path for computer use, browser control, and databases.
-  See [Self-extension](evolve.md#mcp-servers).
-- **As a server** it exposes its own native tools over stdio, so any MCP
-  client (Claude Code, Cursor, another Wizard) can call them. That is what
-  this page covers.
+## Adding a server
 
-Both halves ship behind one cargo feature, `mcp`, which is on by default and
-in every published binary. A build without it reaches no MCP server (an
-`mcp.toml` with servers in it says so, one with none says nothing) and answers
-`wizard mcp-serve` with the flag that brings it back. `mcp.toml` itself keeps
-parsing either way, so `wizard import-claude` and `/evolve` still write one for
-the next build to use. See [Plugin architecture](plugins.md).
+`wizard mcp` takes Claude Code's verbs and flags:
 
-Two client-side details worth knowing before you add a server, because both
-change what a server sees. A spawned stdio child's environment is **cleared**
-and rebuilt from a fixed allowlist — `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`,
-`USER`, `SHELL`, `TMPDIR` — plus whatever the server's own `[server.env]`
-declares, so a server does not inherit the API keys in Wizard's environment
-and needs its own key passed explicitly (a `env:VAR` value in `[server.env]` or
-`[server.headers]` is resolved from the environment at connect time, so the
-token never sits in `mcp.toml`). Dynamic-linker variables (`LD_PRELOAD`,
-`LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`)
-are dropped from `[server.env]` with a warning. Every call is bounded: 20 s to
-spawn and complete `initialize`, 30 s for one `tools/list` page, 120 s for one
-`tools/call`. None of this is a sandbox — an MCP server runs with your
-privileges, exactly like a shell command.
+```bash
+wizard mcp add my-server -e API_KEY=xxx -- npx my-mcp-server
+wizard mcp add --transport http sentry https://mcp.sentry.dev/mcp
+wizard mcp list            # health-checks every server
+wizard mcp remove my-server
+```
+
+`--scope` picks where the entry goes: `local` (the default, this project only, kept in `~/.wizard/local-mcp.json`), `user` (`~/.wizard/mcp.toml`, every project) or `project` (`.mcp.json` in the repo, Claude's format, which asks for approval before it loads). Servers in `~/.claude.json` load too. `-t sse` is refused; there is no SSE client.
+
+`~/.wizard/mcp.toml` can also be edited by hand:
+
+```toml
+[[server]]
+name = "playwright"
+transport = "stdio"
+command = "npx"
+args = ["@playwright/mcp@latest"]
+
+[[server]]
+name = "remote"
+transport = "http"
+url = "https://mcp.example.com/mcp"
+[server.headers]
+X-Api-Key = "env:MY_API_KEY"   # read from the environment at connect time
+```
+
+New servers are picked up on `/reload`. `/evolve` can add one for you ([Self-extension](evolve.md#mcp-servers)). Under the default token profile, MCP tools are listed by name and their schemas load when the model calls `tool_search` ([Token profiles](token-profiles.md)).
+
+A stdio server does not inherit Wizard's environment. It gets `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `SHELL` and `TMPDIR`, plus its own `[server.env]`, so pass any key it needs there. In `[server.headers]`, an `env:VAR` value is read from the environment when the server connects. `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and `DYLD_LIBRARY_PATH` are dropped from `[server.env]` with a warning. Starting and `initialize` get 20 s (`MCP_TIMEOUT`, in milliseconds), one `tools/list` page 30 s, one `tools/call` 120 s (`MCP_TOOL_TIMEOUT`). A server runs with your privileges, like any shell command.
+
+MCP support is the `mcp` cargo feature, on in every published binary. A build without it connects to nothing, says so when `mcp.toml` lists servers, and `wizard mcp-serve` names the feature to turn back on ([Plugins](plugins.md)).
 
 ## Resources
 
@@ -50,11 +56,11 @@ Runs a Model Context Protocol server on stdin/stdout, advertising Wizard's
 native tools:
 
 `read_file`, `write_file`, `edit_file`, `apply_patch`, `list_files`, `search_files`, `execute`,
-`git_status`, `git_diff`, `memory`, `turing`, `todo`, `manual`, `web_fetch`, `web_search`,
-`x_search`, `generate_image`, `task_output`, `task_kill`, `subagent_status`,
-`subagent_kill`, `run_command`, `compact`, and `computer`.
+`git_status`, `git_diff`, `json_query`, `memory`, `turing`, `todo`, `manual`, `web_fetch`, `web_search`,
+`x_search`, `generate_image`, `publish`, `task_output`, `task_kill`, `subagent_status`,
+`subagent_kill`, `run_command` and `compact`.
 
-It is self-contained: no config load, no onboarding, no LLM. It serves until
+It needs no provider and never onboards or calls a model. It serves until
 stdin closes. Note that `run_command` is only useful inside an interactive
 Wizard surface that drains the slash-command queue; over plain MCP it will
 refuse most calls because there is no TUI/GUI attached. `compact` likewise only
@@ -64,19 +70,12 @@ reads sections of the operating charter compiled into the binary, so a foreign
 client that calls it gets Wizard's own `WIZARD.md` back rather than anything
 about the project being served.
 
-`computer` is on this server too, and it is worth saying out loud: it drives
-the desktop — mouse, keyboard, screenshots — for the whole logged-in session,
-not just the directory being served. It is registered unconditionally so a
-caller can discover it and be told *why* it is unavailable, and on a machine
-that has not been provisioned for it (`wizard desktop-setup` on Linux,
-Accessibility and Screen Recording permissions on macOS) every call refuses
-with those instructions. On a machine that *has* been provisioned, an MCP
-client you point at `wizard mcp-serve` can use it.
+`computer` joins the list once `wizard computer setup` has turned it on ([Computer use](computer-use.md)). It then drives the whole desktop for any client pointed at this server, not just the served directory.
 
 Tools run in the directory the server starts in; pass `--cwd <dir>` to serve a
 specific project. Add `--scripted` to also advertise agent-authored scripted
 tools from `~/.wizard/tools/`. Agent-loop-only tools such as `spawn_subagent`,
-`exit_plan`, `interview`, `evolve`, and `publish` are **not** on this server.
+`exit_plan`, `interview` and `evolve` are not on this server.
 
 ```bash
 wizard --cwd ~/code/myproject mcp-serve --scripted
