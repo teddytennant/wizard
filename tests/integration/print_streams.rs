@@ -558,3 +558,43 @@ fn project_mcp_servers_that_are_skipped_are_named_and_never_started() {
         json!([{"name": "crit", "status": "pending"}])
     );
 }
+
+/// `--omakase` reaches the agent on a print run, not only the `--plan` it
+/// implies: the model is told it has the wheel.
+#[test]
+fn omakase_reaches_the_model_on_a_print_run() {
+    let mock = Mock::start(vec![Reply::Text("done")]);
+    let home = Home::new(&mock);
+    home.run(&["-p", "--omakase", "tidy up"]);
+    let requests = mock.requests.lock().unwrap();
+    let system = requests[0]["messages"][0]["content"].to_string();
+    assert!(system.contains("## Omakase mode"), "{system}");
+}
+
+/// A gate that fails sends the model back with the failure, and the run
+/// finishes once the gate passes, even though the default `--loop` is one turn.
+#[test]
+fn a_failing_gate_sends_the_model_back_until_it_passes() {
+    let mock = Mock::start(vec![Reply::Text("done"), Reply::Text("fixed")]);
+    let home = Home::new(&mock);
+    let gate = "test -f gate-seen || { touch gate-seen; exit 1; }";
+    let out = home.run(&["-p", "--gate", gate, "make it pass"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "{}", text(&out.stderr));
+    assert!(
+        requests[1].to_string().contains("gate-seen"),
+        "{}",
+        requests[1]
+    );
+}
+
+/// A gate that never passes ends the run with the gate exit code, however the
+/// model ended its turn.
+#[test]
+fn a_gate_that_never_passes_exits_with_the_gate_code() {
+    let mock = Mock::start(Vec::new());
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "--gate", "false", "make it pass"]);
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out.stderr));
+}
