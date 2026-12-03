@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -45,49 +45,56 @@ pub fn path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("credentials.toml"))
 }
 
-/// Read and parse the store at `path`. A missing file yields an empty store;
-/// a parse error is logged and also yields an empty store — reads never
-/// hard-fail, so a corrupt file degrades to "no stored keys" rather than
-/// breaking provider setup.
-fn load_at(path: &Path) -> Store {
+/// Read and parse the store at `path`. A missing file is an empty store.
+/// A file that cannot be read or parsed is an error naming it: a caller
+/// about to write must not mistake it for an empty store and save over every
+/// key in it.
+fn load_at(path: &Path) -> Result<Store> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Store::default(),
-        Err(err) => {
-            tracing::warn!("could not read {}: {err}", path.display());
-            return Store::default();
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
     };
-    match toml::from_str(&raw) {
-        Ok(store) => store,
-        Err(err) => {
-            tracing::warn!("could not parse {}: {err}", path.display());
-            Store::default()
-        }
-    }
+    parse(path, &raw)
 }
 
-/// The stored key for `name` at `path`, or `None` when absent or empty.
+/// `raw` as a store. The error names the file and line but leaves out the
+/// line itself, which toml would quote and which can be a key.
+fn parse(path: &Path, raw: &str) -> Result<Store> {
+    toml::from_str(raw).map_err(|err| {
+        let line = err
+            .span()
+            .map_or(0, |span| raw[..span.start].matches('\n').count() + 1);
+        anyhow!(
+            "parsing {} (line {line}): {}; left alone",
+            path.display(),
+            err.message()
+        )
+    })
+}
+
+/// The stored key for `name` at `path`, or `None` when absent or empty. A
+/// broken file reads as no keys, with a warning, so provider setup still
+/// runs; writes refuse it instead.
 fn get_at(path: &Path, name: &str) -> Option<String> {
-    load_at(path)
-        .keys
-        .get(name)
-        .filter(|key| !key.is_empty())
-        .cloned()
+    let store = load_at(path)
+        .inspect_err(|err| tracing::warn!("{err:#}"))
+        .ok()?;
+    store.keys.get(name).filter(|key| !key.is_empty()).cloned()
 }
 
 /// Insert `key` for `name` and persist atomically, owner-only: the parent dir
 /// is created and tightened, then a private temp file is written and renamed
 /// over the target.
 fn store_at(path: &Path, name: &str, key: &str) -> Result<()> {
-    let mut store = load_at(path);
+    let mut store = load_at(path)?;
     store.keys.insert(name.to_string(), key.to_string());
     write_at(path, &store)
 }
 
 /// Remove `name` from the store and persist the result.
 fn remove_at(path: &Path, name: &str) -> Result<()> {
-    let mut store = load_at(path);
+    let mut store = load_at(path)?;
     store.keys.remove(name);
     write_at(path, &store)
 }
@@ -151,14 +158,11 @@ pub fn remove(name: &str) -> Result<()> {
 }
 
 /// Strictly parse the store at `path` for diagnostics (`wizard doctor`),
-/// returning the number of stored keys. Unlike normal reads — which degrade a
-/// corrupt file to "no stored keys" — read and parse failures are errors here.
+/// returning the number of stored keys. A missing file is an error here.
 pub fn parse_strict(path: &Path) -> Result<usize> {
     let raw =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let store: Store =
-        toml::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-    Ok(store.keys.len())
+    Ok(parse(path, &raw)?.keys.len())
 }
 
 #[cfg(test)]
@@ -198,6 +202,22 @@ mod tests {
         let path = dir.path().join("credentials.toml");
         std::fs::write(&path, "this is not valid toml = = =").expect("write garbage");
         assert_eq!(get_at(&path, "openai"), None);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_never_written_over() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("credentials.toml");
+        let garbage = "[keys]\nopenai = \"sk-kept\"\nclaude = \"sk-kept-too\n";
+        std::fs::write(&path, garbage).expect("write garbage");
+
+        let err = store_at(&path, "xai", "sk-new").expect_err("store must refuse");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("credentials.toml"), "no file named: {msg}");
+        assert!(msg.contains("parsing"), "no reason given: {msg}");
+        assert!(!msg.contains("sk-kept"), "the error quotes a key: {msg}");
+        remove_at(&path, "openai").expect_err("remove must refuse");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), garbage);
     }
 
     #[test]
