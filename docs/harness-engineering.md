@@ -6,7 +6,7 @@ How Wizard's defaults got where they are. Three passes, each measured before any
 
 `wizard harness export` writes everything the model sees as editable files: the system prompt, every tool description, the skills and the subagents. [wizard-ahe](https://github.com/teddytennant/wizard-ahe), a fork of [Agentic Harness Engineering](https://github.com/china-qijizhifeng/agentic-harness-engineering) ([arXiv:2604.25850](https://arxiv.org/abs/2604.25850)), runs Wizard on a Docker task set with a candidate bundle, reads the transcripts, and has an evolve agent rewrite the bundle. Each edit is a git commit. An edit that makes the score worse is rolled back. A person reviews what survives, and the accepted edits are baked into the source as the new defaults.
 
-On a 10-task Terminal-Bench sample with Grok 4.5, pass@1 went from 80% to 100% (measured 2026-07-12, one errored trial in the run). Ten tasks is a smoke test, not a benchmark result, and those ten are part of the 89 in the full run below, so treat the full run as the real number.
+On a 10-task Terminal-Bench sample with Grok 4.5, pass@1 went from 80% to 100% (measured 2026-07-12, one errored trial in the run). Ten tasks is a smoke test, not a benchmark result, and those ten are part of the 89 in the full run below, so treat the full run as the real number. The bundle was evolved against those same ten tasks, so the rise is a training result, and the hints it added for them have since been cut.
 
 ## 2. Terminal-Bench post-mortem (September 2026)
 
@@ -27,7 +27,7 @@ What shipped from it:
 - 3.1.1: `execute` runs under `pipefail`, `read_file` returns images, reasoning tokens are counted, old tool results shrink between compactions, and the stall detector works behind a proxy.
 - 3.2.0: a clock for runs with a deadline, a completion review before a headless run calls itself done, and the xAI prompt cache key that was never being sent. Cached input went from 8.9% to 97.2%, read at a quarter of the price.
 
-3.1.1 scored 66/89 (74.2%) with every public copy of the benchmark blocked, the same as 3.0.1's honest 67 within noise. Three tries each on the 35 hardest tasks resolved 46.7% against 34.3% for one try, so a single run moves by several tasks. The prompts had been tuned on 10 of the 89 tasks (`terminal-bench-sample@2.0`), so none of these scores is a held-out result. The per-task list is in [`tbench/RESULTS.md`](../tbench/RESULTS.md).
+3.1.1 scored 66/89 (74.2%) with every public copy of the benchmark blocked, the same as 3.0.1's honest 67 within noise. Three tries each on the 35 hardest tasks resolved 46.7% against 34.3% for one try, so a single run moves by several tasks. The prompts had been tuned on 10 of the 89 tasks (`terminal-bench-sample@2.0`), so none of these scores is a held-out result. They were measured before the hints for those tasks were cut from the prompts and have not been measured since. The per-task list is in [`tbench/RESULTS.md`](../tbench/RESULTS.md).
 
 ## 3. Tokens (3.5)
 
