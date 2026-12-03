@@ -952,7 +952,7 @@ impl CommandContext<'_> {
         }
         *self.skills = load_skill_roots();
         self.app.custom_commands = crate::commands::load(self.project_root);
-        for why in crate::pi_plugins::ext::ensure().await {
+        for why in crate::pi_plugins::ext::reload().await {
             self.app.notice(format!("error: {why}"));
         }
         let mut manager = self.manager.lock().await;

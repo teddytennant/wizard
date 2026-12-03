@@ -96,7 +96,7 @@ fn files(entry: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn fingerprint(entry: &Path) -> String {
+pub(super) fn fingerprint(entry: &Path) -> String {
     let mut hash = Sha256::new();
     for file in files(entry) {
         hash.update(file.to_string_lossy().as_bytes());

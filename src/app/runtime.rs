@@ -805,6 +805,7 @@ pub async fn run_tui(
                 crate::pi_plugins::ext::ToUser::Ask(questions, gate) => {
                     app.handle_agent_event(AgentEvent::Interview { questions, gate });
                 }
+                crate::pi_plugins::ext::ToUser::Notice(text) => app.notice(text),
             }
             continue;
         }
