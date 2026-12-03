@@ -408,65 +408,74 @@ impl ClaudeFlags {
     /// exists: first thing in `main`, before the tokio runtime is built.
     pub unsafe fn publish(&self) {
         let set = |key: &str, value: OsString| unsafe { std::env::set_var(key, value) };
+        // What the flags set configures this process only, so the commands it
+        // runs don't inherit it: a `cargo test` or a nested `wizard` started
+        // from a `--safe-mode` session would otherwise come out bare too.
+        let mut published = Vec::new();
+        let mut flag = |key: &'static str, value: OsString| {
+            set(key, value);
+            published.push(key);
+        };
         if let Some(text) = self.appended_prompt() {
-            set(env::APPEND_SYSTEM_PROMPT, text.into());
+            flag(env::APPEND_SYSTEM_PROMPT, text.into());
         }
         if let Some(path) = &self.system_prompt_file {
-            set(env::SYSTEM_PROMPT_FILE, path.clone().into_os_string());
+            flag(env::SYSTEM_PROMPT_FILE, path.clone().into_os_string());
         } else if let Some(text) = &self.system_prompt
             && let Some(path) = write_private_temp("system-prompt", "md", text)
         {
-            set(env::SYSTEM_PROMPT_FILE, path.into_os_string());
+            flag(env::SYSTEM_PROMPT_FILE, path.into_os_string());
         }
         if self.bare || self.safe_mode {
-            set(env::BARE, "1".into());
+            flag(env::BARE, "1".into());
         }
         if self.safe_mode {
-            set(env::SAFE_MODE, "1".into());
+            flag(env::SAFE_MODE, "1".into());
         }
         if self.disable_slash_commands {
-            set(env::NO_SLASH_COMMANDS, "1".into());
+            flag(env::NO_SLASH_COMMANDS, "1".into());
         }
         if !self.plugin_dir.is_empty()
             && let Ok(joined) = std::env::join_paths(&self.plugin_dir)
         {
-            set(env::PLUGIN_DIRS, joined);
+            flag(env::PLUGIN_DIRS, joined);
         }
         if !self.mcp_config.is_empty() {
-            set(
+            flag(
                 env::MCP_CONFIG,
                 self.mcp_config.join(&SEP.to_string()).into(),
             );
         }
         if self.strict_mcp_config {
-            set(env::STRICT_MCP, "1".into());
+            flag(env::STRICT_MCP, "1".into());
         }
         if let Some(json) = &self.agents {
-            set(env::EXTRA_AGENTS, json.into());
+            flag(env::EXTRA_AGENTS, json.into());
         }
         if let Some(settings) = &self.settings
             && let Some(path) = settings_file(settings)
         {
-            set(env::SETTINGS_FILE, path.into_os_string());
+            flag(env::SETTINGS_FILE, path.into_os_string());
         }
         if self.no_session_persistence {
-            set(env::EPHEMERAL_SESSION, "1".into());
+            flag(env::EPHEMERAL_SESSION, "1".into());
         }
         if let Some(sources) = &self.setting_sources {
-            set(env::SETTING_SOURCES, sources.into());
+            flag(env::SETTING_SOURCES, sources.into());
         }
         if !self.betas.is_empty() {
-            set(env::BETAS, self.betas.join(",").into());
+            flag(env::BETAS, self.betas.join(",").into());
         }
         if let Some(model) = &self.advisor {
-            set(crate::advisor::ENV, model.into());
+            flag(crate::advisor::ENV, model.into());
         }
         if let Some(tool) = &self.permission_prompt_tool {
-            set(env::PERMISSION_PROMPT_TOOL, tool.into());
+            flag(env::PERMISSION_PROMPT_TOOL, tool.into());
         }
         if let Some(list) = self.tool_filter() {
-            set(env::TOOLS, list.join(&SEP.to_string()).into());
+            flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
+        crate::platform::shell::hide_env(published);
         unsafe { crate::config::key_helper::export() };
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
