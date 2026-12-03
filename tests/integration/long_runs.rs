@@ -557,3 +557,101 @@ fn the_end_of_a_run_takes_its_background_tasks_and_spares_a_nohup_service() {
         "the model was not told its command was still running"
     );
 }
+
+/// A signal while a foreground subagent waits on its own request.
+#[test]
+fn a_signal_ends_a_run_waiting_on_a_subagent() {
+    let mock = Mock::start(|asked| match asked.nth {
+        1 => Reply::Call(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "Look around."}),
+        ),
+        _ => Reply::Hang,
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    mock.asked(2);
+    std::thread::sleep(Duration::from_millis(300));
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143));
+}
+
+/// A signal while a background subagent and the run's own request are both
+/// pending.
+#[test]
+fn a_signal_ends_a_run_with_a_background_subagent() {
+    let mock = Mock::start(|asked| match asked.nth {
+        1 => Reply::Call(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "Look around.", "background": true}),
+        ),
+        _ => Reply::Hang,
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    mock.asked(3);
+    std::thread::sleep(Duration::from_millis(300));
+    kill(child.id() as i32, libc::SIGINT);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(130));
+}
+
+/// A signal while a background command runs and the model's next request is
+/// pending: the command goes with the run.
+#[test]
+fn a_signal_stops_a_background_command() {
+    let mock = Mock::start(|asked| match asked.results {
+        0 => Reply::Call(
+            "execute",
+            json!({"command": "echo $$ > task.pid; exec sleep 300", "run_in_background": true}),
+        ),
+        _ => Reply::Hang,
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&["--no-completion-review"]);
+    let task = home.pid("task.pid");
+    mock.asked(2);
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143));
+    assert!(gone(task), "the background command outlived the run");
+}
+
+/// A signal while a quality gate's command runs.
+#[test]
+fn a_signal_stops_a_running_gate() {
+    let mock = Mock::start(|_| Reply::Text("Done."));
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&[
+        "--no-completion-review",
+        "--gate",
+        "echo $$ > gate.pid; exec sleep 300",
+    ]);
+    let gate = home.pid("gate.pid");
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143));
+    assert!(gone(gate), "the gate's command outlived the run");
+}
+
+/// A signal while the completion review's request is pending. A run that
+/// changed nothing is not reviewed, so this one runs a command first.
+#[test]
+fn a_signal_ends_a_pending_completion_review() {
+    let mock = Mock::start(|asked| match (asked.reviewer, asked.nth) {
+        (true, _) => Reply::Hang,
+        (false, 1) => Reply::Call(
+            "execute",
+            json!({"command": "echo did-something >> log.txt"}),
+        ),
+        (false, _) => Reply::Text("Done."),
+    });
+    let home = Home::new(&mock);
+    let mut child = home.spawn(&[]);
+    mock.asked(3);
+    std::thread::sleep(Duration::from_millis(300));
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, _) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143));
+}
