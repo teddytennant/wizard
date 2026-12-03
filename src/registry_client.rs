@@ -859,8 +859,8 @@ impl RegistryClient {
         })
     }
 
-    /// A client over explicit roots. For tests, and for any caller that wants
-    /// to install somewhere other than `~/.wizard`.
+    /// A client over explicit roots, for tests.
+    #[cfg(test)]
     pub fn with_roots(
         base: impl Into<String>,
         cache_dir: impl Into<PathBuf>,

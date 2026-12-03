@@ -8,7 +8,7 @@
 //! [`BACKGROUND_TIMEOUT`], and records the exit. The agent loop calls
 //! [`TaskRegistry::drain_completed`] at the top of every step to notify the
 //! model of finished tasks exactly once. Surfaces poll [`TaskRegistry::output`]
-//! / [`TaskRegistry::output_full`] for a live tail (the bash rail pane).
+//! for a live tail (the bash rail pane).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -124,11 +124,6 @@ impl TailBuffer {
         let start = self.buf.len().saturating_sub(bytes);
         String::from_utf8_lossy(&self.buf[start..]).into_owned()
     }
-
-    /// Full buffer as lossy UTF-8 (already capped at [`OUTPUT_CAP_BYTES`]).
-    fn as_str(&self) -> String {
-        String::from_utf8_lossy(&self.buf).into_owned()
-    }
 }
 
 /// Internal per-task state (snapshot exposed as [`Task`]).
@@ -143,9 +138,6 @@ struct TaskEntry {
     kill: Option<oneshot::Sender<()>>,
     started: Instant,
     finished: Option<Instant>,
-    /// Generation counter bumped on every output append, so a surface can
-    /// poll cheaply ("has anything new landed since I last rendered?").
-    output_gen: u64,
     /// Present when the task is a `Monitor`: its stdout lines are events.
     monitor: Option<MonitorState>,
 }
@@ -225,7 +217,6 @@ impl TaskRegistry {
                 kill: None,
                 started: Instant::now(),
                 finished: None,
-                output_gen: 0,
                 monitor: None,
             },
         );
@@ -267,7 +258,6 @@ impl TaskRegistry {
                 return;
             };
             entry.output.append(data);
-            entry.output_gen = entry.output_gen.saturating_add(1);
             let Some(monitor) = entry.monitor.as_mut() else {
                 return;
             };
@@ -447,7 +437,6 @@ impl TaskRegistry {
     pub fn append_output(&self, id: u32, data: &[u8]) {
         if let Some(entry) = self.lock().get_mut(&id) {
             entry.output.append(data);
-            entry.output_gen = entry.output_gen.saturating_add(1);
         }
     }
 
@@ -472,15 +461,6 @@ impl TaskRegistry {
         self.lock()
             .get(&id)
             .map(|entry| (entry.snapshot(id), entry.output.tail(tail_bytes)))
-    }
-
-    /// Snapshot plus the full buffered output and the current generation
-    /// counter. The TUI bash pane uses the generation to skip re-renders when
-    /// nothing new has landed.
-    pub fn output_full(&self, id: u32) -> Option<(Task, String, u64)> {
-        self.lock()
-            .get(&id)
-            .map(|entry| (entry.snapshot(id), entry.output.as_str(), entry.output_gen))
     }
 
     /// Request termination of a running task. Returns false when the task is

@@ -69,11 +69,6 @@ pub fn key_path(wizard_dir: &Path) -> PathBuf {
 pub struct NodeId(VerifyingKey);
 
 impl NodeId {
-    /// Wrap a verifying key that has already been parsed.
-    pub fn from_verifying_key(key: VerifyingKey) -> Self {
-        Self(key)
-    }
-
     /// Parse 32 raw public-key bytes. Fails when they are not a valid ed25519
     /// public key.
     pub fn from_bytes(bytes: [u8; 32]) -> Result<Self> {

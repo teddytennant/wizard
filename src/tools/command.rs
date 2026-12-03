@@ -150,9 +150,8 @@ mod tests {
     /// A TUI-like context: a live event channel and every command dispatchable.
     fn ctx_with_events() -> (ToolContext, mpsc::Receiver<AgentEvent>) {
         let (tx, rx) = mpsc::channel(8);
-        let ctx = ToolContext::new(std::env::temp_dir())
-            .with_command_dispatch(CommandDispatch::All)
-            .with_events(tx);
+        let mut ctx = ToolContext::new(std::env::temp_dir()).with_events(tx);
+        ctx.command_dispatch = CommandDispatch::All;
         (ctx, rx)
     }
 
@@ -238,9 +237,8 @@ mod tests {
     #[tokio::test]
     async fn a_subset_surface_queues_what_it_runs_and_refuses_the_rest() {
         let (tx, mut rx) = mpsc::channel(8);
-        let ctx = ToolContext::new(std::env::temp_dir())
-            .with_command_dispatch(CommandDispatch::Only(&["compact", "model"]))
-            .with_events(tx);
+        let mut ctx = ToolContext::new(std::env::temp_dir()).with_events(tx);
+        ctx.command_dispatch = CommandDispatch::Only(&["compact", "model"]);
 
         let out = RunCommandTool
             .execute(json!({ "command": "/compact" }), &ctx)

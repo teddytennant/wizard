@@ -489,11 +489,6 @@ impl QuicTransport {
             .map(|(id, at)| (*id, *at))
             .collect()
     }
-
-    /// Forget where a peer is. Discovery may re-learn it; nothing else does.
-    pub fn drop_route(&self, peer: &NodeId) -> bool {
-        self.lock().routes.remove(peer).is_some()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +865,7 @@ impl QuicTransport {
     /// The publishing side's half of [`Subscription::dropped`], and the same
     /// contract: a counter, not a queue. A renderer that shows the gap is
     /// telling the truth; one that silently omits it is not.
+    #[cfg(test)]
     pub fn dropped_to(&self, peer: &NodeId) -> u64 {
         self.lock()
             .sinks
@@ -1269,7 +1265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_route_is_a_hint_that_can_be_added_read_and_dropped() {
+    async fn a_route_is_a_hint_that_can_be_added_and_read() {
         let transport =
             QuicTransport::dial_only(&identity(5), TrustLedger::new().shared()).expect("dial-only");
         let peer = identity(6).id();
@@ -1278,8 +1274,6 @@ mod tests {
         transport.add_route(peer, at);
         assert_eq!(transport.route(&peer), Some(at));
         assert_eq!(transport.routes(), vec![(peer, at)]);
-        assert!(transport.drop_route(&peer));
-        assert!(!transport.drop_route(&peer));
         transport.shutdown().await;
     }
 

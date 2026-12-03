@@ -2195,7 +2195,8 @@ mod tests {
     #[tokio::test]
     async fn a_declared_console_with_no_event_stream_still_runs_unattended() {
         let tmp = TempDir::new();
-        let ctx = ToolContext::new(&tmp.0).with_console(ConsoleAccess::Interactive);
+        let mut ctx = ToolContext::new(&tmp.0);
+        ctx.console = ConsoleAccess::Interactive;
         let out = ExecuteTool
             .execute(
                 json!({ "command": r#"read x; echo "[$x]""#, "timeout_secs": 20 }),
