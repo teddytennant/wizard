@@ -460,10 +460,10 @@ fn record_in(
 ///
 /// Never asks and never blocks. An undecided project is refused, which is the
 /// right answer for every caller that has not declared a console: the gate is
-/// reached from `hooks::load`, and that runs again on every mid-session agent
-/// rebuild (`/model`, a provider switch, `/fusion`, crash recovery) with the
-/// TUI already holding the terminal. Callers that genuinely own the terminal
-/// use [`gate_with_console`].
+/// reached from `hooks::load_specs`, and that runs again on every mid-session
+/// agent rebuild (`/model`, a provider switch, `/fusion`, crash recovery) with
+/// the TUI already holding the terminal. Callers that genuinely own the
+/// terminal use [`gate_with_console`].
 pub fn gate(project_root: &Path) -> Gate {
     gate_with_console(project_root, Console::Unavailable)
 }
@@ -512,7 +512,7 @@ pub(crate) fn gate_with_console_env(
 /// The refusal a surface with no console is going to get, or `None` when the
 /// project's hooks may run.
 ///
-/// [`gate`] is the enforcement point and runs inside `crate::hooks::load`
+/// [`gate`] is the enforcement point and runs inside `crate::hooks::load_specs`
 /// regardless; this is for the surfaces that can never ask (the messaging
 /// gateway, the GUI server) and want to say so once, where their operator or
 /// their user can see it, instead of letting a project's hooks vanish with
@@ -537,7 +537,7 @@ pub fn unattended_refusal(project_root: &Path) -> Option<String> {
 /// `Some(reason)` is the refusal, for the caller to print; stderr is safe
 /// here, and only here. `None` means the project's hooks may run. Either way
 /// the answer is on record, so the [`gate`] calls that every later
-/// `hooks::load` makes (agent rebuilds included) find it and ask nothing.
+/// `hooks::load_specs` makes (agent rebuilds included) find it and ask nothing.
 pub fn preflight(project_root: &Path) -> Option<String> {
     match gate_with_console(project_root, Console::Owned) {
         Gate::Allowed(_) => None,
@@ -1068,8 +1068,8 @@ mod tests {
 
     #[test]
     fn the_public_gate_never_prompts_without_a_console_declaration() {
-        // The freeze this guards against: `hooks::load` -> `gate` runs again on
-        // every mid-session agent rebuild (`/model`, provider switch,
+        // The freeze this guards against: `hooks::load_specs` -> `gate` runs
+        // again on every mid-session agent rebuild (`/model`, provider switch,
         // `/fusion`, crash recovery) while the TUI holds the terminal in raw
         // mode. `gate` must refuse there instead of blocking on stdin, and it
         // must not record that refusal as the user's answer either.
@@ -1556,7 +1556,7 @@ mod tests {
         // Deleted, replaced by a directory, replaced by a dangling symlink:
         // none of the three can be read, so there is no executable surface
         // left to gate. The gate says yes, asks nothing, and hands back an
-        // empty surface, so `hooks::load_project` has nothing to run, which
+        // empty surface, so `hooks::load_specs` has nothing to run, which
         // is the point.
         let empty = |what: &str, verdict: Gate| match verdict {
             Gate::Allowed(surface) => assert!(surface.is_empty(), "{what}: {surface:?}"),
