@@ -77,6 +77,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::agent::AgentEvent;
@@ -593,6 +594,12 @@ impl TranscriptView {
         self.folded.get(index).is_some_and(|fold| fold.shut)
     }
 
+    /// The item at `index` as it stands now: equal stamps mean the item has
+    /// not changed, so rows drawn from it can be reused. `0` past the end.
+    pub fn stamp(&self, index: usize) -> u64 {
+        self.folded.get(index).map_or(0, |fold| fold.stamp)
+    }
+
     // -- Folding ----------------------------------------------------------
 
     /// Fold or unfold the row at `index`.
@@ -987,6 +994,9 @@ struct Fold {
     /// ends is their doing. Kept here because it is this screen's knowledge,
     /// like the fold: a session file does not record who ended a call.
     stopped: bool,
+    /// Unique to this item as it stands now: a new one whenever the item
+    /// lands or changes. A renderer keys its cached rows on it.
+    stamp: u64,
 }
 
 impl Fold {
@@ -996,16 +1006,25 @@ impl Fold {
             shut: auto,
             auto,
             stopped: false,
+            stamp: next_stamp(),
         }
     }
 
     fn follow(&mut self, item: &TranscriptItem) {
+        self.stamp = next_stamp();
         let auto = folds_by_default(item);
         if auto != self.auto {
             self.shut = auto;
             self.auto = auto;
         }
     }
+}
+
+/// A stamp no other item, in any view, has had. Process-wide so one cache can
+/// serve the main transcript and a subagent's pane.
+fn next_stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Whether a row is folded by default.
