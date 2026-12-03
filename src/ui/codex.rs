@@ -79,6 +79,8 @@
 //! `ctrl + c`. A hint that names a key which does something else is worse than
 //! a hint in the wrong font, so the wording follows the key.
 
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -88,7 +90,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, InputMode, PaneStatus};
 use crate::config::Mode;
-use crate::image_view::{ImageBlock, ImageBox, ImageCache};
+use crate::image_view::{ImageBox, ImageCache};
 use crate::skin::blend::{Tint, terminal_bg};
 use crate::skin::{self, motion};
 use crate::theme::{self, ColorDepth, Token};
@@ -553,8 +555,8 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let width = area.width as usize;
     let height = area.height as usize;
     let mut cache = app.images.borrow_mut();
-    let rendered = transcript_lines(app, &mut cache, super::image_box(area), width);
-    let total = rendered.lines.len();
+    let stack = transcript_stack(app, &mut cache, super::image_box(area), width);
+    let total = stack.rows();
     let max_scroll = total.saturating_sub(height);
     app.transcript.measured(max_scroll, height);
     let start = if app.transcript.follow || max_scroll == 0 {
@@ -564,12 +566,13 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     };
     let remaining = max_scroll.saturating_sub(start);
     let end = (start + height).min(total);
-    let visible: Vec<Line<'static>> = rendered.lines[start..end].to_vec();
+    let shown = stack.window(start, end);
+    let visible = shown.lines;
 
     {
         let mut hits = app.card_hits.borrow_mut();
         let mut groups = app.group_hits.borrow_mut();
-        for (offset, tag) in rendered.tags[start..end].iter().enumerate() {
+        for (offset, tag) in shown.tags.iter().enumerate() {
             match tag {
                 RowTag::Card(index) => hits.push((area.y + offset as u16, *index)),
                 RowTag::Group(index) => groups.push((area.y + offset as u16, *index)),
@@ -587,13 +590,7 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
 
     if !super::overlay_open(app) {
-        super::paint_images(
-            frame,
-            area,
-            &rendered.tags[start..end],
-            &rendered.blocks,
-            &mut cache,
-        );
+        super::paint_images(frame, area, &shown.tags, &shown.images, &mut cache);
     }
 
     // The hint yields to the transcript when the two compete for the top row:
@@ -613,16 +610,9 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// A rendered transcript: the rows, what each row belongs to, and the image
-/// blocks whose rows are waiting for pixels.
-struct Cells {
-    lines: Vec<Line<'static>>,
-    tags: Vec<RowTag>,
-    blocks: Vec<ImageBlock>,
-}
-
-/// Build every transcript row, committed items first and the uncommitted
-/// streaming tail last.
+/// Every transcript cell, committed items first and the uncommitted streaming
+/// tail last. A committed item that has not changed since the last frame is
+/// not laid out again (see [`super::rows`]).
 ///
 /// The inter-cell blank line is upstream's rule exactly
 /// (`app/resize_reflow.rs:91-100`): exactly one blank line is inserted *before*
@@ -631,85 +621,116 @@ struct Cells {
 /// `messages.rs:349-351`); Wizard's model coalesces a stream into a single
 /// item, so a continuation never reaches here as its own cell and the rule is
 /// satisfied by construction.
-fn transcript_lines(app: &App, cache: &mut ImageCache, budget: ImageBox, width: usize) -> Cells {
-    let mut out = Cells {
-        lines: Vec::new(),
-        tags: Vec::new(),
-        blocks: Vec::new(),
-    };
-    let mut first = true;
-    let gap = |out: &mut Cells, first: &mut bool| {
-        if *first {
-            *first = false;
-        } else {
-            out.lines.push(Line::raw(""));
-        }
-    };
-
+fn transcript_stack(
+    app: &App,
+    cache: &mut ImageCache,
+    budget: ImageBox,
+    width: usize,
+) -> super::rows::Stack {
+    let mut kept = app.rows.borrow_mut();
+    let mut stack = super::rows::Stack::default();
     for (index, item) in app.transcript.shown() {
+        // The compact view's summary of a turn's work is made up for this
+        // frame and shares its index with the turn's first tool.
+        let summary = matches!(item, Cow::Owned(_));
         let item: &TranscriptItem = &item;
         // A turn boundary has no cell of its own: the transcript is one
         // continuous conversation and `/rewind` is what turns are for.
         if matches!(item, TranscriptItem::TurnMarker { .. }) {
             continue;
         }
-        gap(&mut out, &mut first);
-        let at = out.lines.len();
-        match item {
-            TranscriptItem::TurnMarker { .. } => {}
-            TranscriptItem::User { text, .. } => out.lines.extend(user_cell(text, width)),
-            TranscriptItem::Text(message) => out.lines.extend(agent_cell(message, width, false)),
-            TranscriptItem::Thinking(message) => out.lines.extend(reasoning_cell(message, width)),
-            TranscriptItem::Notice(message) => out.lines.extend(notice_cell(message, width)),
-            TranscriptItem::Tool(tool) => {
-                out.lines.extend(tool_cell(
-                    tool,
-                    app.transcript.folded(index),
-                    app.tick,
-                    width,
-                ));
-                out.tags.resize(out.lines.len(), RowTag::Text);
-                // The header is the click-to-fold target.
-                if at < out.lines.len() {
-                    out.tags[at] = RowTag::Card(index);
-                }
-            }
-            // Images reserve their rows as blanks and are painted into them
-            // afterwards, so they scroll and clip like any other content.
-            TranscriptItem::Images { source, images } => {
-                for image in images {
-                    if let Some(block) = cache.layout(image, budget) {
-                        let rows = block.rows;
-                        let slot = out.blocks.len();
-                        let top = out.lines.len();
-                        out.lines
-                            .extend(std::iter::repeat_n(Line::raw(""), rows as usize));
-                        out.blocks.push(block);
-                        out.tags.resize(out.lines.len(), RowTag::Text);
-                        for row in 0..rows {
-                            out.tags[top + row as usize] = RowTag::Image { slot, row };
-                        }
-                    }
-                    out.lines.extend(super::image_caption(source, image));
-                }
-            }
-        }
-        out.tags.resize(out.lines.len(), RowTag::Text);
+        let gap = usize::from(!stack.is_empty());
+        // A running tool moves with the clock, and an image's rows depend on
+        // what the terminal turned out to be able to draw.
+        let live = summary
+            || matches!(item, TranscriptItem::Images { .. })
+            || matches!(item, TranscriptItem::Tool(tool) if tool.output.is_none());
+        let key = (!live).then(|| super::rows::Key {
+            index,
+            stamp: app.transcript.stamp(index),
+            width: width as u16,
+            folded: app.transcript.folded(index),
+        });
+        let rows = kept.get(key, || cell(app, index, item, cache, budget, width));
+        stack.push(gap, rows);
     }
 
     // The uncommitted tail, decorated exactly like a committed cell so nothing
     // shifts sideways at the moment a turn lands.
     let (thinking, streaming) = app.transcript.shown_streaming();
     if !thinking.is_empty() {
-        gap(&mut out, &mut first);
-        out.lines.extend(reasoning_cell(thinking, width));
+        stack.push_plain(
+            usize::from(!stack.is_empty()),
+            reasoning_cell(thinking, width),
+        );
     }
     if !streaming.is_empty() {
-        gap(&mut out, &mut first);
-        out.lines.extend(agent_cell(streaming, width, true));
+        stack.push_plain(
+            usize::from(!stack.is_empty()),
+            agent_cell(streaming, width, true),
+        );
     }
-    out.tags.resize(out.lines.len(), RowTag::Text);
-    out
+    stack
+}
+
+/// One committed item's cell.
+fn cell(
+    app: &App,
+    index: usize,
+    item: &TranscriptItem,
+    cache: &mut ImageCache,
+    budget: ImageBox,
+    width: usize,
+) -> super::rows::ItemRows {
+    match item {
+        TranscriptItem::TurnMarker { .. } => super::rows::ItemRows::default(),
+        TranscriptItem::User { text, .. } => super::rows::ItemRows::plain(user_cell(text, width)),
+        TranscriptItem::Text(message) => {
+            super::rows::ItemRows::plain(agent_cell(message, width, false))
+        }
+        TranscriptItem::Thinking(message) => {
+            super::rows::ItemRows::plain(reasoning_cell(message, width))
+        }
+        TranscriptItem::Notice(message) => {
+            super::rows::ItemRows::plain(notice_cell(message, width))
+        }
+        TranscriptItem::Tool(tool) => {
+            let mut out = super::rows::ItemRows::plain(tool_cell(
+                tool,
+                app.transcript.folded(index),
+                app.tick,
+                width,
+            ));
+            // The header is the click-to-fold target.
+            if let Some(header) = out.tags.first_mut() {
+                *header = RowTag::Card(index);
+            }
+            out
+        }
+        // Images reserve their rows as blanks and are painted into them
+        // afterwards, so they scroll and clip like any other content.
+        TranscriptItem::Images { source, images } => {
+            let mut lines = Vec::new();
+            let mut blocks = Vec::new();
+            let mut reserved = Vec::new();
+            for image in images {
+                if let Some(block) = cache.layout(image, budget) {
+                    reserved.push((lines.len(), blocks.len(), block.rows));
+                    lines.extend(std::iter::repeat_n(Line::raw(""), block.rows as usize));
+                    blocks.push(block);
+                }
+                lines.extend(super::image_caption(source, image));
+            }
+            let mut out = super::rows::ItemRows::plain(lines);
+            for (top, slot, rows) in reserved {
+                for row in 0..rows {
+                    out.tags[top + row as usize] = RowTag::Image { slot, row };
+                }
+            }
+            out.images = blocks;
+            out
+        }
+    }
 }
 
 /// The user's message: a background-painted slab with a blank row above and

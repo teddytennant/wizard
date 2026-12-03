@@ -56,7 +56,9 @@
 //! reserved and nothing is overlaid: a wrong timestamp is worse than none, and
 //! the alternative needs a field on the transcript model, not on this file.
 
+use std::borrow::Cow;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::Frame;
@@ -75,6 +77,7 @@ use crate::theme::{self, ColorDepth, Token};
 use crate::tools::tasks::{Task, TaskStatus};
 use crate::tools::todo::{TodoItem, TodoStatus};
 use crate::transcript::{ToolItem, TranscriptItem};
+use crate::ui::rows::{ItemRows, Stack};
 
 use super::RowTag;
 
@@ -463,16 +466,21 @@ impl Row {
     }
 }
 
-/// The gap row between two entries.
+/// The gap row between two laid-out entries.
 ///
 /// Ported from `P/src/scrollback/state/layout.rs:1579-1587`: two *groupable*
 /// entries that are both *collapsed* pack solid, so a run of folded tool calls
 /// reads as one group; everything else gets one blank row. Collapsed entries
 /// drop the rail (column still reserved), so packing them does not merge bars.
-fn gap_after(above: &Entry, below: &Entry) -> u16 {
-    let groupable = above.kind.groupable() && below.kind.groupable();
-    let collapsed = above.mode == Mode::Collapsed && below.mode == Mode::Collapsed;
-    u16::from(!(groupable && collapsed))
+/// [`entry_rows`] records which entries join.
+fn gap_after(above: &ItemRows, below: &ItemRows) -> usize {
+    usize::from(!(above.joins && below.joins))
+}
+
+/// Stack one laid-out entry under the ones before it.
+fn push_entry(stack: &mut Stack, rows: Arc<ItemRows>) {
+    let gap = stack.last().map_or(0, |above| gap_after(above, &rows));
+    stack.push(gap, rows);
 }
 
 /// Paint one entry: the accent column down its full height, the pads, the
@@ -635,15 +643,9 @@ fn bulleted_width(width: u16) -> u16 {
 // Building entries from Wizard's transcript
 // ---------------------------------------------------------------------------
 
-/// Everything a scrollback pass produces: the rows, what each row belongs to,
-/// and the image blocks whose rows are waiting for pixels.
-struct Scrollback {
-    lines: Vec<Line<'static>>,
-    tags: Vec<RowTag>,
-    blocks: Vec<ImageBlock>,
-}
-
-/// Render a conversation into Grok Build's block layout.
+/// Render a conversation into Grok Build's block layout. A committed entry
+/// that has not changed since the last frame is not laid out again (see
+/// [`super::rows`]).
 ///
 /// `width` is the block width — the content rect, not the screen.
 fn scrollback(
@@ -652,53 +654,75 @@ fn scrollback(
     cache: &mut ImageCache,
     budget: crate::image_view::ImageBox,
     width: u16,
-) -> Scrollback {
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut blocks: Vec<ImageBlock> = Vec::new();
+) -> Stack {
+    let mut kept = app.rows.borrow_mut();
+    let mut stack = Stack::default();
 
     for (index, item) in view.shown() {
-        match &*item {
-            // A turn boundary has no row of its own; the transcript reads as
-            // one continuous conversation.
-            TranscriptItem::TurnMarker { .. } => {}
-            TranscriptItem::User { text, .. } => entries.push(user_entry(text, width)),
-            TranscriptItem::Text(message) => entries.push(agent_entry(message, width)),
-            TranscriptItem::Thinking(message) => {
-                entries.push(thinking_entry(message, width, false))
-            }
-            TranscriptItem::Tool(tool) => {
-                entries.push(tool_entry(tool, app, view.folded(index), index, width))
-            }
-            TranscriptItem::Notice(message) => entries.push(notice_entry(message, width)),
-            TranscriptItem::Images { source, images } => {
-                let mut rows: Vec<Row> = Vec::new();
-                let mut reserved: Vec<(usize, usize, u16)> = Vec::new();
-                for image in images {
-                    if let Some(block) = cache.layout(image, budget) {
-                        reserved.push((rows.len(), blocks.len(), block.rows));
-                        rows.extend(
-                            std::iter::repeat_with(|| Row::plain(Line::raw("")))
-                                .take(block.rows as usize),
-                        );
-                        blocks.push(block);
+        // The compact view's summary of a turn's work is made up for this
+        // frame and shares its index with the turn's first tool.
+        let summary = matches!(item, Cow::Owned(_));
+        let item: &TranscriptItem = &item;
+        // A turn boundary has no row of its own; the transcript reads as
+        // one continuous conversation.
+        if matches!(item, TranscriptItem::TurnMarker { .. }) {
+            continue;
+        }
+        // A running tool breathes with the clock, a subagent's row reads its
+        // pane, and an image's rows depend on what the terminal can draw.
+        let live = summary
+            || matches!(item, TranscriptItem::Images { .. })
+            || matches!(item, TranscriptItem::Tool(tool)
+                if tool.output.is_none() || tool.name == "spawn_subagent");
+        let key = (!live).then(|| super::rows::Key {
+            index,
+            stamp: view.stamp(index),
+            width,
+            folded: view.folded(index),
+        });
+        let rows = kept.get(key, || {
+            let mut blocks: Vec<ImageBlock> = Vec::new();
+            let entry = match item {
+                TranscriptItem::TurnMarker { .. } => return ItemRows::default(),
+                TranscriptItem::User { text, .. } => user_entry(text, width),
+                TranscriptItem::Text(message) => agent_entry(message, width),
+                TranscriptItem::Thinking(message) => thinking_entry(message, width, false),
+                TranscriptItem::Tool(tool) => {
+                    tool_entry(tool, app, view.folded(index), index, width)
+                }
+                TranscriptItem::Notice(message) => notice_entry(message, width),
+                TranscriptItem::Images { source, images } => {
+                    let mut rows: Vec<Row> = Vec::new();
+                    let mut reserved: Vec<(usize, usize, u16)> = Vec::new();
+                    for image in images {
+                        if let Some(block) = cache.layout(image, budget) {
+                            reserved.push((rows.len(), blocks.len(), block.rows));
+                            rows.extend(
+                                std::iter::repeat_with(|| Row::plain(Line::raw("")))
+                                    .take(block.rows as usize),
+                            );
+                            blocks.push(block);
+                        }
+                        for line in super::image_caption(source, image) {
+                            rows.push(Row::plain(line));
+                        }
                     }
-                    for line in super::image_caption(source, image) {
-                        rows.push(Row::plain(line));
+                    Entry {
+                        kind: Kind::Agent,
+                        mode: Mode::Expanded,
+                        accent: None,
+                        animated: false,
+                        pending: false,
+                        bullet: None,
+                        rows,
+                        card: None,
+                        images: reserved,
                     }
                 }
-                entries.push(Entry {
-                    kind: Kind::Agent,
-                    mode: Mode::Expanded,
-                    accent: None,
-                    animated: false,
-                    pending: false,
-                    bullet: None,
-                    rows,
-                    card: None,
-                    images: reserved,
-                });
-            }
-        }
+            };
+            entry_rows(&entry, width, app.tick, blocks)
+        });
+        push_entry(&mut stack, rows);
     }
 
     // The uncommitted tail: reasoning and prose arriving right now, decorated
@@ -706,7 +730,11 @@ fn scrollback(
     // lands.
     let (thinking, streaming) = view.shown_streaming();
     if !thinking.is_empty() {
-        entries.push(thinking_entry(thinking, width, true));
+        let entry = thinking_entry(thinking, width, true);
+        push_entry(
+            &mut stack,
+            Arc::new(entry_rows(&entry, width, app.tick, Vec::new())),
+        );
     }
     if !streaming.is_empty() {
         let content_width = content_width(width) as usize;
@@ -716,7 +744,7 @@ fn scrollback(
             Some(last) => last.spans.push(tail),
             None => text.lines.push(Line::from(tail)),
         }
-        entries.push(Entry {
+        let entry = Entry {
             kind: Kind::Agent,
             mode: Mode::Expanded,
             accent: None,
@@ -729,48 +757,38 @@ fn scrollback(
                 .collect(),
             card: None,
             images: Vec::new(),
-        });
+        };
+        push_entry(
+            &mut stack,
+            Arc::new(entry_rows(&entry, width, app.tick, Vec::new())),
+        );
     }
-
-    flatten(&entries, width, app.tick, blocks)
+    stack
 }
 
-/// Decorate every entry and stitch them together with their gap rows, keeping
-/// the row tags in lockstep.
-fn flatten(entries: &[Entry], width: u16, tick: u64, blocks: Vec<ImageBlock>) -> Scrollback {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut tags: Vec<RowTag> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if index > 0 {
-            for _ in 0..gap_after(&entries[index - 1], entry) {
-                lines.push(Line::raw(""));
-            }
-        }
-        let at = lines.len();
-        lines.extend(decorate(entry, width, tick));
-        tags.resize(lines.len(), RowTag::Text);
-        // The header is the first *content* row, below any vertical padding —
-        // clicking a prompt band's margin must not fold anything.
-        if let Some(card) = entry.card {
-            let header = at + entry.kind.vpad() as usize;
-            if header < tags.len() {
-                tags[header] = RowTag::Card(card);
-            }
-        }
-        for (offset, slot, rows) in &entry.images {
-            for row in 0..*rows {
-                let at = at + entry.kind.vpad() as usize + offset + row as usize;
-                if at < tags.len() {
-                    tags[at] = RowTag::Image { slot: *slot, row };
-                }
+/// Decorate one entry and tag its rows: the header that folds it, and the
+/// rows its images (`blocks`) are painted into.
+fn entry_rows(entry: &Entry, width: u16, tick: u64, blocks: Vec<ImageBlock>) -> ItemRows {
+    let mut out = ItemRows::plain(decorate(entry, width, tick));
+    // The header is the first *content* row, below any vertical padding —
+    // clicking a prompt band's margin must not fold anything.
+    let vpad = entry.kind.vpad() as usize;
+    if let Some(card) = entry.card
+        && vpad < out.tags.len()
+    {
+        out.tags[vpad] = RowTag::Card(card);
+    }
+    for (offset, slot, rows) in &entry.images {
+        for row in 0..*rows {
+            let at = vpad + offset + row as usize;
+            if at < out.tags.len() {
+                out.tags[at] = RowTag::Image { slot: *slot, row };
             }
         }
     }
-    Scrollback {
-        lines,
-        tags,
-        blocks,
-    }
+    out.images = blocks;
+    out.joins = entry.kind.groupable() && entry.mode == Mode::Collapsed;
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -3314,11 +3332,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
         horizontal: 0,
         vertical: 0,
     });
-    let Scrollback {
-        lines,
-        tags,
-        blocks,
-    } = scrollback(
+    let stack = scrollback(
         &app.transcript,
         app,
         &mut cache,
@@ -3330,7 +3344,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     let height = area.height as usize;
-    let total = lines.len();
+    let total = stack.rows();
     let max_scroll = total.saturating_sub(height);
     app.transcript.measured(max_scroll, height);
     let start = if app.transcript.follow || max_scroll == 0 {
@@ -3340,12 +3354,13 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     };
     let remaining = max_scroll.saturating_sub(start);
     let end = (start + height).min(total);
-    let visible: Vec<Line<'static>> = lines[start..end].to_vec();
+    let shown = stack.window(start, end);
+    let visible = shown.lines;
 
     {
         let mut hits = app.card_hits.borrow_mut();
         let mut groups = app.group_hits.borrow_mut();
-        for (offset, tag) in tags[start..end].iter().enumerate() {
+        for (offset, tag) in shown.tags.iter().enumerate() {
             match tag {
                 RowTag::Card(index) => hits.push((area.y + offset as u16, *index)),
                 RowTag::Group(index) => groups.push((area.y + offset as u16, *index)),
@@ -3374,7 +3389,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
             x: area.x + ACCENT + PAD_LEFT - super::IMAGE_INDENT,
             ..area
         };
-        super::paint_images(frame, origin, &tags[start..end], &blocks, &mut cache);
+        super::paint_images(frame, origin, &shown.tags, &shown.images, &mut cache);
     }
 
     if remaining > 0 {

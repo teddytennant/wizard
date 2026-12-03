@@ -3500,3 +3500,93 @@ fn the_shortcuts_panel_is_three_columns_and_shows_a_rebound_key() {
     let lines = flats(&overlay::keys_lines(&app, 120));
     assert!(lines[4].contains("alt + m to switch model"), "{lines:?}");
 }
+
+/// Thirty finished turns: a 300-line answer, an open tool card and a
+/// folded one each, about 10,000 rows.
+fn long_session() -> App {
+    use crate::agent::AgentEvent;
+    use crate::tools::ToolOutput;
+
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    let count: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    let long: String = (1..=80).map(|i| format!("out {i}\n")).collect();
+    for turn in 0..30 {
+        app.transcript
+            .user(format!("give me count {turn}"), Vec::new());
+        app.handle_agent_event(AgentEvent::TextDelta(count.clone()));
+        for output in ["ok", long.as_str()] {
+            app.handle_agent_event(AgentEvent::ToolStarted {
+                name: "execute".to_string(),
+                args: serde_json::json!({ "command": "ls" }),
+            });
+            app.handle_agent_event(AgentEvent::ToolFinished {
+                name: "execute".to_string(),
+                output: ToolOutput::ok(output),
+            });
+        }
+        app.handle_agent_event(AgentEvent::TextDelta(format!("done {turn}")));
+        app.transcript.commit();
+    }
+    app
+}
+
+fn laid_out(app: &App) -> u64 {
+    app.rows.borrow().laid_out
+}
+
+/// Every frame used to lay the whole conversation out again, so a keystroke
+/// under a long session cost time in proportion to its length. Now a frame
+/// lays out only items that changed: a second frame of the same session lays
+/// out nothing, scrolled or not, under every skin, and draws exactly what a
+/// cold cache draws.
+#[test]
+fn a_frame_lays_out_only_what_changed() {
+    use crate::skin::Skin;
+    for skin in [Skin::Wizard, Skin::Codex, Skin::Grok] {
+        let _skin = crate::skin::pin(skin);
+        let _theme = theme::pin(theme::minimal());
+        let fresh = || {
+            let mut app = long_session();
+            app.transcript.set_compact(false);
+            app
+        };
+        let mut app = fresh();
+        let first = render(&app);
+        let all = laid_out(&app);
+        assert!(all >= 120, "{skin:?}: {all} items laid out");
+        assert_eq!(render(&app), first, "{skin:?}");
+        assert_eq!(laid_out(&app), all, "{skin:?}: a still frame laid rows out");
+
+        app.transcript.scroll_pages(40);
+        let scrolled = render(&app);
+        assert_ne!(scrolled, first, "{skin:?}");
+        assert_eq!(laid_out(&app), all, "{skin:?}: scrolling laid rows out");
+        let mut cold = fresh();
+        render(&cold);
+        cold.transcript.scroll_pages(40);
+        assert_eq!(
+            render(&cold),
+            scrolled,
+            "{skin:?}: cached rows drew differently"
+        );
+
+        // One new item is one item laid out.
+        app.transcript.scroll_to_bottom();
+        app.notice("one more");
+        let last = render(&app);
+        assert_eq!(laid_out(&app), all + 1, "{skin:?}");
+        assert!(last.iter().any(|row| row.contains("one more")), "{skin:?}");
+
+        // A fold changes that card alone; a new width changes everything.
+        let card = app
+            .card_hits
+            .borrow()
+            .first()
+            .map(|(_, index)| *index)
+            .expect("a card on screen");
+        app.transcript.toggle(card);
+        render(&app);
+        assert_eq!(laid_out(&app), all + 2, "{skin:?}");
+    }
+}

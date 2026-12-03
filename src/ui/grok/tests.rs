@@ -365,19 +365,25 @@ fn adjacent_collapsed_groupable_entries_pack_with_no_gap() {
         ..collapsed_tool()
     };
 
-    assert_eq!(gap_after(&collapsed_tool(), &collapsed_tool()), 0);
+    let gap = |above: Entry, below: Entry| {
+        gap_after(
+            &entry_rows(&above, 40, 0, Vec::new()),
+            &entry_rows(&below, 40, 0, Vec::new()),
+        )
+    };
+    assert_eq!(gap(collapsed_tool(), collapsed_tool()), 0);
     // One of them open: a gap row comes back.
-    assert_eq!(gap_after(&collapsed_tool(), &open_tool()), 1);
-    assert_eq!(gap_after(&open_tool(), &collapsed_tool()), 1);
+    assert_eq!(gap(collapsed_tool(), open_tool()), 1);
+    assert_eq!(gap(open_tool(), collapsed_tool()), 1);
     // An agent message is never groupable, whatever its mode says.
-    assert_eq!(gap_after(&collapsed_tool(), &prose()), 1);
-    assert_eq!(gap_after(&prose(), &prose()), 1);
+    assert_eq!(gap(collapsed_tool(), prose()), 1);
+    assert_eq!(gap(prose(), prose()), 1);
     // Subagent and bg-task rows are groupable, and are always collapsed.
     let sub = Entry {
         kind: Kind::Subagent,
         ..collapsed_tool()
     };
-    assert_eq!(gap_after(&sub, &collapsed_tool()), 0);
+    assert_eq!(gap(sub, collapsed_tool()), 0);
 }
 
 #[test]
@@ -397,8 +403,11 @@ fn a_run_of_collapsed_tools_is_solid_and_an_open_one_breaks_it() {
         card: None,
         images: Vec::new(),
     };
-    let entries = vec![tool("a", true), tool("b", true), tool("c", false)];
-    let out = flatten(&entries, 40, 0, Vec::new());
+    let mut stack = Stack::default();
+    for entry in [tool("a", true), tool("b", true), tool("c", false)] {
+        push_entry(&mut stack, Arc::new(entry_rows(&entry, 40, 0, Vec::new())));
+    }
+    let out = stack.window(0, stack.rows());
     let rows: Vec<String> = out.lines.iter().map(text).collect();
     // a, b, gap, c — three entries and exactly one blank row.
     assert_eq!(rows.len(), 4, "{rows:?}");

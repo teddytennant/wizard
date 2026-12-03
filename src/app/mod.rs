@@ -326,6 +326,9 @@ pub struct App {
     /// for the same reason as `card_hits` — draw takes `&App`, and decoding a
     /// PNG once per image is exactly what a cache is for.
     pub images: std::cell::RefCell<ImageCache>,
+    /// Transcript rows laid out by earlier frames, so a frame lays out only
+    /// what changed. See [`crate::ui::rows`].
+    pub rows: std::cell::RefCell<crate::ui::rows::RowCache>,
     pub should_quit: bool,
     /// The full look `/ui` asked for. Started after the TUI has quit and given
     /// the terminal back.
@@ -677,6 +680,7 @@ impl App {
             jump_hit: std::cell::Cell::new(None),
             text_origins: std::cell::RefCell::new(Vec::new()),
             images: std::cell::RefCell::new(ImageCache::fallback()),
+            rows: std::cell::RefCell::default(),
             should_quit: false,
             look: None,
             handed_over: None,

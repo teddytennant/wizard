@@ -30,9 +30,10 @@
 //!   layout band above the composer, so the transcript shrinks instead of
 //!   painting under a floating panel.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pulldown_cmark::{
     Alignment as MdAlignment, CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd,
@@ -77,6 +78,7 @@ mod grok;
 pub(crate) mod motion;
 mod overlay;
 pub(crate) mod permission_prompt;
+pub(crate) mod rows;
 mod side;
 mod welcome;
 pub(crate) mod workflow_panel;
@@ -185,6 +187,7 @@ pub(super) fn warning() -> Style {
 /// sidebar, a subagent pane) are helpers all three call.
 pub fn draw(frame: &mut Frame, app: &App) {
     app.text_origins.borrow_mut().clear();
+    app.rows.borrow_mut().begin();
     match skin::active() {
         skin::Skin::Codex => codex::draw(frame, app),
         skin::Skin::Grok => grok::draw(frame, app),
@@ -769,9 +772,8 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     // back already decorated, so nothing here re-wraps: a second pass would cut
     // an accent column off the row it belongs to, and a tinted row is exactly
     // `inner_width` wide by construction.
-    let rendered = transcript_text(app, &mut cache, image_box(inner), inner_width);
-    let (lines, row_tags, indents) = (rendered.lines, rendered.tags, rendered.indents);
-    let total = lines.len();
+    let stack = transcript_stack(app, &mut cache, image_box(inner), inner_width);
+    let total = stack.rows();
     let max_scroll = total.saturating_sub(inner_height);
     // Cache for key handlers so they can convert a follow-tail view into a
     // stable top-anchored offset without re-wrapping the transcript.
@@ -786,13 +788,14 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     };
     let remaining = max_scroll.saturating_sub(start);
     let end = (start + inner_height).min(total);
-    let visible: Vec<Line<'static>> = lines[start..end].to_vec();
+    let shown = stack.window(start, end);
+    let visible = shown.lines;
 
     // Record where card headers landed on screen for click-to-toggle.
     {
         let mut hits = app.card_hits.borrow_mut();
         let mut groups = app.group_hits.borrow_mut();
-        for (offset, tag) in row_tags[start..end].iter().enumerate() {
+        for (offset, tag) in shown.tags.iter().enumerate() {
             match tag {
                 RowTag::Card(index) => hits.push((inner.y + offset as u16, *index)),
                 RowTag::Group(index) => groups.push((inner.y + offset as u16, *index)),
@@ -801,7 +804,8 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
     app.text_origins.borrow_mut().extend(
-        indents[start..end]
+        shown
+            .indents
             .iter()
             .enumerate()
             .map(|(offset, indent)| (inner.y + offset as u16, inner.x + indent, inner.right())),
@@ -817,13 +821,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     // under an overlay: the modal owns the screen, and an image drawn with a
     // terminal graphics protocol must not paint through it.
     if !overlay_open(app) {
-        paint_images(
-            frame,
-            inner,
-            &row_tags[start..end],
-            &rendered.blocks,
-            &mut cache,
-        );
+        paint_images(frame, inner, &shown.tags, &shown.images, &mut cache);
     }
 
     // Scrolled away from the tail: a quiet hint in the top-right corner —
@@ -939,24 +937,11 @@ pub(super) enum RowTag {
     /// The one-line summary of a turn's work. The index is that turn's first
     /// tool. A click or Enter opens the cards; it is not itself a card.
     Group(usize),
-    /// Row `row` of the image block at `slot` in [`Rendered::blocks`]. The row
+    /// Row `row` of the image block at `slot` in its item's images. The row
     /// is left blank in the text and the pixels are painted into it afterwards
     /// (see [`paint_images`]), so an image scrolls and clips like any other
     /// content.
     Image { slot: usize, row: u16 },
-}
-
-/// A transcript rendered to lines: what each row is, and the image blocks whose
-/// rows are waiting to be painted.
-pub(super) struct Rendered {
-    lines: Vec<Line<'static>>,
-    tags: Vec<RowTag>,
-    /// Columns of block chrome (marker, accent, pads) before each row's text.
-    indents: Vec<u16>,
-    blocks: Vec<ImageBlock>,
-    /// Nothing has been pushed yet, so a caller appending more gets the
-    /// blank-line spacing right.
-    empty: bool,
 }
 
 /// The cells an image may take in a transcript body: the text column it hangs
@@ -1019,65 +1004,40 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
     ]
 }
 
-/// Build the full (unwrapped) transcript text from app state, plus the per-row
-/// tags and the image blocks the rows were reserved for.
+/// The transcript as a stack of laid-out items: the committed conversation,
+/// then the uncommitted tail.
 ///
-/// `content_width` is the display columns available for markdown body text
-/// (terminal inner width minus the two-column gutter). Tables use it so their
-/// columns shrink and cells wrap instead of the whole grid soft-wrapping.
-pub(super) fn transcript_text(
+/// `width` is the display columns available for the blocks (terminal inner
+/// width minus the two-column gutter). Tables use it so their columns shrink
+/// and cells wrap instead of the whole grid soft-wrapping.
+fn transcript_stack(
     app: &App,
     cache: &mut ImageCache,
     budget: ImageBox,
     width: usize,
-) -> Rendered {
-    let Rendered {
-        mut lines,
-        mut tags,
-        mut indents,
-        blocks,
-        empty,
-    } = items_text(&app.transcript, app.tick, cache, budget, width);
-    let mut first = empty;
+) -> rows::Stack {
+    let mut stack = items_stack(&app.transcript, app, cache, budget, width);
     // The uncommitted tail: what the model is saying right now, below
     // everything it has finished saying. Decorated exactly like a committed
-    // block, so nothing shifts sideways at the moment a turn lands.
+    // block, so nothing shifts sideways at the moment a turn lands. Laid out
+    // every frame: it is the part that changes.
     let (thinking, streaming) = app.transcript.shown_streaming();
     let chrome = skin::chrome();
-    let decorate = |lines: &mut Vec<Line<'static>>,
-                    indents: &mut Vec<u16>,
-                    kind: BlockKind,
-                    text: Text<'static>| {
+    let decorated = |kind: BlockKind, text: Text<'static>| {
         let style = chrome.blocks.of(kind);
         let content = wrap_lines(text, style.content_width(width as u16) as usize);
-        indents.resize(lines.len(), 0);
-        lines.extend(skin::layout::decorate(
-            style,
-            content,
-            width as u16,
-            app.tick,
-            true,
-        ));
-        indents.resize(lines.len(), style.indent());
+        let lines = skin::layout::decorate(style, content, width as u16, app.tick, true);
+        let mut rows = rows::ItemRows::plain(lines);
+        rows.indents.fill(style.indent());
+        Arc::new(rows)
     };
 
     if !thinking.is_empty() {
-        if !first {
-            lines.push(Line::raw(""));
-        }
-        first = false;
         // In-flight reasoning, dimmed so it reads as background noise.
-        decorate(
-            &mut lines,
-            &mut indents,
-            BlockKind::Thinking,
-            thinking_text(thinking),
-        );
+        let gap = usize::from(!stack.is_empty());
+        stack.push(gap, decorated(BlockKind::Thinking, thinking_text(thinking)));
     }
     if !streaming.is_empty() {
-        if !first {
-            lines.push(Line::raw(""));
-        }
         // Streaming: the text itself arriving, with a soft cursor at the
         // tail. Code blocks stay unhighlighted while in flight (cheap to
         // re-render every frame).
@@ -1103,15 +1063,13 @@ pub(super) fn transcript_text(
             Some(last) => last.spans.push(tail),
             None => text.lines.push(Line::from(tail)),
         }
-        decorate(&mut lines, &mut indents, BlockKind::Assistant, text);
+        let gap = usize::from(!stack.is_empty());
+        stack.push(gap, decorated(BlockKind::Assistant, text));
     } else if app.status.busy && !tool_running(&app.transcript) {
         // Waiting on the model with nothing to show for it yet. A running
         // tool's card is its own indicator, so this row stays away then.
         // Compact view hides the reasoning text; the row still says that
         // thinking is what the wait is.
-        if !first {
-            lines.push(Line::raw(""));
-        }
         let mut spans = busy_row(app);
         let extra = if wizard_skin() {
             motion::thinking_extra(app.spinner_ix, app.spinner_phase, app.tick)
@@ -1126,19 +1084,11 @@ pub(super) fn transcript_text(
                 spans.push(Span::styled(" thinking", dim().italic()));
             }
         }
-        lines.push(Line::from(spans));
+        let mut lines = vec![Line::from(spans)];
         lines.extend(extra);
+        stack.push_plain(usize::from(!stack.is_empty()), lines);
     }
-
-    tags.resize(lines.len(), RowTag::Text);
-    indents.resize(lines.len(), 0);
-    Rendered {
-        lines,
-        tags,
-        indents,
-        blocks,
-        empty: first,
-    }
+    stack
 }
 
 /// Whether the newest tool row is still waiting on its result.
@@ -1249,35 +1199,35 @@ fn tool_activity(name: &str, args: &serde_json::Value) -> String {
     }
 }
 
-/// Render a conversation to lines, tagging each row with what it belongs to
-/// and reserving the rows an image block will be painted into.
+/// Lay a conversation out item by item, tagging each row with what it
+/// belongs to and reserving the rows an image block will be painted into.
 ///
 /// The rows come straight off [`crate::transcript::TranscriptItem`]s — there
 /// is no intermediate per-surface entry type any more, so a live turn and its
 /// replay cannot be drawn from two different readings of the same events.
-/// What the *view* contributes is one thing: which tool rows are folded
-/// ([`TranscriptView::folded`]).
+/// What the *view* contributes is which tool rows are folded
+/// ([`TranscriptView::folded`]) and which items changed since the last frame
+/// ([`TranscriptView::stamp`]): an item that did not is not laid out again.
 ///
 /// Shared by the main transcript and by a subagent's pane, which is what makes
 /// an attached pane render identically to the main chat — images included.
-/// `content_width` is the body column tables may fill (see [`transcript_text`]).
-pub(super) fn items_text(
+/// `width` is the body column tables may fill (see [`transcript_stack`]).
+fn items_stack(
     view: &TranscriptView,
-    tick: u64,
+    app: &App,
     cache: &mut ImageCache,
     budget: ImageBox,
     width: usize,
-) -> Rendered {
-    let chrome = skin::chrome();
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut tags: Vec<RowTag> = Vec::new();
-    let mut indents: Vec<u16> = Vec::new();
-    let mut blocks: Vec<ImageBlock> = Vec::new();
+) -> rows::Stack {
+    let mut kept = app.rows.borrow_mut();
+    let mut stack = rows::Stack::default();
     let mut prev_tool = false;
     let mut prev_notice = false;
-    let mut first = true;
 
     for (index, item) in view.shown() {
+        // The compact view's one-line summary of a turn's work is made up
+        // for this frame and shares its index with the turn's first tool.
+        let summary = matches!(item, Cow::Owned(_));
         let item: &TranscriptItem = &item;
         // A turn boundary has no row of its own: the TUI shows a continuous
         // conversation, and `/rewind` is what turns are for.
@@ -1290,160 +1240,176 @@ pub(super) fn items_text(
             continue;
         }
         let is_tool = matches!(item, TranscriptItem::Tool(_));
-        let is_summary = view.compact()
-            && matches!(item, TranscriptItem::Notice(_))
-            && matches!(view.get(index), Some(TranscriptItem::Tool(_)));
-        let is_notice = matches!(item, TranscriptItem::Notice(_)) && !is_summary;
+        let is_notice = matches!(item, TranscriptItem::Notice(_)) && !summary;
         let is_image = matches!(item, TranscriptItem::Images { .. });
         // Comfortable spacing between turns; runs of tool cards or notices
         // stay tight so they read as one group. An image is always tight: it
         // belongs to whatever produced it, so it hangs directly under that
         // message or card rather than floating between them.
         let tight = (is_tool && prev_tool) || (is_notice && prev_notice) || is_image;
-        if !first && !tight {
-            lines.push(Line::raw(""));
-        }
-        first = false;
+        let gap = usize::from(!stack.is_empty() && !tight);
         prev_tool = is_tool;
         prev_notice = is_notice;
 
-        // A tool card's first pushed line is its header (glyph + name).
-        let header_at = lines.len();
-        // Where the first image block's rows begin, once it has any.
-        let mut image_rows: Vec<(usize, usize, u16)> = Vec::new();
+        // A running tool moves with the clock, and an image's rows depend on
+        // what the terminal turned out to be able to draw.
+        let live = summary
+            || is_image
+            || matches!(item, TranscriptItem::Tool(tool) if tool.output.is_none());
+        let key = (!live).then(|| rows::Key {
+            index,
+            stamp: view.stamp(index),
+            width: width as u16,
+            folded: view.folded(index),
+        });
+        let rows = kept.get(key, || {
+            item_rows(view, index, item, summary, app.tick, cache, budget, width)
+        });
+        stack.push(gap, rows);
+    }
+    stack
+}
 
-        // Which block this is, and therefore how it is decorated. The content
-        // below is built to fit *inside* that decoration and wrapped to it,
-        // because the marker and the accent column go on afterwards — see
-        // [`crate::skin::layout`] for why that order is the whole point.
-        let kind = match item {
-            TranscriptItem::User { .. } => BlockKind::User,
-            TranscriptItem::Thinking(_) => BlockKind::Thinking,
-            TranscriptItem::Tool(_) => BlockKind::Tool,
-            TranscriptItem::Notice(_) => BlockKind::Notice,
-            _ => BlockKind::Assistant,
-        };
-        let style = chrome.blocks.of(kind);
-        let content_width = style.content_width(width as u16) as usize;
-        let mut running = false;
+/// One item's rows, decorated for its block. See [`items_stack`].
+#[allow(clippy::too_many_arguments)]
+fn item_rows(
+    view: &TranscriptView,
+    index: usize,
+    item: &TranscriptItem,
+    summary: bool,
+    tick: u64,
+    cache: &mut ImageCache,
+    budget: ImageBox,
+    width: usize,
+) -> rows::ItemRows {
+    let mut out = rows::ItemRows::default();
+    // `(row, slot, rows)` for each image block reserved below.
+    let mut image_rows: Vec<(usize, usize, u16)> = Vec::new();
 
-        let content: Vec<Line<'static>> = match item {
-            TranscriptItem::TurnMarker { .. } => Vec::new(),
-            // The user's own attachments have no row, which is what the live
-            // path does with them too (see `App::record_prompt`): drawing one
-            // on replay would make a resumed conversation look unlike the one
-            // it resumed.
-            TranscriptItem::User { text, .. } => {
-                // The house voice is the terminal's own foreground, so a user
-                // message reads as text and not as a dim echo of it. The other
-                // skins keep the quieter ink they were drawn with.
-                let ink = if matches!(skin::active(), skin::Skin::Wizard) {
-                    theme::style(Token::Text)
-                } else {
-                    muted()
-                };
-                wrap_all(
-                    text.lines()
-                        .map(|line| Line::from(Span::styled(line.to_string(), ink)))
-                        .collect(),
-                    content_width,
-                )
-            }
-            TranscriptItem::Text(message) => {
-                wrap_lines(render_markdown_at(message, content_width), content_width)
-            }
-            TranscriptItem::Thinking(message) => wrap_lines(thinking_text(message), content_width),
-            TranscriptItem::Tool(tool) => {
-                running = tool.output.is_none();
-                tool_card_lines(tool, view.folded(index), tick, content_width)
-            }
-            // Images are the one entry that is not decorated: its rows are
-            // reserved for pixels painted straight into the cells afterwards,
-            // and a slab or a marker in those columns would be overwritten
-            // anyway. The caption below them carries the block's marker.
-            TranscriptItem::Images { source, images } => {
-                for image in images {
-                    // Reserve the block's rows as blank lines. They wrap to
-                    // themselves, scroll with the text, and are painted last —
-                    // which is what keeps the pixels inside their own rows
-                    // however the transcript moves. A terminal that can draw
-                    // nothing reserves nothing, and the caption below stands
-                    // alone.
-                    if let Some(block) = cache.layout(image, budget) {
-                        image_rows.push((lines.len(), blocks.len(), block.rows));
-                        lines.extend(std::iter::repeat_n(Line::raw(""), block.rows as usize));
-                        blocks.push(block);
-                    }
-                    lines.extend(image_caption(source, image));
+    // Which block this is, and therefore how it is decorated. The content
+    // below is built to fit *inside* that decoration and wrapped to it,
+    // because the marker and the accent column go on afterwards — see
+    // [`crate::skin::layout`] for why that order is the whole point.
+    let kind = match item {
+        TranscriptItem::User { .. } => BlockKind::User,
+        TranscriptItem::Thinking(_) => BlockKind::Thinking,
+        TranscriptItem::Tool(_) => BlockKind::Tool,
+        TranscriptItem::Notice(_) => BlockKind::Notice,
+        _ => BlockKind::Assistant,
+    };
+    let style = skin::chrome().blocks.of(kind);
+    let content_width = style.content_width(width as u16) as usize;
+    let mut running = false;
+
+    let content: Vec<Line<'static>> = match item {
+        TranscriptItem::TurnMarker { .. } => Vec::new(),
+        // The user's own attachments have no row, which is what the live
+        // path does with them too (see `App::record_prompt`): drawing one
+        // on replay would make a resumed conversation look unlike the one
+        // it resumed.
+        TranscriptItem::User { text, .. } => {
+            // The house voice is the terminal's own foreground, so a user
+            // message reads as text and not as a dim echo of it. The other
+            // skins keep the quieter ink they were drawn with.
+            let ink = if matches!(skin::active(), skin::Skin::Wizard) {
+                theme::style(Token::Text)
+            } else {
+                muted()
+            };
+            wrap_all(
+                text.lines()
+                    .map(|line| Line::from(Span::styled(line.to_string(), ink)))
+                    .collect(),
+                content_width,
+            )
+        }
+        TranscriptItem::Text(message) => {
+            wrap_lines(render_markdown_at(message, content_width), content_width)
+        }
+        TranscriptItem::Thinking(message) => wrap_lines(thinking_text(message), content_width),
+        TranscriptItem::Tool(tool) => {
+            running = tool.output.is_none();
+            tool_card_lines(tool, view.folded(index), tick, content_width)
+        }
+        // Images are the one entry that is not decorated: its rows are
+        // reserved for pixels painted straight into the cells afterwards,
+        // and a slab or a marker in those columns would be overwritten
+        // anyway. The caption below them carries the block's marker.
+        TranscriptItem::Images { source, images } => {
+            for image in images {
+                // Reserve the block's rows as blank lines. They wrap to
+                // themselves, scroll with the text, and are painted last —
+                // which is what keeps the pixels inside their own rows
+                // however the transcript moves. A terminal that can draw
+                // nothing reserves nothing, and the caption below stands
+                // alone.
+                if let Some(block) = cache.layout(image, budget) {
+                    image_rows.push((out.lines.len(), out.images.len(), block.rows));
+                    out.lines
+                        .extend(std::iter::repeat_n(Line::raw(""), block.rows as usize));
+                    out.images.push(block);
                 }
-                Vec::new()
+                out.lines.extend(image_caption(source, image));
             }
-            TranscriptItem::Notice(message) if is_summary => {
-                let style = if view.focused_group() == Some(index) {
-                    accent().add_modifier(Modifier::BOLD)
-                } else {
-                    dim()
-                };
-                vec![Line::from(Span::styled(message.clone(), style))]
-            }
-            TranscriptItem::Notice(message) => {
-                // An error leads with the same glyph a failed tool gets, so
-                // it reads as one under every color depth; the word is gone
-                // because the glyph is the word.
-                let (style, message) = match message.strip_prefix("error: ") {
-                    Some(rest) => (error().bold(), format!("✗ {rest}")),
-                    None if message.starts_with("error") => (error().bold(), message.clone()),
-                    None => (dim().italic(), message.clone()),
-                };
-                wrap_all(
-                    message
-                        .lines()
-                        .map(|line| Line::from(Span::styled(line.to_string(), style)))
-                        .collect(),
-                    content_width,
-                )
-            }
-        };
-        indents.resize(lines.len(), 0);
-        if !content.is_empty() {
-            lines.extend(skin::layout::decorate(
-                style,
-                content,
-                width as u16,
-                tick,
-                running,
-            ));
+            Vec::new()
         }
-        indents.resize(lines.len(), style.indent());
+        TranscriptItem::Notice(message) if summary => {
+            let style = if view.focused_group() == Some(index) {
+                accent().add_modifier(Modifier::BOLD)
+            } else {
+                dim()
+            };
+            vec![Line::from(Span::styled(message.clone(), style))]
+        }
+        TranscriptItem::Notice(message) => {
+            // An error leads with the same glyph a failed tool gets, so
+            // it reads as one under every color depth; the word is gone
+            // because the glyph is the word.
+            let (style, message) = match message.strip_prefix("error: ") {
+                Some(rest) => (error().bold(), format!("✗ {rest}")),
+                None if message.starts_with("error") => (error().bold(), message.clone()),
+                None => (dim().italic(), message.clone()),
+            };
+            wrap_all(
+                message
+                    .lines()
+                    .map(|line| Line::from(Span::styled(line.to_string(), style)))
+                    .collect(),
+                content_width,
+            )
+        }
+    };
+    out.indents.resize(out.lines.len(), 0);
+    if !content.is_empty() {
+        out.lines.extend(skin::layout::decorate(
+            style,
+            content,
+            width as u16,
+            tick,
+            running,
+        ));
+    }
+    out.indents.resize(out.lines.len(), style.indent());
 
-        // Keep the tags in lockstep with whatever the item pushed: a tool
-        // card's header line is clickable, an image block's rows are paintable,
-        // everything else is text.
-        //
-        // The header is the block's first *content* row, so it sits below
-        // whatever vertical padding the skin asked for — click the slab's
-        // margin and nothing should fold.
-        tags.resize(lines.len(), RowTag::Text);
-        let header_at = header_at + style.pad_y as usize;
-        if is_summary && header_at < lines.len() {
-            tags[header_at] = RowTag::Group(index);
-        } else if is_tool && header_at < lines.len() {
-            tags[header_at] = RowTag::Card(index);
-        }
-        for (at, slot, rows) in image_rows {
-            for row in 0..rows {
-                tags[at + row as usize] = RowTag::Image { slot, row };
-            }
+    // A tool card's header line is clickable, an image block's rows are
+    // paintable, everything else is text. The header is the block's first
+    // *content* row, so it sits below whatever vertical padding the skin
+    // asked for — click the slab's margin and nothing should fold.
+    out.tags.resize(out.lines.len(), RowTag::Text);
+    let header = style.pad_y as usize;
+    if header < out.lines.len() {
+        if summary {
+            out.tags[header] = RowTag::Group(index);
+        } else if matches!(item, TranscriptItem::Tool(_)) {
+            out.tags[header] = RowTag::Card(index);
         }
     }
-
-    Rendered {
-        lines,
-        tags,
-        indents,
-        blocks,
-        empty: first,
+    for (at, slot, rows) in image_rows {
+        for row in 0..rows {
+            out.tags[at + row as usize] = RowTag::Image { slot, row };
+        }
     }
+    out
 }
 
 /// Whether `message` is nothing but a prompt-protocol `spawn_subagent` call.
@@ -3491,44 +3457,43 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
     // Already wrapped and decorated per block, exactly like the main
     // transcript — which is what keeps an attached pane looking like the chat
     // it came out of.
-    let rendered = items_text(
+    let mut stack = items_stack(
         &pane.transcript,
-        app.tick,
+        app,
         &mut cache,
         image_box(inner),
         inner_width,
     );
-    let (mut lines, mut row_tags, mut indents) = (rendered.lines, rendered.tags, rendered.indents);
-    if lines.is_empty() {
-        let spinner = if house_skin() {
+    let spinner = || {
+        if house_skin() {
             motion::glyph(motion::Kind::Subagent, app.tick)
         } else {
             spinner_frame(app.tick).to_string()
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{spinner} "), accent()),
-            Span::styled("starting…", dim().italic()),
-        ]));
+        }
+    };
+    if stack.is_empty() {
+        stack.push_plain(
+            0,
+            vec![Line::from(vec![
+                Span::styled(format!("{} ", spinner()), accent()),
+                Span::styled("starting…", dim().italic()),
+            ])],
+        );
     } else if pane.status == PaneStatus::Running {
         // Same live tail as the main chat, so a running pane reads as alive.
-        let spinner = if house_skin() {
-            motion::glyph(motion::Kind::Subagent, app.tick)
-        } else {
-            spinner_frame(app.tick).to_string()
-        };
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            Span::styled(format!("{spinner} "), accent()),
-            Span::styled("working…", dim().italic()),
-        ]));
+        stack.push_plain(
+            1,
+            vec![Line::from(vec![
+                Span::styled(format!("{} ", spinner()), accent()),
+                Span::styled("working…", dim().italic()),
+            ])],
+        );
     }
-    row_tags.resize(lines.len(), RowTag::Text);
-    indents.resize(lines.len(), 0);
 
     // Stick-to-bottom like the main transcript: follow the live tail by
     // default; once the user scrolls up, hold their top-anchored offset so
     // PageUp/Shift+↑ stay put while the run keeps writing.
-    let total = lines.len();
+    let total = stack.rows();
     let max_scroll = total.saturating_sub(inner_height);
     pane.transcript.measured(max_scroll, inner_height);
     let start = if pane.transcript.follow || max_scroll == 0 {
@@ -3537,26 +3502,19 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
         (pane.transcript.scroll as usize).min(max_scroll)
     };
     let end = (start + inner_height).min(total);
+    let shown = stack.window(start, end);
     app.text_origins.borrow_mut().extend(
-        indents[start..end]
+        shown
+            .indents
             .iter()
             .enumerate()
             .map(|(offset, indent)| (inner.y + offset as u16, inner.x + indent, inner.right())),
     );
-    frame.render_widget(
-        Paragraph::new(Text::from(lines[start..end].to_vec())),
-        inner,
-    );
+    frame.render_widget(Paragraph::new(Text::from(shown.lines)), inner);
     // A subagent's images belong to its run, so they are drawn here — in its
     // pane — and nowhere else.
     if !overlay_open(app) {
-        paint_images(
-            frame,
-            inner,
-            &row_tags[start..end],
-            &rendered.blocks,
-            &mut cache,
-        );
+        paint_images(frame, inner, &shown.tags, &shown.images, &mut cache);
     }
 }
 
