@@ -786,7 +786,7 @@ impl Session {
                 }
             }
         });
-        // Stash the turn's event sender as the self.idle_fork_tx so a mid-turn /fork
+        // Stash the turn's event sender as the idle_fork_tx so a mid-turn /fork
         // finds it. (When the turn ends, the next `start_turn` or the idle
         // drain path replaces it.)
         self.idle_fork_tx = Some(turn_events);
