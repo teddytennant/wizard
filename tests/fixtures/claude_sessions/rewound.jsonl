@@ -1,0 +1,9 @@
+{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"00000000-0000-4000-8000-000000000003","timestamp":"2026-11-01T10:00:00Z","cwd":"/home/user/projects/demo","message":{"role":"user","content":"rename the parser"}}
+{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-11-01T10:00:05Z","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Which name?"}]}}
+{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-11-01T10:01:00Z","message":{"role":"user","content":"call it lexer"}}
+{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-11-01T10:01:05Z","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"Renamed to lexer."}]}}
+{"type":"user","uuid":"u3","parentUuid":"a1","timestamp":"2026-11-01T10:02:00Z","message":{"role":"user","content":"call it reader"}}
+{"type":"assistant","uuid":"a3","parentUuid":"u3","timestamp":"2026-11-01T10:02:05Z","message":{"id":"msg_3","role":"assistant","content":[{"type":"text","text":"Renamed to reader."}]}}
+{"type":"user","uuid":"u4","parentUuid":"a3","timestamp":"2026-11-01T10:03:00Z","message":{"role":"user","content":"and the tests"}}
+{"type":"assistant","uuid":"a4","parentUuid":"u4","timestamp":"2026-11-01T10:03:05Z","message":{"id":"msg_4","role":"assistant","content":[{"type":"text","text":"Tests renamed too."}]}}
+{"type":"last-prompt","lastPrompt":"and the tests","leafUuid":"a4","sessionId":"00000000-0000-4000-8000-000000000003"}

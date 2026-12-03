@@ -167,6 +167,12 @@ pub struct ClaudeNode {
     /// True for lines Claude Code injected on the user's behalf (the caveat
     /// banner around a local command, for instance) rather than typed.
     pub is_meta: bool,
+    /// The summary Claude Code put in place of the history a compaction
+    /// dropped. See [`ClaudeSession::resolve_chain`].
+    pub is_compact_summary: bool,
+    /// On a `compact_boundary` line, whose `parentUuid` is null: the line the
+    /// conversation continued from before the compaction.
+    pub logical_parent_uuid: Option<String>,
     /// True when the assistant line records an API failure rather than a
     /// model response.
     pub is_api_error: bool,
@@ -236,6 +242,16 @@ impl ClaudeNode {
 
     /// Concatenated text of every [`ClaudeBlock::Text`] block, for previews
     /// and titles. Thinking and tool blocks are skipped.
+    /// A user line that holds nothing but tool results.
+    pub fn is_tool_answer(&self) -> bool {
+        self.kind == NodeKind::User
+            && !self.content.is_empty()
+            && self
+                .content
+                .iter()
+                .all(|block| matches!(block, ClaudeBlock::ToolResult { .. }))
+    }
+
     pub fn text(&self) -> String {
         let mut out = String::new();
         for block in &self.content {
@@ -265,6 +281,10 @@ pub struct PrLink {
 /// current value. That is exactly how these fields are folded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionMeta {
+    /// `custom-title`: what the user named the session (`/rename`).
+    pub custom_title: Option<String>,
+    /// `summary`: an older Claude Code's one-line summary of the session.
+    pub summary: Option<String>,
     /// `ai-title`: the model-generated session title shown in Claude Code's
     /// own resume picker.
     pub ai_title: Option<String>,
@@ -306,6 +326,8 @@ struct RawLine {
     git_branch: Option<String>,
     is_sidechain: Option<bool>,
     is_meta: Option<bool>,
+    is_compact_summary: Option<bool>,
+    logical_parent_uuid: Option<String>,
     is_api_error_message: Option<bool>,
     subtype: Option<String>,
     /// `system` lines put their text at the top level, not under `message`.
@@ -317,6 +339,8 @@ struct RawLine {
     leaf_uuid: Option<String>,
     last_prompt: Option<String>,
     ai_title: Option<String>,
+    custom_title: Option<String>,
+    summary: Option<String>,
     mode: Option<String>,
     permission_mode: Option<String>,
     agent_name: Option<String>,
@@ -453,6 +477,8 @@ impl Builder {
                 }
             }
             "ai-title" => self.meta.ai_title = line.ai_title,
+            "custom-title" => self.meta.custom_title = line.custom_title,
+            "summary" => self.meta.summary = line.summary,
             "mode" => self.meta.mode = line.mode,
             "permission-mode" => self.meta.permission_mode = line.permission_mode,
             "agent-name" => self.meta.agent_name = line.agent_name,
@@ -530,6 +556,8 @@ fn node(index: usize, uuid: String, kind: NodeKind, line: RawLine) -> ClaudeNode
         git_branch: line.git_branch,
         is_sidechain: line.is_sidechain.unwrap_or(false),
         is_meta: line.is_meta.unwrap_or(false),
+        is_compact_summary: line.is_compact_summary.unwrap_or(false),
+        logical_parent_uuid: line.logical_parent_uuid,
         is_api_error: line.is_api_error_message.unwrap_or(false),
         role: message.as_ref().and_then(|m| m.role.clone()),
         content,
@@ -717,7 +745,14 @@ impl ClaudeSession {
                 break ChainStop::Cycle(node.uuid.clone());
             }
             walked.push(at);
-            let Some(parent) = node.parent_uuid.as_deref() else {
+            // A compaction starts a new root, and its boundary line names the
+            // line the conversation went on from. That history is still in
+            // the file, so the walk crosses it.
+            let Some(parent) = node
+                .parent_uuid
+                .as_deref()
+                .or(node.logical_parent_uuid.as_deref())
+            else {
                 break ChainStop::Root;
             };
             let Some(&next) = self.index.get(parent) else {
@@ -790,7 +825,10 @@ impl ClaudeSession {
     /// [`Self::leaves`] offered two tips.
     pub fn branch_points(&self) -> Vec<BranchPoint> {
         let mut children: HashMap<&str, Vec<String>> = HashMap::new();
-        for node in &self.nodes {
+        // Parallel tool calls are written as a run of assistant lines, and the
+        // result of each one hangs off the call it answers, beside the next
+        // call. Those results are not a second conversation.
+        for node in self.nodes.iter().filter(|node| !node.is_tool_answer()) {
             if let Some(parent) = node.parent_uuid.as_deref() {
                 children.entry(parent).or_default().push(node.uuid.clone());
             }
@@ -831,7 +869,6 @@ impl ClaudeSession {
 
     /// A picker row for this session.
     pub fn preview(&self) -> SessionPreview {
-        let chain = self.resume_chain();
         let mut started = None;
         let mut updated = None;
         for node in &self.nodes {
@@ -852,26 +889,30 @@ impl ClaudeSession {
             title_source,
             started,
             updated,
-            message_count: chain.replayable(self).len(),
             cwd: self.nodes.iter().find_map(|node| node.cwd.clone()),
             git_branch: self.nodes.iter().find_map(|node| node.git_branch.clone()),
-            leaf_uuid: self.tip().map(str::to_string),
-            branch_points: self.branch_points().len(),
         }
     }
 
     /// Title for a picker row: the model's own `ai-title` when the session got
     /// one, else the first thing the user actually typed, else the id.
     fn title(&self) -> (String, TitleSource) {
-        if let Some(title) = self.meta.ai_title.as_deref()
-            && !title.trim().is_empty()
-        {
-            return (clip(title), TitleSource::AiTitle);
+        let named = [
+            (&self.meta.custom_title, TitleSource::Named),
+            (&self.meta.ai_title, TitleSource::AiTitle),
+            (&self.meta.summary, TitleSource::AiTitle),
+        ];
+        for (title, source) in named {
+            if let Some(title) = title.as_deref().filter(|title| !title.trim().is_empty()) {
+                return (clip(title), source);
+            }
         }
         let first = self.nodes.iter().find(|node| {
             node.kind == NodeKind::User
                 && !node.is_meta
                 && !node.is_sidechain
+                && !node.is_compact_summary
+                && !node.is_tool_answer()
                 && !is_synthetic_prompt(&node.text())
         });
         match first {
@@ -885,6 +926,8 @@ impl ClaudeSession {
 /// fallback differently from a real title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleSource {
+    /// The user named it (`/rename`).
+    Named,
     AiTitle,
     FirstPrompt,
     SessionId,
@@ -897,19 +940,13 @@ pub struct SessionPreview {
     pub session_id: String,
     pub title: String,
     pub title_source: TitleSource,
-    /// Earliest and latest timestamp anywhere in the file.
+    /// Earliest and latest timestamp in the lines read. [`preview_file`]
+    /// takes `updated` from the file's modification time instead, which is
+    /// what it sorts by.
     pub started: Option<DateTime<Utc>>,
     pub updated: Option<DateTime<Utc>>,
-    /// Replayable messages on the resume chain, not in the whole file: what
-    /// the user would actually get back, which on a branched session is fewer
-    /// than the file holds.
-    pub message_count: usize,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
-    /// The tip [`ClaudeSession::resume_chain`] would walk back from.
-    pub leaf_uuid: Option<String>,
-    /// How many places the history forked. Zero for an unedited session.
-    pub branch_points: usize,
 }
 
 /// Longest title a picker row keeps, in characters.
@@ -1071,18 +1108,61 @@ pub fn session_files(project_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Picker rows for every Claude Code session recorded against `cwd`, most
-/// recently updated first.
-///
-/// Best-effort throughout: a missing root, an unreadable file or an
-/// undecodable one yields fewer rows, never an error. Each file is parsed in
-/// full (see [`ClaudeSession::load`]), so this is `O(total bytes)`.
-///
-/// When the project directory had to be matched by prefix (a long working
-/// directory, whose on-disk name ends in a hash this code cannot reproduce),
-/// rows whose recorded `cwd` is not `cwd` are dropped: the prefix could
-/// belong to a sibling path.
-pub fn list_sessions(projects_root: &Path, cwd: &str) -> Vec<SessionPreview> {
+/// How much of each end of a transcript a picker row reads. The first prompt
+/// is near the start and the titles Claude Code re-appends are near the end;
+/// the middle can be tens of megabytes of tool output.
+const PREVIEW_CHUNK: u64 = 64 * 1024;
+
+/// A picker row for one transcript, read from its first and last
+/// [`PREVIEW_CHUNK`] bytes rather than parsed in full, so listing a project
+/// costs the same whatever its sessions hold. `updated` is the file's
+/// modification time. `None` when it cannot be read or holds no message.
+pub fn preview_file(path: &Path) -> Option<SessionPreview> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    // Each range is read whole and then cut to whole lines: a line cut by the
+    // range would decode as damage.
+    let ranges = if len <= 2 * PREVIEW_CHUNK {
+        vec![(0, len)]
+    } else {
+        vec![(0, PREVIEW_CHUNK), (len - PREVIEW_CHUNK, len)]
+    };
+    let mut builder = Builder::default();
+    let mut index = 0;
+    for (start, end) in ranges {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(start)).ok()?;
+        (&mut file).take(end - start).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut text = text.as_ref();
+        if start > 0 {
+            text = text.split_once('\n').map_or("", |(_, rest)| rest);
+        }
+        if end < len {
+            text = text.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        }
+        for line in text.lines() {
+            builder.ingest(index, line);
+            index += 1;
+        }
+    }
+    let session = builder.finish(path.to_path_buf());
+    if !session.nodes.iter().any(|node| node.kind.is_message()) {
+        return None;
+    }
+    let mut preview = session.preview();
+    if let Ok(modified) = meta.modified() {
+        preview.updated = Some(DateTime::<Utc>::from(modified));
+    }
+    Some(preview)
+}
+
+/// The transcripts Claude Code recorded against `cwd`, most recently written
+/// first, and whether a row's recorded `cwd` has to be checked with
+/// [`belongs`] (the project directory was matched by prefix).
+pub fn session_paths(projects_root: &Path, cwd: &str) -> (Vec<PathBuf>, bool) {
     let slug = project_slug(cwd);
     let dirs = if projects_root.join(&slug.name).is_dir() {
         vec![projects_root.join(&slug.name)]
@@ -1092,24 +1172,48 @@ pub fn list_sessions(projects_root: &Path, cwd: &str) -> Vec<SessionPreview> {
         prefix_matches(projects_root, &slug.name)
     };
     let verify_cwd = dirs.len() != 1 || !slug.exact;
-
-    let mut previews: Vec<SessionPreview> = dirs
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = dirs
         .iter()
         .flat_map(|dir| session_files(dir))
-        .filter_map(|path| ClaudeSession::load(&path).ok())
-        .map(|session| session.preview())
-        .filter(|preview| {
-            !verify_cwd
-                || preview
-                    .cwd
-                    .as_deref()
-                    .is_none_or(|recorded| recorded == cwd)
+        .map(|path| {
+            let modified = path
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (modified, path)
         })
         .collect();
-    // Most recent first; undated sessions sort last, then by path so the order
-    // is total.
-    previews.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.path.cmp(&b.path)));
-    previews
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    (
+        files.into_iter().map(|(_, path)| path).collect(),
+        verify_cwd,
+    )
+}
+
+/// Whether a row listed for `cwd` is really that directory's: always, unless
+/// [`session_paths`] said to check, when a row recording another `cwd` is a
+/// sibling path that shares the prefix.
+pub fn belongs(preview: &SessionPreview, cwd: &str, verify_cwd: bool) -> bool {
+    !verify_cwd
+        || preview
+            .cwd
+            .as_deref()
+            .is_none_or(|recorded| recorded == cwd)
+}
+
+/// Picker rows for every Claude Code session recorded against `cwd`, most
+/// recently written first.
+///
+/// Best-effort throughout: a missing root, an unreadable file or an
+/// undecodable one yields fewer rows, never an error. Each row reads only the
+/// ends of its file ([`preview_file`]).
+pub fn list_sessions(projects_root: &Path, cwd: &str) -> Vec<SessionPreview> {
+    let (paths, verify_cwd) = session_paths(projects_root, cwd);
+    paths
+        .iter()
+        .filter_map(|path| preview_file(path))
+        .filter(|preview| belongs(preview, cwd, verify_cwd))
+        .collect()
 }
 
 /// Picker rows for the sessions Claude Code recorded against `cwd` on this
@@ -1368,11 +1472,15 @@ mod tests {
 
     #[test]
     fn a_real_branch_yields_two_chains_that_share_a_prefix() {
-        let session = branched();
+        // The `branched` fixture's one "fork" turned out to be a parallel
+        // tool call, which is not one (see `parallel_calls_come_back_…` in
+        // `claude_resume`); this one is an edited prompt.
+        assert!(branched().branch_points().is_empty());
+        let session = ClaudeSession::load(&fixture("rewound.jsonl")).expect("load rewound fixture");
         let points = session.branch_points();
         assert_eq!(points.len(), 1, "the fixture forks in exactly one place");
         let point = &points[0];
-        assert_eq!(point.parent, "00000000-0000-4000-8000-000000000016");
+        assert_eq!(point.parent, "a1");
         assert_eq!(point.children.len(), 2);
 
         // Both children resolve to full chains; both contain the shared
@@ -1562,7 +1670,6 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].parent, "compacted-away");
         assert_eq!(points[0].children, vec!["a", "b"]);
-        assert_eq!(session.preview().branch_points, 1);
 
         // Ordering is total even when several forks share the "not in this
         // file" sort key, which is otherwise at the mercy of the hasher.
@@ -1594,31 +1701,73 @@ mod tests {
     // -- previews --------------------------------------------------------
 
     #[test]
-    fn preview_uses_the_ai_title_and_counts_only_the_resume_chain() {
+    fn preview_uses_the_ai_title() {
         let session = branched();
         let preview = session.preview();
         assert_eq!(preview.title, "Redacted session title");
         assert_eq!(preview.title_source, TitleSource::AiTitle);
-        assert_eq!(preview.branch_points, 1);
         assert_eq!(preview.cwd.as_deref(), Some("/home/user/projects/demo"));
         assert_eq!(preview.git_branch.as_deref(), Some("work"));
         assert!(preview.started <= preview.updated);
         assert!(preview.started.is_some());
+    }
 
-        // Fewer than the file's replayable messages, because one branch was
-        // abandoned. This is the number the picker must show.
-        let all_replayable = session
-            .nodes
-            .iter()
-            .filter(|node| node.is_replayable())
-            .count();
-        assert!(preview.message_count > 0);
-        assert!(
-            preview.message_count < all_replayable,
-            "{} of {} messages are on the resume chain",
-            preview.message_count,
-            all_replayable
+    /// `/rename` wins over the model's title, and an older Claude Code's
+    /// `summary` line is a title too.
+    #[test]
+    fn a_name_beats_the_ai_title_and_a_summary_counts() {
+        let prompt = r#"{"type":"user","uuid":"a","parentUuid":null,"message":{"role":"user","content":"typed"}}"#;
+        let titled = |extra: &str| {
+            ClaudeSession::parse(PathBuf::from("s.jsonl"), &format!("{prompt}\n{extra}")).preview()
+        };
+        let named = titled(concat!(
+            r#"{"type":"ai-title","aiTitle":"model's"}"#,
+            "\n",
+            r#"{"type":"custom-title","customTitle":"mine"}"#
+        ));
+        assert_eq!(
+            (named.title.as_str(), named.title_source),
+            ("mine", TitleSource::Named)
         );
+        let summary = titled(r#"{"type":"summary","summary":"Fix the parser","leafUuid":"a"}"#);
+        assert_eq!(summary.title, "Fix the parser");
+    }
+
+    /// A row reads the two ends of a transcript, not the megabytes between.
+    /// The title Claude Code re-appends at the end and the first prompt at the
+    /// start both survive that, and so does a file that is nothing but damage.
+    #[test]
+    fn a_row_reads_the_ends_of_a_big_transcript() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.jsonl");
+        let mut text = String::from(
+            r#"{"type":"user","uuid":"a","parentUuid":null,"cwd":"/p","message":{"role":"user","content":"first prompt"}}"#,
+        );
+        text.push('\n');
+        let body = "x".repeat(1024);
+        for n in 0..400 {
+            text.push_str(&format!(
+                r#"{{"type":"assistant","uuid":"m{n}","parentUuid":"a","message":{{"role":"assistant","content":[{{"type":"text","text":"{body}"}}]}}}}"#
+            ));
+            text.push('\n');
+        }
+        text.push_str(r#"{"type":"ai-title","aiTitle":"at the end"}"#);
+        text.push('\n');
+        std::fs::write(&path, &text).expect("write");
+        let preview = preview_file(&path).expect("a row");
+        assert_eq!(preview.title, "at the end");
+        assert_eq!(preview.cwd.as_deref(), Some("/p"));
+        assert!(preview.updated.is_some(), "the file's own time");
+
+        std::fs::write(&path, &text[..text.len() - 40]).expect("write");
+        let preview = preview_file(&path).expect("a row");
+        assert_eq!(
+            preview.title, "first prompt",
+            "the cut-off title line is damage"
+        );
+
+        std::fs::write(&path, "\0\u{ff} junk {{{\n").expect("write");
+        assert!(preview_file(&path).is_none(), "nothing to resume");
     }
 
     #[test]
@@ -1756,7 +1905,6 @@ mod tests {
         assert_eq!(previews.len(), 2);
         // The reactor session ran later than the home one; most recent first.
         assert!(previews[0].updated >= previews[1].updated);
-        assert!(previews.iter().any(|p| p.branch_points == 1));
 
         // A working directory with no sessions yields nothing rather than
         // another project's.
@@ -1873,11 +2021,10 @@ mod tests {
         let rows = crate::session_registry::claude_chats_in(root.path(), cwd);
         assert_eq!(rows.len(), 2);
         for row in &rows {
-            let crate::session_registry::Origin::Claude { path, leaf, .. } = &row.origin else {
+            let crate::session_registry::Origin::Claude { path } = &row.origin else {
                 panic!("a Claude row is a Claude row");
             };
-            crate::claude_resume::import(path, leaf.as_deref(), workspace.path())
-                .expect("import the row");
+            crate::claude_resume::import(path, None, workspace.path()).expect("import the row");
         }
 
         assert_eq!(

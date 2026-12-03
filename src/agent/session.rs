@@ -155,25 +155,24 @@ pub fn peek(id: &str, n: usize) -> Vec<(String, String)> {
 pub struct SessionSummary {
     /// Session id (filename stem), used to reopen the file.
     pub id: String,
-    /// First user prompt (or turn-marker snippet), for the picker label.
+    /// The session's name, its first turn's prompt, or its first user line,
+    /// clipped to one line of [`SUMMARY_CHARS`].
     pub summary: String,
-    /// Number of message records (turn markers excluded).
-    pub messages: usize,
     /// Working directory recorded in the session header; `None` for old
     /// files. The `/resume` picker can show it (and flag foreign projects).
     pub cwd: Option<String>,
 }
 
+/// Longest summary a row keeps, in characters.
+const SUMMARY_CHARS: usize = 200;
+
 /// List past sessions in `dir`, newest id first, skipping empty ones (no
 /// message records). Best-effort: unreadable or corrupt files are dropped.
-/// Each file is scanned once for its first prompt and message count.
 pub fn summaries(dir: &Path) -> Vec<SessionSummary> {
-    let mut out: Vec<SessionSummary> = session_files(dir)
-        .iter()
-        .filter_map(|(id, path)| summarize(id, path))
-        .collect();
-    out.sort_by(|a, b| b.id.cmp(&a.id));
-    out
+    files_newest_first(dir)
+        .into_iter()
+        .filter_map(|(id, path)| summarize(&id, &path))
+        .collect()
 }
 
 /// The `limit` newest non-empty sessions other than `skip`, newest first.
@@ -181,9 +180,7 @@ pub fn summaries(dir: &Path) -> Vec<SessionSummary> {
 /// not grow with the number of sessions on disk; the welcome card calls this
 /// before the first paint.
 pub fn recent_summaries(dir: &Path, limit: usize, skip: &str) -> Vec<SessionSummary> {
-    let mut files = session_files(dir);
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    files
+    files_newest_first(dir)
         .iter()
         .filter(|(id, _)| id != skip)
         .filter_map(|(id, path)| summarize(id, path))
@@ -191,12 +188,14 @@ pub fn recent_summaries(dir: &Path, limit: usize, skip: &str) -> Vec<SessionSumm
         .collect()
 }
 
-/// `(id, path)` of every `.jsonl` file in `dir`; empty if it cannot be read.
-fn session_files(dir: &Path) -> Vec<(String, PathBuf)> {
+/// `(id, path)` of every `.jsonl` file in `dir`, newest id first (ids are
+/// timestamps); empty if it cannot be read. Nothing is opened, so a caller
+/// can summarize them one at a time and stop when it has enough.
+pub fn files_newest_first(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    entries
+    let mut files: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -206,57 +205,86 @@ fn session_files(dir: &Path) -> Vec<(String, PathBuf)> {
             let id = path.file_stem()?.to_string_lossy().into_owned();
             Some((id, path))
         })
-        .collect()
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
 }
 
-/// Scan one session file; `None` if it is unreadable or holds no messages.
-fn summarize(id: &str, path: &Path) -> Option<SessionSummary> {
+/// Summarize one session file; `None` if it is unreadable or holds nothing
+/// said in it.
+///
+/// Reads from the top only until the first user message, which is all a row
+/// shows: the header's `cwd` and a turn marker come before it. A long session
+/// costs the same as a short one, and the lines before that message are not
+/// decoded past their keys.
+pub fn summarize(id: &str, path: &Path) -> Option<SessionSummary> {
+    /// Just enough of a line to tell what it is. An untagged
+    /// [`SessionLine`] would try every variant on every line, building a
+    /// whole message each time.
+    #[derive(Deserialize)]
+    struct Peek {
+        cwd: Option<String>,
+        turn: Option<serde::de::IgnoredAny>,
+        #[serde(default)]
+        prompt: String,
+        message: Option<PeekMessage>,
+        #[serde(default)]
+        system_note: bool,
+    }
+    #[derive(Deserialize)]
+    struct PeekMessage {
+        role: Role,
+    }
+
     let file = std::fs::File::open(path).ok()?;
-    let mut messages = 0usize;
     let mut marker_prompt: Option<String> = None;
     let mut first_user: Option<String> = None;
+    let mut said = false;
     let mut cwd: Option<String> = None;
     for line in lossy_lines(file).map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<SessionLine>(&line) {
-            Ok(SessionLine::Message(record)) => {
-                // System notes (hook context, background-task notes) are
-                // not conversation: a session holding nothing else has had
-                // nothing said in it, and listing it as "(no prompt)" is
-                // noise in both the /resume picker and the GUI sidebar.
-                if record.message.role != Role::System {
-                    messages += 1;
-                }
-                if first_user.is_none() && record.message.role == Role::User {
+        let Ok(peek) = serde_json::from_str::<Peek>(&line) else {
+            continue;
+        };
+        if let Some(message) = peek.message {
+            // System notes (hook context, background-task notes) are not
+            // conversation: a session holding nothing else has had nothing
+            // said in it, and listing it as "(no prompt)" is noise in both
+            // the /resume picker and the GUI sidebar.
+            if message.role == Role::System || peek.system_note {
+                continue;
+            }
+            said = true;
+            if message.role == Role::User {
+                if let Ok(SessionLine::Message(record)) = serde_json::from_str(&line) {
                     first_user = record.message.text().lines().next().map(str::to_string);
                 }
+                break;
             }
-            Ok(SessionLine::Marker(marker)) => {
-                if marker_prompt.is_none() && !marker.prompt.is_empty() {
-                    marker_prompt = Some(marker.prompt);
-                }
+        } else if peek.turn.is_some() {
+            if marker_prompt.is_none() && !peek.prompt.is_empty() {
+                marker_prompt = Some(peek.prompt);
             }
-            Ok(SessionLine::Header(header)) => {
-                if cwd.is_none() {
-                    cwd = Some(header.cwd);
-                }
-            }
-            Err(_) => {}
+        } else if cwd.is_none() {
+            cwd = peek.cwd;
         }
     }
-    if messages == 0 {
+    if !said {
         return None;
     }
     let summary = crate::session_flags::name_for(path)
         .or(marker_prompt)
         .or(first_user)
         .unwrap_or_else(|| "(no prompt)".to_string());
+    let summary = match summary.char_indices().nth(SUMMARY_CHARS) {
+        Some((end, _)) => format!("{}…", &summary[..end]),
+        None => summary,
+    };
     Some(SessionSummary {
         id: id.to_string(),
         summary,
-        messages,
         cwd,
     })
 }
@@ -1135,9 +1163,7 @@ mod tests {
         assert_eq!(list.len(), 2, "the empty session is skipped");
         assert_eq!(list[0].id, "2026-06-09T09-30-00", "newest first");
         assert_eq!(list[0].summary, "add resume");
-        assert_eq!(list[0].messages, 1);
         assert_eq!(list[1].summary, "fix the parser");
-        assert_eq!(list[1].messages, 2);
     }
 
     #[test]
