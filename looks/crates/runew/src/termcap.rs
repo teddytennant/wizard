@@ -35,8 +35,6 @@ pub struct Caps {
     pub no_color: bool,
     /// `WIZARD_REDUCED_MOTION` or `NO_MOTION`: every animation holds its first frame.
     pub reduced_motion: bool,
-    /// Host name for `file://` links.
-    pub host: String,
 }
 
 impl Caps {
@@ -77,7 +75,6 @@ impl Caps {
                 || get("COLORTERM").is_some_and(|c| c == "truecolor" || c == "24bit"),
             no_color: get("NO_COLOR").is_some(),
             reduced_motion: motion_off("WIZARD_REDUCED_MOTION") || motion_off("NO_MOTION"),
-            host: hostname(),
         }
     }
 
@@ -109,34 +106,6 @@ impl Caps {
     pub fn in_rex(&self) -> bool {
         self.rex_block.is_some() && !self.nested_mux
     }
-
-    /// A `file://` URL for a path, absolute against `cwd`.
-    pub fn file_url(&self, cwd: &std::path::Path, path: &str) -> String {
-        let p = std::path::Path::new(path);
-        let abs = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        };
-        let s = abs.display().to_string();
-        let mut enc = String::with_capacity(s.len());
-        for b in s.bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
-                    enc.push(b as char)
-                }
-                _ => enc.push_str(&format!("%{b:02X}")),
-            }
-        }
-        format!("file://{}{}", self.host, enc)
-    }
-}
-
-fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
 }
 
 /// What the tab's progress indicator should show.
@@ -257,14 +226,6 @@ mod tests {
         let c = caps(&[("TERM_PROGRAM", "iTerm.app")]);
         assert!(!c.progress());
         assert!(notify_seq(&c, "t", "b").starts_with("\x1b]9;t: b"));
-    }
-
-    #[test]
-    fn file_urls_escape_what_a_url_cannot_hold() {
-        let mut c = caps(&[]);
-        c.host = "box".into();
-        let u = c.file_url(std::path::Path::new("/w"), "a b/c.rs");
-        assert_eq!(u, "file://box/w/a%20b/c.rs");
     }
 
     #[test]

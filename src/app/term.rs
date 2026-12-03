@@ -64,12 +64,24 @@ fn present_with(
     let mut out = std::io::stdout();
     let _ = crossterm::execute!(out, crossterm::terminal::BeginSynchronizedUpdate);
     before(terminal);
-    let result = terminal.draw(draw);
+    let mut links = super::link::LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    let result = terminal.draw(|f| {
+        draw(f);
+        links.scan(f.buffer_mut());
+    });
+    if result.is_ok() {
+        let _ = links.write(&mut out);
+    }
     let _ = crossterm::execute!(out, crossterm::terminal::EndSynchronizedUpdate);
     result
 }
 
 pub(super) fn setup_terminal() -> Result<Tui> {
+    // a new terminal starts blank, so every link goes out again
+    super::link::LINKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .forget();
     crossterm::terminal::enable_raw_mode().context("enabling raw mode")?;
     let mut stdout = std::io::stdout();
     // Capture the mouse so the scroll wheel scrolls the transcript (see the

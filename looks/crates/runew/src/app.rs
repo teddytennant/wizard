@@ -737,10 +737,7 @@ impl App {
         if !self.version.is_empty() {
             l.push(span(format!(" {}", self.version), style::dim()));
         }
-        let url = self
-            .caps
-            .file_url(&self.cwd, &self.cwd.display().to_string());
-        l.push(span(format!("  {dir}"), style::dim()).link(url));
+        l.push(span(format!("  {dir}"), style::dim()));
         l.truncate(self.cols)
     }
 
@@ -2115,7 +2112,7 @@ impl App {
         let one = |c: &ToolCall, cols: usize| {
             let running = matches!(c.status, ToolStatus::Running | ToolStatus::Pending);
             let glyph = if running { "◐" } else { "●" };
-            let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.caps, &self.cwd);
+            let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.cwd);
             if let Some(v) = self.quiet_calls.get(&c.id) {
                 transcript::mark_quiet(&mut head, v, cols);
             }

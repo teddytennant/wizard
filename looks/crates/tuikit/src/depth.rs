@@ -100,7 +100,7 @@ pub fn reduce(buf: &mut Buffer, d: Depth) {
     for cell in &mut buf.content {
         cell.fg = reduce_color(cell.fg, d);
         cell.bg = reduce_color(cell.bg, d);
-        cell.underline_color = reduce_color(cell.underline_color, d);
+        // underline colours are link tags until `link::Links::scan` takes them off
     }
 }
 

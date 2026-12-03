@@ -219,6 +219,7 @@ pub fn clean(s: &str) -> String {
 /// Greedy word wrap of a styled line into rows of at most `cols`. A word wider than a row is
 /// broken. `hang` columns of space lead every row after the first.
 pub fn wrap(line: &Line, cols: usize, hang: usize) -> Vec<Line> {
+    let line = &linkify(line);
     let cols = cols.max(1);
     if line.width() <= cols {
         return vec![line.clone()];
@@ -346,9 +347,52 @@ pub fn from_ratatui(line: &ratatui::text::Line<'_>) -> Line {
     Line::new(
         line.spans
             .iter()
-            .map(|s| span(s.content.to_string(), base.patch(s.style)))
+            .map(|s| {
+                let mut style = base.patch(s.style);
+                let url = style.underline_color.take().and_then(tuikit::link::url_of);
+                let s = span(s.content.to_string(), style);
+                match url {
+                    Some(url) => s.link(url),
+                    None => s,
+                }
+            })
             .collect(),
     )
+}
+
+/// `line` with the web addresses and files in its text linked (see `tuikit::link`).
+fn linkify(line: &Line) -> Line {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut out = line.clone();
+    out.spans.clear();
+    for s in &line.spans {
+        let found = match s.link {
+            Some(_) => Vec::new(),
+            None => tuikit::link::find(&s.text, &cwd),
+        };
+        let mut at = 0;
+        for (r, url) in found {
+            if r.start > at {
+                out.spans.push(Span {
+                    text: s.text[at..r.start].to_string(),
+                    ..s.clone()
+                });
+            }
+            out.spans.push(Span {
+                text: s.text[r.clone()].to_string(),
+                link: Some(url.into()),
+                ..s.clone()
+            });
+            at = r.end;
+        }
+        if at < s.text.len() {
+            out.spans.push(Span {
+                text: s.text[at..].to_string(),
+                ..s.clone()
+            });
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -452,11 +496,7 @@ pub fn encode(line: &Line, enc: Encoding) -> String {
         }
         if enc.links && s.link.as_ref() != cur_link {
             match &s.link {
-                Some(url) => {
-                    out.push_str("\x1b]8;;");
-                    out.push_str(&sanitize_url(url));
-                    out.push_str("\x1b\\");
-                }
+                Some(url) => out.push_str(&tuikit::link::open(&sanitize_url(url))),
                 None => out.push_str("\x1b]8;;\x1b\\"),
             }
             cur_link = s.link.as_ref();
@@ -496,6 +536,20 @@ fn sanitize_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_address_is_one_link_on_every_row_it_wraps_to() {
+        let url = format!("https://example.com/{}", "x".repeat(30));
+        let rows = wrap(&Line::new(vec![plain(format!("see {url} ok"))]), 20, 0);
+        assert!(rows.len() > 2);
+        let linked: String = rows
+            .iter()
+            .flat_map(|r| &r.spans)
+            .filter(|s| s.link.as_deref() == Some(url.as_str()))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(linked, url);
+    }
 
     fn texts(rows: &[Line]) -> Vec<String> {
         rows.iter().map(Line::text).collect()
@@ -564,10 +618,8 @@ mod tests {
             plain("b").link("file:///x"),
         ]);
         let e = encode(&l, Encoding::default());
-        assert_eq!(
-            e,
-            "\x1b[1;35ma\x1b]8;;file:///x\x1b\\\x1b[0mb\x1b]8;;\x1b\\"
-        );
+        let open = tuikit::link::open("file:///x");
+        assert_eq!(e, format!("\x1b[1;35ma{open}\x1b[0mb\x1b]8;;\x1b\\"));
     }
 
     #[test]

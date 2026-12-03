@@ -415,6 +415,8 @@ pub struct AppOpts {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub theme: Theme,
     pub keymap: Keymap,
     pub route: Route,
@@ -540,6 +542,7 @@ impl App {
         let seed = opts.seed as usize;
         let prompt = PromptState::new(seed, opts.state_dir.clone());
         App {
+            link_pass: tuikit::link::Links::default(),
             continue_pending: opts.continue_latest,
             initial_prompt: opts.prompt.clone(),
             theme,
@@ -2745,7 +2748,9 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
         if let Some(p) = cur {
             f.set_cursor_position(p);
         }
+        app.link_pass.scan(f.buffer_mut());
     })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.title_dirty {
         app.title_dirty = false;

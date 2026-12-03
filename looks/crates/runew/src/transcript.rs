@@ -8,7 +8,6 @@ use ratatui::style::{Color, Modifier, Style};
 
 use crate::edits::{self, Partial};
 use crate::style;
-use crate::termcap::Caps;
 use crate::text::{self, plain, span, wrap, Line};
 use crate::tint;
 
@@ -382,7 +381,6 @@ pub fn tool_header(
     elapsed: Option<std::time::Duration>,
     children: usize,
     cols: usize,
-    caps: &Caps,
     cwd: &Path,
 ) -> Line {
     let mut l = Line::new(vec![
@@ -426,8 +424,8 @@ pub fn tool_header(
     let room = cols.saturating_sub(l.width() + tail_w).max(8);
     let shown = Line::new(vec![plain(t.clone())]).truncate(room).text();
     let mut target_span = span(shown, Style::default());
-    if let Some(p) = path_target(call) {
-        target_span = target_span.link(caps.file_url(cwd, &p));
+    if let Some(url) = path_target(call).and_then(|p| tuikit::link::file(&p, cwd)) {
+        target_span = target_span.link(url);
     }
     l.push(target_span);
     if !tail.is_empty() {
@@ -928,6 +926,34 @@ pub fn markdown(src: &str, cols: usize) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_links_open_only_where_their_text_says() {
+        let rows = markdown(
+            "[docs](https://example.com/d) [x](javascript:y) [https://good.com](https://evil.com)",
+            120,
+        );
+        let links: Vec<(String, String)> = rows
+            .iter()
+            .flat_map(|r| &r.spans)
+            .filter_map(|s| Some((s.text.clone(), s.link.as_deref()?.to_string())))
+            .collect();
+        assert!(
+            links.contains(&("docs".into(), "https://example.com/d".into())),
+            "{links:?}"
+        );
+        // the address shown after a label is linked to itself
+        assert!(
+            links.contains(&("https://evil.com".into(), "https://evil.com".into())),
+            "{links:?}"
+        );
+        assert!(
+            links.iter().all(|(t, u)| t != "x"
+                && !u.starts_with("javascript")
+                && !(t.contains("good") && u.contains("evil"))),
+            "{links:?}"
+        );
+    }
 
     fn call(kind: ToolKind, name: &str, title: &str) -> ToolCall {
         ToolCall {

@@ -2501,7 +2501,7 @@ fn what_is_not_known_of_an_edit_is_said_and_never_counted() {
         (&over, ["overwrite", "old text not known"]),
         (&swap, ["6 places", "12 - old"]),
     ] {
-        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.caps, &app.cwd).text();
+        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.cwd).text();
         let body = runew::transcript::tool_body(c, 80, true);
         let text: String = body.iter().map(|l| l.text() + "\n").collect();
         assert!(!head.contains("+1") && !head.contains('−'), "{head}");
