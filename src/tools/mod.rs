@@ -257,20 +257,6 @@ impl ToolContext {
         }
     }
 
-    /// Declare which queued slash commands the attached surface will run
-    /// (see [`CommandDispatch`]). Anything but `None` enables `run_command`.
-    ///
-    /// Nothing calls this. Every surface declares it after the agent exists,
-    /// through [`crate::agent::Agent::set_command_dispatch`] — the TUI, ACP
-    /// and the browser GUI all do. Kept as the builder-time spelling of the
-    /// same field for a caller assembling a registry by hand, and named here
-    /// so the next reader does not go looking for the builder call that wires
-    /// the real surfaces.
-    pub fn with_command_dispatch(mut self, dispatch: CommandDispatch) -> Self {
-        self.command_dispatch = dispatch;
-        self
-    }
-
     /// This context with `web` tool settings applied (agent construction).
     pub fn with_web(mut self, web: crate::config::WebConfig) -> Self {
         self.web = Arc::new(web);
@@ -329,18 +315,6 @@ impl ToolContext {
     /// rather than being torn down under it.
     pub fn with_cancel(mut self, cancel: crate::agent::CancelHandle) -> Self {
         self.cancel = Some(cancel);
-        self
-    }
-
-    /// Declare whether a human can answer a command that prompts (see
-    /// [`ConsoleAccess`]).
-    ///
-    /// Not "set by the surface's agent builder", which is what this said: the
-    /// surfaces call [`crate::agent::Agent::set_console_access`] instead, and
-    /// nothing calls this. Same standing as
-    /// [`Self::with_command_dispatch`] above.
-    pub fn with_console(mut self, console: ConsoleAccess) -> Self {
-        self.console = console;
         self
     }
 }

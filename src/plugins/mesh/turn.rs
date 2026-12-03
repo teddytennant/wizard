@@ -131,11 +131,6 @@ impl PeerTurn {
         &self.0
     }
 
-    /// The report, owned, for a surface that folds it into a transcript.
-    pub fn into_event(self) -> AgentEvent {
-        self.0
-    }
-
     /// The whole pass, over an already-encoded event.
     ///
     /// Shared by [`PeerTurn::sanitize`] and by [`Deserialize`], so the two

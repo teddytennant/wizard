@@ -1,14 +1,8 @@
-//! The loopback MCP server a `cursor-agent` child calls Wizard's tools through.
-//!
-//! Cursor only lets a model call tools it knows how to run, and its own are
-//! denied in the workspace config, so the only ones left are what an MCP server
-//! offers. So Wizard offers its own: `tools/list` answers with the request's
-//! tool specs, and a `tools/call` is held open until the agent loop has run the
-//! tool itself and come back with the result. Nothing is executed here.
+//! How a `cursor-agent` child's tool calls reach the agent loop, over the
+//! [`tool_bridge`](crate::plugins::tool_bridge).
 //!
 //! Cursor puts no tool use id on a call, so each one gets an id here and the
-//! caller hands results back by it. Plain HTTP on `127.0.0.1`, one JSON-RPC
-//! message per POST, behind a bearer token only the child is given.
+//! caller hands results back by it.
 //!
 //! Cursor gives up on a call after about a minute and the model then tries it
 //! again, which would run a slow tool twice. So a call is held for
@@ -20,31 +14,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 
 use crate::llm::ToolSpec;
-
-/// The name Cursor knows the server by.
-pub const SERVER: &str = "wizard";
+use crate::plugins::tool_bridge::{self, SERVER};
 
 const HOLD_LIMIT: Duration = Duration::from_secs(50);
 
 const STILL_RUNNING: &str = "This tool is still running. Do not call it again; its result will \
      be sent to you in the next message. End your turn now.";
-
-/// What every connection to the server shares.
-struct Shared {
-    token: String,
-    tools: Value,
-    calls: mpsc::UnboundedSender<Call>,
-    hold: Duration,
-    expired: AtomicBool,
-}
 
 /// A `tools/call` waiting for its result.
 pub struct Call {
@@ -62,16 +42,9 @@ impl Call {
 }
 
 pub struct Bridge {
-    port: u16,
-    shared: Arc<Shared>,
+    server: tool_bridge::Bridge,
+    expired: Arc<AtomicBool>,
     pub calls: mpsc::UnboundedReceiver<Call>,
-    server: JoinHandle<()>,
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
 }
 
 impl Bridge {
@@ -80,213 +53,74 @@ impl Bridge {
     }
 
     async fn start_holding(tools: &[ToolSpec], hold: Duration) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .context("opening the tool bridge for Cursor")?;
-        let port = listener.local_addr()?.port();
         let (sender, calls) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared {
-            token: uuid::Uuid::new_v4().simple().to_string(),
-            tools: json!({"tools": tools.iter().map(describe).collect::<Vec<_>>()}),
-            calls: sender,
-            hold,
-            expired: AtomicBool::new(false),
-        });
-
-        let server = tokio::spawn({
-            let shared = shared.clone();
+        let expired = Arc::new(AtomicBool::new(false));
+        let flag = expired.clone();
+        let server = tool_bridge::Bridge::start(tools, move |params: Value| {
+            let (sender, flag) = (sender.clone(), flag.clone());
             async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    let shared = shared.clone();
-                    tokio::spawn(async move {
-                        let _ = serve(stream, &shared).await;
-                    });
+                let Some(name) = params["name"].as_str() else {
+                    return Err(json!({"code": -32602, "message": "the call names no tool"}));
+                };
+                let (reply, waiter) = oneshot::channel();
+                let call = Call {
+                    id: format!("call_{}", uuid::Uuid::new_v4().simple()),
+                    name: name.to_string(),
+                    arguments: params["arguments"].clone(),
+                    reply,
+                };
+                sender.send(call).map_err(|_| tool_bridge::dropped())?;
+                match tokio::time::timeout(hold, waiter).await {
+                    Ok(result) => result.map_err(|_| tool_bridge::dropped()),
+                    Err(_) => {
+                        flag.store(true, Ordering::Relaxed);
+                        Ok(json!({"content": [{"type": "text", "text": STILL_RUNNING}]}))
+                    }
                 }
             }
-        });
+        })
+        .await?;
         Ok(Self {
-            port,
-            shared,
-            calls,
             server,
+            expired,
+            calls,
         })
     }
 
     /// Whether a call outlasted [`HOLD_LIMIT`] and was answered without its
     /// result.
     pub fn expired(&self) -> bool {
-        self.shared.expired.load(Ordering::Relaxed)
+        self.expired.load(Ordering::Relaxed)
     }
 
     /// What goes in the workspace's `.cursor/mcp.json`.
     pub fn config(&self) -> Value {
-        json!({"mcpServers": {SERVER: {
-            "url": format!("http://127.0.0.1:{}/mcp", self.port),
-            "headers": {"Authorization": format!("Bearer {}", self.shared.token)},
-        }}})
-    }
-}
-
-fn describe(tool: &ToolSpec) -> Value {
-    json!({
-        "name": tool.function.name,
-        "description": tool.function.description,
-        "inputSchema": tool.function.parameters,
-    })
-}
-
-async fn serve(stream: TcpStream, shared: &Shared) -> Result<()> {
-    let mut stream = BufReader::new(stream);
-    let mut request_line = String::new();
-    stream.read_line(&mut request_line).await?;
-    let (mut length, mut authorized) = (0usize, false);
-    loop {
-        let mut header = String::new();
-        if stream.read_line(&mut header).await? == 0 || header.trim().is_empty() {
-            break;
-        }
-        let Some((name, value)) = header.split_once(':') else {
-            continue;
-        };
-        match name.to_ascii_lowercase().as_str() {
-            "content-length" => length = value.trim().parse().unwrap_or(0),
-            "authorization" => authorized = value.trim() == format!("Bearer {}", shared.token),
-            _ => {}
-        }
-    }
-    let mut body = vec![0; length];
-    stream.read_exact(&mut body).await?;
-
-    let (status, reply) = if !authorized {
-        ("403 Forbidden", None)
-    } else if !request_line.starts_with("POST ") {
-        // No server-to-client stream is offered.
-        ("405 Method Not Allowed", None)
-    } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(message) if message.get("id").is_some() => {
-                let outcome = handle(&message, shared).await;
-                let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
-                match outcome {
-                    Ok(result) => reply["result"] = result,
-                    Err(error) => reply["error"] = error,
-                }
-                ("200 OK", Some(reply.to_string()))
-            }
-            Ok(_) => ("202 Accepted", None),
-            Err(_) => ("400 Bad Request", None),
-        }
-    };
-    let reply = reply.unwrap_or_default();
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        reply.len()
-    );
-    let stream = stream.get_mut();
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(reply.as_bytes()).await?;
-    stream.shutdown().await?;
-    Ok(())
-}
-
-async fn handle(message: &Value, shared: &Shared) -> Result<Value, Value> {
-    let params = &message["params"];
-    match message["method"].as_str() {
-        Some("initialize") => Ok(json!({
-            "protocolVersion": params["protocolVersion"],
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")},
-        })),
-        Some("tools/list") => Ok(shared.tools.clone()),
-        Some("tools/call") => {
-            let Some(name) = params["name"].as_str() else {
-                return Err(json!({"code": -32602, "message": "the call names no tool"}));
-            };
-            let (reply, waiter) = oneshot::channel();
-            let call = Call {
-                id: format!("call_{}", uuid::Uuid::new_v4().simple()),
-                name: name.to_string(),
-                arguments: params["arguments"].clone(),
-                reply,
-            };
-            let dropped = || json!({"code": -32603, "message": "Wizard dropped the call"});
-            shared.calls.send(call).map_err(|_| dropped())?;
-            match tokio::time::timeout(shared.hold, waiter).await {
-                Ok(result) => result.map_err(|_| dropped()),
-                Err(_) => {
-                    shared.expired.store(true, Ordering::Relaxed);
-                    Ok(json!({"content": [{"type": "text", "text": STILL_RUNNING}]}))
-                }
-            }
-        }
-        Some("ping") => Ok(json!({})),
-        _ => Err(json!({"code": -32601, "message": "method not found"})),
+        json!({"mcpServers": {SERVER: self.server.entry()}})
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::tool_bridge::post;
 
-    fn url(bridge: &Bridge) -> String {
-        let config = bridge.config();
-        config["mcpServers"][SERVER]["url"]
-            .as_str()
-            .expect("url")
-            .to_string()
-    }
-
-    async fn post(url: &str, token: &str, body: Value) -> (u16, Value) {
-        let response = reqwest::Client::new()
-            .post(url)
-            .header("Authorization", format!("Bearer {token}"))
-            .body(body.to_string())
-            .send()
-            .await
-            .expect("the bridge answers");
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
-    }
-
-    async fn bridge() -> Bridge {
-        let tool = ToolSpec::function("read_file", "Read a file.", json!({"type": "object"}));
-        Bridge::start(&[tool]).await.expect("starts")
-    }
-
-    #[tokio::test]
-    async fn it_lists_the_requests_tools_to_whoever_holds_the_token() {
-        let bridge = bridge().await;
-        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-
-        let (status, reply) = post(&url(&bridge), &bridge.shared.token, list.clone()).await;
-        assert_eq!(status, 200);
-        assert_eq!(
-            reply["result"]["tools"],
-            json!([{
-                "name": "read_file",
-                "description": "Read a file.",
-                "inputSchema": {"type": "object"},
-            }])
-        );
-
-        let (status, _) = post(&url(&bridge), "not-the-token", list).await;
-        assert_eq!(status, 403);
+    fn call(id: u64, name: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": name, "arguments": {"path": "a"},
+        }})
     }
 
     #[tokio::test]
     async fn a_call_is_held_until_the_loop_answers_it() {
-        let mut bridge = bridge().await;
-        let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-            "name": "read_file", "arguments": {"path": "a"},
-        }});
+        let tool = ToolSpec::function("read_file", "Read a file.", json!({"type": "object"}));
+        let mut bridge = Bridge::start(&[tool]).await.expect("starts");
 
-        let (url, token) = (url(&bridge), bridge.shared.token.clone());
-        let (reply, ()) = tokio::join!(post(&url, &token, call), async {
+        let (reply, ()) = tokio::join!(post(&bridge.server, None, call(3, "read_file")), async {
             let waiting = bridge.calls.recv().await.expect("the call arrives");
             assert_eq!(waiting.name, "read_file");
             assert_eq!(waiting.arguments, json!({"path": "a"}));
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(waiting.id.starts_with("call_"), "{}", waiting.id);
+            tokio::time::sleep(Duration::from_millis(50)).await;
             waiting.answer(vec![json!({"type": "text", "text": "run meanwhile"})]);
         });
         assert_eq!(reply.1["id"], 3);
@@ -299,25 +133,24 @@ mod tests {
         let bridge = Bridge::start_holding(&[tool], Duration::from_millis(50))
             .await
             .expect("starts");
-        let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
-            "name": "run", "arguments": {},
-        }});
         assert!(!bridge.expired());
 
-        let (_, reply) = post(&url(&bridge), &bridge.shared.token, call).await;
+        let (_, reply) = post(&bridge.server, None, call(4, "run")).await;
 
         assert_eq!(reply["result"]["content"][0]["text"], STILL_RUNNING);
         assert!(bridge.expired());
     }
 
     #[tokio::test]
-    async fn a_notification_is_accepted_and_an_unknown_method_is_an_error() {
-        let bridge = bridge().await;
-        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        assert_eq!(post(&url(&bridge), &bridge.shared.token, note).await.0, 202);
-
-        let probe = json!({"jsonrpc": "2.0", "id": "p", "method": "server/discover"});
-        let (_, reply) = post(&url(&bridge), &bridge.shared.token, probe).await;
-        assert_eq!(reply["error"]["code"], -32601);
+    async fn the_workspace_config_names_the_server_without_a_transport_type() {
+        let bridge = Bridge::start(&[]).await.expect("starts");
+        let entry = &bridge.config()["mcpServers"][SERVER];
+        assert!(
+            entry["url"]
+                .as_str()
+                .expect("url")
+                .starts_with("http://127.0.0.1:")
+        );
+        assert!(entry.get("type").is_none(), "{entry}");
     }
 }

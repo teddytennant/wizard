@@ -197,7 +197,7 @@ line `wizard builtins profiles` prints. An unknown name is an error.
 | --- | --- | --- |
 | `minimal` | CI containers and second machines: one API key, git | `provider-anthropic`, `provider-openai`, `tool-git` |
 | `pi` | Raspberry Pi and small ARM: a local model, no cloud provider, no JS backend | `provider-llamacpp`, `provider-ollama`, `tool-git` |
-| `server` | headless boxes: every provider and remote surface, no P2P mesh | `default` minus `mesh` and `graph` |
+| `server` | headless boxes: every provider and remote surface, no P2P mesh | `default` minus `mesh` |
 | `default` | everyone else; the stock build and every release binary | all of Cargo's `default` list, no flags |
 
 The table is in `src/plugins/profile.rs` and in `install.sh`
@@ -224,7 +224,6 @@ Every feature below is in Cargo's `default` list, and each can be left out.
 | `provider-xai` | `kind = "xai"` and `kind = "xaioauth"` | | minimal, pi |
 | `mcp` | MCP servers from `~/.wizard/mcp.toml`, and `wizard mcp-serve` ([mcp.md](mcp.md)) | | minimal, pi |
 | `mesh` | the P2P mesh: `wizard peers` and the session tee ([mesh.md](mesh.md)) | `quinn`, `rustls`, `mdns-sd` | minimal, pi, server |
-| `graph` | the mesh graph model; registers nothing. Enables `mesh` | | minimal, pi, server |
 | `tool-web` | `web_fetch`, `web_search`, `x_search` | | minimal, pi |
 | `tool-git` | the `git` Lua plugin | | |
 | `tool-publish` | the `publish` Lua plugin | | minimal, pi |
@@ -243,8 +242,8 @@ size against `default`.
 
 `contrib/check-provider-plugins.sh` builds and tests with each `provider-*`
 feature left out in turn, then with none. `contrib/check-tool-plugins.sh` does
-the same for the other features, dropping dependent pairs together (`plugin-js`
-with `tool-json`, `mesh` with `graph`). Each leg is a near-full rebuild;
+the same for the other features, dropping `plugin-js` and `tool-json`
+together, since one needs the other. Each leg is a near-full rebuild;
 `--build-only` skips the tests. `contrib/check-plugin-work.sh` is the broader
 gate: format, file-size ratchet, clippy, unused dependencies, the full suite,
 and a `--no-default-features` build and test.

@@ -1072,36 +1072,6 @@ fn read_stdin_for(wait: std::time::Duration) -> String {
     rx.recv_timeout(wait).unwrap_or_default()
 }
 
-/// The prompt a `--input-format stream-json` stdin carries: every user
-/// message's text, in order. Lines that are not JSON, or not user messages,
-/// are skipped.
-pub fn prompt_from_stream_json(stdin: &str) -> Option<String> {
-    let mut texts = Vec::new();
-    for line in stdin.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if value.get("type").and_then(|t| t.as_str()) != Some("user") {
-            continue;
-        }
-        let content = value.get("message").and_then(|m| m.get("content"));
-        match content {
-            Some(serde_json::Value::String(text)) => texts.push(text.clone()),
-            Some(serde_json::Value::Array(blocks)) => {
-                let joined: Vec<&str> = blocks
-                    .iter()
-                    .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                    .collect();
-                texts.push(joined.join("\n"));
-            }
-            _ => {}
-        }
-    }
-    let joined = texts.join("\n\n");
-    (!joined.trim().is_empty()).then_some(joined)
-}
-
 /// Create the git worktree `--worktree` asks for and return its path.
 pub fn create_worktree(root: &std::path::Path, name: Option<&str>) -> Result<PathBuf, String> {
     let name = match name {
@@ -1365,18 +1335,6 @@ mod tests {
             None,
             "an exact name is a subcommand"
         );
-    }
-
-    #[test]
-    fn stream_json_input_yields_the_user_text() {
-        let input = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n\
-                     {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n\
-                     {\"type\":\"system\"}\nnot json\n";
-        assert_eq!(
-            prompt_from_stream_json(input).as_deref(),
-            Some("first\n\nsecond")
-        );
-        assert_eq!(prompt_from_stream_json("{\"type\":\"result\"}"), None);
     }
 
     #[test]

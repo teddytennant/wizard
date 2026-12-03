@@ -154,6 +154,33 @@ pub(crate) fn rust_sources(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Copy the directory `from` to `to`, recursively, leaving out any entry
+/// named in `skip`. Regular files and directories only: a symlink is not
+/// followed and not copied.
+pub fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if skip.iter().any(|skipped| name == *skipped) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let target = to.join(&name);
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target, skip)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// `path` with a leading `~` replaced by the home directory.
+pub fn expand_home(path: &str) -> PathBuf {
+    PathBuf::from(shellexpand::tilde(path).as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

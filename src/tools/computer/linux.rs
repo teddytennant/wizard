@@ -7,7 +7,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::{Backend, MouseButton, Screenshot, ScrollDirection, png_dimensions, which};
+use super::{Backend, MouseButton, Screenshot, ScrollDirection, png_dimensions};
+use crate::platform::host::find_on_path as which;
 
 /// Linux backend. Stateless — every method shells out fresh.
 pub(crate) struct LinuxBackend;

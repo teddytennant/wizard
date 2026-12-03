@@ -28,7 +28,7 @@ The scope is narrower than "peer-to-peer" usually implies, and the narrowing is 
 
 - **Two nodes on different machines, each directly reachable or on the same LAN.** There is no NAT traversal, no relay, no hole punching, and no anonymizing overlay. If neither machine can open a UDP socket the other can reach, they cannot talk, and nothing in this release changes that.
 - **Three message kinds:** liveness, announcement, and session-event subscription. Delegated work (sending a task to a peer and having it run) is not built. There is no task frame on the wire, because a wire format that carried a task nothing would run is a wire format that has to keep carrying it.
-- **`wizard peers list` still does not contact anybody.** It is the store and the decisions. The presence column is what this machine last *observed*, never a live probe: a peer that went dark a minute ago reads as `stale`, and a pasted address that has never answered reads as `unseen` rather than as offline. A graph that is beautiful and lies about who is online is worse than a plain one that does not. `wizard peers ping` is the command that makes an observation, and it writes what it learned to disk before it returns.
+- **`wizard peers list` still does not contact anybody.** It is the store and the decisions. The presence column is what this machine last *observed*, never a live probe: a peer that went dark a minute ago reads as `stale`, and a pasted address that has never answered reads as `unseen` rather than as offline. A list that looks tidy and lies about who is online is worse than a plain one that does not. `wizard peers ping` is the command that makes an observation, and it writes what it learned to disk before it returns.
 
 ## Turning the mesh on
 
@@ -169,13 +169,13 @@ The rules, each enforced rather than documented:
 
 - **The publisher consents too.** `wizard peers trust` is two decisions, not one, and they live on two machines. Trusting a peer here says this machine will *take* its stream. Whether that peer may watch *you* is its operator's decision on their machine, checked against their peer store before a single event is written: during the handshake, so a stranger never gets a stream to ask on, and again when the request arrives, because trust can change while a connection is open.
 
-Nothing on a peer's stream may become trusted input to a prompt. Sanitising does not make it safe there; nothing does. A peer's turn is display data: it reaches a transcript and a graph, and there is no path from it into a system prompt, a tool argument, or a command dispatcher.
+Nothing on a peer's stream may become trusted input to a prompt. Sanitising does not make it safe there; nothing does. A peer's turn is display data: it reaches a transcript, and there is no path from it into a system prompt, a tool argument, or a command dispatcher.
 
 ## Deny by default, everywhere
 
 The peer store's defaults all lean the same way, and each is pinned by a test rather than by a comment:
 
-- `accepts_work` is `false` unless a node says otherwise, and nothing in Wizard makes it true: a session advertises `false` (`src/app/tee.rs:128`) and no command sets it. It is a claim a peer makes *about itself*, it is displayed and nothing more (the `work` column of `wizard peers list` and a line in the graph inspector), and with delegated work cut there is nothing a `true` would unlock. A machine that is merely running Wizard is not somebody else's worker.
+- `accepts_work` is `false` unless a node says otherwise, and nothing in Wizard makes it true: a session advertises `false` (`src/app/tee.rs:128`) and no command sets it. It is a claim a peer makes *about itself*, it is displayed and nothing more (the `work` column of `wizard peers list`), and with delegated work cut there is nothing a `true` would unlock. A machine that is merely running Wizard is not somebody else's worker.
 - Admission refuses anything that is not explicitly `trusted`. There is exactly one thing to be admitted to: a subscription, checked on both machines (above).
 - Limits (`Limits`, `Meter`, `Mesh::admit`) are built and tested and **not on any live path**: nothing a peer can send costs this machine an API call, so nothing calls `admit` outside its own tests. They are the metering the cut tier would have needed (a trusted peer with a retry loop can spend a budget as effectively as a hostile one), kept rather than deleted, and named here as scaffolding rather than left to read as a control that is running.
 - Nothing a peer sends is trusted input. Every string that crosses the boundary is sanitised at construction: control characters replaced, zero-width and bidirectional-override characters deleted, whitespace collapsed, length capped. It is data to render, never instructions to follow, and it must never reach a system prompt. Sanitising does not make it safe there; nothing does.

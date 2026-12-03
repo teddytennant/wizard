@@ -350,7 +350,9 @@ fn write_item(home: &Path, path: &str, action: &layout::Action) -> Result<()> {
     ));
     let result = (|| -> Result<()> {
         match action {
-            layout::Action::CopyDir(from) => copy_dir(from, &tmp)?,
+            layout::Action::CopyDir(from) => {
+                crate::platform::paths::copy_tree(from, &tmp, &["node_modules", ".git"])?
+            }
             layout::Action::Write(text) => {
                 // A one-file skill still becomes `<name>/SKILL.md`.
                 if path.starts_with("skills/") {
@@ -378,27 +380,6 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
-}
-
-/// Copy a skill directory: regular files and directories only, without
-/// `node_modules` or `.git`.
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == "node_modules" || name == ".git" {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        let target = to.join(&name);
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
 }
 
 fn delete_path(home: &Path, path: &str) -> bool {

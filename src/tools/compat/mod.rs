@@ -30,8 +30,6 @@ mod files;
 mod lsp;
 mod monitor;
 mod notebook;
-#[cfg(test)]
-mod probe;
 mod search;
 mod session;
 mod skill;
