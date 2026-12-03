@@ -129,6 +129,8 @@ pub struct ViewMetrics {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     pub msg_tx: UnboundedSender<Msg>,
     pub clock: Clock,
@@ -194,6 +196,7 @@ impl App {
         let hist = load_history(opts.state_dir.as_deref());
         ed.set_history(hist.clone());
         App {
+            link_pass: tuikit::link::Links::default(),
             clock: Clock::default(),
             size: (120, 40),
             tr: Transcript::new(),
@@ -863,7 +866,11 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App, last: &mut Last) -> std::i
     {
         return Ok(());
     }
-    terminal.draw(|f| tuikit::term::blit(f, &buf, cursor))?;
+    terminal.draw(|f| {
+        tuikit::term::blit(f, &buf, cursor);
+        app.link_pass.scan(f.buffer_mut());
+    })?;
+    app.link_pass.write(&mut std::io::stdout())?;
     *last = Some((buf, cursor));
     Ok(())
 }

@@ -348,7 +348,7 @@ fn running_command(
 fn running_row(app: &App, call: &agent_core::ToolCall, clock: Option<Duration>) -> Line {
     let kids = app.turn.as_ref().and_then(|t| t.children.get(&call.id));
     let steps = kids.map_or(0, |k| k.0);
-    let mut row = transcript::tool_header(call, STILL, clock, steps, app.cols, &app.caps, &app.cwd);
+    let mut row = transcript::tool_header(call, STILL, clock, steps, app.cols, &app.cwd);
     if let Some(glyph) = row.spans.get_mut(1) {
         glyph.style = style::dim();
     }
@@ -1170,7 +1170,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         diff: req.diff.clone(),
         ..Default::default()
     };
-    let mut head = transcript::tool_header(&call, "?", None, 0, cols, &app.caps, &app.cwd);
+    let mut head = transcript::tool_header(&call, "?", None, 0, cols, &app.cwd);
     if let Some(g) = head.spans.get_mut(1) {
         g.style = style::warn();
     }

@@ -124,3 +124,24 @@ fn the_scripted_markdown_turn_links_its_docs_url() {
         "{urls:?}"
     );
 }
+
+#[test]
+fn a_label_naming_another_address_is_not_linked_to_it() {
+    let h = answer(100, 30, "[https://good.com](https://evil.com)\n");
+    assert!(
+        h.screen
+            .links()
+            .iter()
+            .all(|(text, url)| !(text.contains("good") && url.contains("evil"))),
+        "{:?}",
+        h.screen.links()
+    );
+}
+
+#[test]
+fn a_file_path_in_prose_links_to_the_file() {
+    let dir = std::env::current_dir().unwrap();
+    let h = answer(100, 30, "see Cargo.toml:3 for it\n");
+    let want = format!("file://{}/Cargo.toml", dir.display());
+    assert_eq!(h.screen.links(), vec![("Cargo.toml:3".to_string(), want)]);
+}

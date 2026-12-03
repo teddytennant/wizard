@@ -276,6 +276,8 @@ pub enum Hint {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     /// The conversation as `/export` writes it.
     pub export: agent_core::export::Log,
@@ -441,6 +443,7 @@ impl App {
         let plan = opts.plan || handed.is_some();
         let pending_prompts = opts.prompts.clone();
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             truecolor: crate::truecolor::supported(),
             opts,
             tx,
@@ -3649,6 +3652,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
             if app.truecolor {
                 crate::truecolor::paint(f.buffer_mut(), app.opts.light);
             }
+            app.link_pass.scan(f.buffer_mut());
             // no terminal cursor is set: ui::draw paints the inverse cell Claude Code uses
         })?;
         Ok(())
@@ -3658,6 +3662,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
     // rewrite: the whole screen goes again
     if before.iter().any(|s| !app.link_spots.contains(s)) {
         terminal.clear()?;
+        app.link_pass.forget();
         frame(terminal, app)?;
     }
     if !app.link_spots.is_empty() {
@@ -3687,6 +3692,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
         let _ = crossterm::queue!(out, RestorePosition);
         let _ = std::io::Write::flush(&mut out);
     }
+    app.link_pass.write(&mut std::io::stdout())?;
     Ok(())
 }
 
@@ -3705,6 +3711,7 @@ pub async fn run(
         if app.repaint {
             app.repaint = false;
             terminal.clear()?;
+            app.link_pass.forget();
             app.dirty = true;
         }
         if app.dirty {
