@@ -28,7 +28,7 @@ use crate::config::{
 use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
-use crate::server;
+use crate::llm::server;
 use crate::tools::tasks::Task;
 use crate::tui::event::{Event, EventLoop};
 use crate::tui::skin;

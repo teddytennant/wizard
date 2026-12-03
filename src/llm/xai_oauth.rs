@@ -50,7 +50,7 @@ use tokio::sync::Mutex;
 use super::oauth_callback::{self, Callback, Cancel, PasteChannel, Pkce, generate_pkce, jwt_exp};
 use super::wire::TokenSource;
 use crate::config::Config;
-use crate::subscription_usage::{LimitWindow, ProductShare, Source, Subscription};
+use crate::llm::subscription_usage::{LimitWindow, ProductShare, Source, Subscription};
 
 /// OpenID Connect discovery document for xAI accounts.
 const DISCOVERY_URL: &str = "https://auth.x.ai/.well-known/openid-configuration";
@@ -1698,7 +1698,7 @@ mod tests {
     fn weekly_usage_names_the_percent_the_reset_and_the_products() {
         let block = subscription_from_billing(&captured_credits(), Some("SuperGrok Heavy"));
         assert_eq!(block.windows[0].window_minutes, Some(7 * 24 * 60));
-        let text = crate::subscription_usage::render(&[block], Some("xai"));
+        let text = crate::llm::subscription_usage::render(&[block], Some("xai"));
         assert_eq!(
             text,
             "xAI (SuperGrok Heavy, active)\n  \
@@ -1715,7 +1715,7 @@ mod tests {
         let block = subscription_from_billing(&body, None);
         assert!(block.windows.is_empty());
         assert!(block.products.is_empty());
-        let text = crate::subscription_usage::render(&[block], None);
+        let text = crate::llm::subscription_usage::render(&[block], None);
         assert_eq!(text, "xAI\n  the account did not report a usage percent");
         assert!(!text.contains('%'));
     }
@@ -1727,7 +1727,7 @@ mod tests {
             "currentPeriod": {"type": "USAGE_PERIOD_TYPE_SOMETHING_ELSE"}
         });
         let block = subscription_from_billing(&body, None);
-        let text = crate::subscription_usage::render(&[block], None);
+        let text = crate::llm::subscription_usage::render(&[block], None);
         assert_eq!(text, "xAI\n  this period: 12.4% used");
         assert!(!text.contains("weekly"));
     }

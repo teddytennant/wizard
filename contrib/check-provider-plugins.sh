@@ -17,7 +17,7 @@
 # local backends:
 #
 #   - `without provider-llamacpp` is the only build with no `/server`
-#     implementation in it. `src/server.rs` is a trait and a lookup, and the
+#     implementation in it. `src/llm/server.rs` is a trait and a lookup, and the
 #     three surfaces that dispatch `/server` have to degrade to a sentence
 #     rather than to a compile error — which neither extreme can show, since
 #     with everything off there is no `/server` caller worth compiling and with
@@ -28,7 +28,7 @@
 #   - `without provider-ollama` proves the other half of that move. Ollama
 #     reports a model pull through `crate::progress::Progress` and asks
 #     `platform::host::local_port` whether a `base_url` is this machine's, and
-#     both of those used to live in `src/server.rs`. If either had gone into the
+#     both of those used to live in `src/llm/server.rs`. If either had gone into the
 #     llama.cpp plugin instead of into core, this leg would still pass and
 #     `without provider-llamacpp` would be the one that broke — so the pair is
 #     what pins the split, not either one alone.

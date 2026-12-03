@@ -888,7 +888,7 @@ pub struct Agent {
     /// Shared into the tool context (`ToolContext::usage`) so a subagent's
     /// model calls — `spawn_subagent`, and every `/ultra` candidate and judge —
     /// bill this agent instead of vanishing from the totals.
-    usage: Arc<crate::usage::UsageTracker>,
+    usage: Arc<crate::llm::usage::UsageTracker>,
     /// Where per-turn usage records are appended
     /// (`~/.wizard/usage.jsonl`); `None` disables the log.
     usage_log: Option<PathBuf>,
@@ -1107,7 +1107,7 @@ impl Agent {
 
         // The agent's token counters, shared into the tool context so a
         // subagent's model calls bill the parent (see `ToolContext::usage`).
-        let usage = Arc::new(crate::usage::UsageTracker::new());
+        let usage = Arc::new(crate::llm::usage::UsageTracker::new());
 
         // Images produced this session (by a tool or by the model) land under
         // `~/.wizard/images/<session>/`, so every surface has a real file to
@@ -1176,7 +1176,7 @@ impl Agent {
             omakase_prompt_on: false,
             mission: None,
             usage,
-            usage_log: crate::usage::default_log_path(),
+            usage_log: crate::llm::usage::default_log_path(),
             checkpoints,
             cancel,
             subagent_model: None,
@@ -1621,7 +1621,7 @@ impl Agent {
     }
 
     /// Session token counters (prompt/completion totals, last prompt size).
-    pub fn usage(&self) -> &crate::usage::UsageTracker {
+    pub fn usage(&self) -> &crate::llm::usage::UsageTracker {
         &self.usage
     }
 
@@ -2101,7 +2101,7 @@ impl Agent {
         let (prompt_tokens, completion_tokens) = self.usage.turn_totals();
         let (cache_read_tokens, cache_write_tokens) = self.usage.turn_cache_totals();
         self.append_usage_record(
-            crate::usage::TurnTokens {
+            crate::llm::usage::TurnTokens {
                 prompt: prompt_tokens,
                 completion: completion_tokens,
                 cache_read: cache_read_tokens,
@@ -2121,7 +2121,7 @@ impl Agent {
     /// top of the next turn, so anything parked in them would simply vanish.
     /// Writing the line here also keeps the two paths from double-counting,
     /// which is why the tracker is told
-    /// [`record_side_call`](crate::usage::UsageTracker::record_side_call)
+    /// [`record_side_call`](crate::llm::usage::UsageTracker::record_side_call)
     /// rather than the turn totals: the session counters behind `/cost` see
     /// the tokens, the turn record does not.
     fn record_compaction_usage(&self, usage: &context::CompactUsage) {
@@ -2136,7 +2136,7 @@ impl Agent {
             usage.reasoning,
         );
         self.append_usage_record(
-            crate::usage::TurnTokens {
+            crate::llm::usage::TurnTokens {
                 prompt: usage.prompt,
                 completion: usage.completion,
                 cache_read: usage.cache_read,
@@ -2156,7 +2156,7 @@ impl Agent {
     /// estimate. Best-effort: failures are logged, never surfaced.
     fn append_usage_record(
         &self,
-        tokens: crate::usage::TurnTokens,
+        tokens: crate::llm::usage::TurnTokens,
         billed_usd: Option<f64>,
         routing: Option<String>,
     ) {
@@ -2166,7 +2166,7 @@ impl Agent {
         let Some(path) = &self.usage_log else {
             return;
         };
-        let crate::usage::TurnTokens {
+        let crate::llm::usage::TurnTokens {
             prompt: prompt_tokens,
             completion: completion_tokens,
             cache_read: cache_read_tokens,
@@ -2179,15 +2179,15 @@ impl Agent {
         // produced them, and the provider's configured rates. Whoever reads
         // usage.jsonl months from now has the counts and neither of the
         // others, and by then the config may name a different model entirely.
-        let priced = crate::usage::estimate_cost(
-            crate::usage::TurnTokens {
+        let priced = crate::llm::usage::estimate_cost(
+            crate::llm::usage::TurnTokens {
                 prompt: prompt_tokens,
                 completion: completion_tokens,
                 cache_read: cache_read_tokens,
                 cache_write: cache_write_tokens,
                 reasoning: reasoning_tokens,
             },
-            &crate::usage::PriceInputs {
+            &crate::llm::usage::PriceInputs {
                 model: &self.model,
                 // The seller, for the open-weight ids several hosts serve at
                 // different prices: `gpt-oss-120b` costs one thing on Groq
@@ -2196,15 +2196,15 @@ impl Agent {
                 endpoint: &provider.base_url,
                 usd_per_mtok_in: provider.usd_per_mtok_in,
                 usd_per_mtok_out: provider.usd_per_mtok_out,
-                self_hosted: crate::usage::self_hosted(&provider.kind),
+                self_hosted: crate::llm::usage::self_hosted(&provider.kind),
             },
         );
-        let priced = billed_usd.map_or(priced, |usd| crate::usage::PricedTurn {
+        let priced = billed_usd.map_or(priced, |usd| crate::llm::usage::PricedTurn {
             usd,
-            source: crate::usage::PriceSource::Billed,
+            source: crate::llm::usage::PriceSource::Billed,
         });
-        let record = crate::usage::UsageRecord {
-            ts: crate::usage::unix_now(),
+        let record = crate::llm::usage::UsageRecord {
+            ts: crate::llm::usage::unix_now(),
             project: self.ctx.cwd.display().to_string(),
             model: self.model.clone(),
             provider: provider.name,
@@ -2218,7 +2218,7 @@ impl Agent {
             mode: self.mode.to_string(),
             routing,
         };
-        if let Err(err) = crate::usage::append(path, &record) {
+        if let Err(err) = crate::llm::usage::append(path, &record) {
             tracing::warn!("could not append usage record: {err:#}");
         }
     }

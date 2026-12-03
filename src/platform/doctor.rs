@@ -819,7 +819,7 @@ fn check_cloud_route() -> Check {
 /// the protocol, the timeout and what is worth saying about a server that
 /// answered all belong to whatever implements the client. What doctor keeps is
 /// the row, the label, and the decision that a failed handshake is a failed
-/// *check* — which is the [`crate::server`] split one diagnostic further
+/// *check* — which is the [`crate::llm::server`] split one diagnostic further
 /// along. On a build with no MCP client the failure names the feature, because
 /// somebody who wrote a `[[server]]` entry meant it.
 async fn check_mcp_servers(path: &Path) -> Vec<Check> {

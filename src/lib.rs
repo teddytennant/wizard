@@ -20,10 +20,7 @@ pub mod tui;
 // Compiled-in plugins and the process kernel they load into. The one module
 // core is allowed to name, because it is the table rather than a plugin.
 pub mod plugins;
-pub mod server;
-pub mod subscription_usage;
 pub mod tools;
-pub mod usage;
 
 use std::io::IsTerminal;
 
@@ -176,9 +173,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }) = &cli.command
     {
         if *subscriptions {
-            return subscription_usage::run_cli(*json).await;
+            return llm::subscription_usage::run_cli(*json).await;
         }
-        return usage::run_cli(since.as_deref());
+        return llm::usage::run_cli(since.as_deref());
     }
 
     // A fresh xAI bearer for Wizard GUI's voice mode. Reads and refreshes

@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::subscription_usage::{LimitWindow, ProductShare, Source, Subscription, plan_label};
+use crate::llm::subscription_usage::{LimitWindow, ProductShare, Source, Subscription, plan_label};
 
 /// The usage endpoint. Fixed rather than derived from a configured endpoint,
 /// so the session token only ever goes to Cursor.
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(block.source, Some(Source::Account));
         assert_eq!(block.windows[0].window_minutes, Some(44640));
         assert_eq!(
-            crate::subscription_usage::render(&[block], Some("cursor")),
+            crate::llm::subscription_usage::render(&[block], Some("cursor")),
             "Cursor (Ultra, active)\n  \
              monthly: 6.2% used, resets 2026-11-11 18:52 UTC\n  \
              auto 5.9%, API 15.2%"
@@ -303,7 +303,7 @@ mod tests {
         body["isUnlimited"] = serde_json::json!(true);
         let block = to_subscription(Ok(body));
         assert_eq!(
-            crate::subscription_usage::render(&[block], None),
+            crate::llm::subscription_usage::render(&[block], None),
             "Cursor (Ultra)\n  this plan has no metered limit"
         );
     }
@@ -338,7 +338,7 @@ mod tests {
     fn a_failed_read_names_the_failure() {
         let block = to_subscription(Err("usage endpoint: HTTP 401".into()));
         assert_eq!(
-            crate::subscription_usage::render(&[block], None),
+            crate::llm::subscription_usage::render(&[block], None),
             "Cursor\n  could not read usage: usage endpoint: HTTP 401"
         );
     }

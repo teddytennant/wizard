@@ -8,7 +8,7 @@
 //! this machine at all — Wizard does not download a multi-gigabyte model onto
 //! somebody else's disk.
 //!
-//! Both of those used to live in `src/server.rs`, and this file is why they do
+//! Both of those used to live in `src/llm/server.rs`, and this file is why they do
 //! not any more. When the llama-server lifecycle became part of the llama.cpp
 //! plugin, leaving them with it would have made "Ollama can report a model
 //! pull" depend on whether a *different* backend was compiled in. They went to

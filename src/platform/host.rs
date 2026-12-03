@@ -6,7 +6,7 @@
 //! beyond reading a few well-known paths and env vars.
 //!
 //! [`on_path`] and [`local_port`] joined them when the llama.cpp runtime became
-//! a plugin. Both were in `src/server.rs`, and neither was ever about
+//! a plugin. Both were in `src/llm/server.rs`, and neither was ever about
 //! llama-server: what they answer is "does this host have that program" and "is
 //! that address this host", which is what every other function in this file
 //! answers too. Leaving them behind would have meant a build without the local
@@ -207,7 +207,7 @@ mod tests {
 
     /// The loopback list is what keeps two promises: no process spawned on
     /// somebody else's machine, and no multi-gigabyte download onto somebody
-    /// else's disk. It travelled here from `src/server.rs` with the function.
+    /// else's disk. It travelled here from `src/llm/server.rs` with the function.
     #[test]
     fn local_port_accepts_loopback_hosts_only() {
         assert_eq!(local_port("http://127.0.0.1:8080"), Some(8080));

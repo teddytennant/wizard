@@ -649,7 +649,7 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             // them: a Claude or Cursor subscription added with /provider this
             // session should show in the next /usage without a restart.
             let added = crate::config::Config::provider_kinds_on_disk();
-            let subscriptions = crate::subscription_usage::collect(&added).await;
+            let subscriptions = crate::llm::subscription_usage::collect(&added).await;
             surface.notice(usage_report(&session, &subscriptions));
         }
         SlashCommand::Computer => {
@@ -1043,8 +1043,8 @@ fn cost_report(session: &SessionSnapshot) -> String {
         let _ = write!(text, " ({reasoning} of them reasoning)");
     }
     let (cache_read, cache_write) = session.cache_tokens.unwrap_or((0, 0));
-    match crate::usage::cost_usd(
-        crate::usage::TurnTokens {
+    match crate::llm::usage::cost_usd(
+        crate::llm::usage::TurnTokens {
             prompt: session.prompt_tokens,
             completion: session.completion_tokens,
             cache_read,
@@ -1069,10 +1069,10 @@ fn cost_report(session: &SessionSnapshot) -> String {
 /// that is the only usage such a provider has.
 fn usage_report(
     session: &SessionSnapshot,
-    subscriptions: &[crate::subscription_usage::Subscription],
+    subscriptions: &[crate::llm::subscription_usage::Subscription],
 ) -> String {
-    let active = crate::subscription_usage::active_id(&session.provider_kind);
-    let mut text = crate::subscription_usage::render(subscriptions, active);
+    let active = crate::llm::subscription_usage::active_id(&session.provider_kind);
+    let mut text = crate::llm::subscription_usage::render(subscriptions, active);
     if active.is_none() {
         text.push_str("\n\n");
         text.push_str(&cost_report(session));
@@ -1803,7 +1803,7 @@ mod tests {
 
     #[test]
     fn usage_adds_the_token_rollup_only_on_an_api_key_provider() {
-        use crate::subscription_usage::Subscription;
+        use crate::llm::subscription_usage::Subscription;
         let waiting = Subscription {
             note: Some("no request yet this session; limits show after the first reply".into()),
             ..Subscription::new("chatgpt", "ChatGPT")

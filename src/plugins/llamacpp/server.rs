@@ -7,8 +7,8 @@
 //! `~/.wizard/llama-server.pid` so `/server stop` kills exactly the process
 //! Wizard started and never an unrelated one.
 //!
-//! This was `src/server.rs` and is now the llama.cpp plugin's, behind
-//! `--features provider-llamacpp`. [`crate::server`] has the argument for why
+//! This was `src/llm/server.rs` and is now the llama.cpp plugin's, behind
+//! `--features provider-llamacpp`. [`crate::llm::server`] has the argument for why
 //! it went here rather than into a feature of its own; the short version is
 //! that every function below names llama.cpp somewhere — a `/health` whose 503
 //! means "still loading the GGUF", a `--n-gpu-layers`, a PID whose process name
@@ -16,7 +16,7 @@
 //! provider" and "the llama.cpp server" would have been a build flag whose
 //! whole content is which half of llama.cpp you get.
 //!
-//! What core kept is [`crate::server::LocalServer`]: three questions, each answered with a
+//! What core kept is [`crate::llm::server::LocalServer`]: three questions, each answered with a
 //! sentence, so that `/server` on the TUI, in the window and in a chat can
 //! print what this file says without any of them knowing what it is talking to.
 //! The three used to hold that prose themselves, in triplicate.
@@ -664,7 +664,7 @@ fn process_name(pid: u32) -> Option<String> {
 // The `/server` seam
 // ---------------------------------------------------------------------------
 
-/// llama.cpp's answer to [`crate::server::LocalServer`].
+/// llama.cpp's answer to [`crate::llm::server::LocalServer`].
 ///
 /// A unit struct because a process manager has no state: everything it knows it
 /// reads back off the disk (`~/.wizard/llama-server.pid`) or off the wire
@@ -680,7 +680,7 @@ fn process_name(pid: u32) -> Option<String> {
 pub struct LlamaCppServer;
 
 #[async_trait::async_trait]
-impl crate::server::LocalServer for LlamaCppServer {
+impl crate::llm::server::LocalServer for LlamaCppServer {
     async fn status(&self, provider: &ProviderConfig) -> String {
         // Whether *this* wizard started it is worth saying: it decides whether
         // `/server stop` will do anything, and a server somebody started by

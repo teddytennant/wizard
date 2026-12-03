@@ -2060,7 +2060,7 @@ mod tests {
             tmp.0.clone(),
             "test".to_string(),
         ));
-        let usage = Arc::new(crate::usage::UsageTracker::new());
+        let usage = Arc::new(crate::llm::usage::UsageTracker::new());
         let (events, mut drain) = tokio::sync::mpsc::channel(64);
         let ctx = ToolContext::new(&tmp.0)
             .with_usage(Arc::clone(&usage))
@@ -2110,15 +2110,15 @@ mod tests {
         // split dropped, which is what this priced before the threading.
         let (prompt, completion) = usage.session_totals();
         let (cache_read, cache_write) = usage.session_cache_totals();
-        let inputs = crate::usage::PriceInputs {
+        let inputs = crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
             usd_per_mtok_in: None,
             usd_per_mtok_out: None,
             self_hosted: false,
         };
-        let billed = crate::usage::estimate_cost(
-            crate::usage::TurnTokens {
+        let billed = crate::llm::usage::estimate_cost(
+            crate::llm::usage::TurnTokens {
                 prompt,
                 completion,
                 cache_read,
@@ -2127,8 +2127,8 @@ mod tests {
             },
             &inputs,
         );
-        let as_all_fresh = crate::usage::estimate_cost(
-            crate::usage::TurnTokens {
+        let as_all_fresh = crate::llm::usage::estimate_cost(
+            crate::llm::usage::TurnTokens {
                 prompt,
                 completion,
                 cache_read: 0,

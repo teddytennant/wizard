@@ -1781,7 +1781,7 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
 
     // One JSONL record per turn, in order.
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let records: Vec<crate::usage::UsageRecord> = raw
+    let records: Vec<crate::llm::usage::UsageRecord> = raw
         .lines()
         .map(|line| serde_json::from_str(line).expect("valid json"))
         .collect();
@@ -1810,8 +1810,14 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
     #[cfg(feature = "provider-llamacpp")]
     {
         assert_eq!(records[0].cost_usd, Some(0.0));
-        assert_eq!(records[0].price_source, crate::usage::PriceSource::Local);
-        assert_eq!(records[1].price_source, crate::usage::PriceSource::Local);
+        assert_eq!(
+            records[0].price_source,
+            crate::llm::usage::PriceSource::Local
+        );
+        assert_eq!(
+            records[1].price_source,
+            crate::llm::usage::PriceSource::Local
+        );
     }
     // These chunks carry `CacheTokens::NONE`, which is what a backend with no
     // prompt cache reports, so the subset counts are zero rather than absent.
@@ -1901,12 +1907,12 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
 
     // 2. The record on disk carries it.
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(raw.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.prompt_tokens, 100_000);
     assert_eq!(record.cache_read_tokens, 90_000);
     assert_eq!(record.cache_write_tokens, 5_000);
-    assert_eq!(record.price_source, crate::usage::PriceSource::Table);
+    assert_eq!(record.price_source, crate::llm::usage::PriceSource::Table);
 
     // 3. The cost is the cached one, not the all-fresh one. claude-opus-5 is
     //    $5/Mtok in and $25/Mtok out, so:
@@ -1920,15 +1926,15 @@ async fn cached_prompt_tokens_reach_the_usage_record_and_the_price() {
     //    portion alone.
     let billed = record.cost_usd.expect("a priced record");
     assert!((billed - 0.126_25).abs() < 1e-9, "{record:?}");
-    let all_fresh = crate::usage::estimate_cost(
-        crate::usage::TurnTokens {
+    let all_fresh = crate::llm::usage::estimate_cost(
+        crate::llm::usage::TurnTokens {
             prompt: 100_000,
             completion: 1_000,
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
         },
-        &crate::usage::PriceInputs {
+        &crate::llm::usage::PriceInputs {
             model: "claude-opus-5",
             endpoint: "https://api.anthropic.com",
             usd_per_mtok_in: None,
@@ -2005,7 +2011,7 @@ async fn reasoning_tokens_reach_the_usage_record() {
     assert_eq!(agent.usage().session_reasoning_tokens(), 2_000);
 
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(raw.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.completion_tokens, 2_100);
     assert_eq!(record.reasoning_tokens, 2_000);
@@ -2014,15 +2020,15 @@ async fn reasoning_tokens_reach_the_usage_record() {
     // would have billed $0.0015 of output; the 2,100 the call really
     // generated bill $0.0315, which is the whole point.
     let billed = record.cost_usd.expect("a priced record");
-    let visible_only = crate::usage::estimate_cost(
-        crate::usage::TurnTokens {
+    let visible_only = crate::llm::usage::estimate_cost(
+        crate::llm::usage::TurnTokens {
             prompt: 21_200,
             completion: 100,
             cache_read: 0,
             cache_write: 0,
             reasoning: 0,
         },
-        &crate::usage::PriceInputs {
+        &crate::llm::usage::PriceInputs {
             model: "grok-4.5",
             endpoint: "https://api.x.ai/v1",
             usd_per_mtok_in: None,
@@ -2089,12 +2095,15 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
     agent.run_turn("again", tx).await.expect("turn ok");
 
     let raw = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("log written");
-    let records: Vec<crate::usage::UsageRecord> = raw
+    let records: Vec<crate::llm::usage::UsageRecord> = raw
         .lines()
         .map(|line| serde_json::from_str(line).expect("valid json"))
         .collect();
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0].price_source, crate::usage::PriceSource::Billed);
+    assert_eq!(
+        records[0].price_source,
+        crate::llm::usage::PriceSource::Billed
+    );
     let billed = records[0].cost_usd.expect("a priced record");
     assert!((billed - 0.002_497_64).abs() < 1e-12, "{billed}");
     assert!(
@@ -2103,7 +2112,10 @@ async fn a_billed_cost_wins_over_the_estimate_in_the_usage_record() {
             .unwrap()
             .contains(r#""price_source":"billed""#)
     );
-    assert_eq!(records[1].price_source, crate::usage::PriceSource::Fallback);
+    assert_eq!(
+        records[1].price_source,
+        crate::llm::usage::PriceSource::Fallback
+    );
     assert!(records[1].cost_usd.expect("a priced record") > billed);
 }
 
@@ -2234,7 +2246,7 @@ async fn a_compaction_pass_bills_itself_to_the_usage_log() {
     );
 
     let log = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(log.lines().next().expect("one record")).expect("valid json");
     assert_eq!(record.prompt_tokens, 4_000);
     assert_eq!(record.completion_tokens, 120);
@@ -2269,9 +2281,9 @@ async fn a_compaction_pass_records_the_providers_bill() {
     agent.compact_now().await;
 
     let log = std::fs::read_to_string(tmp.0.join("usage.jsonl")).expect("usage log written");
-    let record: crate::usage::UsageRecord =
+    let record: crate::llm::usage::UsageRecord =
         serde_json::from_str(log.lines().next().expect("one record")).expect("valid json");
-    assert_eq!(record.price_source, crate::usage::PriceSource::Billed);
+    assert_eq!(record.price_source, crate::llm::usage::PriceSource::Billed);
     assert!((record.cost_usd.expect("priced") - 0.001_25).abs() < 1e-12);
 }
 

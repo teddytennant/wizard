@@ -281,9 +281,9 @@ impl PressureLevel {
 impl ContextPressure {
     /// One-line note the model sees each step (ephemeral, not persisted).
     pub fn signal_line(&self) -> String {
-        let tokens = crate::usage::format_tokens(self.tokens);
+        let tokens = crate::llm::usage::format_tokens(self.tokens);
         let window = match self.window {
-            Some(w) => crate::usage::format_tokens(u64::from(w)),
+            Some(w) => crate::llm::usage::format_tokens(u64::from(w)),
             None => "unknown window".to_string(),
         };
         let pct = (self.fill * 100.0).round() as i32;

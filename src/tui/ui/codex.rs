@@ -2147,7 +2147,7 @@ fn context_line(app: &App, full: bool) -> Line<'static> {
         chips.push(vec![Span::styled(
             format!(
                 "{} used",
-                crate::usage::format_tokens(app.status.context_tokens)
+                crate::llm::usage::format_tokens(app.status.context_tokens)
             ),
             dim(),
         )]);

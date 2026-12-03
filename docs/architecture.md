@@ -119,7 +119,7 @@ Streaming tokens, native tool calls, and a prompt-based JSON fallback when the m
 
 When the active provider is llama.cpp and nothing answers at its `base_url`, Wizard starts `llama-server` itself (TUI/headless/gateway startup and after `/provider use` switches to llamacpp). Requirements: the URL points at this machine, `llama-server` is on `PATH`, and the provider's `gguf_path` exists. The child is detached in its own process group, logs to `~/.wizard/llama-server.log`, and records its PID in `~/.wizard/llama-server.pid`. Readiness is polled at `GET /health` for up to 60 s. `/server status|start|stop` manages it from the TUI; `stop` verifies the recorded PID is still a `llama-server` before signalling.
 
-All of that ships with the `provider-llamacpp` plugin, because all of it is llama.cpp's. What core keeps is `src/server.rs`: a three-method `LocalServer` trait and the lookup that finds whatever registered one, so `/server` works on the TUI, in the window and in a chat without any of them naming a backend. A build without the plugin answers `/server` with a sentence.
+All of that ships with the `provider-llamacpp` plugin, because all of it is llama.cpp's. What core keeps is `src/llm/server.rs`: a three-method `LocalServer` trait and the lookup that finds whatever registered one, so `/server` works on the TUI, in the window and in a chat without any of them naming a backend. A build without the plugin answers `/server` with a sentence.
 
 ### Agent loop (`agent/turn.rs`)
 

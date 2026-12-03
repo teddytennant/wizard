@@ -56,10 +56,10 @@ use crate::agent::images::ImageRef;
 use crate::agent::session_registry::SessionState;
 use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::config::Mode;
+use crate::llm::usage::unix_now;
 use crate::tui::app::{App, InputMode, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
 use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
-use crate::usage::unix_now;
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
 // `src/lib.rs`. This line used to be `pub use crate::tui::theme;` as well, a
 // re-export that kept the historical `crate::tui::ui::theme` path resolving while
@@ -4148,8 +4148,8 @@ fn session_cost(app: &App) -> Option<String> {
         .as_ref()
         .and_then(|name| config.providers.iter().find(|p| &p.name == name))
         .or_else(|| config.providers.first())?;
-    let cost = crate::usage::cost_usd(
-        crate::usage::TurnTokens {
+    let cost = crate::llm::usage::cost_usd(
+        crate::llm::usage::TurnTokens {
             prompt: app.status.prompt_tokens,
             completion: app.status.completion_tokens,
             cache_read: 0,

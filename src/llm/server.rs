@@ -12,7 +12,7 @@
 //! # Why the lifecycle went into the provider's plugin rather than beside it
 //!
 //! This was the design question of the split, and the answer is that
-//! `src/server.rs` was never a general local-server manager. Every line of it
+//! `src/llm/server.rs` was never a general local-server manager. Every line of it
 //! was llama.cpp's: `probe` reads `llama-server`'s native `GET /health`, whose
 //! 503 means "still loading the GGUF"; `spawn` passes `--ctx-size`,
 //! `--n-gpu-layers` and a `.gguf` path; the installer downloads from

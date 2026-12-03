@@ -7,7 +7,7 @@
 //!
 //! # Why those are one plugin and not two
 //!
-//! The process manager was `src/server.rs` and the installer was
+//! The process manager was `src/llm/server.rs` and the installer was
 //! `src/local_setup.rs`, both core, and the descriptor's `prepare` hook reached
 //! into them — plugin to core, which the boundary allows. Moving them out of
 //! core turned that into an edge between two plugins, which it does not.
@@ -35,7 +35,7 @@
 //! them here would have been the `src/tools/http.rs` mistake: a build without
 //! this plugin losing something that was never its.
 //!
-//! What core kept of the seam itself is [`crate::server`] — a three-method
+//! What core kept of the seam itself is [`crate::llm::server`] — a three-method
 //! trait and a name — so `/server` still works on every surface without any of
 //! them naming this plugin.
 //!
@@ -286,7 +286,7 @@ pub fn descriptor() -> ProviderDescriptor {
 ///
 /// Two registrations. The provider descriptor is `kind = "llamacpp"`, and its
 /// `with_local_server` flag is what tells `/server` that this backend has a
-/// process worth acting on. The [`crate::server::LOCAL_SERVER`] service is that
+/// process worth acting on. The [`crate::llm::server::LOCAL_SERVER`] service is that
 /// process: spawn, probe, stop, and the on-demand install underneath. They are
 /// registered together because they are the same backend, which is the whole
 /// argument in this file's module docs.
@@ -338,8 +338,8 @@ impl Plugin for LlamaCppPlugin {
     fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
         ctx.provider(descriptor())?;
         ctx.provide(
-            crate::server::LOCAL_SERVER,
-            crate::ext::kernel::Service::native(crate::server::LocalServerHandle::new(
+            crate::llm::server::LOCAL_SERVER,
+            crate::ext::kernel::Service::native(crate::llm::server::LocalServerHandle::new(
                 server::LlamaCppServer,
             )),
         );

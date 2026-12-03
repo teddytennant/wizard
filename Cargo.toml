@@ -305,7 +305,7 @@ provider-xai = []
 anyhow = "1"
 thiserror = "2"
 
-# Dated, source-cited LLM list prices (OpenAI block of src/usage.rs)
+# Dated, source-cited LLM list prices (OpenAI block of src/llm/usage.rs)
 llm-prices = "1.8.0"
 
 # Async runtime + streams

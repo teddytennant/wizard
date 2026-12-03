@@ -17,9 +17,9 @@ use super::*;
 use crate::agent::subagent::SPAWN_SUBAGENT_TOOL_NAME;
 use crate::ext::kernel::testing::TempDir;
 use crate::ext::kernel::{Kernel, KernelOptions, PluginSource};
+use crate::llm::usage::UsageTracker;
 use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::tools::registry::ToolRegistry;
-use crate::usage::UsageTracker;
 
 /// The one fixture plugin, exercising every gated namespace.
 ///

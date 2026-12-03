@@ -1004,7 +1004,7 @@ pub(crate) async fn collect_text(stream: ChatStream) -> Result<String> {
 /// input.
 pub(crate) async fn collect_text_billed(
     mut stream: ChatStream,
-    usage: Option<&crate::usage::UsageTracker>,
+    usage: Option<&crate::llm::usage::UsageTracker>,
 ) -> Result<String> {
     let mut out = String::new();
     while let Some(chunk) = stream.next().await {

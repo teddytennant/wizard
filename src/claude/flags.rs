@@ -519,7 +519,7 @@ impl ClaudeFlags {
         }
         crate::config::fast::init(&settings, &get);
         if let Some(pricing) = &settings.model_pricing {
-            crate::usage::set_contract(crate::usage::Contract::parse(pricing));
+            crate::llm::usage::set_contract(crate::llm::usage::Contract::parse(pricing));
         }
         if settings.auto_compact_enabled == Some(false) {
             config.auto_compact = false;

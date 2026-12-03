@@ -198,7 +198,7 @@ pub struct ToolContext {
     /// subagent model call here, so `/cost` and the status bar account for a
     /// fan-out (`spawn_subagent`, every `/ultra` candidate and judge) instead
     /// of reporting the main loop alone. `None` outside an agent.
-    pub usage: Option<Arc<crate::usage::UsageTracker>>,
+    pub usage: Option<Arc<crate::llm::usage::UsageTracker>>,
     /// The `TaskCreate` board (see [`compat::board`]).
     pub board: Arc<Mutex<compat::board::TaskBoard>>,
     /// Messages other agents have sent this one (`SendMessage`).
@@ -300,7 +300,7 @@ impl ToolContext {
 
     /// This context with the agent's token counters attached (agent
     /// construction), so a tool that delegates to a model bills the parent.
-    pub fn with_usage(mut self, usage: Arc<crate::usage::UsageTracker>) -> Self {
+    pub fn with_usage(mut self, usage: Arc<crate::llm::usage::UsageTracker>) -> Self {
         self.usage = Some(usage);
         self
     }

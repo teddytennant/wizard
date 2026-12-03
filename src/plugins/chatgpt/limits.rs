@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use crate::subscription_usage::{LimitWindow, Source, Subscription, plan_label, window_label};
+use crate::llm::subscription_usage::{LimitWindow, Source, Subscription, plan_label, window_label};
 
 /// The usage endpoint. Fixed rather than derived from a configured base URL,
 /// so the bearer only ever goes to ChatGPT.
@@ -491,7 +491,7 @@ mod tests {
         let labels: Vec<&str> = block.windows.iter().map(|w| w.label.as_str()).collect();
         assert_eq!(labels, ["5h", "weekly"]);
         assert_eq!(
-            crate::subscription_usage::render(&[block], Some("chatgpt")),
+            crate::llm::subscription_usage::render(&[block], Some("chatgpt")),
             "ChatGPT (Pro, active)\n  \
              5h: 12% used, resets 2026-09-27 23:10 UTC\n  \
              weekly: 41% used, resets 2026-10-03 00:00 UTC"

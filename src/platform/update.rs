@@ -68,11 +68,11 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, UpdateConfig};
+use crate::llm::usage::unix_now;
 use crate::platform::exe_swap;
 use crate::platform::paths;
 use crate::platform::text::hex_lower;
 use crate::platform::toolchain;
-use crate::usage::unix_now;
 
 /// GitHub repo serving Wizard releases. `[update].repo` overrides this for the
 /// passive startup check and auto-update only; `wizard update` always uses it.

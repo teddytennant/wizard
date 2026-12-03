@@ -19,7 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[cfg(any(not(test), unix))]
 use super::Cli;
-use crate::subscription_usage::{LimitWindow, ProductShare, Source, Subscription, plan_label};
+use crate::llm::subscription_usage::{LimitWindow, ProductShare, Source, Subscription, plan_label};
 
 #[cfg(not(test))]
 const USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(block.plan.as_deref(), Some("Max"));
         assert_eq!(block.source, Some(Source::Account));
         assert_eq!(
-            crate::subscription_usage::render(&[block], Some("claude")),
+            crate::llm::subscription_usage::render(&[block], Some("claude")),
             "Claude (Max, active)\n  \
              5h: 37% used, resets 2026-11-03 19:00 UTC\n  \
              weekly: 100% used, resets 2026-11-05 16:00 UTC\n  \
@@ -287,7 +287,7 @@ mod tests {
         );
         assert!(block.windows.is_empty());
         assert_eq!(
-            crate::subscription_usage::render(&[block], None),
+            crate::llm::subscription_usage::render(&[block], None),
             "Claude (Pro)\n  the account reported no metered limits"
         );
     }
@@ -319,7 +319,7 @@ mod tests {
         let block = to_subscription(Ok(body), None);
         assert_eq!(block.windows[0].resets_at, None);
         assert_eq!(
-            crate::subscription_usage::render(&[block], None),
+            crate::llm::subscription_usage::render(&[block], None),
             "Claude\n  weekly: 4% used"
         );
     }

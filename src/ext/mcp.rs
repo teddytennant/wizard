@@ -7,7 +7,7 @@
 //! pagination, the image decoding, the reserved-name table, and the
 //! `wizard mcp-serve` surface that points all of it the other way. What is
 //! left in this file is a name, two small traits and a holder —
-//! the [`crate::server`] shape, for the same reason: the *shape* is core's
+//! the [`crate::llm::server`] shape, for the same reason: the *shape* is core's
 //! because half a dozen core call sites are written against it, and the
 //! *bytes on the wire* are one subsystem's.
 //!
@@ -126,7 +126,7 @@ pub trait McpClient: Send + Sync {
 /// Owned arguments because both futures are `'static`: the TUI runs the
 /// connect on a background task, off the draw path, and a borrowed config
 /// would have to outlive a task nobody holds. Same trade
-/// [`crate::tui::app::tee::TeeFactory`] and [`crate::server::LocalServer::start`]
+/// [`crate::tui::app::tee::TeeFactory`] and [`crate::llm::server::LocalServer::start`]
 /// make.
 #[async_trait]
 pub trait McpConnector: Send + Sync {
@@ -141,7 +141,7 @@ pub trait McpConnector: Send + Sync {
     /// `wizard doctor`.
     ///
     /// A **sentence** rather than a status enum, which is
-    /// [`crate::server::LocalServer`]'s decision and the same argument: what
+    /// [`crate::llm::server::LocalServer`]'s decision and the same argument: what
     /// is worth reporting is the protocol revision the server claimed and how
     /// many tools it listed, and neither is a shape core can enumerate without
     /// describing one protocol's internals. The connect budget is the
@@ -153,7 +153,7 @@ pub trait McpConnector: Send + Sync {
 /// The registered [`McpConnector`], boxed into something the service registry
 /// can hand back.
 ///
-/// A newtype for the mechanical reason [`crate::server::LocalServerHandle`]
+/// A newtype for the mechanical reason [`crate::llm::server::LocalServerHandle`]
 /// gives: `inject_as` is an `Arc<dyn Any>` downcast and `Arc::downcast` needs
 /// a `Sized` target, so publishing an `Arc<dyn McpConnector>` would mean the
 /// injector naming `Arc<Arc<dyn McpConnector>>` to get it back.
@@ -216,7 +216,7 @@ fn absent() -> anyhow::Error {
 /// Handshake with one configured server and say what answered.
 ///
 /// `wizard doctor`'s half of the seam, and it returns a **sentence** rather
-/// than a status enum for the reason [`crate::server`]'s three methods do:
+/// than a status enum for the reason [`crate::llm::server`]'s three methods do:
 /// what is worth reporting about a connect is the server's own name, its
 /// protocol revision and how many tools it listed, and none of that is a shape
 /// core can enumerate without describing one protocol's internals. The budget

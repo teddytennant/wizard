@@ -8,9 +8,12 @@ pub mod fusion;
 pub mod oauth_callback;
 pub mod provider;
 pub mod registry;
+pub mod server;
 pub mod sse;
+pub mod subscription_usage;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod usage;
 pub mod wire;
 pub mod xai_oauth;
 
@@ -1769,12 +1772,12 @@ pub fn completion_with_reasoning(
 /// excludes both `cache_read_input_tokens` and `cache_creation_input_tokens`.
 /// An adapter reconciles that on the way in — it has to anyway, because the
 /// context meter needs the real prompt size — and what reaches here is always
-/// the subset form. [`crate::usage::TurnTokens`] states the same contract for
+/// the subset form. [`crate::llm::usage::TurnTokens`] states the same contract for
 /// the counters these feed.
 ///
 /// Zero means "no cache activity reported", which is the same thing as no
 /// cache activity for every consumer: the counters ignore it and
-/// [`crate::usage::estimate_cost`] prices the whole prompt fresh, which is
+/// [`crate::llm::usage::estimate_cost`] prices the whole prompt fresh, which is
 /// what a provider with no prompt cache should be billed.
 ///
 /// **Why this is on the chunk rather than in a log line.** A cache read costs

@@ -116,7 +116,7 @@ pub fn describe(
             endpoint: active.base_url.clone(),
             usd_per_mtok_in: active.usd_per_mtok_in,
             usd_per_mtok_out: active.usd_per_mtok_out,
-            self_hosted: crate::usage::self_hosted(&active.kind),
+            self_hosted: crate::llm::usage::self_hosted(&active.kind),
         },
         partial: flags.partial,
         hook_events: flags.hook_events,

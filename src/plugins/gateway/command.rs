@@ -499,13 +499,13 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             .descriptor()
             .is_some_and(|descriptor| descriptor.manages_local_server())
         {
-            return self.say(crate::server::not_managed(
+            return self.say(crate::llm::server::not_managed(
                 &provider.name,
                 provider.kind.as_str(),
             ));
         }
-        let Some(managed) = crate::server::installed() else {
-            return self.say(crate::server::absent());
+        let Some(managed) = crate::llm::server::installed() else {
+            return self.say(crate::llm::server::absent());
         };
         let text = match action {
             ServerAction::Status => managed.status(&provider).await,

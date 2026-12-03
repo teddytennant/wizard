@@ -128,7 +128,7 @@ pub async fn consult(
     model: &str,
     question: &str,
     context: &str,
-    usage: Option<&crate::usage::UsageTracker>,
+    usage: Option<&crate::llm::usage::UsageTracker>,
 ) -> Result<String, String> {
     let request = ChatRequest {
         model: model.to_string(),
@@ -161,7 +161,7 @@ pub async fn consult(
 pub async fn consult_configured(
     question: &str,
     context: &str,
-    usage: Option<&crate::usage::UsageTracker>,
+    usage: Option<&crate::llm::usage::UsageTracker>,
 ) -> Result<String, String> {
     let Some(spec) = configured() else {
         return Err(

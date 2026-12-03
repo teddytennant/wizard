@@ -126,7 +126,7 @@ pub(crate) fn read_resume_rows(
         sent_any: false,
         last: Instant::now(),
     };
-    let now = crate::usage::unix_now();
+    let now = crate::llm::usage::unix_now();
     let age = |path: &Path| {
         let modified = path.metadata().and_then(|meta| meta.modified()).ok();
         let unix = modified

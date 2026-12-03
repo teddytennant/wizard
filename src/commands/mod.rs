@@ -1294,7 +1294,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "server",
         args: "[status|start|stop]",
         // Names no backend, because this row exists on builds that have
-        // none: the body is a plugin's (see `crate::server`) and a build
+        // none: the body is a plugin's (see `crate::llm::server`) and a build
         // without one answers with a sentence rather than dropping the row.
         description: "manage a model server running on this machine",
         takes_args: false,

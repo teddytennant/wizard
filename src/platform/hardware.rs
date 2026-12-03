@@ -474,7 +474,7 @@ const SMALL_TIER_CEILING_GB: u64 = 8;
 /// for its KV cache and compute buffers.
 ///
 /// Lives here, next to the tier table, because the two have to agree: the
-/// preflight fit check in [`crate::server`] refuses a model whose weights plus
+/// preflight fit check in [`crate::llm::server`] refuses a model whose weights plus
 /// this do not fit, so a tier suggested by this module against a smaller
 /// number would be a recommendation the very next step rejects.
 pub const FIT_HEADROOM_GB: u64 = 2;
@@ -490,7 +490,7 @@ pub fn gguf_tier_for_file(file_name: &str) -> Option<&'static GgufModel> {
 ///
 /// Down to the smallest tier's own requirement (its `approx_gb` plus
 /// [`FIT_HEADROOM_GB`], so 5 GB today) every tier this returns fits its budget
-/// and the preflight fit check in [`crate::server`] passes it. Below that
+/// and the preflight fit check in [`crate::llm::server`] passes it. Below that
 /// nothing in the table fits at all, and this still returns the floor: callers
 /// building a picker need a row to point at, and there is no smaller model to
 /// name. Whether anything actually fits is [`largest_tier_fitting`]'s
@@ -925,7 +925,7 @@ mod tests {
         // MemTotal already nets out the kernel's own reservation, on macOS
         // because `physical_bytes_to_usable_gb` nets out the same share of
         // `hw.memsize`. It must land on a tier that actually fits, with the
-        // runtime headroom `crate::server` demands, rather than on a model it
+        // runtime headroom `crate::llm::server` demands, rather than on a model it
         // cannot load.
         for ram_gb in [5, 6, 7, 8] {
             let tier = suggest_gguf_model(ram_gb);

@@ -255,7 +255,7 @@ impl ServerSpinner {
 
 /// A spinner two callers share: one reports through it, the other finishes it.
 ///
-/// [`crate::server::LocalServer::start`] takes an owned `Box<dyn Progress>`,
+/// [`crate::llm::server::LocalServer::start`] takes an owned `Box<dyn Progress>`,
 /// because the surfaces that background it need a future that outlives the
 /// call. The plain-terminal callers still want to say
 /// [`ServerSpinner::finish`] afterwards — the closing tick is theirs to draw,

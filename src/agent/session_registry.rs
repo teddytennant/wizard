@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::usage::unix_now;
+use crate::llm::usage::unix_now;
 
 /// A non-terminal session whose heartbeat is older than this is considered
 /// gone (its process died without cleaning up).
