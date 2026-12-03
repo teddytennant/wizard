@@ -3207,6 +3207,65 @@ async fn drain_finished_notifications_reports_and_persists_once() {
     );
 }
 
+/// Runs do not nest. A subagent's tools are scoped from the registry the spawn
+/// tool was built over, which never holds the spawn tool itself, so a subagent
+/// that calls it anyway gets an error and starts nothing. A surface therefore
+/// never has a run inside a run to draw.
+#[tokio::test]
+async fn a_subagent_cannot_start_a_subagent() {
+    let tmp = TempDir::new();
+    let sub_provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "go deeper"}),
+        )],
+        vec![final_chunk("did it myself")],
+    ]);
+    let sub_hooks = Arc::new(HookEngine::new(
+        Vec::new(),
+        tmp.0.clone(),
+        "sub-session".to_string(),
+    ));
+    let spawn_tool = subagent::SpawnSubagentTool::new(
+        subagent::builtin_configs(),
+        Arc::clone(&sub_provider) as _,
+        Arc::new(ToolRegistry::new()),
+        sub_hooks,
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(spawn_tool));
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk(
+                "spawn_subagent",
+                json!({"subagent": "worker", "task": "dig"}),
+            )],
+            vec![final_chunk("done")],
+        ],
+        Vec::new(),
+        registry,
+    );
+
+    let (tx, mut rx) = mpsc::channel(256);
+    agent.run_turn("delegate this", tx).await.expect("turn ok");
+    let (mut started, mut reports) = (0, Vec::new());
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::SubagentRunStarted { .. } => started += 1,
+            AgentEvent::SubagentRunDone { output, .. } => reports.push(output),
+            _ => {}
+        }
+    }
+    assert_eq!(started, 1, "the nested call started no run of its own");
+    assert_eq!(reports, ["did it myself"]);
+    assert_eq!(
+        sub_provider.requests.lock().unwrap().len(),
+        2,
+        "the subagent was told the call failed and went on"
+    );
+}
+
 /// A tool call during which the user types a message.
 struct TypedMeanwhile;
 
