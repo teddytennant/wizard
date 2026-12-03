@@ -17,8 +17,7 @@
 //! `~/.wizard/mcp.toml`, and three core modules read or write one without
 //! ever dialing a server:
 //!
-//! - [`crate::evolve`] upserts a `[[server]]` the model proposed, and its
-//!   `EvolveChannel::McpServer` is a core enum five consumers match on.
+//! - [`crate::evolve`] upserts a `[[server]]` the model proposed.
 //! - [`crate::import_claude`] translates Claude Code's `mcpServers` into
 //!   these types and writes the file, on a machine that may never run one.
 //! - [`crate::doctor`] lists what is configured before it probes anything.

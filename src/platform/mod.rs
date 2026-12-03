@@ -91,5 +91,6 @@ pub mod process;
 pub mod secrets;
 pub mod service;
 pub mod shell;
+pub mod toolchain;
 
 pub use host::{is_nixos, is_termux, termux_prebuilt_hint};
