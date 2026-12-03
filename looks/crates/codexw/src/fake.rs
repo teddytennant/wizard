@@ -64,6 +64,13 @@ impl Backend for FakeBackend {
             let cwd = cwd.display().to_string();
             while let Some(req) = req_rx.recv().await {
                 let live = running.as_ref().is_some_and(|h| !h.is_finished());
+                // this backend stops the turn for a steer, so it is read at once
+                if let (Request::Steer(text), true) = (&req, live) {
+                    let _ = ev_tx.send(Event::Steered {
+                        text: text.clone(),
+                        read: true,
+                    });
+                }
                 match req {
                     Request::Prompt(text)
                     | Request::PromptWith { text, .. }

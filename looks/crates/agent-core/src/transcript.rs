@@ -58,6 +58,7 @@ impl Message {
 pub struct Transcript {
     pub messages: Vec<Message>,
     pub todos: Vec<Todo>,
+    pub subagents: Vec<crate::Subagent>,
     pub usage: Usage,
     pub busy: bool,
     pub session_id: String,
@@ -169,6 +170,20 @@ impl Transcript {
                 }
             }
             Event::Todos(t) => self.todos = t.clone(),
+            Event::Subagents(runs) => {
+                for line in crate::subagents::changes(&self.subagents, runs) {
+                    let mut m = Message::new(Role::Notice(NoticeLevel::Info), "");
+                    m.parts.push(Part::Text(line));
+                    self.messages.push(m);
+                }
+                self.subagents = runs.clone();
+            }
+            Event::Steered { text, read } => {
+                let mut m = Message::new(Role::Notice(NoticeLevel::Info), "");
+                m.parts
+                    .push(Part::Text(crate::subagents::steer_note(text, *read)));
+                self.messages.push(m);
+            }
             Event::Usage(u) => self.usage = u.clone(),
             Event::TurnEnd(reason) => {
                 self.busy = false;

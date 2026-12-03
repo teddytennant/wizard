@@ -997,6 +997,11 @@ impl App {
                 self.sync_items();
             }
             Event::Todos(_) | Event::Permission(_) | Event::RewindPreview(_) => {}
+            // said in the transcript: when a subagent starts and ends, when a steer is read
+            Event::Subagents(_) | Event::Steered { .. } => {
+                self.transcript.apply(&ev);
+                self.sync_items();
+            }
             Event::Usage(_) => {
                 self.transcript.apply(&ev);
                 self.context_unknown = false;

@@ -299,6 +299,7 @@ pub struct App {
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
     pub todos: Vec<Todo>,
+    subagents: Vec<agent_core::Subagent>,
     pub show_todos: bool,
     pub usage: Usage,
     pub editor: Editor,
@@ -460,6 +461,7 @@ impl App {
             files: Vec::new(),
             blocks: Vec::new(),
             todos: Vec::new(),
+            subagents: Vec::new(),
             show_todos: true,
             usage: Usage::default(),
             editor: Editor::new(),
@@ -1137,6 +1139,17 @@ impl App {
                 }
                 self.no_session = true;
             }
+            Event::Subagents(runs) => {
+                for text in agent_core::subagents::changes(&self.subagents, &runs) {
+                    let level = NoticeLevel::Info;
+                    self.blocks.push(Block::Notice { level, text });
+                }
+                self.subagents = runs;
+            }
+            Event::Steered { text, read } => self.blocks.push(Block::Notice {
+                level: NoticeLevel::Info,
+                text: agent_core::subagents::steer_note(&text, read),
+            }),
             Event::Notice { text, .. }
                 if text.starts_with("Could not change the setting") && self.waiting_on_option() =>
             {

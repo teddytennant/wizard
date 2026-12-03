@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 
 use agent_core::{
     Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
-    SessionInfo, SlashCommand, StopReason, Todo, ToolCall,
+    SessionInfo, SlashCommand, StopReason, Subagent, Todo, ToolCall,
 };
 use serde_json::{json, Value};
 
@@ -146,6 +146,10 @@ pub struct Core {
     probe_after_load: bool,
     replay: Option<Replay>,
     queue: VecDeque<String>,
+    /// Texts handed to the running turn (`_wizard/steer`) that it has not read yet. The
+    /// ones still here when it ends are sent as prompts, before the queue.
+    steers: VecDeque<String>,
+    subagents: Vec<Subagent>,
     session_cwds: HashMap<String, String>,
     /// This one only lists the sessions, and opens none.
     lists: bool,
@@ -188,6 +192,8 @@ impl Core {
             probe_after_load: false,
             replay: None,
             queue: VecDeque::new(),
+            steers: VecDeque::new(),
+            subagents: Vec::new(),
             session_cwds: HashMap::new(),
             lists: false,
             ask: false,
@@ -288,7 +294,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "openw", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true}},
             }),
             Pending::Initialize,
         );
@@ -460,11 +466,20 @@ impl Core {
                     self.answer_permission(rpc, pick, &note);
                 }
             }
-            // wizard cannot add to a running turn: stop it, then send the text as the next one
+            // The running turn reads it at the top of its next step. Only a model turn can,
+            // and a command is never for the model; those wait their turn in the queue.
             Request::Steer(text) => {
-                let mut out = self.on_request(Request::Cancel);
-                out.extend(self.on_request(Request::Prompt(text)));
-                return out;
+                let model_turn = self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| self.command_of(&t.text).is_none());
+                if !model_turn || self.command_of(&text).is_some() || text.trim().is_empty() {
+                    return self.on_request(Request::Prompt(text));
+                }
+                let sid = self.session.clone();
+                self.notify("_wizard/steer", json!({"sessionId": sid, "text": text}));
+                self.steers.push_back(text.clone());
+                self.emit(Event::Steered { text, read: false });
             }
             Request::RewindPreview { turn } => self.rewind_preview(turn),
             Request::Rewind {
@@ -552,9 +567,27 @@ impl Core {
             }
             return;
         }
-        if let Some(text) = self.queue.pop_front() {
+        // a steer the last turn ended too soon to read (or was stopped to make way for)
+        if let Some(text) = self.steers.pop_front() {
+            self.emit(Event::Steered {
+                text: text.clone(),
+                read: true,
+            });
+            self.start_prompt(text);
+        } else if let Some(text) = self.queue.pop_front() {
             self.start_prompt(text);
         }
+    }
+
+    /// Whether a subagent row is still changing; see [`Event::Subagents`].
+    pub fn subagents_live(&self) -> bool {
+        agent_core::subagents::live(&self.subagents, wire::now())
+    }
+
+    /// The subagent rows again, so the looks redraw their clocks.
+    pub fn tick_subagents(&mut self) -> Vec<Action> {
+        self.emit(Event::Subagents(self.subagents.clone()));
+        self.take()
     }
 
     /// The command a prompt runs, when wizard answers it rather than the model. A listed
@@ -715,6 +748,12 @@ impl Core {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "session/update" => self.on_update(&params),
+            "_wizard/subagents"
+                if self.session.as_deref() == Some(str_of(&params, "sessionId")) =>
+            {
+                self.subagents = wire::subagents(&params);
+                self.emit(Event::Subagents(self.subagents.clone()));
+            }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));
@@ -981,6 +1020,11 @@ impl Core {
         self.tools.clear();
         self.turn = None;
         self.probe = None;
+        self.steers.clear();
+        // a run of the session before this one is not this session's to show
+        if !std::mem::take(&mut self.subagents).is_empty() {
+            self.emit(Event::Subagents(Vec::new()));
+        }
     }
 
     fn end_turn(&mut self, err: Option<&Value>, result: &Value) {
@@ -1109,6 +1153,15 @@ impl Core {
                 .to_string()
         };
         match kind {
+            // wizard read a steer here: it says so with the message itself
+            "user_message_chunk" => {
+                let text = chunk_text();
+                if let Some(at) = self.steers.iter().position(|s| *s == text) {
+                    self.steers.remove(at);
+                    self.prompts.push(text.clone());
+                    self.emit(Event::Steered { text, read: true });
+                }
+            }
             "agent_message_chunk" => self.on_text(chunk_text()),
             "agent_thought_chunk" if self.probe.is_none() => {
                 self.emit(Event::ThoughtDelta(chunk_text()));
