@@ -1904,6 +1904,17 @@ pub fn print_startup_notice(cfg: &UpdateConfig) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_binary_aur_package_installs_every_look_a_release_ships() {
+        let pkgbuild = include_str!("../contrib/aur/wizard-bin/PKGBUILD");
+        for look in super::LOOK_BINS {
+            assert!(
+                pkgbuild.contains(look),
+                "wizard-bin does not install {look}"
+            );
+        }
+    }
+
+    #[test]
     fn extract_keeps_wizard_and_only_the_bundled_looks() {
         let dir = std::env::temp_dir().join(format!("wizard-looks-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
