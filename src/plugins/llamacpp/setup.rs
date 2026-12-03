@@ -28,11 +28,6 @@ use crate::progress::Progress;
 /// GitHub repo serving prebuilt llama.cpp releases.
 const LLAMACPP_REPO: &str = "ggml-org/llama.cpp";
 
-/// `~/.wizard/models/` — where downloaded GGUFs live.
-pub fn models_dir() -> Result<PathBuf> {
-    Ok(Config::wizard_dir()?.join("models"))
-}
-
 /// `~/.wizard/bin/` — symlinks Wizard manages (llama-server).
 pub fn bin_dir() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("bin"))
