@@ -908,7 +908,7 @@ fn mcp_serve_answers_a_handshake_or_says_it_is_absent() {
 /// The one thing a unit test cannot check about this subcommand: whether the
 /// two clap parsers — core's, which takes an unparsed vector, and the plugin's,
 /// which takes eight subcommands and a three-state trust enum — actually meet
-/// in a running binary. `src/cli.rs` proves the arguments cross unchanged and
+/// in a running binary. `src/cli/mod.rs` proves the arguments cross unchanged and
 /// `plugins::mesh::cli` proves what they mean; only a process can prove the
 /// lookup in between finds anything.
 ///

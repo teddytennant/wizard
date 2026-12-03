@@ -276,7 +276,7 @@ pub enum PeersCmd {
 
 /// Parse `wizard peers`'s argument list and run it. What
 /// [`MeshPlugin`](super::MeshPlugin) registers under
-/// [`entrypoint::PEERS`](crate::entrypoint::PEERS).
+/// [`entrypoint::PEERS`](crate::cli::entrypoint::PEERS).
 ///
 /// A parse failure — a misspelled subcommand, a trust state the store cannot
 /// hold, `--help` — is clap's to render, and it renders it against *this*
@@ -748,7 +748,7 @@ async fn watch(
 /// another and sees its turns render" a test rather than a screenshot.
 ///
 /// `+ Send` on the sink is not decoration: this runs inside the future
-/// `MeshPlugin` hands the kernel as a [`Subcommand`](crate::entrypoint::Subcommand),
+/// `MeshPlugin` hands the kernel as a [`Subcommand`](crate::cli::entrypoint::Subcommand),
 /// and a `&mut dyn FnMut` held across the `recv().await` below is what would
 /// make that whole future non-`Send`. Every caller's sink is a `println!` or a
 /// `Vec` push, so the bound costs nothing and the alternative is a plugin
@@ -909,7 +909,7 @@ mod tests {
         PeersCli::try_parse_from(args.iter().copied()).map(|parsed| parsed.cmd)
     }
 
-    /// The eight subcommands, parsed here rather than in `src/cli.rs`.
+    /// The eight subcommands, parsed here rather than in `src/cli/mod.rs`.
     ///
     /// This test moved with the enum. Core's half is now one assertion that
     /// the argument list crosses unchanged

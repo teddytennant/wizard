@@ -69,7 +69,7 @@ use crate::tools::Tool;
 /// The service name the MCP plugin registers its connector under, and the one
 /// this module injects.
 ///
-/// A `const` for the reason [`crate::entrypoint::GUI`] is one: the two ends
+/// A `const` for the reason [`crate::cli::entrypoint::GUI`] is one: the two ends
 /// are core and a feature-gated plugin, and a typo in either compiles into a
 /// build where every `mcp.toml` server silently fails to connect while the
 /// whole client sits in the binary.
@@ -183,7 +183,7 @@ impl std::fmt::Debug for McpConnectorHandle {
 /// The connector some plugin registered, or [`None`] on a build without one.
 ///
 /// [`None`] is the whole contract, the same one
-/// [`crate::entrypoint::installed`] has: an absent plugin is an `inject` that
+/// [`crate::cli::entrypoint::installed`] has: an absent plugin is an `inject` that
 /// answers nothing, never a link error and never a panic. The `loading()`
 /// guard is there for the same reason too — a plugin asking this from inside
 /// its own `apply` would re-enter the kernel's `OnceLock` and deadlock.
@@ -199,7 +199,7 @@ pub fn installed() -> Option<Arc<McpConnectorHandle>> {
 /// The error a caller gets when it asked this build to reach an MCP server
 /// and this build has no client.
 ///
-/// It reads like [`crate::entrypoint::absent`] because it is the same
+/// It reads like [`crate::cli::entrypoint::absent`] because it is the same
 /// situation one subcommand further in: the config was written by a person
 /// who meant it, so the only useful answer is which flag makes it work.
 fn absent() -> anyhow::Error {

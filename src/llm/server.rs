@@ -56,7 +56,7 @@ use crate::headless::progress::Progress;
 /// The name a plugin registers its process manager under, and the one
 /// [`installed`] looks up.
 ///
-/// A `const` for the reason [`crate::entrypoint::GUI`] is one: the two ends are
+/// A `const` for the reason [`crate::cli::entrypoint::GUI`] is one: the two ends are
 /// core's `/server` dispatch and a feature-gated plugin, and a typo in either
 /// compiles into a build where `/server status` reports that this binary
 /// manages no server while the whole spawner sits in it.
@@ -125,7 +125,7 @@ pub trait LocalServer: Send + Sync {
 /// The registered [`LocalServer`], boxed into something the service registry
 /// can hand back.
 ///
-/// A newtype for the mechanical reason [`crate::entrypoint::Entrypoint`]'s doc
+/// A newtype for the mechanical reason [`crate::cli::entrypoint::Entrypoint`]'s doc
 /// comment gives: `inject_as` is an `Arc<dyn Any>` downcast and
 /// `Arc::downcast` needs a `Sized` target, so publishing an
 /// `Arc<dyn LocalServer>` would mean the injector naming

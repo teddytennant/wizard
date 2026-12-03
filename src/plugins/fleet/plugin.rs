@@ -18,7 +18,7 @@
 //! without turning it into an `Err`, which would change what the user reads in
 //! order to keep a signature uniform.
 
-use crate::entrypoint::{self, Entrypoint};
+use crate::cli::entrypoint::{self, Entrypoint};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 
 /// The line `wizard --help` gives `fleet`.

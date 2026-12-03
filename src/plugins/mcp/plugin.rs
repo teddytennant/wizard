@@ -1,7 +1,7 @@
 //! `mcp`, as a plugin: two registrations and a manifest.
 //!
 //! The Model Context Protocol is the seventh surface through the door
-//! [`crate::entrypoint`] opened for `wizard gui`, and the second plugin that
+//! [`crate::cli::entrypoint`] opened for `wizard gui`, and the second plugin that
 //! registers *two* things core looks up by name. The gateway was the first,
 //! and it found the rule this file follows: the service registry is a
 //! `HashMap<String, _>` and `provide` replaces a name already taken, so two
@@ -35,7 +35,7 @@
 //! couple of seconds of npm resolution before it says a word.
 
 use crate::cli::McpServeCmd;
-use crate::entrypoint::{self, Entrypoint};
+use crate::cli::entrypoint::{self, Entrypoint};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::ext::mcp::{self, McpConnectorHandle};
 

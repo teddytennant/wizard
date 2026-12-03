@@ -412,8 +412,8 @@ pub fn install_tools_into(registry: &mut ToolRegistry) -> usize {
 /// about a `publish` that cannot run, and `/publish` must not silently do
 /// nothing.
 ///
-/// So this is [`crate::entrypoint::installed`] for a tool. `feature` is
-/// carried the way [`crate::entrypoint::absent`] carries it: at the call site,
+/// So this is [`crate::cli::entrypoint::installed`] for a tool. `feature` is
+/// carried the way [`crate::cli::entrypoint::absent`] carries it: at the call site,
 /// because the caller is the one place that knows which flag would bring the
 /// thing back and core must not hold a table mapping tool names to features.
 ///
@@ -462,7 +462,7 @@ pub(crate) fn host_bridge() -> Option<Arc<host::WizardHost>> {
 /// The one thing anybody outside this module needs to know about [`LOADING`],
 /// and it is needed for the same reason [`ensure_providers`] checks it:
 /// [`kernel`] is a `OnceLock::get_or_init`, so a call that re-enters it from
-/// inside its own closure deadlocks. [`crate::entrypoint::installed`] is the
+/// inside its own closure deadlocks. [`crate::cli::entrypoint::installed`] is the
 /// second such caller — a plugin that asked, during `apply`, whether some
 /// surface was registered would otherwise hang the process rather than get an
 /// answer.
@@ -734,7 +734,7 @@ mod tests {
     /// neither: the `clap` variant is in core and stays parseable whatever the
     /// feature set, so `wizard acp --help` still lists it and somebody will
     /// still type it. So it degrades to a sentence naming the flag that brings
-    /// it back — [`crate::entrypoint::absent`] — and the thing this test pins
+    /// it back — [`crate::cli::entrypoint::absent`] — and the thing this test pins
     /// is that the lookup behind that sentence is honest in both directions.
     ///
     /// The `true` direction is not decoration. A surface registering under the
@@ -744,7 +744,7 @@ mod tests {
     /// rebuild with the feature on.
     #[test]
     fn an_entrypoint_is_registered_exactly_when_its_plugin_is_compiled_in() {
-        use crate::entrypoint::{self, Entrypoint};
+        use crate::cli::entrypoint::{self, Entrypoint};
 
         let kernel = kernel();
         let services = kernel.services();
@@ -848,7 +848,7 @@ mod tests {
             "the plugin itself"
         );
         assert_eq!(
-            crate::entrypoint::installed_subcommand(crate::entrypoint::PEERS).is_some(),
+            crate::cli::entrypoint::installed_subcommand(crate::cli::entrypoint::PEERS).is_some(),
             has_mesh,
             "`wizard peers`"
         );
@@ -900,8 +900,10 @@ mod tests {
             "the client `mcp.toml` is dialed through"
         );
         assert_eq!(
-            crate::entrypoint::installed::<crate::cli::McpServeCmd>(crate::entrypoint::MCP_SERVE)
-                .is_some(),
+            crate::cli::entrypoint::installed::<crate::cli::McpServeCmd>(
+                crate::cli::entrypoint::MCP_SERVE
+            )
+            .is_some(),
             has_mcp,
             "`wizard mcp-serve`"
         );

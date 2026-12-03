@@ -24,7 +24,7 @@
 //! Behind `--features fleet`, on by default. Core parses `wizard fleet` (the
 //! `clap` variants are [`FleetCmd`] in [`crate::cli`], and they keep parsing
 //! on a build without this plugin) and looks the *body* up by name; see
-//! [`plugin`] for the registration and [`crate::entrypoint`] for why a
+//! [`plugin`] for the registration and [`crate::cli::entrypoint`] for why a
 //! subcommand's body is a service rather than a slash command.
 //!
 //! Nothing in core reaches in here. What it leans on going the other way is

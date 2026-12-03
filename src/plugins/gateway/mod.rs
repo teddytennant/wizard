@@ -466,7 +466,7 @@ fn gateway_project_root() -> Result<std::path::PathBuf> {
 /// `wizard gateway <verb>`: set a bot up, or manage the background service.
 ///
 /// The whole of what moved out of `crate::run`'s dispatch arm, which now
-/// injects [`entrypoint::GATEWAY_SERVICE`](crate::entrypoint::GATEWAY_SERVICE)
+/// injects [`entrypoint::GATEWAY_SERVICE`](crate::cli::entrypoint::GATEWAY_SERVICE)
 /// and calls this. Core still parses the tree — [`GatewayCmd`] is a
 /// `clap::Subcommand` in [`crate::cli`] and stays there, so `--help` keeps
 /// listing the verbs on a build with no gateway in it — and what crosses the

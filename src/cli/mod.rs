@@ -2,6 +2,8 @@
 //!
 //! Flags per `docs/architecture.md` (CLI section) and `docs/modes.md`.
 
+pub mod entrypoint;
+
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -361,7 +363,7 @@ pub enum Command {
     // below replaces it with `Entrypoint::about` on a build that has the
     // plugin, and hides the row entirely on one that does not. The present
     // tense belongs to whoever implements the surface — see
-    // `crate::entrypoint::Subcommand::about`.
+    // `crate::cli::entrypoint::Subcommand::about`.
     Fleet {
         #[command(subcommand)]
         cmd: FleetCmd,
@@ -569,7 +571,7 @@ pub enum Command {
     // the mesh plugin's and one of its arguments is a type core must not name:
     // `trust` takes the peer store's own three-state `clap::ValueEnum`, derived
     // on the store's type precisely so a second spelling here cannot drift into
-    // a fourth state. See `crate::entrypoint::Subcommand`.
+    // a fourth state. See `crate::cli::entrypoint::Subcommand`.
     //
     // `disable_help_flag` is load-bearing rather than tidy. Without it clap
     // answers `wizard peers --help` *here*, with a usage line reading
@@ -602,7 +604,7 @@ pub enum Command {
     // ones that are absent, so there is no plugin that could own it: on the
     // build where it matters most — `--no-default-features`, nothing loaded —
     // a plugin-owned `wizard builtins` would itself be missing. It reads the same
-    // registry the lookups read (`crate::entrypoint::description`) rather than
+    // registry the lookups read (`crate::cli::entrypoint::description`) rather than
     // holding a second one.
     // Spelled `builtins` so it can't be mistaken for `wizard plugins`, which
     // installs Pi packages. `plugin` stays as a hidden alias for old scripts.
@@ -1080,7 +1082,7 @@ pub enum GatewayCmd {
 /// than the `clap::Subcommand` enum [`FleetCmd`] and [`GatewayCmd`] are,
 /// because `mcp-serve` is one verb with flags and has no tree. What it shares
 /// with those two is why it exists at all: it is the argument type
-/// [`crate::entrypoint::Entrypoint`] is parameterised on, and that lookup is a
+/// [`crate::cli::entrypoint::Entrypoint`] is parameterised on, and that lookup is a
 /// `TypeId` downcast. `Entrypoint<bool>` would have worked today and would
 /// have made the second flag a silent breakage — a plugin registering at one
 /// type while core asks at another reads exactly like a plugin that was never
@@ -1207,18 +1209,18 @@ pub enum ScheduleCmd {
 /// One row per CLI subcommand whose body ships in a plugin: what it answers
 /// to, and what the plugin says it is on this build. A row nothing answers
 /// is hidden; the `clap` variant still parses, so `wizard acp` still
-/// answers, with [`crate::entrypoint::absent`], which names the flag.
+/// answers, with [`crate::cli::entrypoint::absent`], which names the flag.
 ///
 /// Core enumerating its four plugin-owned subcommands, which it already does
 /// twice — once as `clap` variants above, once as dispatch arms in
 /// [`crate::run`] — and for the same reason: parsing `wizard fleet run -n 3`
 /// is core's job whether or not a fleet is compiled in, so the variants stay,
 /// and something has to join each one to the lookup that finds its body. The
-/// argument type is part of that join ([`crate::entrypoint::installed`] is a
+/// argument type is part of that join ([`crate::cli::entrypoint::installed`] is a
 /// `TypeId` downcast), which is why this is four written-out lookups and not
 /// a loop over a table of names.
 fn plugin_subcommands() -> [(&'static str, Option<&'static str>); 4] {
-    use crate::entrypoint::{self, installed, installed_subcommand};
+    use crate::cli::entrypoint::{self, installed, installed_subcommand};
 
     [
         (
@@ -1352,7 +1354,7 @@ fn short_command() -> clap::Command {
 /// It is rewritten here, into the spelling that already works. The
 /// alternative was to teach `clap` to route it, which means core holding a
 /// `clap::Command` for the plugin's tree: either mirrored, which is what
-/// [`crate::entrypoint::Subcommand`] exists to refuse (`trust` takes the peer
+/// [`crate::cli::entrypoint::Subcommand`] exists to refuse (`trust` takes the peer
 /// store's own `ValueEnum` and a second spelling of it can drift into a
 /// fourth trust state), or handed over by the plugin, which puts `clap` in a
 /// kernel service signature and still ends with `clap` rendering a *second*
@@ -1361,7 +1363,7 @@ fn short_command() -> clap::Command {
 /// spelling to become the other.
 ///
 /// The rewrite fires only when the word after `help` is a name some plugin
-/// registered a [`crate::entrypoint::Subcommand`] under. `wizard help doctor`,
+/// registered a [`crate::cli::entrypoint::Subcommand`] under. `wizard help doctor`,
 /// `wizard help` and `wizard help nonsense` are `clap`'s, exactly as before.
 pub fn parse() -> Cli {
     use clap::CommandFactory;
@@ -1442,7 +1444,7 @@ fn forward_help_to_plugin(argv: &[std::ffi::OsString]) -> Option<Vec<std::ffi::O
         return None;
     }
     let name = rest.next()?;
-    crate::entrypoint::installed_subcommand(name.to_str()?)?;
+    crate::cli::entrypoint::installed_subcommand(name.to_str()?)?;
 
     let mut rewritten = vec![binary.clone(), name.clone(), "--help".into()];
     rewritten.extend(rest.cloned());

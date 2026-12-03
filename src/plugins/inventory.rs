@@ -209,7 +209,7 @@ fn registers_summary(report: &PluginReport) -> String {
     let entrypoints = report
         .services
         .iter()
-        .filter(|name| crate::entrypoint::description(name).is_some())
+        .filter(|name| crate::cli::entrypoint::description(name).is_some())
         .count();
     add(entrypoints, "entrypoint", "entrypoints");
     add(report.services.len() - entrypoints, "service", "services");
@@ -265,7 +265,7 @@ fn report_json(report: &PluginReport) -> Value {
         "entrypoints": report
             .services
             .iter()
-            .map(|name| json!({ "name": name, "about": crate::entrypoint::description(name) }))
+            .map(|name| json!({ "name": name, "about": crate::cli::entrypoint::description(name) }))
             .collect::<Vec<_>>(),
         "subscriptions": report.handlers,
         "children": report.children,
@@ -416,7 +416,7 @@ fn show_text(report: &PluginReport) {
         // `entrypoint::description` is the only thing that can tell one from a
         // service that is merely a value another plugin injects. `None` prints
         // the bare name rather than guessing.
-        match crate::entrypoint::description(service) {
+        match crate::cli::entrypoint::description(service) {
             Some(about) => {
                 println!("  entrypoint  wizard {service}");
                 println!("{}", wrapped(about, 14, 78));
@@ -472,7 +472,7 @@ fn missing_text() {
 /// The two routes back, and which one is offered depends on whether a stock
 /// binary already has it.
 ///
-/// This is [`crate::entrypoint::absent`]'s rule generalised: a feature that is
+/// This is [`crate::cli::entrypoint::absent`]'s rule generalised: a feature that is
 /// on by default is missing because somebody built it out, so the useful
 /// sentence is "a stock release has it".
 fn how_to_get(entry: &catalogue::Entry) -> String {

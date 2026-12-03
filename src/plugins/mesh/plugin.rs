@@ -10,7 +10,7 @@
 //! - [`entrypoint::PEERS`] is `wizard peers`, a whole clap subcommand tree
 //!   whose `trust` argument is [`Trust`](super::Trust) itself. It is a
 //!   [`Subcommand`] for the reason `wizard gui` is an
-//!   [`Entrypoint`](crate::entrypoint::Entrypoint): it runs before there is a
+//!   [`Entrypoint`](crate::cli::entrypoint::Entrypoint): it runs before there is a
 //!   session, takes arguments core cannot type, and returns an exit code.
 //! - [`tee::SESSION_TEE`](crate::tui::app::tee::SESSION_TEE) is the factory
 //!   [`App`](crate::tui::app::App) opens a session's tee from. It is a service
@@ -33,7 +33,7 @@
 //! default-off posture the mesh has always had: nothing here is a reason for a
 //! wizard that was merely started to be on the network.
 
-use crate::entrypoint::{self, Subcommand};
+use crate::cli::entrypoint::{self, Subcommand};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::tui::app::tee;
 

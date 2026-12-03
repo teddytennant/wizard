@@ -41,7 +41,7 @@
 //! `agent-client-protocol` dependency: a build without this feature does not
 //! link the protocol crate at all. Core parses `wizard acp` and looks the
 //! *body* up by name; see [`AcpPlugin`] at the bottom of this file and
-//! [`crate::entrypoint`] for why a subcommand's body is a service rather than
+//! [`crate::cli::entrypoint`] for why a subcommand's body is a service rather than
 //! a slash command.
 
 use std::collections::{HashMap, VecDeque};
@@ -73,9 +73,9 @@ use crate::agent::{
     self, Agent, AgentEvent, CancelHandle, DoneReason, PermissionAnswer, PermissionGate, PlanGate,
     PlanVerdict,
 };
+use crate::cli::entrypoint::{self, Entrypoint};
 use crate::config::Config;
 use crate::config::defaults::DefaultPick;
-use crate::entrypoint::{self, Entrypoint};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};

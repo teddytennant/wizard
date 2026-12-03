@@ -1062,7 +1062,7 @@ pub struct PluginReport {
     pub providers: Vec<String>,
     /// Service names, which is where a CLI entrypoint shows up: a surface is
     /// `provide`d under a well-known name, so `wizard gui` is the `"gui"` entry
-    /// here. See [`crate::entrypoint`].
+    /// here. See [`crate::cli::entrypoint`].
     pub services: Vec<String>,
     /// Event subscriptions, as a count. The ids mean nothing outside the bus.
     pub handlers: usize,

@@ -1,7 +1,7 @@
 //! `gateway`, as a plugin: two entrypoints and a manifest.
 //!
 //! The messaging gateway is the sixth surface through the door
-//! [`crate::entrypoint`] opened for `wizard gui`, and the first plugin that
+//! [`crate::cli::entrypoint`] opened for `wizard gui`, and the first plugin that
 //! owns *two* CLI surfaces rather than one. That is what makes it worth its
 //! own file rather than four lines at the bottom of [`super`].
 //!
@@ -45,8 +45,8 @@
 //! [`super::run`] — which is to say by somebody who typed `--gateway`.
 
 use crate::cli::GatewayCmd;
+use crate::cli::entrypoint::{self, Entrypoint};
 use crate::config::Config;
-use crate::entrypoint::{self, Entrypoint};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 
 /// The messaging gateway, as a plugin.

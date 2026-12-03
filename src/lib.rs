@@ -10,17 +10,16 @@ pub mod claude;
 pub mod cli;
 pub mod commands;
 pub mod config;
-pub mod entrypoint;
 pub mod ext;
 pub mod headless;
 pub mod llm;
 pub mod platform;
-pub mod services;
-pub mod tui;
 // Compiled-in plugins and the process kernel they load into. The one module
 // core is allowed to name, because it is the table rather than a plugin.
 pub mod plugins;
+pub mod services;
 pub mod tools;
+pub mod tui;
 
 use std::io::IsTerminal;
 
@@ -143,16 +142,16 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // A plugin, and looked up the way the window, the ACP server, the fleet
     // and the gateway are: `plugins::boot` above has already loaded whatever
     // this build compiled in, and there is no `#[cfg]` in this arm. The `None`
-    // arm is `entrypoint::absent` rather than a longer message, for the reason
+    // arm is `cli::entrypoint::absent` rather than a longer message, for the reason
     // `acp`'s is: `mcp` is on by default and in every published binary, so the
     // only way to be reading it is to have built the tree without the flag.
     if let Some(cli::Command::McpServe(cmd)) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(server) = entrypoint::installed(entrypoint::MCP_SERVE) else {
-            return Err(entrypoint::absent(
-                entrypoint::MCP_SERVE,
+        let Some(server) = cli::entrypoint::installed(cli::entrypoint::MCP_SERVE) else {
+            return Err(cli::entrypoint::absent(
+                cli::entrypoint::MCP_SERVE,
                 "mcp",
                 "It serves this Wizard's own tools over stdio to another MCP client — Claude \
                  Code, Cursor, another Wizard.",
@@ -204,9 +203,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(server) = entrypoint::installed(entrypoint::ACP) else {
-            return Err(entrypoint::absent(
-                entrypoint::ACP,
+        let Some(server) = cli::entrypoint::installed(cli::entrypoint::ACP) else {
+            return Err(cli::entrypoint::absent(
+                cli::entrypoint::ACP,
                 "acp",
                 "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) \
                  drives Wizard over stdio and gets the same agent the TUI does.",
@@ -321,7 +320,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // and nothing else — the working directory it should capture is the one
     // the user typed the command in, not the one the plugin can reconstruct.
     //
-    // The second of the gateway's two names; see `entrypoint::GATEWAY_SERVICE`
+    // The second of the gateway's two names; see `cli::entrypoint::GATEWAY_SERVICE`
     // for why one name could not carry both. This is `wizard fleet`'s shape —
     // core parses the tree because `--help` has to keep listing the verbs on a
     // build with no gateway in it, and the parsed `GatewayCmd` is what crosses.
@@ -329,8 +328,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(admin) = entrypoint::installed(entrypoint::GATEWAY_SERVICE) else {
-            return Err(entrypoint::absent(
+        let Some(admin) = cli::entrypoint::installed(cli::entrypoint::GATEWAY_SERVICE) else {
+            return Err(cli::entrypoint::absent(
                 "gateway",
                 "gateway",
                 "It sets a chat bot up and installs the long-running `wizard --gateway` \
@@ -347,7 +346,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // whose argument is the parsed subcommand rather than a `Config` — the
     // lookup below is `Entrypoint<FleetCmd>` and reads identically only
     // because inference takes the type from the `.run(cmd)` two lines down.
-    // See `entrypoint::Entrypoint` for why the argument is a type parameter.
+    // See `cli::entrypoint::Entrypoint` for why the argument is a type parameter.
     //
     // It also keeps its own exit code: `fleet stop` with nothing running says
     // so in one line and exits 1, which is neither an error nor a success.
@@ -355,9 +354,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(fleet) = entrypoint::installed(entrypoint::FLEET) else {
-            return Err(entrypoint::absent(
-                entrypoint::FLEET,
+        let Some(fleet) = cli::entrypoint::installed(cli::entrypoint::FLEET) else {
+            return Err(cli::entrypoint::absent(
+                cli::entrypoint::FLEET,
                 "fleet",
                 "It decomposes a mission into independent tasks and runs them as parallel \
                  headless workers, each on its own branch in its own git worktree, then \
@@ -383,7 +382,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // shape as `wizard gui` above: a string, a lookup, and a sentence when
     // nothing answers.
     if let Some(cli::Command::Peers { args }) = &cli.command {
-        if let Some(peers) = entrypoint::installed_subcommand(entrypoint::PEERS) {
+        if let Some(peers) = cli::entrypoint::installed_subcommand(cli::entrypoint::PEERS) {
             return peers.run(args.clone()).await;
         }
         anyhow::bail!(
@@ -547,8 +546,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // have done, because a build that dropped it is one somebody assembled on
     // purpose and the only useful thing to say is which flag puts it back.
     if cli.gateway {
-        let Some(serve) = entrypoint::installed(entrypoint::GATEWAY) else {
-            return Err(entrypoint::absent(
+        let Some(serve) = cli::entrypoint::installed(cli::entrypoint::GATEWAY) else {
+            return Err(cli::entrypoint::absent(
                 "--gateway",
                 "gateway",
                 "It runs a long-lived headless process that turns each inbound chat message \

@@ -19,9 +19,9 @@
 //! [`TeeFactory`](TeeFactory) injected by name, so a build without the mesh has
 //! a `None` there and one fewer socket, and core changed nothing to get it.
 //!
-//! # Why a trait here and a struct in [`crate::entrypoint`]
+//! # Why a trait here and a struct in [`crate::cli::entrypoint`]
 //!
-//! [`Entrypoint`](crate::entrypoint::Entrypoint) is one closure, so a struct
+//! [`Entrypoint`](crate::cli::entrypoint::Entrypoint) is one closure, so a struct
 //! holding it is the same expressiveness with none of the `Arc<dyn Any>`
 //! downcast trouble. A tee is not: it is a live object with four questions to
 //! answer over a session's lifetime, one of which consumes it. The
@@ -49,7 +49,7 @@ use crate::config::Config;
 /// The name a plugin registers its tee factory under, and the one [`join`]
 /// looks up.
 ///
-/// A `const` for the reason [`crate::entrypoint::GUI`] is one: the two ends are
+/// A `const` for the reason [`crate::cli::entrypoint::GUI`] is one: the two ends are
 /// core's session startup and a feature-gated plugin, and a typo in either
 /// compiles into a build that silently never tees.
 pub const SESSION_TEE: &str = "session-tee";
