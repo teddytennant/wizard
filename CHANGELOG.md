@@ -8,6 +8,8 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-02
+
 ### Added
 
 - `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#rune)).
