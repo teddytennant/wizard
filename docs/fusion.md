@@ -6,7 +6,7 @@ independently and critiques the others over N rounds. The synthesizer then
 produces the final, tool-capable answer, using the panel's drafts as guidance.
 Independent models catch each other's mistakes in the critique rounds.
 
-Fusion is just another provider under the hood (a `FusionProvider` implementing
+Fusion is another provider (a `FusionProvider` implementing
 the same `LlmProvider` trait), so the agent loop, tools, modes, and streaming are
 unchanged. `/fusion` swaps the active provider to the panel and back.
 
