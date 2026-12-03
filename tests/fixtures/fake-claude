@@ -35,15 +35,16 @@ case "$1 $2" in
         cat "$here/events"
         exit
     fi
-    # A session: stay up, answer each line. The first reply calls a tool
-    # through the bridge the config names and waits for its result.
+    # A session: stay up, answer each line. The first reply (every reply,
+    # with call-every) calls a tool through the bridge the config names and
+    # waits for its result.
     url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$mcp")
     auth=$(sed 's/.*"Authorization":"\([^"]*\)".*/\1/' "$mcp")
     echo started >>"$here/starts"
     first=1
     while IFS= read -r line; do
         printf '%s\n' "$line" >>"$here/stdin"
-        if [ -n "$first" ]; then
+        if [ -n "$first" ] || [ -e "$here/call-every" ]; then
             first=
             cat "$here/call-events"
             curl -s -X POST -H "Authorization: $auth" -d "$(cat "$here/call")" "$url" >"$here/tool-result"
