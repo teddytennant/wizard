@@ -840,6 +840,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     agent.set_unattended(
         config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some(),
     );
+    agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that

@@ -222,8 +222,10 @@ impl Sink {
     /// them up — rather than on a run-scoped one.
     pub(super) async fn usage(&self, prompt_tokens: u64, completion_tokens: u64) -> bool {
         self.emit(AgentEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
+            prompt_tokens: tokens.prompt,
+            completion_tokens: tokens.completion,
+            cache_read_tokens: tokens.cache_read,
+            cache_write_tokens: tokens.cache_write,
         })
         .await
     }
@@ -354,7 +356,7 @@ pub(super) struct Policy {
     pub last_step_notice: bool,
     /// Whether finishing ends the process, and with it every background
     /// command and subagent: a headless run. A reply that finishes over
-    /// running work is then sent back once (see [`still_running`]).
+    /// running work then waits for it (see [`background_news`]).
     pub finish_ends_background: bool,
 }
 
@@ -405,7 +407,7 @@ impl Policy {
             operator_control: agent.mode == crate::config::Mode::Sovereign,
             pressure_signal: true,
             last_step_notice: false,
-            finish_ends_background: agent.unattended,
+            finish_ends_background: agent.print,
         }
     }
 
@@ -698,12 +700,11 @@ impl Ran {
 const PROMISE_NUDGE: &str = "You stopped on what you are about to do, not on a result. Nobody \
     is watching to say go on. Do it now, or if the work is finished, say what was done.";
 
-/// Opens the note [`still_running`] writes.
+/// Opens the note a reply that finishes over running work gets first.
 const STILL_RUNNING_PREFIX: &str = "Still running in the background: ";
 
-/// The note for a reply that finishes while background commands or subagents
-/// are still running, or `None` when nothing is.
-fn still_running(ctx: &ToolContext) -> Option<String> {
+/// The background commands and subagents still running, one line each.
+fn running_work(ctx: &ToolContext) -> Vec<String> {
     let mut running: Vec<String> = ctx
         .tasks
         .list()
@@ -718,16 +719,26 @@ fn still_running(ctx: &ToolContext) -> Option<String> {
             .filter(|run| run.result.is_none())
             .map(|run| format!("subagent #{} ({})", run.id, run.name)),
     );
-    if running.is_empty() {
-        return None;
+    running
+}
+
+/// Sleep until background work has something for the model: a command or
+/// subagent finished, a monitor printed, or the user wrote. The next step's
+/// drain hands it over.
+async fn background_news(ctx: &ToolContext) {
+    let tasks = ctx.tasks.changed();
+    let subagents = ctx.subagents.changed();
+    tokio::pin!(tasks, subagents);
+    tasks.as_mut().enable();
+    subagents.as_mut().enable();
+    if ctx.tasks.has_news() || ctx.subagents.has_news() {
+        return;
     }
-    Some(format!(
-        "{STILL_RUNNING_PREFIX}{}. This run ends when you finish, and they are \
-         killed with it. If you need a result, wait for it (task_output with wait_secs) before \
-         you finish. A service that has to outlive the run must be started with \
-         `nohup <cmd> > log 2>&1 &` instead. If none of that applies, finish again.",
-        running.join(", ")
-    ))
+    tokio::select! {
+        () = tasks => {}
+        () = subagents => {}
+        () = ctx.inbox.user_wrote() => {}
+    }
 }
 
 const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
@@ -833,7 +844,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
     let mut promise_nudges = 0;
     let mut continuations = 0;
     let mut stop_continuations = 0u32;
-    let mut background_nudged = false;
+    let mut background_noted = false;
 
     for step in 1..=policy.max_steps {
         steps_used = step;
@@ -1018,6 +1029,39 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 host.push(ChatMessage::user(nudge));
                 continue;
             }
+            // Finishing ends a headless run and kills its background work. The
+            // first time a reply finishes over running work it is told so,
+            // because a server started as a task would die with the run (Grok
+            // Build waits on those and fails). Finishing over it again is a
+            // wait: sleep until it has news and hand that to the model, as
+            // `claude -p` does, instead of having the model poll.
+            if policy.finish_ends_background {
+                let running = running_work(host.ctx());
+                if !running.is_empty() && !background_noted {
+                    background_noted = true;
+                    host.push(ChatMessage::user(format!(
+                        "{STILL_RUNNING_PREFIX}{}. To wait for them, finish your reply again: \
+                         the run sleeps until one ends and wakes you with its result, so do \
+                         not poll. Stop what you do not need with task_kill. A server or \
+                         anything else that must outlive the run dies with it unless it is \
+                         started with `nohup <cmd> > log 2>&1 &`.",
+                        running.join(", ")
+                    )));
+                    continue;
+                }
+                if !running.is_empty() {
+                    sink.notice(format!("waiting for {}", running.join(", ")))
+                        .await;
+                    tokio::select! {
+                        () = background_news(host.ctx()) => {}
+                        () = sleep_until_deadline(policy.deadline) => {}
+                        () = crate::agent::cancelled(policy.cancel.as_ref()) => {
+                            return Ok(Ran::ended(cancelled_reason(policy), steps_used, last_text));
+                        }
+                    }
+                    continue;
+                }
+            }
             // Nobody is there to say "go on" to a turn that ends on what it is
             // about to do, so the loop says it, once.
             if policy.operator_control
@@ -1026,17 +1070,6 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             {
                 promise_nudges += 1;
                 host.push(ChatMessage::user(PROMISE_NUDGE));
-                continue;
-            }
-            // Finishing ends the run, and the run takes its background work
-            // with it. Say so once rather than report done over a command
-            // whose result nobody will read.
-            if policy.finish_ends_background
-                && !background_nudged
-                && let Some(note) = still_running(host.ctx())
-            {
-                background_nudged = true;
-                host.push(ChatMessage::user(note));
                 continue;
             }
             // `Stop` hooks: a hook may send the model back to work. Capped, so
