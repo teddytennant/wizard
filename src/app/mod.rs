@@ -2741,7 +2741,10 @@ impl App {
                 Ok(None)
             }
             Event::Paste(text) => {
-                self.handle_paste(&text);
+                match self.permission_prompts.first_mut() {
+                    Some(prompt) => prompt.paste(&text),
+                    None => self.handle_paste(&text),
+                }
                 Ok(None)
             }
             Event::Resize(_, _) => Ok(None),
@@ -3148,6 +3151,9 @@ impl App {
         if !self.permission_prompts.is_empty() {
             if self.permission_prompts[0].handle_key(key) {
                 self.permission_prompts.remove(0);
+                if let Some(next) = self.permission_prompts.first_mut() {
+                    next.hold();
+                }
             }
             return Ok(None);
         }

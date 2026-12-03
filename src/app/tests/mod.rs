@@ -5407,6 +5407,7 @@ fn open_permission(
         }),
         gate,
     });
+    app.permission_prompts.last_mut().unwrap().arm();
     rx
 }
 
@@ -5450,6 +5451,10 @@ fn escape_refuses_the_prompt_and_two_prompts_queue() {
         1,
         "the second is on screen now"
     );
+    // It came up under keys that were meant for the first one.
+    press(&mut app, KeyCode::Enter);
+    assert!(second.try_recv().is_err(), "a fresh prompt waits for quiet");
+    app.permission_prompts[0].arm();
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         second.try_recv(),
