@@ -957,9 +957,14 @@ fn the_empty_state_names_the_session_and_one_hint() {
             "{width}x{height}: {screen}"
         );
         assert!(screen.contains("model"), "{width}x{height}: {screen}");
-        assert!(screen.contains("mode"), "{width}x{height}: {screen}");
-        assert!(screen.contains("genie"), "{width}x{height}: {screen}");
-        assert!(screen.contains("context"), "{width}x{height}: {screen}");
+        assert!(screen.contains("dir"), "{width}x{height}: {screen}");
+        // The mode and the context meter are the status line's, said once.
+        assert_eq!(
+            screen.matches("genie").count(),
+            1,
+            "{width}x{height}: {screen}"
+        );
+        assert!(!screen.contains("context"), "{width}x{height}: {screen}");
         assert!(
             !screen.contains("· / lists"),
             "one hint, not a tip row: {width}x{height}: {screen}"
@@ -1040,7 +1045,7 @@ fn starter_prompts_and_the_first_run_summary_sit_on_the_welcome_card() {
     app.provider_health_error = None;
     app.first_run_notice = None;
 
-    // No prompts, no hook: the title, the four-row block, and one hint.
+    // No prompts, no hook: the title, the two-row block, and one hint.
     app.starter_prompts.clear();
     app.first_run_summary = None;
     let rows = render(&app);
@@ -1054,11 +1059,12 @@ fn starter_prompts_and_the_first_run_summary_sit_on_the_welcome_card() {
         format!("◆ wizard {}", env!("CARGO_PKG_VERSION")),
         "{rows:?}"
     );
-    assert!(text.iter().any(|row| row.starts_with("model")), "{rows:?}");
-    assert!(text.iter().any(|row| row.starts_with("mode")), "{rows:?}");
+    assert!(text.iter().any(|row| row.starts_with("model ")), "{rows:?}");
     assert!(text.iter().any(|row| row.starts_with("dir")), "{rows:?}");
     assert!(
-        text.iter().any(|row| row.starts_with("context")),
+        !text
+            .iter()
+            .any(|row| row.starts_with("mode ") || row.starts_with("context")),
         "{rows:?}"
     );
     assert!(text.contains(&"type a message"), "{rows:?}");
