@@ -238,21 +238,6 @@ pub enum Origin {
     },
 }
 
-impl Origin {
-    /// The one-word tag a surface shows and an API serializes.
-    pub fn label(&self) -> &'static str {
-        match self {
-            Origin::Wizard => "wizard",
-            Origin::Claude { .. } => "claude",
-        }
-    }
-
-    /// True for a row whose file Wizard does not own.
-    pub fn is_foreign(&self) -> bool {
-        matches!(self, Origin::Claude { .. })
-    }
-}
-
 /// One chat in a picker: a session on disk, plus whatever is running behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRow {
@@ -269,25 +254,6 @@ pub struct ChatRow {
     pub state: Option<SessionState>,
     /// Which store it came out of. See [`Origin`].
     pub origin: Origin,
-}
-
-/// The chats of one workspace, newest first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Workspace {
-    /// The absolute path, which is what identifies the group.
-    pub path: String,
-    /// Its display name: the basename.
-    pub name: String,
-    pub chats: Vec<ChatRow>,
-}
-
-/// A directory's display name: its basename, or the path itself when it has
-/// none (`/`, or the empty string a session file with no header records).
-pub fn workspace_name(cwd: &str) -> String {
-    Path::new(cwd)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| cwd.to_string())
 }
 
 /// How long ago, in the picker's shorthand: `2m`, `3h`, `5d`.
@@ -311,115 +277,6 @@ pub fn relative_age(updated_unix: u64, now_unix: u64) -> String {
     format!("{}d", ((hours as f64) / 24.0).round() as u64)
 }
 
-/// Group `rows` by their workspace, newest chat first inside a group and the
-/// group with the newest chat first overall.
-///
-/// Sorting the groups by their own newest chat, rather than alphabetically, is
-/// what makes the sidebar usable without scrolling: the repository you were
-/// just in is at the top because you were just in it.
-pub fn group_by_workspace(mut rows: Vec<ChatRow>) -> Vec<Workspace> {
-    rows.sort_by(|a, b| b.updated_unix.cmp(&a.updated_unix).then(a.id.cmp(&b.id)));
-    let mut groups: Vec<Workspace> = Vec::new();
-    for row in rows {
-        match groups.iter_mut().find(|group| group.path == row.cwd) {
-            Some(group) => group.chats.push(row),
-            None => groups.push(Workspace {
-                name: workspace_name(&row.cwd),
-                path: row.cwd.clone(),
-                chats: vec![row],
-            }),
-        }
-    }
-    groups
-}
-
-/// Every chat this machine knows about: the sessions in `sessions_dir`, the
-/// heartbeats in `running_dir`, and `live` — the states of the tasks *this*
-/// process is running, which are fresher than either.
-///
-/// A heartbeat with no session file still lists (a Wizard configured against
-/// another sessions directory), so nothing running on the machine is invisible.
-pub fn chats_in(
-    sessions_dir: &Path,
-    running_dir: &Path,
-    live: &std::collections::HashMap<String, SessionState>,
-) -> Vec<ChatRow> {
-    let registry: Vec<SessionRecord> = list_from(running_dir);
-    let mut rows: Vec<ChatRow> = Vec::new();
-    for summary in crate::agent::session::summaries(sessions_dir) {
-        let heartbeat = registry.iter().find(|record| record.id == summary.id);
-        let state = live
-            .get(&summary.id)
-            .copied()
-            .or_else(|| heartbeat.map(|record| record.state));
-        let cwd = summary.cwd.clone().unwrap_or_default();
-        let updated = mtime_unix(&sessions_dir.join(format!("{}.jsonl", summary.id)))
-            .or_else(|| heartbeat.map(|record| record.updated_unix))
-            .unwrap_or(0);
-        rows.push(ChatRow {
-            id: summary.id,
-            title: summary.summary,
-            cwd,
-            updated_unix: updated,
-            state,
-            origin: Origin::Wizard,
-        });
-    }
-    for record in registry {
-        if rows.iter().any(|row| row.id == record.id) {
-            continue;
-        }
-        rows.push(ChatRow {
-            state: Some(live.get(&record.id).copied().unwrap_or(record.state)),
-            id: record.id,
-            title: record.name,
-            cwd: record.cwd,
-            updated_unix: record.updated_unix,
-            origin: Origin::Wizard,
-        });
-    }
-    rows.sort_by(|a, b| b.updated_unix.cmp(&a.updated_unix).then(a.id.cmp(&b.id)));
-    rows
-}
-
-/// [`chats_in`] against this machine's own directories.
-pub fn chats(live: &std::collections::HashMap<String, SessionState>) -> Vec<ChatRow> {
-    let (Ok(sessions), Some(running)) = (Config::sessions_dir(), running_dir()) else {
-        return Vec::new();
-    };
-    chats_in(&sessions, &running, live)
-}
-
-/* ---------------------------------------------------------------------- */
-/* The other program's sessions                                           */
-/* ---------------------------------------------------------------------- */
-
-// Claude Code's transcripts belong in the same picker as Wizard's own, which
-// means "list the Claude sessions for this workspace" is a fact about the
-// session stores rather than about a window — the same reason the merge, the
-// grouping and the `2m` are here. `wizard resume --claude` asks
-// `claude_session` directly because it is a one-shot command with a `--cwd`
-// already applied; the two graphical surfaces ask through here, so that what a
-// row *is* (and what its provenance means) is decided once.
-//
-// The parse is not free and the split below is the whole point: `claude_here`
-// is a directory probe cheap enough to ride a five-second refresh, and
-// `claude_chats` reads and parses every transcript in the project — tens of
-// megabytes for a heavily used repository. Surfaces call the first on their
-// timer and the second only when a person asks for the list.
-
-/// Whether Claude Code has recorded anything against `cwd` on this machine.
-///
-/// One `is_dir` in the common case (see
-/// [`project_dir`](crate::claude_session::project_dir)), and `false` — never an
-/// error — when Claude Code is not installed at all, which is what most
-/// machines look like. Cheap enough to answer on every refresh, which is what
-/// lets a picker hide the whole section rather than offer an empty one.
-pub fn claude_here(cwd: &str) -> bool {
-    crate::import_claude::claude_projects_dir()
-        .is_some_and(|root| crate::claude_session::project_dir(&root, cwd).is_some())
-}
-
 /// Picker rows for every Claude Code session recorded against `cwd`, newest
 /// first.
 ///
@@ -427,7 +284,7 @@ pub fn claude_here(cwd: &str) -> bool {
 /// row's title and its message count are both properties of the conversation
 /// DAG rather than of the file's first line. Callers put this behind a
 /// deliberate act — expanding a section, hitting a route — never behind a
-/// timer. [`claude_here`] is the cheap question.
+/// timer.
 ///
 /// Read-only, structurally: everything below is
 /// [`crate::claude_session`], whose own tests fail the build if a write API is
@@ -634,17 +491,6 @@ mod tests {
     /* The chat picker                                                    */
     /* ------------------------------------------------------------------ */
 
-    fn chat(id: &str, cwd: &str, updated: u64) -> ChatRow {
-        ChatRow {
-            id: id.to_string(),
-            title: format!("chat {id}"),
-            cwd: cwd.to_string(),
-            updated_unix: updated,
-            state: None,
-            origin: Origin::Wizard,
-        }
-    }
-
     /// The exact ladder every sidebar uses, at the boundary of each
     /// tier. Rounding rather than truncating is the part that matters: a chat
     /// touched forty seconds ago must not read `0m`, and ninety minutes must
@@ -671,129 +517,6 @@ mod tests {
     fn a_future_timestamp_reads_as_a_minute_rather_than_underflowing() {
         assert_eq!(relative_age(2_000, 1_000), "1m");
     }
-
-    #[test]
-    fn a_workspace_name_is_its_basename_and_falls_back_to_the_path() {
-        assert_eq!(workspace_name("/home/user/projects/wizard"), "wizard");
-        assert_eq!(workspace_name("/"), "/");
-        assert_eq!(workspace_name(""), "");
-    }
-
-    /// The sidebar's whole ordering contract: newest chat first inside a
-    /// workspace, and the workspace you were last in at the top. Alphabetical
-    /// groups would put the repo you are working in below one you have not
-    /// opened in a month.
-    #[test]
-    fn workspaces_are_ordered_by_their_own_newest_chat() {
-        let groups = group_by_workspace(vec![
-            chat("old", "/src/alpha", 100),
-            chat("newest", "/src/beta", 900),
-            chat("mid", "/src/alpha", 500),
-            chat("older", "/src/beta", 200),
-        ]);
-        let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
-        assert_eq!(names, ["beta", "alpha"]);
-        let beta: Vec<&str> = groups[0].chats.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(beta, ["newest", "older"]);
-        let alpha: Vec<&str> = groups[1].chats.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(alpha, ["mid", "old"]);
-    }
-
-    /// Two chats stamped in the same second must still order deterministically,
-    /// or the sidebar reshuffles itself on every refresh.
-    #[test]
-    fn chats_stamped_in_the_same_second_order_by_id() {
-        let groups =
-            group_by_workspace(vec![chat("b", "/src/one", 500), chat("a", "/src/one", 500)]);
-        let ids: Vec<&str> = groups[0].chats.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["a", "b"]);
-    }
-
-    /// A heartbeat with no session file is still a chat: it is a Wizard
-    /// running on this machine, and a picker that hid it would make "where did
-    /// my other window go" unanswerable.
-    #[test]
-    fn a_heartbeat_without_a_session_file_still_lists() {
-        let tmp = TempDir::new();
-        let sessions = tmp.0.join("sessions");
-        std::fs::create_dir_all(&sessions).expect("sessions dir");
-        write_to(&tmp.0, &record("orphan", SessionState::Working));
-
-        let rows = chats_in(&sessions, &tmp.0, &std::collections::HashMap::new());
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "orphan");
-        assert_eq!(rows[0].state, Some(SessionState::Working));
-        assert_eq!(rows[0].cwd, "/tmp/project");
-    }
-
-    /// This process's own view of a task wins over the heartbeat on disk: the
-    /// heartbeat is up to three seconds old, and the manager knows *now*.
-    ///
-    /// Asserted for a chat that has **both** a session file and a heartbeat,
-    /// which is the ordinary case and the one that goes down the merge path; a
-    /// heartbeat with no file takes a different branch and would not exercise
-    /// the precedence at all.
-    #[test]
-    fn a_live_state_overrides_the_heartbeat_on_disk() {
-        let tmp = TempDir::new();
-        let sessions = tmp.0.join("sessions");
-        std::fs::create_dir_all(&sessions).expect("sessions dir");
-        let session = crate::agent::session::Session::create_in(&sessions, Path::new("/src/thing"))
-            .expect("create session");
-        session
-            .append(&crate::llm::ChatMessage::user("make it faster"))
-            .expect("append a message");
-        write_to(
-            &tmp.0,
-            &SessionRecord {
-                id: session.id.clone(),
-                cwd: "/src/thing".to_string(),
-                ..record(&session.id, SessionState::Idle)
-            },
-        );
-
-        // The heartbeat alone says idle.
-        let rows = chats_in(&sessions, &tmp.0, &std::collections::HashMap::new());
-        assert_eq!(rows.len(), 1, "one chat, not one per source: {rows:?}");
-        assert_eq!(rows[0].state, Some(SessionState::Idle));
-
-        // This process knows better.
-        let mut live = std::collections::HashMap::new();
-        live.insert(session.id.clone(), SessionState::Working);
-        let rows = chats_in(&sessions, &tmp.0, &live);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].state, Some(SessionState::Working));
-    }
-
-    /// A session on disk that nothing is running is `None`, not `Idle`. The
-    /// distinction is real: an idle live chat can be typed at now, a dormant
-    /// one has to be re-opened first.
-    #[test]
-    fn a_dormant_session_has_no_state() {
-        let tmp = TempDir::new();
-        let sessions = tmp.0.join("sessions");
-        std::fs::create_dir_all(&sessions).expect("sessions dir");
-        let session = crate::agent::session::Session::create_in(&sessions, Path::new("/src/thing"))
-            .expect("create session");
-        session
-            .append(&crate::llm::ChatMessage::user("make it faster"))
-            .expect("append a message");
-
-        let rows = chats_in(&sessions, &tmp.0, &std::collections::HashMap::new());
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].state, None);
-        assert_eq!(rows[0].cwd, "/src/thing");
-        assert!(rows[0].updated_unix > 0, "the session file's mtime is used");
-        assert_eq!(
-            rows[0].origin,
-            Origin::Wizard,
-            "a session Wizard wrote is Wizard's"
-        );
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Claude Code's sessions                                             */
-    /* ------------------------------------------------------------------ */
 
     fn claude_fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -881,32 +604,7 @@ mod tests {
     fn probing_this_machine_for_a_directory_nothing_ran_in_is_quiet() {
         let tmp = TempDir::new();
         let cwd = tmp.0.display().to_string();
-        assert!(!claude_here(&cwd));
         assert!(claude_chats(&cwd).is_empty());
-    }
-
-    /// Provenance survives the grouping, which is what puts the two kinds of
-    /// row into one list without making them look alike.
-    #[test]
-    fn claude_rows_group_beside_wizard_rows_and_keep_their_origin() {
-        let cwd = "/src/demo";
-        let (_tmp, root) = claude_tree(cwd);
-        let mut rows = vec![chat("wizard-one", cwd, u64::MAX)];
-        rows.extend(claude_chats_in(&root, cwd));
-
-        let groups = group_by_workspace(rows);
-        assert_eq!(groups.len(), 1, "one workspace, both stores");
-        assert_eq!(groups[0].name, "demo");
-        assert_eq!(groups[0].chats.len(), 3);
-        assert_eq!(groups[0].chats[0].origin.label(), "wizard");
-        assert!(!groups[0].chats[0].origin.is_foreign());
-        assert!(
-            groups[0].chats[1..]
-                .iter()
-                .all(|row| row.origin.label() == "claude" && row.origin.is_foreign()),
-            "{:?}",
-            groups[0].chats
-        );
     }
 
     /// Listing another program's live state must not touch a byte of it. The
