@@ -2838,270 +2838,30 @@ impl App {
         }
 
         // Global chords, regardless of input mode.
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => {
-                    // Once interrupts a running turn; pressed again (while
-                    // armed) it exits. Idle: first press arms, second exits.
-                    // A draft goes first, into history where Up finds it, so
-                    // the press that quits never takes typed text with it.
-                    if !self.input.is_empty() && (self.ctrl_c_armed || !self.status.busy) {
-                        if self.input_mode != InputMode::Prompt {
-                            self.push_history(&self.expand_pastes(&self.input));
-                        }
-                        self.clear_input();
-                        self.ctrl_c_armed = false;
-                        return Ok(None);
-                    }
-                    if self.ctrl_c_armed {
-                        self.should_quit = true;
-                        return Ok(None);
-                    }
-                    self.ctrl_c_armed = true;
-                    if self.status.busy {
-                        // The cancel handle reaches a parked `execute` from
-                        // inside the tool, which kills the command's whole
-                        // process group — the same kill the timeout does. No
-                        // notice here: `turn stopped` lands once the turn has
-                        // actually ended, after the text it interrupted, and
-                        // the status line says what a second Ctrl-C does.
-                        return Ok(Some(AppAction::Interrupt));
-                    }
-                    self.notice("press ctrl-c again to exit");
-                    return Ok(None);
-                }
-                KeyCode::Char('d') => {
-                    // A running command's console owns Ctrl-D, exactly as a
-                    // terminal does: it closes the child's stdin so a program
-                    // reading a list of lines learns there are no more. Quitting
-                    // Wizard out from under a command the user is mid-answer
-                    // with would be the wrong reading of the same key.
-                    if let Some(console) = self.console.as_ref() {
-                        console.writer.eof();
-                        self.notice("stdin closed (ctrl-d): the command sees end of input");
-                        return Ok(None);
-                    }
-                    self.should_quit = true;
-                    return Ok(None);
-                }
-                // Ctrl-End jumps the transcript (or attached pane) to the live
-                // tail and re-enables stick-to-bottom after reading history
-                // during a long stream.
-                KeyCode::End => {
-                    self.scroll_to_bottom();
-                    return Ok(None);
-                }
-                KeyCode::Home => {
-                    self.scroll_to_top();
-                    return Ok(None);
-                }
-                KeyCode::Char('t') => {
-                    self.toggle_last_tool_card();
-                    return Ok(None);
-                }
-                // Compact or full, and remember it. The same switch as /view.
-                KeyCode::Char('o') => {
-                    self.set_compact_view(None);
-                    return Ok(None);
-                }
-                // Attach an image from the clipboard — the explicit companion to
-                // the empty-paste path, for terminals (or a tmux passthrough)
-                // that don't forward an image paste at all. Not while collecting
-                // a masked field, where the clipboard would hold a secret.
-                KeyCode::Char('v') if !self.prompt_is_masked() => {
-                    if !self.attach_clipboard_image() {
-                        self.notice("no image on the clipboard to attach");
-                    }
-                    self.sync_input_mode();
-                    return Ok(None);
-                }
-                KeyCode::Char('p') => {
-                    // Shortcut for the interactive model picker; ignored
-                    // while a turn runs.
-                    if self.status.busy {
-                        return Ok(None);
-                    }
-                    return Ok(Some(AppAction::Command(SlashCommand::Model(None))));
-                }
-                KeyCode::Char('f') => {
-                    self.open_overlay(OverlayKind::Find);
-                    return Ok(None);
-                }
-                KeyCode::Char('b') => {
-                    self.open_overlay(OverlayKind::Task);
-                    return Ok(None);
-                }
-                KeyCode::Char('r') => {
-                    self.open_overlay(OverlayKind::History);
-                    return Ok(None);
-                }
-                _ => {}
-            }
+        if let Some(action) = self.chord_key(key) {
+            return Ok(action);
         }
 
         if self.overlay_active() {
             return self.overlay_key(key);
         }
 
-        // The dashboard is modal: ↑/↓ move the selection, typing fills the
-        // dispatch input, Enter dispatches a background session, Ctrl-X stops
-        // the selected one, Esc clears the input or closes. (Enter will also
-        // attach to the selected session once the supervisor lands.)
         if self.show_dashboard {
-            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-            match key.code {
-                KeyCode::Up | KeyCode::BackTab => self.dashboard_select(-1),
-                KeyCode::Down | KeyCode::Tab => self.dashboard_select(1),
-                KeyCode::Char('x') if ctrl => self.stop_selected_session(),
-                KeyCode::Enter => {
-                    let prompt = self.dashboard_input.trim().to_string();
-                    if !prompt.is_empty() {
-                        self.dashboard_input.clear();
-                        self.dispatch_session(prompt);
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.dashboard_input.pop();
-                }
-                KeyCode::Esc => {
-                    if self.dashboard_input.is_empty() {
-                        self.show_dashboard = false;
-                    } else {
-                        self.dashboard_input.clear();
-                    }
-                }
-                KeyCode::Char(c) if !ctrl => self.dashboard_input.push(c),
-                _ => {}
-            }
+            self.dashboard_key(key);
             return Ok(None);
         }
 
-        // Inside a subagent's pane. Its transcript has taken over the screen,
-        // so navigation keys scroll *it* — but the composer stays live
-        // underneath, so anything else falls through to normal typing and you
-        // can keep driving the main conversation while you watch.
-        if let Some(index) = self.attached {
-            // Every navigation key is captured here. Letting an arrow fall
-            // through to the composer underneath would scroll the *main*
-            // chat's history while the user is plainly looking at a pane —
-            // the keys have to belong to what is on screen.
-            match key.code {
-                KeyCode::Esc => {
-                    self.detach_pane();
-                    return Ok(None);
-                }
-                // Plain ↑/↓ keep doing what they did on the rail: walk the
-                // subagents. Opening one is not supposed to end the browse —
-                // you keep arrowing and each run takes over the screen in
-                // turn, wrapping around, so there is never a reason to back
-                // out to the rail just to see the next one. j/k join in under
-                // vim Normal mode, where letters are motions rather than text.
-                KeyCode::Up if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.step_pane(index, -1);
-                    return Ok(None);
-                }
-                KeyCode::Down if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.step_pane(index, 1);
-                    return Ok(None);
-                }
-                KeyCode::Char('k')
-                    if self.vim.is_normal()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.step_pane(index, -1);
-                    return Ok(None);
-                }
-                KeyCode::Char('j')
-                    if self.vim.is_normal()
-                        && !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.step_pane(index, 1);
-                    return Ok(None);
-                }
-                // Scrolling the run you are reading moves to Shift+↑/↓ (and
-                // PageUp/PageDown below).
-                KeyCode::Up => {
-                    self.scroll_pane(index, 1);
-                    return Ok(None);
-                }
-                KeyCode::Down => {
-                    self.scroll_pane(index, -1);
-                    return Ok(None);
-                }
-                KeyCode::PageUp | KeyCode::PageDown => {
-                    let pages = if key.code == KeyCode::PageUp { 1 } else { -1 };
-                    if let Some(pane) = self.panes.get_mut(index) {
-                        pane.transcript.scroll_pages(pages);
-                    }
-                    return Ok(None);
-                }
-                KeyCode::Home => {
-                    self.scroll_to_top();
-                    return Ok(None);
-                }
-                KeyCode::End => {
-                    self.scroll_to_bottom();
-                    return Ok(None);
-                }
-                KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.kill_pane(index);
-                    return Ok(None);
-                }
-                _ => {}
-            }
+        if let Some(index) = self.attached
+            && self.pane_key(index, key)
+        {
+            return Ok(None);
         }
 
-        // The rail has keyboard focus: ↑/↓ move between subagent dots, Enter
-        // opens the selected one, Esc drops back to the composer.
         if let Some(index) = self.rail_focus
             && self.attached.is_none()
+            && self.rail_key(index, key)
         {
-            let plain = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            match key.code {
-                // Arrows only — no j/k. The rail is a focus you land in from a
-                // live text composer, so every letter has to fall through and
-                // be typed; binding letters here would eat the first character
-                // of "just do X". Vim Normal mode is the exception: letters
-                // are motions there, not text, so j/k mirror ↑/↓.
-                KeyCode::Up => {
-                    self.rail_select(-1);
-                    return Ok(None);
-                }
-                KeyCode::Down => {
-                    self.rail_select(1);
-                    return Ok(None);
-                }
-                KeyCode::Char('k') if plain && self.vim.is_normal() => {
-                    self.rail_select(-1);
-                    return Ok(None);
-                }
-                KeyCode::Char('j') if plain && self.vim.is_normal() => {
-                    self.rail_select(1);
-                    return Ok(None);
-                }
-                KeyCode::Enter => {
-                    self.attach_pane(index);
-                    return Ok(None);
-                }
-                KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.kill_pane(index);
-                    return Ok(None);
-                }
-                KeyCode::Esc => {
-                    self.rail_focus = None;
-                    return Ok(None);
-                }
-                // Anything else means the user is done browsing and wants to
-                // type: hand focus back to the composer and let the key land
-                // there, so you never lose a keystroke to the rail.
-                _ => self.rail_focus = None,
-            }
+            return Ok(None);
         }
 
         // The workflow panel captures every key until it is closed.
@@ -3139,421 +2899,8 @@ impl App {
         }
 
         // An open picker captures navigation keys (and type-to-filter for models).
-        if let Some(picker) = self.picker.as_mut() {
-            let filterable = picker.filterable();
-            let visible_len = picker.visible_items().count();
-            let no_chord = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            match key.code {
-                KeyCode::Up | KeyCode::BackTab if visible_len > 0 => {
-                    picker.selected = if picker.selected == 0 {
-                        visible_len - 1
-                    } else {
-                        picker.selected - 1
-                    };
-                }
-                KeyCode::Char('k') if !filterable => {
-                    picker.selected = if picker.selected == 0 {
-                        visible_len.saturating_sub(1)
-                    } else {
-                        picker.selected - 1
-                    };
-                }
-                KeyCode::Down | KeyCode::Tab if visible_len > 0 => {
-                    picker.selected = if picker.selected + 1 >= visible_len {
-                        0
-                    } else {
-                        picker.selected + 1
-                    };
-                }
-                KeyCode::Char('j') if !filterable => {
-                    picker.selected = if picker.selected + 1 >= visible_len {
-                        0
-                    } else {
-                        picker.selected + 1
-                    };
-                }
-                KeyCode::Backspace if filterable && !picker.filter.is_empty() => {
-                    picker.filter.pop();
-                    picker.clamp_selected();
-                }
-                // Space toggles a checkbox row in a multi-select picker.
-                KeyCode::Char(' ')
-                    if matches!(
-                        picker.kind,
-                        PickerKind::ClaudeImport
-                            | PickerKind::FusionPanel
-                            | PickerKind::UltraLenses
-                    ) =>
-                {
-                    // Multi-select pickers are not filterable, so `selected`
-                    // indexes the full items list.
-                    if let Some(item) = picker.items.get_mut(picker.selected) {
-                        item.current = !item.current;
-                    }
-                }
-                KeyCode::Char(c) if filterable && no_chord => {
-                    picker.filter.push(c);
-                    picker.selected = 0;
-                    picker.clamp_selected();
-                }
-                KeyCode::Esc => {
-                    self.picker = None;
-                    self.feed = None;
-                }
-                KeyCode::Enter => {
-                    let picker = self.picker.take().expect("picker is open");
-                    self.feed = None;
-                    let Some((_, item)) = picker.visible_items().nth(picker.selected) else {
-                        // Empty filter result: keep the picker open.
-                        self.picker = Some(picker);
-                        return Ok(None);
-                    };
-                    let action = match picker.kind {
-                        PickerKind::Model => {
-                            AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
-                        }
-                        PickerKind::Mode => {
-                            let mode = Mode::parse(&item.value).unwrap_or(Mode::Genie);
-                            AppAction::Command(SlashCommand::Mode(Some(mode)))
-                        }
-                        PickerKind::Effort => {
-                            let effort = match item.value.as_str() {
-                                "low" => Some(ReasoningEffort::Low),
-                                "medium" => Some(ReasoningEffort::Medium),
-                                "high" => Some(ReasoningEffort::High),
-                                "xhigh" => Some(ReasoningEffort::Xhigh),
-                                _ => None,
-                            };
-                            AppAction::Command(SlashCommand::Effort(Some(effort)))
-                        }
-                        PickerKind::Rewind => {
-                            // Item values are always turn ids we formatted.
-                            let Ok(turn) = item.value.parse::<u64>() else {
-                                return Ok(None);
-                            };
-                            AppAction::Command(SlashCommand::Rewind(Some(turn)))
-                        }
-                        PickerKind::Resume => match item.value.strip_prefix(CLAUDE_ROW) {
-                            // A row from Claude Code's history: import a copy.
-                            Some(id) => {
-                                AppAction::Command(SlashCommand::ResumeClaude(Some(id.to_string())))
-                            }
-                            // Item values are session ids.
-                            None => {
-                                AppAction::Command(SlashCommand::Resume(Some(item.value.clone())))
-                            }
-                        },
-                        PickerKind::ResumeClaude => {
-                            // Item values are Claude Code session ids, which
-                            // the command handler resolves back to a
-                            // transcript before importing it.
-                            AppAction::Command(SlashCommand::ResumeClaude(Some(item.value.clone())))
-                        }
-                        PickerKind::Subagent => {
-                            // Subagents are spawned by the model, not run as a
-                            // command. Pre-fill a delegation request so the user
-                            // just types the task and submits.
-                            self.set_input(format!("Use the {} subagent to ", item.value));
-                            return Ok(None);
-                        }
-                        PickerKind::Settings => {
-                            let selected = picker.selected;
-                            return Ok(self.apply_setting(selected));
-                        }
-                        PickerKind::ClaudeImport => {
-                            // Build the selection from the toggled rows (order
-                            // matches `open_claude_import_picker`: mcp, commands,
-                            // verbs) and hand off to the command handler, which
-                            // has the live MCP manager.
-                            let flags: Vec<bool> = picker.items.iter().map(|i| i.current).collect();
-                            let selection = ImportSelection {
-                                mcp: flags.first().copied().unwrap_or(false),
-                                commands: flags.get(1).copied().unwrap_or(false),
-                                verbs: flags.get(2).copied().unwrap_or(false),
-                            };
-                            if selection.is_empty() {
-                                self.notice("nothing selected to import");
-                                return Ok(None);
-                            }
-                            AppAction::Command(SlashCommand::ImportClaude(selection))
-                        }
-                        PickerKind::FusionPanel => {
-                            // Panel = toggled rows; the first becomes the
-                            // synthesizer (the sole tool-caller). Persist
-                            // [fusion]; the new config takes effect next time
-                            // /fusion turns on.
-                            let panel: Vec<String> = picker
-                                .items
-                                .iter()
-                                .filter(|i| i.current)
-                                .map(|i| i.value.clone())
-                                .collect();
-                            if panel.is_empty() {
-                                self.notice(
-                                    "select at least one provider for the panel (Space toggles)",
-                                );
-                                return Ok(None);
-                            }
-                            let synthesizer = panel[0].clone();
-                            let rounds = self.config.fusion.as_ref().map(|f| f.rounds).unwrap_or(1);
-                            self.config.fusion = Some(crate::config::FusionConfig {
-                                panel: panel.clone(),
-                                synthesizer: synthesizer.clone(),
-                                rounds,
-                            });
-                            if let Err(err) = self.save_config() {
-                                self.notice(format!("could not save fusion config: {err:#}"));
-                                return Ok(None);
-                            }
-                            let tail = if self.fusion_active {
-                                "; /fusion off then on to apply"
-                            } else {
-                                "; /fusion to turn on"
-                            };
-                            self.notice(format!(
-                                "fusion: {} · synthesizer {synthesizer} · {rounds} round(s){tail}",
-                                panel.join("+")
-                            ));
-                            return Ok(None);
-                        }
-                        PickerKind::UltraLenses => {
-                            // The judge row is the tail (open_ultra_picker put it
-                            // there); everything above it is a lens. Saving is
-                            // left to the command handler, which is the only
-                            // place that can both persist [ultra] and re-arm a
-                            // running engine in one step.
-                            let Some((judge, lenses)) = picker.items.split_last() else {
-                                return Ok(None);
-                            };
-                            let lenses: Vec<String> = lenses
-                                .iter()
-                                .filter(|item| item.current)
-                                .map(|item| item.value.clone())
-                                .collect();
-                            if lenses.is_empty() {
-                                self.notice(
-                                    "select at least one lens (Space toggles): ultra has nothing \
-                                     to fan out over without one",
-                                );
-                                return Ok(None);
-                            }
-                            // A checkbox can only say none-or-one, so a count
-                            // above one (which only `config.toml` can set) is
-                            // preserved when the row stays on, exactly as the
-                            // fusion picker preserves `rounds`.
-                            let base = self.config.effective_ultra();
-                            let judges = if judge.current { base.judges.max(1) } else { 0 };
-                            AppAction::Command(SlashCommand::Ultra(UltraAction::Apply(
-                                UltraConfig {
-                                    lenses,
-                                    judges,
-                                    ..base
-                                },
-                            )))
-                        }
-                        PickerKind::PiGallery => {
-                            let spec = item.value.clone();
-                            match plugin_target_picker(&spec, crate::ext::pi::pi_available()) {
-                                Some(next) => {
-                                    self.picker = Some(next);
-                                    return Ok(None);
-                                }
-                                None => AppAction::Command(SlashCommand::Plugins(
-                                    PluginsAction::Install {
-                                        spec,
-                                        target: crate::ext::pi::Target::Wizard,
-                                    },
-                                )),
-                            }
-                        }
-                        PickerKind::PiTarget => {
-                            let Some((target, spec)) = split_target(&item.value) else {
-                                return Ok(None);
-                            };
-                            AppAction::Command(SlashCommand::Plugins(PluginsAction::Install {
-                                spec,
-                                target,
-                            }))
-                        }
-                        PickerKind::PiInstalled => {
-                            self.picker = Some(plugin_remove_picker(
-                                &item.value,
-                                crate::ext::pi::pi_available(),
-                            ));
-                            return Ok(None);
-                        }
-                        PickerKind::PiRemove => {
-                            let Some((target, name)) = split_target(&item.value) else {
-                                return Ok(None);
-                            };
-                            AppAction::Command(SlashCommand::Plugins(PluginsAction::Remove {
-                                name,
-                                target,
-                            }))
-                        }
-                        PickerKind::Provider => {
-                            // The final row opens the add-provider type menu;
-                            // every other row switches to that provider.
-                            if picker.selected + 1 == picker.items.len()
-                                || item.value == PROVIDER_ADD_ROW
-                            {
-                                self.open_provider_type_picker();
-                                return Ok(None);
-                            }
-                            AppAction::Command(SlashCommand::Provider(ProviderAction::Use(
-                                item.value.clone(),
-                            )))
-                        }
-                        PickerKind::ProviderType => {
-                            use crate::llm::registry::defaults;
-                            use crate::llm::xai_oauth;
-                            use std::collections::VecDeque;
-                            // Rebuilt rather than remembered from the open:
-                            // the menu is a pure function of the plugin set,
-                            // which cannot change inside one process, so the
-                            // second call sees the same rows the first one
-                            // drew. Dispatch is on the row's `setup`, not on
-                            // its position — a filtered menu has no fixed
-                            // positions.
-                            let Some(row) = provider_types().into_iter().nth(picker.selected)
-                            else {
-                                return Ok(None);
-                            };
-                            match row.setup {
-                                // xAI sign-in: run the OAuth flow; login()
-                                // auto-adds the provider on success.
-                                ProviderSetup::XaiSignIn => {
-                                    return Ok(Some(AppAction::Command(SlashCommand::Login {
-                                        provider: "xai".to_string(),
-                                        force: false,
-                                    })));
-                                }
-                                // xAI API key.
-                                ProviderSetup::XaiKey => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::XAI,
-                                        name: "xai".to_string(),
-                                        base_url: xai_oauth::DEFAULT_BASE_URL.to_string(),
-                                        model: xai_oauth::DEFAULT_MODEL.to_string(),
-                                        api_key: None,
-                                        queue: VecDeque::from([PromptField::ApiKey]),
-                                    });
-                                }
-                                // OpenRouter — model is unknown, so prompt for
-                                // it alongside the key.
-                                ProviderSetup::OpenRouter => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::OPENROUTER,
-                                        name: "openrouter".to_string(),
-                                        base_url: defaults::OPENROUTER_BASE_URL.to_string(),
-                                        model: String::new(),
-                                        api_key: None,
-                                        queue: VecDeque::from([
-                                            PromptField::Model,
-                                            PromptField::ApiKey,
-                                        ]),
-                                    });
-                                }
-                                // Cloudflare Workers AI — account id (folded
-                                // into the base URL) + token; model defaults to
-                                // GLM 5.2 and can be changed later via /model.
-                                ProviderSetup::Cloudflare => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::CLOUDFLARE,
-                                        name: "cloudflare".to_string(),
-                                        base_url: defaults::CLOUDFLARE_BASE_URL_TEMPLATE
-                                            .to_string(),
-                                        model: defaults::CLOUDFLARE_MODEL.to_string(),
-                                        api_key: None,
-                                        queue: VecDeque::from([
-                                            PromptField::AccountId,
-                                            PromptField::ApiKey,
-                                        ]),
-                                    });
-                                }
-                                // OpenAI — model + key.
-                                ProviderSetup::OpenAi => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::OPENAI,
-                                        name: "openai".to_string(),
-                                        base_url: "https://api.openai.com/v1".to_string(),
-                                        model: String::new(),
-                                        api_key: None,
-                                        queue: VecDeque::from([
-                                            PromptField::Model,
-                                            PromptField::ApiKey,
-                                        ]),
-                                    });
-                                }
-                                // Anthropic — model + key.
-                                ProviderSetup::Anthropic => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::ANTHROPIC,
-                                        name: "claude".to_string(),
-                                        base_url: "https://api.anthropic.com".to_string(),
-                                        model: String::new(),
-                                        api_key: None,
-                                        queue: VecDeque::from([
-                                            PromptField::Model,
-                                            PromptField::ApiKey,
-                                        ]),
-                                    });
-                                }
-                                ProviderSetup::ClaudeCode => {
-                                    self.pending_setup = Some(SetupSection::ClaudeCode);
-                                }
-                                ProviderSetup::Cursor => {
-                                    self.pending_setup = Some(SetupSection::Cursor);
-                                }
-                                // OpenAI-compatible custom — everything is
-                                // prompted, starting with the name.
-                                ProviderSetup::Custom => {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::OPENAI,
-                                        name: String::new(),
-                                        base_url: String::new(),
-                                        model: String::new(),
-                                        api_key: None,
-                                        queue: VecDeque::from([
-                                            PromptField::Name,
-                                            PromptField::BaseUrl,
-                                            PromptField::Model,
-                                            PromptField::ApiKey,
-                                        ]),
-                                    });
-                                }
-                                // OpenAI-compatible presets (Gemini, DeepSeek,
-                                // Groq, …) appended after the fixed rows — the
-                                // default model is preset, so only the key is
-                                // asked for.
-                                ProviderSetup::Compat(index) => {
-                                    if let Some(preset) = crate::llm::compat::PRESETS.get(index) {
-                                        self.begin_provider_prompt(ProviderPrompt {
-                                            kind: ProviderKind::OPENAI,
-                                            name: preset.name.to_string(),
-                                            base_url: preset.base_url.to_string(),
-                                            model: preset.default_model().to_string(),
-                                            api_key: None,
-                                            queue: VecDeque::from([PromptField::ApiKey]),
-                                        });
-                                    }
-                                }
-                            }
-                            return Ok(None);
-                        }
-                        PickerKind::WebBackend => {
-                            let id = item.value.clone();
-                            self.select_web_backend(&id);
-                            return Ok(None);
-                        }
-                    };
-                    return Ok(Some(action));
-                }
-                _ => {}
-            }
-            return Ok(None);
+        if let Some(action) = self.picker_key(key) {
+            return Ok(action);
         }
 
         // In the inline provider-setup prompt, Esc cancels; every other key
@@ -3577,12 +2924,699 @@ impl App {
             return Ok(action);
         }
 
+        let action = self.composer_key(key);
+        self.sync_input_mode();
+        Ok(action)
+    }
+
+    /// The Ctrl chords that work whatever has focus. [`None`] when `key` is not
+    /// one of them.
+    fn chord_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        if !key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('c') => {
+                // Once interrupts a running turn; pressed again (while
+                // armed) it exits. Idle: first press arms, second exits.
+                // A draft goes first, into history where Up finds it, so
+                // the press that quits never takes typed text with it.
+                if !self.input.is_empty() && (self.ctrl_c_armed || !self.status.busy) {
+                    if self.input_mode != InputMode::Prompt {
+                        self.push_history(&self.expand_pastes(&self.input));
+                    }
+                    self.clear_input();
+                    self.ctrl_c_armed = false;
+                    return Some(None);
+                }
+                if self.ctrl_c_armed {
+                    self.should_quit = true;
+                    return Some(None);
+                }
+                self.ctrl_c_armed = true;
+                if self.status.busy {
+                    // The cancel handle reaches a parked `execute` from
+                    // inside the tool, which kills the command's whole
+                    // process group — the same kill the timeout does. No
+                    // notice here: `turn stopped` lands once the turn has
+                    // actually ended, after the text it interrupted, and
+                    // the status line says what a second Ctrl-C does.
+                    return Some(Some(AppAction::Interrupt));
+                }
+                self.notice("press ctrl-c again to exit");
+                return Some(None);
+            }
+            KeyCode::Char('d') => {
+                // A running command's console owns Ctrl-D, exactly as a
+                // terminal does: it closes the child's stdin so a program
+                // reading a list of lines learns there are no more. Quitting
+                // Wizard out from under a command the user is mid-answer
+                // with would be the wrong reading of the same key.
+                if let Some(console) = self.console.as_ref() {
+                    console.writer.eof();
+                    self.notice("stdin closed (ctrl-d): the command sees end of input");
+                    return Some(None);
+                }
+                self.should_quit = true;
+                return Some(None);
+            }
+            // Ctrl-End jumps the transcript (or attached pane) to the live
+            // tail and re-enables stick-to-bottom after reading history
+            // during a long stream.
+            KeyCode::End => {
+                self.scroll_to_bottom();
+                return Some(None);
+            }
+            KeyCode::Home => {
+                self.scroll_to_top();
+                return Some(None);
+            }
+            KeyCode::Char('t') => {
+                self.toggle_last_tool_card();
+                return Some(None);
+            }
+            // Compact or full, and remember it. The same switch as /view.
+            KeyCode::Char('o') => {
+                self.set_compact_view(None);
+                return Some(None);
+            }
+            // Attach an image from the clipboard — the explicit companion to
+            // the empty-paste path, for terminals (or a tmux passthrough)
+            // that don't forward an image paste at all. Not while collecting
+            // a masked field, where the clipboard would hold a secret.
+            KeyCode::Char('v') if !self.prompt_is_masked() => {
+                if !self.attach_clipboard_image() {
+                    self.notice("no image on the clipboard to attach");
+                }
+                self.sync_input_mode();
+                return Some(None);
+            }
+            KeyCode::Char('p') => {
+                // Shortcut for the interactive model picker; ignored
+                // while a turn runs.
+                if self.status.busy {
+                    return Some(None);
+                }
+                return Some(Some(AppAction::Command(SlashCommand::Model(None))));
+            }
+            KeyCode::Char('f') => {
+                self.open_overlay(OverlayKind::Find);
+                return Some(None);
+            }
+            KeyCode::Char('b') => {
+                self.open_overlay(OverlayKind::Task);
+                return Some(None);
+            }
+            KeyCode::Char('r') => {
+                self.open_overlay(OverlayKind::History);
+                return Some(None);
+            }
+            _ => {}
+        }
+
+        None
+    }
+
+    /// The dashboard is modal: ↑/↓ move the selection, typing fills the
+    /// dispatch input, Enter dispatches a background session, Ctrl-X stops the
+    /// selected one, Esc clears the input or closes.
+    fn dashboard_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up | KeyCode::BackTab => self.dashboard_select(-1),
+            KeyCode::Down | KeyCode::Tab => self.dashboard_select(1),
+            KeyCode::Char('x') if ctrl => self.stop_selected_session(),
+            KeyCode::Enter => {
+                let prompt = self.dashboard_input.trim().to_string();
+                if !prompt.is_empty() {
+                    self.dashboard_input.clear();
+                    self.dispatch_session(prompt);
+                }
+            }
+            KeyCode::Backspace => {
+                self.dashboard_input.pop();
+            }
+            KeyCode::Esc => {
+                if self.dashboard_input.is_empty() {
+                    self.show_dashboard = false;
+                } else {
+                    self.dashboard_input.clear();
+                }
+            }
+            KeyCode::Char(c) if !ctrl => self.dashboard_input.push(c),
+            _ => {}
+        }
+    }
+
+    /// Keys inside a subagent's pane: navigation scrolls its transcript. False
+    /// for anything else, which falls through to the composer underneath.
+    fn pane_key(&mut self, index: usize, key: KeyEvent) -> bool {
+        // Every navigation key is captured here. Letting an arrow fall
+        // through to the composer underneath would scroll the *main*
+        // chat's history while the user is plainly looking at a pane —
+        // the keys have to belong to what is on screen.
+        match key.code {
+            KeyCode::Esc => {
+                self.detach_pane();
+                return true;
+            }
+            // Plain ↑/↓ keep doing what they did on the rail: walk the
+            // subagents. Opening one is not supposed to end the browse —
+            // you keep arrowing and each run takes over the screen in
+            // turn, wrapping around, so there is never a reason to back
+            // out to the rail just to see the next one. j/k join in under
+            // vim Normal mode, where letters are motions rather than text.
+            KeyCode::Up if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.step_pane(index, -1);
+                return true;
+            }
+            KeyCode::Down if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.step_pane(index, 1);
+                return true;
+            }
+            KeyCode::Char('k')
+                if self.vim.is_normal()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.step_pane(index, -1);
+                return true;
+            }
+            KeyCode::Char('j')
+                if self.vim.is_normal()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.step_pane(index, 1);
+                return true;
+            }
+            // Scrolling the run you are reading moves to Shift+↑/↓ (and
+            // PageUp/PageDown below).
+            KeyCode::Up => {
+                self.scroll_pane(index, 1);
+                return true;
+            }
+            KeyCode::Down => {
+                self.scroll_pane(index, -1);
+                return true;
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let pages = if key.code == KeyCode::PageUp { 1 } else { -1 };
+                if let Some(pane) = self.panes.get_mut(index) {
+                    pane.transcript.scroll_pages(pages);
+                }
+                return true;
+            }
+            KeyCode::Home => {
+                self.scroll_to_top();
+                return true;
+            }
+            KeyCode::End => {
+                self.scroll_to_bottom();
+                return true;
+            }
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.kill_pane(index);
+                return true;
+            }
+            _ => {}
+        }
+
+        false
+    }
+
+    /// Keys while the rail has focus: ↑/↓ move between subagent dots, Enter
+    /// opens the selected one, Esc drops back to the composer. False for
+    /// anything else.
+    fn rail_key(&mut self, index: usize, key: KeyEvent) -> bool {
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            // Arrows only — no j/k. The rail is a focus you land in from a
+            // live text composer, so every letter has to fall through and
+            // be typed; binding letters here would eat the first character
+            // of "just do X". Vim Normal mode is the exception: letters
+            // are motions there, not text, so j/k mirror ↑/↓.
+            KeyCode::Up => {
+                self.rail_select(-1);
+                return true;
+            }
+            KeyCode::Down => {
+                self.rail_select(1);
+                return true;
+            }
+            KeyCode::Char('k') if plain && self.vim.is_normal() => {
+                self.rail_select(-1);
+                return true;
+            }
+            KeyCode::Char('j') if plain && self.vim.is_normal() => {
+                self.rail_select(1);
+                return true;
+            }
+            KeyCode::Enter => {
+                self.attach_pane(index);
+                return true;
+            }
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.kill_pane(index);
+                return true;
+            }
+            KeyCode::Esc => {
+                self.rail_focus = None;
+                return true;
+            }
+            // Anything else means the user is done browsing and wants to
+            // type: hand focus back to the composer and let the key land
+            // there, so you never lose a keystroke to the rail.
+            _ => self.rail_focus = None,
+        }
+
+        false
+    }
+
+    /// Keys while a picker is open: navigation, type-to-filter, and Enter to
+    /// choose. [`None`] when no picker is open.
+    fn picker_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        let picker = self.picker.as_mut()?;
+        let filterable = picker.filterable();
+        let visible_len = picker.visible_items().count();
+        let no_chord = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Up | KeyCode::BackTab if visible_len > 0 => {
+                picker.selected = if picker.selected == 0 {
+                    visible_len - 1
+                } else {
+                    picker.selected - 1
+                };
+            }
+            KeyCode::Char('k') if !filterable => {
+                picker.selected = if picker.selected == 0 {
+                    visible_len.saturating_sub(1)
+                } else {
+                    picker.selected - 1
+                };
+            }
+            KeyCode::Down | KeyCode::Tab if visible_len > 0 => {
+                picker.selected = if picker.selected + 1 >= visible_len {
+                    0
+                } else {
+                    picker.selected + 1
+                };
+            }
+            KeyCode::Char('j') if !filterable => {
+                picker.selected = if picker.selected + 1 >= visible_len {
+                    0
+                } else {
+                    picker.selected + 1
+                };
+            }
+            KeyCode::Backspace if filterable && !picker.filter.is_empty() => {
+                picker.filter.pop();
+                picker.clamp_selected();
+            }
+            // Space toggles a checkbox row in a multi-select picker.
+            KeyCode::Char(' ')
+                if matches!(
+                    picker.kind,
+                    PickerKind::ClaudeImport | PickerKind::FusionPanel | PickerKind::UltraLenses
+                ) =>
+            {
+                // Multi-select pickers are not filterable, so `selected`
+                // indexes the full items list.
+                if let Some(item) = picker.items.get_mut(picker.selected) {
+                    item.current = !item.current;
+                }
+            }
+            KeyCode::Char(c) if filterable && no_chord => {
+                picker.filter.push(c);
+                picker.selected = 0;
+                picker.clamp_selected();
+            }
+            KeyCode::Esc => {
+                self.picker = None;
+                self.feed = None;
+            }
+            KeyCode::Enter => {
+                let picker = self.picker.take().expect("picker is open");
+                self.feed = None;
+                let Some((_, item)) = picker.visible_items().nth(picker.selected) else {
+                    // Empty filter result: keep the picker open.
+                    self.picker = Some(picker);
+                    return Some(None);
+                };
+                let action = match picker.kind {
+                    PickerKind::Model => {
+                        AppAction::Command(SlashCommand::Model(Some(item.value.clone())))
+                    }
+                    PickerKind::Mode => {
+                        let mode = Mode::parse(&item.value).unwrap_or(Mode::Genie);
+                        AppAction::Command(SlashCommand::Mode(Some(mode)))
+                    }
+                    PickerKind::Effort => {
+                        let effort = match item.value.as_str() {
+                            "low" => Some(ReasoningEffort::Low),
+                            "medium" => Some(ReasoningEffort::Medium),
+                            "high" => Some(ReasoningEffort::High),
+                            "xhigh" => Some(ReasoningEffort::Xhigh),
+                            _ => None,
+                        };
+                        AppAction::Command(SlashCommand::Effort(Some(effort)))
+                    }
+                    PickerKind::Rewind => {
+                        // Item values are always turn ids we formatted.
+                        let Ok(turn) = item.value.parse::<u64>() else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Rewind(Some(turn)))
+                    }
+                    PickerKind::Resume => match item.value.strip_prefix(CLAUDE_ROW) {
+                        // A row from Claude Code's history: import a copy.
+                        Some(id) => {
+                            AppAction::Command(SlashCommand::ResumeClaude(Some(id.to_string())))
+                        }
+                        // Item values are session ids.
+                        None => AppAction::Command(SlashCommand::Resume(Some(item.value.clone()))),
+                    },
+                    PickerKind::ResumeClaude => {
+                        // Item values are Claude Code session ids, which
+                        // the command handler resolves back to a
+                        // transcript before importing it.
+                        AppAction::Command(SlashCommand::ResumeClaude(Some(item.value.clone())))
+                    }
+                    PickerKind::Subagent => {
+                        // Subagents are spawned by the model, not run as a
+                        // command. Pre-fill a delegation request so the user
+                        // just types the task and submits.
+                        self.set_input(format!("Use the {} subagent to ", item.value));
+                        return Some(None);
+                    }
+                    PickerKind::Settings => {
+                        let selected = picker.selected;
+                        return Some(self.apply_setting(selected));
+                    }
+                    PickerKind::ClaudeImport => {
+                        // Build the selection from the toggled rows (order
+                        // matches `open_claude_import_picker`: mcp, commands,
+                        // verbs) and hand off to the command handler, which
+                        // has the live MCP manager.
+                        let flags: Vec<bool> = picker.items.iter().map(|i| i.current).collect();
+                        let selection = ImportSelection {
+                            mcp: flags.first().copied().unwrap_or(false),
+                            commands: flags.get(1).copied().unwrap_or(false),
+                            verbs: flags.get(2).copied().unwrap_or(false),
+                        };
+                        if selection.is_empty() {
+                            self.notice("nothing selected to import");
+                            return Some(None);
+                        }
+                        AppAction::Command(SlashCommand::ImportClaude(selection))
+                    }
+                    PickerKind::FusionPanel => {
+                        // Panel = toggled rows; the first becomes the
+                        // synthesizer (the sole tool-caller). Persist
+                        // [fusion]; the new config takes effect next time
+                        // /fusion turns on.
+                        let panel: Vec<String> = picker
+                            .items
+                            .iter()
+                            .filter(|i| i.current)
+                            .map(|i| i.value.clone())
+                            .collect();
+                        if panel.is_empty() {
+                            self.notice(
+                                "select at least one provider for the panel (Space toggles)",
+                            );
+                            return Some(None);
+                        }
+                        let synthesizer = panel[0].clone();
+                        let rounds = self.config.fusion.as_ref().map(|f| f.rounds).unwrap_or(1);
+                        self.config.fusion = Some(crate::config::FusionConfig {
+                            panel: panel.clone(),
+                            synthesizer: synthesizer.clone(),
+                            rounds,
+                        });
+                        if let Err(err) = self.save_config() {
+                            self.notice(format!("could not save fusion config: {err:#}"));
+                            return Some(None);
+                        }
+                        let tail = if self.fusion_active {
+                            "; /fusion off then on to apply"
+                        } else {
+                            "; /fusion to turn on"
+                        };
+                        self.notice(format!(
+                            "fusion: {} · synthesizer {synthesizer} · {rounds} round(s){tail}",
+                            panel.join("+")
+                        ));
+                        return Some(None);
+                    }
+                    PickerKind::UltraLenses => {
+                        // The judge row is the tail (open_ultra_picker put it
+                        // there); everything above it is a lens. Saving is
+                        // left to the command handler, which is the only
+                        // place that can both persist [ultra] and re-arm a
+                        // running engine in one step.
+                        let Some((judge, lenses)) = picker.items.split_last() else {
+                            return Some(None);
+                        };
+                        let lenses: Vec<String> = lenses
+                            .iter()
+                            .filter(|item| item.current)
+                            .map(|item| item.value.clone())
+                            .collect();
+                        if lenses.is_empty() {
+                            self.notice(
+                                "select at least one lens (Space toggles): ultra has nothing \
+                                 to fan out over without one",
+                            );
+                            return Some(None);
+                        }
+                        // A checkbox can only say none-or-one, so a count
+                        // above one (which only `config.toml` can set) is
+                        // preserved when the row stays on, exactly as the
+                        // fusion picker preserves `rounds`.
+                        let base = self.config.effective_ultra();
+                        let judges = if judge.current { base.judges.max(1) } else { 0 };
+                        AppAction::Command(SlashCommand::Ultra(UltraAction::Apply(UltraConfig {
+                            lenses,
+                            judges,
+                            ..base
+                        })))
+                    }
+                    PickerKind::PiGallery => {
+                        let spec = item.value.clone();
+                        match plugin_target_picker(&spec, crate::ext::pi::pi_available()) {
+                            Some(next) => {
+                                self.picker = Some(next);
+                                return Some(None);
+                            }
+                            None => {
+                                AppAction::Command(SlashCommand::Plugins(PluginsAction::Install {
+                                    spec,
+                                    target: crate::ext::pi::Target::Wizard,
+                                }))
+                            }
+                        }
+                    }
+                    PickerKind::PiTarget => {
+                        let Some((target, spec)) = split_target(&item.value) else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Plugins(PluginsAction::Install {
+                            spec,
+                            target,
+                        }))
+                    }
+                    PickerKind::PiInstalled => {
+                        self.picker = Some(plugin_remove_picker(
+                            &item.value,
+                            crate::ext::pi::pi_available(),
+                        ));
+                        return Some(None);
+                    }
+                    PickerKind::PiRemove => {
+                        let Some((target, name)) = split_target(&item.value) else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Plugins(PluginsAction::Remove {
+                            name,
+                            target,
+                        }))
+                    }
+                    PickerKind::Provider => {
+                        // The final row opens the add-provider type menu;
+                        // every other row switches to that provider.
+                        if picker.selected + 1 == picker.items.len()
+                            || item.value == PROVIDER_ADD_ROW
+                        {
+                            self.open_provider_type_picker();
+                            return Some(None);
+                        }
+                        AppAction::Command(SlashCommand::Provider(ProviderAction::Use(
+                            item.value.clone(),
+                        )))
+                    }
+                    PickerKind::ProviderType => {
+                        use crate::llm::registry::defaults;
+                        use crate::llm::xai_oauth;
+                        use std::collections::VecDeque;
+                        // Rebuilt rather than remembered from the open:
+                        // the menu is a pure function of the plugin set,
+                        // which cannot change inside one process, so the
+                        // second call sees the same rows the first one
+                        // drew. Dispatch is on the row's `setup`, not on
+                        // its position — a filtered menu has no fixed
+                        // positions.
+                        let Some(row) = provider_types().into_iter().nth(picker.selected) else {
+                            return Some(None);
+                        };
+                        match row.setup {
+                            // xAI sign-in: run the OAuth flow; login()
+                            // auto-adds the provider on success.
+                            ProviderSetup::XaiSignIn => {
+                                return Some(Some(AppAction::Command(SlashCommand::Login {
+                                    provider: "xai".to_string(),
+                                    force: false,
+                                })));
+                            }
+                            // xAI API key.
+                            ProviderSetup::XaiKey => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::XAI,
+                                    name: "xai".to_string(),
+                                    base_url: xai_oauth::DEFAULT_BASE_URL.to_string(),
+                                    model: xai_oauth::DEFAULT_MODEL.to_string(),
+                                    api_key: None,
+                                    queue: VecDeque::from([PromptField::ApiKey]),
+                                });
+                            }
+                            // OpenRouter — model is unknown, so prompt for
+                            // it alongside the key.
+                            ProviderSetup::OpenRouter => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::OPENROUTER,
+                                    name: "openrouter".to_string(),
+                                    base_url: defaults::OPENROUTER_BASE_URL.to_string(),
+                                    model: String::new(),
+                                    api_key: None,
+                                    queue: VecDeque::from([
+                                        PromptField::Model,
+                                        PromptField::ApiKey,
+                                    ]),
+                                });
+                            }
+                            // Cloudflare Workers AI — account id (folded
+                            // into the base URL) + token; model defaults to
+                            // GLM 5.2 and can be changed later via /model.
+                            ProviderSetup::Cloudflare => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::CLOUDFLARE,
+                                    name: "cloudflare".to_string(),
+                                    base_url: defaults::CLOUDFLARE_BASE_URL_TEMPLATE.to_string(),
+                                    model: defaults::CLOUDFLARE_MODEL.to_string(),
+                                    api_key: None,
+                                    queue: VecDeque::from([
+                                        PromptField::AccountId,
+                                        PromptField::ApiKey,
+                                    ]),
+                                });
+                            }
+                            // OpenAI — model + key.
+                            ProviderSetup::OpenAi => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::OPENAI,
+                                    name: "openai".to_string(),
+                                    base_url: "https://api.openai.com/v1".to_string(),
+                                    model: String::new(),
+                                    api_key: None,
+                                    queue: VecDeque::from([
+                                        PromptField::Model,
+                                        PromptField::ApiKey,
+                                    ]),
+                                });
+                            }
+                            // Anthropic — model + key.
+                            ProviderSetup::Anthropic => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::ANTHROPIC,
+                                    name: "claude".to_string(),
+                                    base_url: "https://api.anthropic.com".to_string(),
+                                    model: String::new(),
+                                    api_key: None,
+                                    queue: VecDeque::from([
+                                        PromptField::Model,
+                                        PromptField::ApiKey,
+                                    ]),
+                                });
+                            }
+                            ProviderSetup::ClaudeCode => {
+                                self.pending_setup = Some(SetupSection::ClaudeCode);
+                            }
+                            ProviderSetup::Cursor => {
+                                self.pending_setup = Some(SetupSection::Cursor);
+                            }
+                            // OpenAI-compatible custom — everything is
+                            // prompted, starting with the name.
+                            ProviderSetup::Custom => {
+                                self.begin_provider_prompt(ProviderPrompt {
+                                    kind: ProviderKind::OPENAI,
+                                    name: String::new(),
+                                    base_url: String::new(),
+                                    model: String::new(),
+                                    api_key: None,
+                                    queue: VecDeque::from([
+                                        PromptField::Name,
+                                        PromptField::BaseUrl,
+                                        PromptField::Model,
+                                        PromptField::ApiKey,
+                                    ]),
+                                });
+                            }
+                            // OpenAI-compatible presets (Gemini, DeepSeek,
+                            // Groq, …) appended after the fixed rows — the
+                            // default model is preset, so only the key is
+                            // asked for.
+                            ProviderSetup::Compat(index) => {
+                                if let Some(preset) = crate::llm::compat::PRESETS.get(index) {
+                                    self.begin_provider_prompt(ProviderPrompt {
+                                        kind: ProviderKind::OPENAI,
+                                        name: preset.name.to_string(),
+                                        base_url: preset.base_url.to_string(),
+                                        model: preset.default_model().to_string(),
+                                        api_key: None,
+                                        queue: VecDeque::from([PromptField::ApiKey]),
+                                    });
+                                }
+                            }
+                        }
+                        return Some(None);
+                    }
+                    PickerKind::WebBackend => {
+                        let id = item.value.clone();
+                        self.select_web_backend(&id);
+                        return Some(None);
+                    }
+                };
+                return Some(Some(action));
+            }
+            _ => {}
+        }
+        Some(None)
+    }
+
+    /// Line editing in the composer.
+    fn composer_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         let suggesting = !self.suggestions.is_empty();
         let at_end = self.cursor >= self.input.chars().count();
         let breaks_line = key
             .modifiers
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
-        let action = match key.code {
+        match key.code {
             // With nothing typed there is no line to move along, so Home and
             // End go to the top and the bottom of the conversation.
             KeyCode::Home if self.input.is_empty() && key.modifiers.is_empty() => {
@@ -3676,7 +3710,7 @@ impl App {
                     // Nothing is open and the draft is empty, at the live
                     // tail: Esc interrupts. Ctrl-C still interrupts even when
                     // a draft or an overlay is up.
-                    return Ok(Some(AppAction::Interrupt));
+                    return Some(AppAction::Interrupt);
                 } else {
                     self.clear_input();
                 }
@@ -3771,9 +3805,7 @@ impl App {
                 }
                 None
             }
-        };
-        self.sync_input_mode();
-        Ok(action)
+        }
     }
 
     fn overlay_active(&self) -> bool {
