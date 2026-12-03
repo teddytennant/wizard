@@ -208,9 +208,8 @@ impl HostBridge for UnwiredHost {
 
 fn unwired(table: &str, what: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "{table} is not wired to a host in this build, so {what} cannot be carried out. \
-         The plugin kernel is running but no host bridge is attached to it; \
-         see docs/plugins.md."
+        "{table} is not wired to a host in this build, so {what} cannot be carried out: \
+         the plugin kernel is running but no host bridge is attached to it"
     )
 }
 
