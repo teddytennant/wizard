@@ -387,8 +387,8 @@ struct Screen {
 
 impl Screen {
     fn open() -> Result<Self> {
-        let skin_warning = crate::tui::skin::init(None);
-        let theme_warning = theme::init(crate::tui::skin::active().companion_theme());
+        let (skin, skin_warning) = crate::tui::skin::init(None);
+        let theme_warning = theme::init(skin.companion_theme());
         let terminal = setup_terminal()?;
         Ok(Self {
             terminal,
