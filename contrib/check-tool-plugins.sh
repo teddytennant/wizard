@@ -24,12 +24,6 @@
 #     path, so a leg without it is what proves `App::mesh` is honestly a
 #     `None` and not a compile error waiting to happen.
 #
-# `mesh` is also the first feature another feature *depends* on: `graph = ["mesh"]`,
-# because a `MeshGraph` is a `PeerStore` turned into something drawable. So
-# leaving `mesh` out means leaving `graph` out too, and `without` alone cannot
-# express that — hence `without_many` below. Dropping `graph` while keeping
-# `mesh` is the other direction and is a leg of its own.
-#
 #   - `tool-git` left out with everything else present. This is the first
 #     *Lua* plugin, and it fails in a way the others cannot: its tools are
 #     registered by a script that only runs once `plugins::bundled::ensure`
@@ -59,8 +53,8 @@
 #     `~/.wizard/plugins` degrades to a sentence naming the feature rather
 #     than being silently skipped. `tool-json` goes with it — the JS plugin
 #     Wizard ships names `plugin-js` in Cargo.toml, so dropping only the
-#     backend from the list leaves the plugin to turn it back on, which is the
-#     `graph`/`mesh` shape and is why `without_many` exists.
+#     backend from the list leaves the plugin to turn it back on, which is
+#     why `without_many` exists.
 #   - `tool-json` left out with the backend *present*. The complement, and the
 #     one that catches the thing neither extreme can see: a build with a
 #     JavaScript engine linked and no bundled JavaScript plugin has to leave
@@ -114,7 +108,7 @@ without() {
 
 # Everything in `default` except the named features, comma-joined. Needed
 # because a feature that another feature enables is not removed by dropping it
-# from the list: `--features graph` turns `mesh` back on.
+# from the list: `--features tool-json` turns `plugin-js` back on.
 without_many() {
     local kept=() f drop keep
     for f in "${DEFAULT_FEATURES[@]}"; do
@@ -192,7 +186,6 @@ leg() {
 leg "without tool-web" --features "$(without tool-web)"
 leg "without tool-git" --features "$(without tool-git)"
 leg "without tool-publish" --features "$(without tool-publish)"
-leg "without graph" --features "$(without graph)"
 leg "without acp" --features "$(without acp)"
 leg "without fleet" --features "$(without fleet)"
 leg "without gateway" --features "$(without gateway)"
@@ -205,11 +198,10 @@ leg "without tool-json" --features "$(without tool-json)"
 # `plugin.js` in `~/.wizard/plugins` says which feature would run it.
 leg "without plugin-js" --features "$(without_many plugin-js tool-json)"
 
-# `graph` goes with it: it enables `mesh`, so dropping only `mesh` from the
-# list leaves it on. This is the leg that proves `App::mesh` degrades to a
+# This is the leg that proves `App::mesh` degrades to a
 # `None`, `wizard peers` degrades to a sentence, and quinn/rustls/mdns-sd are
 # genuinely out of the build rather than merely uncalled.
-leg "without mesh" --features "$(without_many mesh graph)"
+leg "without mesh" --features "$(without mesh)"
 
 printf '\n=== removability matrix ===\n'
 for line in "${results[@]}"; do

@@ -3,8 +3,8 @@
 //!
 //! A profile is not a checkbox list. `--features` already is one, and it is the
 //! wrong shape for the question somebody actually has when they are installing:
-//! nobody knows whether they want `graph` before they have used the explorer,
-//! and asking them to decide eighteen times is how a feature list stays
+//! nobody knows whether they want `mesh` before they have used it, and asking
+//! them to decide eighteen times is how a feature list stays
 //! decorative. So there are five names, they are ordered by size, and each one
 //! is a sentence about a person rather than a set.
 //!
@@ -26,7 +26,7 @@
 //!   two local ones, and no JavaScript backend. A Raspberry Pi runs the model
 //!   itself, so what it needs is `llama-server` and Ollama and nothing that
 //!   assumes an account.
-//! - [`SERVER`] is the stock build minus `mesh` and `graph`. The mesh is mDNS
+//! - [`SERVER`] is the stock build minus `mesh`. The mesh is mDNS
 //!   discovery and a QUIC listener, which is a thing a box in a datacenter
 //!   should not be doing by default, and it is also the single feature that
 //!   measurably shrinks the binary (`quinn`, `rustls` and `mdns-sd` leave with
@@ -99,7 +99,7 @@ pub const PI: Profile = Profile {
 pub const SERVER: Profile = Profile {
     name: "server",
     audience: "headless boxes: every provider and every remote surface, no P2P mesh",
-    shape: Shape::DefaultMinus(&["graph", "mesh"]),
+    shape: Shape::DefaultMinus(&["mesh"]),
 };
 
 /// What `cargo install --path .` builds.
@@ -127,9 +127,8 @@ impl Profile {
             Shape::DefaultMinus(dropped) => default_features()
                 .into_iter()
                 // A feature that another kept feature enables is not removed by
-                // dropping it from the list — `--features graph` turns `mesh`
-                // back on — which is why `server` drops both and why this is a
-                // filter over the whole list rather than a `retain` on one name.
+                // dropping it from the list, so a shape that drops one has to
+                // drop everything that turns it back on.
                 .filter(|name| !dropped.contains(name))
                 .collect(),
             Shape::Only(only) => CATALOGUE
@@ -229,13 +228,11 @@ mod tests {
         assert_eq!(DEFAULT.features(), default_features());
     }
 
-    /// `server` is the default build minus the mesh and the explorer over it,
-    /// and keeps everything a headless box is reached by.
+    /// `server` is the default build minus the mesh, and keeps everything a headless box is reached by.
     #[test]
     fn server_drops_the_mesh_and_keeps_every_remote_surface() {
         let features = SERVER.features();
         assert!(!features.contains(&"mesh"));
-        assert!(!features.contains(&"graph"));
         for kept in ["acp", "gateway", "fleet", "provider-anthropic", "tool-web"] {
             assert!(features.contains(&kept), "server dropped `{kept}`");
         }

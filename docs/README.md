@@ -73,13 +73,6 @@ to do.
 | [Logging](logging.md) | Structured JSONL diagnostics and `WIZARD_LOG` |
 | [Architecture](architecture.md) | How the crate fits together |
 
-## Design records
-
-These describe intent rather than current behaviour.
-
-- [Graph explorer](graph-explorer.md), which is **deferred**: the iced window it was drawn in
-  was removed in 3.5. `wizard peers` and the mesh itself are unaffected.
-
 ## Elsewhere in the repo
 
 - [CHANGELOG.md](../CHANGELOG.md), including the breaking changes to read before upgrading a 1.x

@@ -24,8 +24,8 @@ current answer, so nobody has to reconstruct it from the history.
 | | |
 | --- | --- |
 | Backends | in-tree Rust behind a cargo feature; LuaJIT; JavaScript (QuickJS) |
-| Cargo features | 18, all on by default |
-| Rust plugins | 9 providers (7 features), `graph`, `tool-web`, `mesh`, `fleet`, `acp`, `gateway`, `mcp`, and the llama.cpp runtime folded into `provider-llamacpp` |
+| Cargo features | 17, all on by default |
+| Rust plugins | 9 providers (7 features), `tool-web`, `mesh`, `fleet`, `acp`, `gateway`, `mcp`, and the llama.cpp runtime folded into `provider-llamacpp` |
 | Lua plugins | `git` (`git_status`, `git_diff`), `publish` |
 | JavaScript plugins | `json` (`json_query`) |
 | Verified how | `contrib/check-provider-plugins.sh` and `contrib/check-tool-plugins.sh` build **and test** every leave-one-out feature set |
@@ -351,7 +351,7 @@ failed to start anything, which reads to a user as a broken install.
 A profile is a named plugin set: an answer to "what kind of machine is this",
 not a checkbox list. `--features` is already the checkbox list, and it is the
 wrong shape for the question somebody has while a `curl | bash` is running —
-nobody knows whether they want `graph` before they have used the explorer.
+nobody knows whether they want `mesh` before they have used it.
 
 `install.sh` picks one with `WIZARD_PROFILE`; `wizard builtins profiles` prints
 them off an installed binary and marks the one it is.
@@ -360,8 +360,8 @@ them off an installed binary and marks the one it is.
 | --- | --- | --- |
 | `minimal` | `provider-anthropic`, `provider-openai`, `tool-git` | CI containers, second machines: one API key and git |
 | `pi` | `provider-llamacpp`, `provider-ollama`, `tool-git` | Raspberry Pi, small ARM: a local model, no account |
-| `server` | default minus `graph` and `mesh` | headless boxes: every provider and every remote surface, no P2P |
-| `default` | Cargo's `default` list — twenty | everyone else, and what every release binary is |
+| `server` | default minus `mesh` | headless boxes: every provider and every remote surface, no P2P |
+| `default` | Cargo's `default` list — nineteen | everyone else, and what every release binary is |
 
 `src/plugins/profile.rs` is the table; the same four are restated in
 `install.sh` because that script is piped from a URL and has no checkout to
@@ -382,8 +382,7 @@ it landed, and the gateway and ACP have been on. A profile that resolves to the
 stock build is a second name for it. `server` earns its name by dropping the
 *mesh*: mDNS multicast and a listening QUIC socket are not something a box in a
 datacenter should be doing because nobody turned them off, and `mesh` is also
-the one feature whose removal measurably shrinks the binary. It has to drop
-`graph` in the same breath, because `graph = ["mesh"]` turns it back on.
+the one feature whose removal measurably shrinks the binary.
 
 **`minimal` was "core plus file, shell, git, todo", which is a build that cannot
 answer a prompt.** File, shell and todo are core tools and were never plugins,
@@ -1071,8 +1070,6 @@ and does not now.
 
 ### Still open, specific to this
 
-- **`graph/` is still deferred and still unreachable**, exactly as it was.
-  Moving the directory did not wire it in.
 - **The window's plugin declares every capability and none of them is
   enforced.** `Capability` gates the Lua host bridge, and a compiled-in Rust
   plugin reaches past it into the crate directly. The declaration is honest
@@ -1090,9 +1087,8 @@ and does not now.
 
 ## As built: two subsystems that are not providers
 
-`graph` and `tool-web` are the first plugins that are not a backend, and they
-were picked by the same dependency audit that picked anthropic: the two
-cheapest splits left. What they cost was not the move.
+`tool-web` is the first plugin that is not a backend, and it was picked by
+the same dependency audit that picked anthropic: the cheapest split left. What they cost was not the move.
 
 ### `tool-web`, and where the line through `web.rs` is
 
@@ -1152,31 +1148,6 @@ can register must not be claimable by an MCP server on a stripped build, or it
 would work until somebody rebuilt with the feature on. Core holding the string
 while never naming the type is the `ProviderKind::ANTHROPIC` rule.
 
-### `graph`, and the first plugin that registers nothing
-
-`src/graph/` is 2.6k lines with one outgoing edge (to `mesh`) and one consumer
-(`src/native/`). It moved to `src/plugins/graph/` behind `--features graph`,
-on by default.
-
-Its `apply` is empty, and that is a decision rather than an omission. `Ctx`
-registers the four things a plugin hands the *kernel* — a tool, a command, a
-provider, an event handler — and what this plugin produces is a `MeshGraph` and
-a `Layout` over it, which one screen constructs by name. There is no
-registration for "a type another module builds", and providing a service nobody
-injects in order to have a line in that function would be decoration.
-`the_graph_plugin_loads_and_registers_nothing` pins it, so the day it grows a
-tool is a deliberate day.
-
-It is a plugin in the two senses this document says are load-bearing: it is
-behind a cargo feature and can be left out, and no core module names it. Its
-consumer, `src/native/graph/`, is gated on the same feature — not on `native`
-alone — because a plugin whose removal breaks the build is not a plugin. That
-costs nothing today: `src/native/mod.rs` records the explorer screen as
-"deferred, not reachable", so `--features native` without `graph` is the window
-that already ships. `tests/graph_explorer.rs` is
-`#![cfg(all(feature = "native", feature = "graph"))]` and compiles to nothing
-without either.
-
 ### `crate::mesh::is_invisible` became `crate::text::is_invisible`
 
 `defang` reached into `mesh` for the "what does a renderer draw as nothing"
@@ -1216,9 +1187,7 @@ time.
 
 `contrib/check-tool-plugins.sh` is `check-provider-plugins.sh` for these two,
 and it exists because the combinations that matter here are ones that script
-never builds: `graph` left out **with the GUI present**, which is the only way
-to catch `src/native/graph/` reaching for an absent plugin, and `tool-web` left
-out with everything else present. Four legs.
+never builds: `tool-web` left out with everything else present.
 
 
 ## As built: the mesh is a plugin, and it took two seams to get it out
@@ -1300,16 +1269,6 @@ confusion `PeerOrigin`'s private fields exist to prevent. The trait keeps
 "derived from the key, never from the name" a property of the type instead of
 of every call site.
 
-### `graph` depends on `mesh`, and Cargo is where that is written down
-
-`graph = ["mesh"]`. A `MeshGraph` is a `PeerStore` turned into something
-drawable, so the explorer cannot exist without the store, and the feature edge
-is the honest place to say so — the alternative is a comment and a build that
-fails at link time for somebody who reads neither. It is the first
-plugin-to-plugin dependency in the tree, and it makes `without` in
-`contrib/check-tool-plugins.sh` insufficient by itself: dropping `mesh` from the
-default list leaves `graph` to turn it back on, hence `without_many`.
-
 ### What stayed in core
 
 **`[mesh]` in `config.toml`.** Same argument as `[web]`: `listen`, `mdns`,
@@ -1339,10 +1298,8 @@ measured".
 
 ### Proving it
 
-`contrib/check-tool-plugins.sh` grew two legs: `mesh` (and therefore `graph`)
-left out headless, and left out **with the window present** — the combination
-that catches a GUI reaching for peers outside the `graph` gate, which neither
-`--no-default-features` nor a default build can see. Six legs now.
+`contrib/check-tool-plugins.sh` grew a leg with `mesh` left out, which neither
+`--no-default-features` nor a default build can see.
 `plugins::the_meshs_two_seams_are_present_exactly_when_its_plugin_is` is the
 in-tree half: both registrations, both directions, plus a sweep asserting the
 mesh registers no tool and no command — because a `mesh_*` tool would be a model
@@ -2857,7 +2814,7 @@ per plugin, created at load and dropped at unload, so `let store = []` in
 `AsyncRuntime` is that; a subprocess is a pipe with a restart problem.
 
 `plugin-js` is **on by default** on the strength of that size number.
-`tool-json` depends on it the way `graph` depends on `mesh`, because a
+`tool-json` depends on it, because a
 `plugin.js` compiled into a binary with no engine to load it is not a smaller
 build — it is a plugin that never runs.
 
@@ -3084,7 +3041,7 @@ collision would have produced one silently mixed shape rather than an error.
 `contrib/check-tool-plugins.sh` grew two legs. `without tool-json` is the
 backend present with no bundled JavaScript plugin — the case that proves an
 absent JS tool leaves the roster rather than the build. `without plugin-js`
-takes `tool-json` with it (the `graph = ["mesh"]` shape again) and is the leg
+takes `tool-json` with it and is the leg
 that proves `rquickjs` genuinely leaves the dependency graph and that
 `PluginKind` loses its `Js` variant without a `match` going non-exhaustive.
 
@@ -3142,7 +3099,7 @@ they had — and every release binary is that build.
 
 ### A profile is arithmetic on Cargo's `default`, not a copy of it
 
-`server` is "the default list minus `graph` and `mesh`", written that way in
+`server` is "the default list minus `mesh`", written that way in
 `src/plugins/profile.rs` rather than spelled out. A spelled-out copy goes stale
 the first time a feature is added to `default`, silently, in the direction that
 matters: the new plugin would be in the stock build and missing from `server`
@@ -3153,11 +3110,6 @@ The list it does arithmetic on is derived from `catalogue::CATALOGUE`'s
 test time — the same trick `contrib/check-tool-plugins.sh` already uses in bash.
 So the chain is: Cargo.toml is the truth, the catalogue is checked against it,
 and the profiles are computed from the catalogue.
-
-It also has to drop *both* `graph` and `mesh`, because `graph = ["mesh"]` and
-`--features graph` turns the mesh back on. That is the same shape
-`without_many` exists for in the check scripts, and it is the second time this
-edge has cost somebody a wrong build.
 
 ### `default` passes no flags, and that is the whole opt-in promise
 

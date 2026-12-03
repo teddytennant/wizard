@@ -109,15 +109,6 @@ pub const CATALOGUE: &[Entry] = &[
         present: cfg!(feature = "gateway"),
     },
     Entry {
-        feature: "graph",
-        plugin: Some("graph"),
-        backend: Some(Backend::Rust),
-        summary: "the mesh explorer's data model; needs `mesh`, and the window is its only \
-                  consumer",
-        default_on: true,
-        present: cfg!(feature = "graph"),
-    },
-    Entry {
         feature: "mcp",
         plugin: Some("mcp"),
         backend: Some(Backend::Rust),
@@ -323,8 +314,7 @@ mod tests {
     ///
     /// `plugin-js` is the exception and it is the reason the field is an
     /// [`Option`] — it is a backend, so there is nothing for the kernel to
-    /// hold. `graph` registers nothing through `Ctx` but is still a loaded
-    /// plugin, so it is not an exception here.
+    /// hold.
     #[tokio::test]
     async fn a_row_that_says_present_names_a_plugin_the_kernel_loaded() {
         super::super::bundled::ensure().await;

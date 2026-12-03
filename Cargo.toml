@@ -91,7 +91,6 @@ default = [
   "provider-ollama",
   "provider-openai",
   "provider-xai",
-  "graph",
   "mcp",
   "mesh",
   "tool-web",
@@ -209,22 +208,6 @@ provider-openai = []
 # nothing, because there is nothing to say.
 mcp = []
 
-# The mesh graph explorer: `MeshGraph` (a `PeerStore` turned into something
-# drawable, with liveness decided once and honestly) and a deterministic force
-# layout over it. `src/plugins/graph/`.
-#
-# The only plugin that registers nothing through `Ctx`, because what it
-# produces is a data model rather than a tool, a command or a provider; see
-# `GraphPlugin`. Nothing in the tree draws it any more: its one consumer was
-# the iced window's explorer screen, which went with the window.
-#
-# It enables `mesh` rather than merely assuming it: a `MeshGraph` is built from
-# a `PeerStore`, so this is a genuine dependency between two plugins and Cargo
-# is where one gets written down. `contrib/check-tool-plugins.sh` has to know
-# it too -- dropping `mesh` from the default list leaves `graph` to turn it back
-# on, which is what `without_many` there is for.
-graph = ["mesh"]
-
 # The P2P mesh: node identity, the QUIC transport and its two certificate
 # verifiers, the peer store and its three-state trust decision, mDNS discovery,
 # the consent ledger, `wizard peers`, and the session tee that puts a live
@@ -233,13 +216,6 @@ graph = ["mesh"]
 # The largest plugin in the tree and the one with the most crates behind it, so
 # leaving it out is the one feature flag that measurably shrinks the binary:
 # `dep:quinn` and `dep:mdns-sd` go with it.
-#
-# `graph` depends on it rather than the other way round — a `MeshGraph` is a
-# `PeerStore` turned into something drawable, so the explorer cannot exist
-# without the store — which is why the line below is a feature edge and not a
-# comment. Cargo has no way to say "optional dependency between plugins", so a
-# plugin that needs another names it, exactly as a Lua plugin's
-# `optional_deps` would.
 mesh = ["dep:quinn", "dep:rustls", "dep:mdns-sd"]
 
 # `web_fetch`, `web_search` and `x_search`. `src/plugins/web.rs`.
@@ -304,7 +280,7 @@ plugin-js = ["dep:rquickjs"]
 # context window on the rest of it. `src/plugins/js/json/`, and the first
 # plugin written in JavaScript.
 #
-# It depends on `plugin-js` the way `graph` depends on `mesh`: a `plugin.js`
+# It depends on `plugin-js` because it is one: a `plugin.js`
 # with no JS backend to load it is not a smaller build, it is a plugin whose
 # file is compiled into the binary and never runs. Cargo is where that gets
 # written down, and `contrib/check-tool-plugins.sh` has to know it too —

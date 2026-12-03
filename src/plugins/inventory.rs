@@ -186,9 +186,9 @@ fn tail() -> String {
 ///
 /// Counts rather than names, because the names are what `show` is for and a
 /// column that grows with the widest plugin turns the table into a wrap. The
-/// `nothing` arm is real and worth printing rather than blanking: `graph`
-/// registers nothing at all through `Ctx` — what it contributes is a type the
-/// window builds on — and a blank cell reads as a bug where the word does not.
+/// `nothing` arm is real and worth printing rather than blanking: a plugin
+/// can register nothing at all, and a blank cell reads as a bug where
+/// the word does not.
 fn registers_summary(report: &PluginReport) -> String {
     let mut parts = Vec::new();
     let mut add = |n: usize, one: &str, many: &str| {
@@ -583,8 +583,7 @@ mod tests {
     /// Every loaded plugin renders, and the row says what the kernel says.
     ///
     /// Rendered rather than merely counted, because the bug this catches is a
-    /// column format that panics on an empty vector — `graph` registers
-    /// nothing, and it is in every default build.
+    /// column format that panics on an empty vector.
     #[tokio::test]
     async fn every_loaded_plugin_has_a_row_and_a_summary() {
         super::super::bundled::ensure().await;

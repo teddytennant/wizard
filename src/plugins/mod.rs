@@ -125,9 +125,6 @@ pub mod web;
 #[cfg(feature = "provider-xai")]
 pub mod xai;
 
-#[cfg(feature = "graph")]
-pub mod graph;
-
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -149,8 +146,7 @@ use crate::tools::registry::ToolRegistry;
 ///
 /// Seven of them are providers. The rest are not, and each one is a different
 /// shape of seam: `native`, `acp`, `fleet` and `gateway` register CLI
-/// entrypoints (the gateway two of them), `tool-web` three tools, `graph`
-/// nothing at all, `mesh` both a `wizard peers` subcommand tree and the
+/// entrypoints (the gateway two of them), `tool-web` three tools, `mesh` both a `wizard peers` subcommand tree and the
 /// factory `App` opens a session's tee from, and `mcp` one of each — a
 /// `wizard mcp-serve` entrypoint and the connector every surface's
 /// `McpManager` dials through. They are the reason
@@ -194,8 +190,6 @@ fn compiled_in() -> Vec<Arc<dyn Plugin>> {
     plugins.push(Arc::new(xai::XaiPlugin::new()));
     #[cfg(feature = "tool-web")]
     plugins.push(Arc::new(web::WebPlugin::new()));
-    #[cfg(feature = "graph")]
-    plugins.push(Arc::new(graph::GraphPlugin::new()));
     #[cfg(feature = "mesh")]
     plugins.push(Arc::new(mesh::MeshPlugin::new()));
     plugins
@@ -826,32 +820,6 @@ mod tests {
                 cfg!(feature = "tool-web"),
                 "{tool} in the advertised roster"
             );
-        }
-    }
-
-    /// `graph` registers nothing, on purpose, and that has to stay true by
-    /// assertion rather than by nobody having noticed.
-    ///
-    /// It is the one plugin whose product is a data model — see
-    /// [`graph::GraphPlugin`] — so the day it grows a tool or a command is the
-    /// day that decision should be made deliberately rather than found in a
-    /// diff. The plugin still has to *load*, which
-    /// [`every_compiled_in_plugin_is_loaded`] covers.
-    #[test]
-    #[cfg(feature = "graph")]
-    fn the_graph_plugin_loads_and_registers_nothing() {
-        let kernel = kernel();
-        assert!(kernel.loaded().iter().any(|id| id.as_str() == "graph"));
-        let manifest = graph::GraphPlugin::new();
-        assert!(
-            manifest.manifest().capabilities.is_empty(),
-            "arithmetic over a store the caller holds needs no grant"
-        );
-        for name in kernel.tool_names() {
-            assert!(!name.starts_with("graph"), "{name}");
-        }
-        for name in kernel.command_names() {
-            assert!(!name.starts_with("graph"), "{name}");
         }
     }
 
