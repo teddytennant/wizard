@@ -181,20 +181,10 @@ pub struct HookEngine {
     /// Current session id for payloads; swapped when `/clear` starts a new
     /// session.
     session_id: Mutex<String>,
-    /// Which hooks have already had an [`HookOutcome::AppendedContext`]
-    /// reported, keyed by lifecycle event and handler description.
-    ///
-    /// A hook that appends context does so every single time it matches,
-    /// which is what a context-injection hook is, so reporting each one turns
-    /// a `post_tool_use` hook into a line per tool call. The first append is
-    /// worth surfacing, because text entering the model's context from
-    /// outside the conversation is not otherwise visible anywhere; the
-    /// hundredth is not. Repeats are dropped to the log instead.
-    ///
-    /// Only [`HookOutcome::AppendedContext`] is deduplicated. A warning, a
-    /// block and a rewrite are reported every time: those describe something
-    /// that varies per call, and swallowing the second one would hide the
-    /// event that mattered.
+    /// Hooks whose [`HookOutcome::AppendedContext`] was already reported, by
+    /// event and handler. A context hook appends on every match, so only the
+    /// first is shown and repeats go to the log. Warnings, blocks and
+    /// rewrites vary per call and are always reported.
     appended: Mutex<HashSet<(&'static str, String)>>,
     backend: Mutex<Option<Arc<dyn HookBackend>>>,
     policy: RwLock<Policy>,
