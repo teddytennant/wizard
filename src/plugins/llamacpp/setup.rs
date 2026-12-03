@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 
 use crate::config::Config;
-use crate::hardware::GgufModel;
+use crate::platform::hardware::GgufModel;
 use crate::progress::Progress;
 
 /// GitHub repo serving prebuilt llama.cpp releases.
@@ -257,7 +257,7 @@ pub async fn install_llama_server(progress: &dyn Progress) -> Result<PathBuf> {
 /// Candidate release-asset variants for this machine, preferred first.
 fn asset_variants() -> Vec<String> {
     asset_variants_for(std::env::consts::OS, std::env::consts::ARCH, || {
-        crate::hardware::has_gpu() && vulkan_loader_present()
+        crate::platform::hardware::has_gpu() && vulkan_loader_present()
     })
 }
 

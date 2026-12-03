@@ -372,9 +372,9 @@ fn remote_env(store: &Triggers) -> Result<String, String> {
 /* ---------------------------------------------------------------------- */
 
 fn desktop(args: &str, root: &Path) -> Result<String, String> {
-    match (args, crate::desktop_app::available()) {
+    match (args, crate::platform::desktop_app::available()) {
         ("open", true) => {
-            crate::desktop_app::open(Some(root)).map_err(|e| format!("{e:#}"))?;
+            crate::platform::desktop_app::open(Some(root)).map_err(|e| format!("{e:#}"))?;
             Ok(format!("opened Wizard GUI in {}", root.display()))
         }
         ("", true) => Ok(format!(
@@ -386,7 +386,7 @@ fn desktop(args: &str, root: &Path) -> Result<String, String> {
             "This wizard was built without Wizard GUI, the desktop app, and no installed copy was found. \
              A release binary carries it; or get the app from {}. It is not a handoff of this session: \
              it starts its own, and /resume there continues this one.",
-            crate::desktop_app::RELEASES
+            crate::platform::desktop_app::RELEASES
         )),
         _ => Err("usage: /desktop [open]".into()),
     }

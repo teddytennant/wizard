@@ -231,7 +231,7 @@ pub fn check_credentials_file(path: &Path) -> Check {
     if !path.exists() {
         return Check::skip(label, format!("{} absent (no stored keys)", path.display()));
     }
-    let count = match crate::credentials::parse_strict(path) {
+    let count = match crate::platform::credentials::parse_strict(path) {
         Ok(count) => count,
         Err(err) => return Check::fail(label, format!("{err:#}")),
     };
@@ -567,7 +567,7 @@ pub fn check_gateway(config: &Config) -> Vec<Check> {
     let mut checks = Vec::new();
     let kind = config.gateway.kind;
     let token_in_credentials =
-        crate::credentials::get("telegram").is_some_and(|t| !t.trim().is_empty());
+        crate::platform::credentials::get("telegram").is_some_and(|t| !t.trim().is_empty());
     let env_name = config.gateway.token_env();
     let token_in_env = std::env::var(env_name)
         .ok()
@@ -746,7 +746,7 @@ async fn check_provider(provider: &ProviderConfig) -> Check {
     let label = format!("provider {}", provider.name);
     if let Some(env) = &provider.api_key_env
         && !std::env::var(env).is_ok_and(|value| !value.trim().is_empty())
-        && crate::credentials::get(&provider.name).is_none()
+        && crate::platform::credentials::get(&provider.name).is_none()
     {
         return Check::skip(label, format!("${env} not set and no stored key"));
     }
@@ -883,7 +883,7 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
         )),
     }
 
-    if let Ok(path) = crate::credentials::path() {
+    if let Ok(path) = crate::platform::credentials::path() {
         checks.push(check_credentials_file(&path));
     }
 
@@ -1324,7 +1324,7 @@ pub fn write_bundle_with(
     members.push("README.txt".to_string());
 
     let manifest = serde_json::json!({
-        "wizard_version": crate::update::current_version(),
+        "wizard_version": crate::platform::update::current_version(),
         "wizard_commit": build_commit(wizard_dir),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -2729,7 +2729,7 @@ mod tests {
         // Without a stored telegram token this is a skip. We cannot force
         // credentials::get to miss if the real home has a token, so only
         // assert the none/no-token path when get returns None.
-        if crate::credentials::get("telegram").is_none() {
+        if crate::platform::credentials::get("telegram").is_none() {
             let checks = check_gateway(&config);
             assert_eq!(checks.len(), 1);
             assert_eq!(checks[0].status, Status::Skip, "{}", checks[0].detail);
@@ -2951,7 +2951,7 @@ mod tests {
         // Version and commit travel with the bundle.
         let manifest = std::fs::read_to_string(bundle.dir.join("manifest.json")).unwrap();
         assert!(
-            manifest.contains(crate::update::current_version()),
+            manifest.contains(crate::platform::update::current_version()),
             "{manifest}"
         );
         assert!(manifest.contains("\"wizard_commit\""), "{manifest}");

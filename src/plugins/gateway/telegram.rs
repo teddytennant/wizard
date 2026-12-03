@@ -125,7 +125,7 @@ impl Telegram {
     /// actionable error naming both sources and onboarding.
     pub fn connect(config: &GatewayConfig) -> Result<Self> {
         let env_name = config.token_env();
-        let token = crate::credentials::get(crate::credentials::GATEWAY_TOKEN)
+        let token = crate::platform::credentials::get(crate::platform::credentials::GATEWAY_TOKEN)
             .filter(|t| !t.trim().is_empty())
             .or_else(|| {
                 std::env::var(env_name)

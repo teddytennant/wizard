@@ -20,18 +20,13 @@ pub mod cli_compat;
 pub mod cloudroute;
 pub mod commands;
 pub mod config;
-pub mod credentials;
 pub mod decisions;
-pub mod desktop_app;
 pub mod dispatch;
-pub mod doctor;
 pub mod entrypoint;
 pub mod event;
 pub mod evolve;
 pub mod fuse;
 pub mod gates;
-pub mod git_util;
-pub mod hardware;
 pub mod harness;
 pub mod headless;
 pub mod hooks;
@@ -41,7 +36,6 @@ pub mod import_claude;
 pub mod instructions;
 pub mod kernel;
 pub mod llm;
-pub mod logging;
 pub mod mcp;
 pub mod memory;
 pub mod minihttp;
@@ -69,15 +63,12 @@ pub mod skin;
 pub mod subscription_usage;
 pub mod sync;
 pub mod teleport;
-pub(crate) mod text;
 pub mod theme;
 pub mod token_profile;
 pub mod tools;
 pub mod transcript;
 pub mod trigger;
-pub mod trust;
 pub mod ui;
-pub mod update;
 pub mod usage;
 pub mod usersettings;
 pub mod vim;
@@ -250,9 +241,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // release binaries; this unpacks it if needed and starts it.
     if let Some(cli::Command::Gui { path, native: _ }) = &cli.command {
         if *path {
-            return desktop_app::print_path().map(|()| 0);
+            return platform::desktop_app::print_path().map(|()| 0);
         }
-        return desktop_app::open(cli.cwd.as_deref()).map(|()| 0);
+        return platform::desktop_app::open(cli.cwd.as_deref()).map(|()| 0);
     }
 
     // ACP server: an editor drives Wizard over stdin/stdout, so it must not
@@ -306,7 +297,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return update::run(*check, to.clone(), *force, *rollback).await;
+        return platform::update::run(*check, to.clone(), *force, *rollback).await;
     }
 
     // Config/skills sync: `wizard sync` packs and pulls signed bundles of
@@ -328,7 +319,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return doctor::run(bundle).await;
+        return platform::doctor::run(bundle).await;
     }
 
     // Schedule CRUD and the scheduler daemon are config-independent too:
@@ -627,8 +618,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // before the TUI takes the alternate screen, then refresh the cache in
         // the background (fire-and-forget, so it never delays the TUI).
         // Sovereign is headless and skips both (handled in the match below).
-        update::print_startup_notice(&config.update);
-        update::maybe_check_on_startup(&config.update).await;
+        platform::update::print_startup_notice(&config.update);
+        platform::update::maybe_check_on_startup(&config.update).await;
         return run_interactive(config, cli, first_run).await;
     }
 
@@ -640,8 +631,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
 
     match config.mode {
         Mode::Genie => {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
         // `/sovereign` in the TUI saves the mode, so a saved sovereign is not a
@@ -655,8 +646,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
                 std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             ) =>
         {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
         Mode::Sovereign => headless::run(config, cli).await,
@@ -665,8 +656,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // it is the TUI, in chat mode.
         Mode::Chat if cli.prompt.is_some() => headless::run(config, cli).await,
         Mode::Chat => {
-            update::print_startup_notice(&config.update);
-            update::maybe_check_on_startup(&config.update).await;
+            platform::update::print_startup_notice(&config.update);
+            platform::update::maybe_check_on_startup(&config.update).await;
             run_interactive(config, cli, first_run).await
         }
     }
@@ -817,7 +808,7 @@ fn full_look(skin: Option<skin::Skin>) -> Option<skin::Skin> {
 /// `--bundle` flag; `None` otherwise.
 ///
 /// Split out of [`run`] so the wiring from the parsed flag to
-/// [`doctor::run_bundle`] is unit-testable: [`run`] itself probes every
+/// [`platform::doctor::run_bundle`] is unit-testable: [`run`] itself probes every
 /// configured provider over the network and writes under `~/.wizard`, so no
 /// test can call it. `wizard doctor --bundle` shipped dead once already
 /// (the subcommand was a unit variant and clap rejected the flag), and the
@@ -1043,14 +1034,14 @@ mod tests {
     #[test]
     fn doctor_subcommand_routes_bundle_to_the_bundle_run() {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
-        // reach doctor::run_bundle. The flag used to be invisible to clap, so
+        // reach platform::doctor::run_bundle. The flag used to be invisible to clap, so
         // the bundle was only reachable through an undocumented env var.
         assert_eq!(doctor_request(&parse(&["wizard", "doctor"])), Some(false));
         assert_eq!(
             doctor_request(&parse(&["wizard", "doctor", "--bundle"])),
             Some(true)
         );
-        assert!(doctor::bundle_requested(true));
+        assert!(platform::doctor::bundle_requested(true));
         // Any other invocation is not a doctor run at all.
         assert_eq!(doctor_request(&parse(&["wizard", "agents"])), None);
         assert_eq!(doctor_request(&parse(&["wizard"])), None);

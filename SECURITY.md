@@ -151,7 +151,7 @@ The recommended install is `curl | bash`, and you should be honest with yourself
 
 Releases are signed with [minisign](https://jedisct1.github.io/minisign/) (ed25519 over a blake2b-512 prehash of the file). The signed file is `checksums.txt`, and every asset is verified against it, so one signature covers the release: a tarball that matches a digest in a `checksums.txt` that carries a valid signature is the release key's tarball.
 
-**The public key lives at [`wizard-release.pub`](wizard-release.pub) in this repository.** The same key line is compiled into the binary (`src/update.rs` reads that exact file with `include_str!`) and inlined in `install.sh`, and a test asserts the two copies have not drifted. Verify a release by hand with:
+**The public key lives at [`wizard-release.pub`](wizard-release.pub) in this repository.** The same key line is compiled into the binary (`src/platform/update.rs` reads that exact file with `include_str!`) and inlined in `install.sh`, and a test asserts the two copies have not drifted. Verify a release by hand with:
 
 ```bash
 minisign -Vm checksums.txt -x checksums.txt.minisig -P "$(grep -v '^untrusted comment:' wizard-release.pub)"

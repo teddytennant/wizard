@@ -224,7 +224,7 @@ enum Includes {
     /// The user's own global `~/.wizard/WIZARD.md`: they wrote it, so
     /// `@../notes/house-style.md` and `@/home/me/standards/rust.md` are them
     /// asking for their own files and confinement would only break them for
-    /// no gain. This is the rule `crate::trust` already applies to the global
+    /// no gain. This is the rule `crate::platform::trust` already applies to the global
     /// `~/.wizard/hooks.toml`, for the same reason.
     Free,
 }

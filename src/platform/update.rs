@@ -70,8 +70,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, UpdateConfig};
 use crate::platform::exe_swap;
 use crate::platform::paths;
+use crate::platform::text::hex_lower;
 use crate::platform::toolchain;
-use crate::text::hex_lower;
 use crate::usage::unix_now;
 
 /// GitHub repo serving Wizard releases. `[update].repo` overrides this for the
@@ -773,7 +773,7 @@ fn required_digest(checksums: &str, asset: &str) -> Result<String> {
 /// published at the repository root. A binary trusts exactly this key: there is
 /// no config key, environment variable, or flag that adds another one or skips
 /// the check.
-const RELEASE_PUBLIC_KEY: &str = include_str!("../wizard-release.pub");
+const RELEASE_PUBLIC_KEY: &str = include_str!("../../wizard-release.pub");
 
 /// What `wizard-release.pub` holds in a checkout whose release keypair has not
 /// been generated yet. Detected only so the refusal names the real cause
@@ -1876,7 +1876,7 @@ pub fn print_startup_notice(cfg: &UpdateConfig) {
 mod tests {
     #[test]
     fn the_binary_aur_package_installs_every_look_a_release_ships() {
-        let pkgbuild = include_str!("../contrib/aur/wizard-bin/PKGBUILD");
+        let pkgbuild = include_str!("../../contrib/aur/wizard-bin/PKGBUILD");
         for look in super::LOOK_BINS {
             assert!(
                 pkgbuild.contains(look),
@@ -2919,8 +2919,11 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         // That leaves the wiring itself unproven, and the wiring is the whole
         // fix: verifying the signature and then not asking what it was for is
         // exactly the state this replaces. Pinned from the source.
-        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/update.rs"))
-            .expect("this file");
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/platform/update.rs"
+        ))
+        .expect("this file");
         let body = source
             .split_once("fn verify_release_signature")
             .expect("the entry point exists")

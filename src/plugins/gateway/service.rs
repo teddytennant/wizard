@@ -92,13 +92,16 @@ impl TokenPlan {
         match self {
             TokenPlan::Stored => Ok(None),
             TokenPlan::AdoptFromEnv { var, token } => {
-                crate::credentials::store(crate::credentials::GATEWAY_TOKEN, &token)
-                    .context("storing the Telegram bot token for the service to read")?;
+                crate::platform::credentials::store(
+                    crate::platform::credentials::GATEWAY_TOKEN,
+                    &token,
+                )
+                .context("storing the Telegram bot token for the service to read")?;
                 Ok(Some(format!(
                     "copied the bot token from ${var} into {} (mode 0600) — a background \
                      service inherits no environment, and a token in a unit file would be \
                      world-readable",
-                    crate::credentials::path()
+                    crate::platform::credentials::path()
                         .map(|path| path.display().to_string())
                         .unwrap_or_else(|_| "~/.wizard/credentials.toml".to_string())
                 )))
@@ -138,7 +141,7 @@ fn preflight() -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let var = config.gateway.token_env().to_string();
     let plan = token_plan(
-        crate::credentials::get(crate::credentials::GATEWAY_TOKEN).as_deref(),
+        crate::platform::credentials::get(crate::platform::credentials::GATEWAY_TOKEN).as_deref(),
         std::env::var(&var).ok().as_deref(),
         &var,
     );

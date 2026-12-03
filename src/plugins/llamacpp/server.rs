@@ -32,7 +32,7 @@ use crate::progress::Progress;
 // RAM headroom beyond the raw weights (KV cache, compute buffers) demanded by
 // the preflight fit check in [`ensure_running`]. It lives with the tier table
 // because the two have to be sized against the same number.
-use crate::hardware::FIT_HEADROOM_GB;
+use crate::platform::hardware::FIT_HEADROOM_GB;
 
 /// Context window passed to a spawned server (`--ctx-size`). Sized so the
 /// agent's compaction threshold (48 kB of history ≈ 12k tokens) plus the
@@ -144,7 +144,7 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
     // machines [`spawn`] offloads layers to VRAM, but the model is still
     // staged through system memory during load. Undetectable RAM or an
     // unknown model size skips the check.
-    if let Some(ram_gb) = crate::hardware::usable_ram_gb()
+    if let Some(ram_gb) = crate::platform::hardware::usable_ram_gb()
         && let Some(model_gb) = model_size_gb(Path::new(gguf))
         && !model_fits(model_gb, ram_gb)
     {
@@ -157,7 +157,7 @@ pub async fn ensure_running(provider: &ProviderConfig, progress: &dyn Progress) 
         let tier = Path::new(gguf)
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(crate::hardware::gguf_tier_for_file);
+            .and_then(crate::platform::hardware::gguf_tier_for_file);
         match tier {
             Some(tier) => super::setup::download_gguf(tier, Path::new(gguf), progress)
                 .await
@@ -243,7 +243,7 @@ pub async fn wait_ready(
 /// OpenAI-style tool calling; without it `/v1/chat/completions` rejects
 /// requests that carry tools. When `gpu` is set the model is offloaded to the
 /// GPU ([`GPU_OFFLOAD_ALL`]): the local model tier is sized to GPU VRAM
-/// ([`crate::hardware::suggest_gguf`]), so a VRAM-tiered model must run on the
+/// ([`crate::platform::hardware::suggest_gguf`]), so a VRAM-tiered model must run on the
 /// GPU — left on the CPU it loads entirely into RAM and a large model OOMs the
 /// host during startup.
 fn server_args(gguf_path: &str, port: u16, gpu: bool) -> Vec<String> {
@@ -282,14 +282,14 @@ fn fit_failure_message(gguf: &str, model_gb: u64, ram_gb: u64) -> String {
         "the model {gguf} is ~{model_gb} GB but this machine has only {ram_gb} GB of usable \
          RAM, so llama-server would be killed loading it"
     );
-    match crate::hardware::largest_tier_fitting(ram_gb, FIT_HEADROOM_GB) {
+    match crate::platform::hardware::largest_tier_fitting(ram_gb, FIT_HEADROOM_GB) {
         Some(tier) => format!(
             "{head}; run `wizard --onboard` and pick {} (~{} GB, the largest tier that fits), \
              or point `gguf_path` in ~/.wizard/config.toml at a model that does",
             tier.name, tier.approx_gb
         ),
         None => {
-            let smallest = crate::hardware::smallest_gguf_tier();
+            let smallest = crate::platform::hardware::smallest_gguf_tier();
             format!(
                 "{head}. Even the smallest local tier ({}, ~{} GB) needs about {} GB free, so \
                  local inference will not work on this machine: run `wizard --onboard` and pick \
@@ -304,7 +304,7 @@ fn fit_failure_message(gguf: &str, model_gb: u64, ram_gb: u64) -> String {
 }
 
 /// Approximate size of the model at `path` in GB: the file's real size when
-/// it exists, else the known tier's [`crate::hardware::GgufModel::approx_gb`]
+/// it exists, else the known tier's [`crate::platform::hardware::GgufModel::approx_gb`]
 /// when the file name matches one. `None` for unknown missing files.
 fn model_size_gb(path: &Path) -> Option<u64> {
     if let Ok(meta) = std::fs::metadata(path) {
@@ -313,7 +313,7 @@ fn model_size_gb(path: &Path) -> Option<u64> {
     let tier = path
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(crate::hardware::gguf_tier_for_file)?;
+        .and_then(crate::platform::hardware::gguf_tier_for_file)?;
     Some(tier.approx_gb)
 }
 
@@ -322,7 +322,7 @@ fn model_size_gb(path: &Path) -> Option<u64> {
 /// in [`wait_ready`] so the user sees the actual failure, not just a path.
 /// `gguf` is the model that was loading, when the caller knows it.
 fn diagnose(log: &Path, gguf: Option<&str>) -> String {
-    diagnose_with(log, gguf, crate::hardware::usable_ram_gb())
+    diagnose_with(log, gguf, crate::platform::hardware::usable_ram_gb())
 }
 
 /// Testable core of [`diagnose`]: `ram_gb` is this machine's usable RAM.
@@ -368,7 +368,7 @@ fn failing_model_gb(path: &Path) -> Option<u64> {
     let tier = path
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(crate::hardware::gguf_tier_for_file);
+        .and_then(crate::platform::hardware::gguf_tier_for_file);
     match tier {
         Some(tier) => Some(tier.approx_gb),
         None => model_size_gb(path),
@@ -393,7 +393,8 @@ fn oom_hint(failing_gb: Option<u64>, ram_gb: Option<u64>) -> String {
         // still the right place to look.
         return format!("{LEAD}; run `wizard --onboard` to pick a smaller model");
     };
-    match crate::hardware::largest_tier_fitting_below(ram_gb, FIT_HEADROOM_GB, failing_gb) {
+    match crate::platform::hardware::largest_tier_fitting_below(ram_gb, FIT_HEADROOM_GB, failing_gb)
+    {
         Some(tier) => {
             let why = match failing_gb {
                 Some(gb) => format!("the largest tier smaller than the ~{gb} GB model that failed"),
@@ -407,7 +408,7 @@ fn oom_hint(failing_gb: Option<u64>, ram_gb: Option<u64>) -> String {
         // Nothing *smaller* fits, which hides two very different machines.
         None => {
             let fits_anything =
-                crate::hardware::largest_tier_fitting(ram_gb, FIT_HEADROOM_GB).is_some();
+                crate::platform::hardware::largest_tier_fitting(ram_gb, FIT_HEADROOM_GB).is_some();
             match failing_gb {
                 // Tiers do fit this machine; the model that died was simply at
                 // or below the smallest one. Saying "local inference will not
@@ -495,7 +496,11 @@ pub fn spawn(binary: &Path, gguf_path: &str, port: u16) -> Result<u32> {
         .with_context(|| format!("opening {}", log_path.display()))?;
     let mut command = std::process::Command::new(binary);
     command
-        .args(server_args(gguf_path, port, crate::hardware::has_gpu()))
+        .args(server_args(
+            gguf_path,
+            port,
+            crate::platform::hardware::has_gpu(),
+        ))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().context("duplicating log handle")?)
         .stderr(log);
@@ -867,10 +872,11 @@ mod tests {
         // the disagreement can only live below it: under 5 GB nothing in the
         // table fits, and there the contract is not "the suggestion runs" but
         // "the suggestion is the floor and nothing is claimed to fit".
-        let floor = crate::hardware::smallest_gguf_tier();
+        let floor = crate::platform::hardware::smallest_gguf_tier();
         for gb in 0..=64 {
-            let tier = crate::hardware::suggest_gguf_model(gb);
-            let anything_fits = crate::hardware::largest_tier_fitting(gb, FIT_HEADROOM_GB);
+            let tier = crate::platform::hardware::suggest_gguf_model(gb);
+            let anything_fits =
+                crate::platform::hardware::largest_tier_fitting(gb, FIT_HEADROOM_GB);
             if anything_fits.is_none() {
                 assert!(
                     gb < floor.approx_gb + FIT_HEADROOM_GB,
@@ -894,7 +900,7 @@ mod tests {
         // existed the smallest model was 6 GB, so 6 + 2 > 7 refused the only
         // thing on offer and told the user to pick something smaller than the
         // smallest thing. It now resolves to a model it can actually load.
-        let tier = crate::hardware::suggest_gguf_model(7);
+        let tier = crate::platform::hardware::suggest_gguf_model(7);
         assert!(
             model_fits(tier.approx_gb, 7),
             "{} (~{} GB) still does not fit an 8 GB laptop",
@@ -902,7 +908,7 @@ mod tests {
             tier.approx_gb
         );
         // And the file it names is one Wizard knows how to download.
-        assert!(crate::hardware::gguf_tier_for_file(tier.file).is_some());
+        assert!(crate::platform::hardware::gguf_tier_for_file(tier.file).is_some());
     }
 
     #[test]
@@ -1110,7 +1116,7 @@ mod tests {
         // A 24 GB machine that was loading the largest tier. The fit table
         // admits that tier here (20 + 2 <= 24), which is exactly why it was
         // downloaded and started and exactly why it must not be the advice.
-        let biggest = crate::hardware::GGUF_TIERS[0];
+        let biggest = crate::platform::hardware::GGUF_TIERS[0];
         let path = dir.path().join(biggest.file);
         // Deliberately a stub: the real file is ~21 GiB and the ceiling must
         // not depend on the bytes being there. It also pins the scale fix:
@@ -1144,7 +1150,7 @@ mod tests {
         // on disk says. The 35B's real download is ~21.4 GiB against an
         // `approx_gb` of 20, and comparing a measured 21 against the table's
         // 20 let the tier that just died back into the recommendation.
-        let biggest = crate::hardware::GGUF_TIERS[0];
+        let biggest = crate::platform::hardware::GGUF_TIERS[0];
         let known = dir.path().join(biggest.file);
         std::fs::write(&known, b"stub").expect("write stub");
         assert_eq!(failing_model_gb(&known), Some(biggest.approx_gb));

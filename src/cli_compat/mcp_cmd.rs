@@ -500,7 +500,8 @@ async fn list(store: &Store) -> Result<i32> {
     }
     println!("Checking MCP server health\u{2026}\n");
     let trusted = crate::claude_dir::mcp::project_trusted(&store.project);
-    let refused = crate::trust::status(&store.project) == crate::trust::Status::Denied;
+    let refused =
+        crate::platform::trust::status(&store.project) == crate::platform::trust::Status::Denied;
     let approvals = std::sync::Arc::new(Approvals::read(&store.project));
     let mut tasks = tokio::task::JoinSet::new();
     let entries: Vec<std::sync::Arc<Entry>> =
@@ -546,7 +547,8 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
     .await;
     println!("{name}:");
     println!("  Scope: {}", entry.origin.describe());
-    let refused = crate::trust::status(&store.project) == crate::trust::Status::Denied;
+    let refused =
+        crate::platform::trust::status(&store.project) == crate::platform::trust::Status::Denied;
     println!("  Status: {}", state.line(refused));
     match &state {
         Health::Failed(why) => println!("  Issue: {why}"),
@@ -677,7 +679,7 @@ pub async fn run(cmd: McpCmd) -> Result<i32> {
         }
         McpCmd::ResetProjectChoices => {
             let root = std::env::current_dir()?;
-            let was = crate::trust::forget(&root)?;
+            let was = crate::platform::trust::forget(&root)?;
             println!(
                 "{}",
                 if was {

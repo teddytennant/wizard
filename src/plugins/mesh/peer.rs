@@ -71,7 +71,7 @@ pub fn store_path(wizard_dir: &Path) -> PathBuf {
 
 /// The recorded human decision about one peer.
 ///
-/// Shaped after [`crate::trust::Status`], which answers the same question for
+/// Shaped after [`crate::platform::trust::Status`], which answers the same question for
 /// project files: a decision, made by a person, recorded on disk, defaulting
 /// to no. The difference is that a project's decision has two answers and an
 /// "unknown"; a peer's has three real answers, because [`Trust::Blocked`] must

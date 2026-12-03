@@ -25,7 +25,7 @@ use crate::llm::provider::LlmProvider;
 use crate::llm::registry;
 // Every directory under `~/.wizard` is private state: session JSONLs carry
 // full tool output, `logs/` carries traces, `credentials.toml` carries API
-// keys. The mode used to be set only as a side effect of `crate::credentials`
+// keys. The mode used to be set only as a side effect of `crate::platform::credentials`
 // writing a key, so an install that never stored one (a local-provider-only
 // setup) left the whole tree at the user's umask, world-readable on most
 // distros. `create_private_dir` creates it private instead, and tightens an
@@ -275,7 +275,7 @@ impl GatewayConfig {
 /// sides of the plugin boundary — `wizard doctor` is core, `wizard gateway
 /// setup` is the plugin. They have to say the same sentence, or an operator
 /// hears the warning once and is reassured by its absence the second time.
-/// Same move [`crate::text::is_invisible`] made when its callers ended up on
+/// Same move [`crate::platform::text::is_invisible`] made when its callers ended up on
 /// both sides of the mesh.
 ///
 /// It takes a slice rather than a [`GatewayConfig`] because one of those
@@ -512,7 +512,7 @@ pub fn resolve_search_backend(configured: &str, xai_credentials: bool) -> String
 /// three places, in the same order, the search tools look.
 pub fn xai_search_credentials() -> bool {
     let signed_in = crate::llm::xai_oauth::token_path().is_ok_and(|path| path.exists());
-    let stored = crate::credentials::get("xai").is_some_and(|key| !key.trim().is_empty());
+    let stored = crate::platform::credentials::get("xai").is_some_and(|key| !key.trim().is_empty());
     let env = std::env::var(crate::llm::xai_oauth::DEFAULT_KEY_ENV)
         .is_ok_and(|key| !key.trim().is_empty());
     signed_in || stored || env
@@ -1087,7 +1087,7 @@ impl ProviderConfig {
         self.resolved_key_from(
             default_env,
             |name| std::env::var(name).ok(),
-            crate::credentials::get,
+            crate::platform::credentials::get,
         )
     }
 

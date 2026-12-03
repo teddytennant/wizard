@@ -2,7 +2,7 @@
 //!
 //! A server entry is a command to run, so a `.mcp.json` that arrives with a
 //! `git clone` is held back until the project is trusted: the same decision
-//! `crate::trust` records for the project's hooks, or `WIZARD_TRUST_PROJECT`.
+//! `crate::platform::trust` records for the project's hooks, or `WIZARD_TRUST_PROJECT`.
 //! The file is part of what that decision covers, so editing it asks again.
 //! Plugin servers come from something the user installed or named with
 //! `--plugin-dir`, so they load.
@@ -50,7 +50,7 @@ fn cli_servers() -> (Vec<McpServerConfig>, Vec<String>) {
 }
 
 /// The same decision that runs the project's hooks: approved with this
-/// `.mcp.json` as it is now, or [`crate::trust::TRUST_ENV`] for a project
+/// `.mcp.json` as it is now, or [`crate::platform::trust::TRUST_ENV`] for a project
 /// nobody has said no to.
 pub(crate) fn project_trusted(project_root: &Path) -> bool {
     approved_servers(project_root).is_some()
@@ -60,11 +60,12 @@ pub(crate) fn project_trusted(project_root: &Path) -> bool {
 /// it was made on rather than from a later read of the file. `None` when the
 /// project is not trusted.
 fn approved_servers(project_root: &Path) -> Option<Vec<McpServerConfig>> {
-    let crate::trust::Gate::Allowed(surface) = crate::trust::gate(project_root) else {
+    let crate::platform::trust::Gate::Allowed(surface) = crate::platform::trust::gate(project_root)
+    else {
         return None;
     };
     let json = surface
-        .contents_of(crate::trust::PROJECT_MCP_FILE)
+        .contents_of(crate::platform::trust::PROJECT_MCP_FILE)
         .and_then(|bytes| serde_json::from_slice(bytes).ok());
     Some(json.map_or_else(Vec::new, |json| {
         crate::import_claude::parse_mcp_servers(&json).0

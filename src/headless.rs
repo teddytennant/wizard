@@ -558,7 +558,7 @@ fn skipped_mcp_line(pending: &[String]) -> Option<String> {
          in .claude/settings.local.json.",
         pending.len(),
         pending.join(", "),
-        crate::trust::TRUST_ENV,
+        crate::platform::trust::TRUST_ENV,
     ))
 }
 
@@ -767,7 +767,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // A sovereign run is headless, not necessarily unattended: `wizard -p
     // "..."` in a terminal has a human in front of it, and `Console::Owned` is
     // exactly the declaration for that. It is only permission, not a promise
-    // that a terminal exists: `crate::trust::can_ask` still requires a tty on
+    // that a terminal exists: `crate::platform::trust::can_ask` still requires a tty on
     // both ends and this process in the foreground, so `echo x | wizard -p`,
     // a systemd unit, and a CI job all refuse without blocking on a pipe.
     //
@@ -776,9 +776,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Those runs take the ordinary unattended path (refuse, say so on stderr,
     // and name WIZARD_TRUST_PROJECT as the way through).
     let refusal = if cli.output_format == crate::output::OutputFormat::Text {
-        crate::trust::preflight(&project_root)
+        crate::platform::trust::preflight(&project_root)
     } else {
-        crate::trust::unattended_refusal(&project_root)
+        crate::platform::trust::unattended_refusal(&project_root)
     };
     // Before the spinner and the sink exist, so stderr is still plain.
     if let Some(why) = refusal {

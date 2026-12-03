@@ -308,7 +308,10 @@ fn registry() -> String {
 
 pub(crate) fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent(format!("wizard/{}", crate::update::current_version()))
+        .user_agent(format!(
+            "wizard/{}",
+            crate::platform::update::current_version()
+        ))
         .timeout(Duration::from_secs(60))
         .build()
         .context("building the HTTP client")

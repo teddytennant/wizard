@@ -427,7 +427,7 @@ impl EventBus {
                     });
                 }
                 Err(panic) => {
-                    let message = crate::text::panic_message(&*panic);
+                    let message = crate::platform::text::panic_message(&*panic);
                     tracing::error!(
                         event = event.name(),
                         plugin = %plugin,

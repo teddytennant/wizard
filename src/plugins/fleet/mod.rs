@@ -28,7 +28,7 @@
 //! subcommand's body is a service rather than a slash command.
 //!
 //! Nothing in core reaches in here. What it leans on going the other way is
-//! all core and stays there: [`crate::git_util`] for worktree and ref
+//! all core and stays there: [`crate::platform::git`] for worktree and ref
 //! plumbing, [`crate::progress::fleet_bars`] for the per-slot spinners, and
 //! `[fleet]` in `config.toml` ([`crate::config::FleetConfig`]) for the
 //! watchdog budget and the synthesis switch. That last one follows `[web]`:
@@ -56,7 +56,7 @@ use tokio::sync::mpsc;
 use crate::agent::{Agent, AgentEvent, PlanVerdict, build_headless_agent};
 use crate::cli::FleetCmd;
 use crate::config::Config;
-use crate::git_util as git;
+use crate::platform::git;
 
 /// Supervision tick: reap children, enforce the watchdog, claim tasks,
 /// check the stop sentinel, touch the heartbeat.

@@ -144,7 +144,7 @@ fn announce(connection: &ConnectionTo<Client>, method: &str, url: &str) -> Resul
 fn api_key(meta: &serde_json::Map<String, Value>) -> Result<ProviderConfig, acp::Error> {
     let provider = api_key_provider(meta)?;
     let key = meta_str(meta, "apiKey").unwrap_or_default();
-    crate::credentials::store(&provider.name, key).map_err(internal)?;
+    crate::platform::credentials::store(&provider.name, key).map_err(internal)?;
     Ok(provider)
 }
 

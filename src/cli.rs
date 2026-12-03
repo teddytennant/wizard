@@ -27,7 +27,7 @@ fn parse_max_hours(raw: &str) -> Result<f64, String> {
 
 /// Wizard, the fastest agent in your terminal.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "wizard", version = crate::update::display_version(), about, long_about = None, subcommand_precedence_over_arg = true)]
+#[command(name = "wizard", version = crate::platform::update::display_version(), about, long_about = None, subcommand_precedence_over_arg = true)]
 pub struct Cli {
     /// Personality mode: genie (interactive TUI), sovereign (autonomous), or
     /// chat (conversation with web search, no project tools).

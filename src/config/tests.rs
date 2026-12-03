@@ -614,7 +614,7 @@ fn gateway_defaults_to_none_and_round_trips() {
 /// interleaved writer and fail for reasons that have nothing to do with
 /// precedence. The on-disk half of the contract is covered where it
 /// belongs and without sharing: the `store_get_remove_round_trip` and
-/// `stored_file_is_0600` tests in `crate::credentials` both run against a
+/// `stored_file_is_0600` tests in `crate::platform::credentials` both run against a
 /// tempdir of their own.
 #[test]
 fn the_env_var_wins_over_a_stored_provider_key() {
@@ -1793,7 +1793,7 @@ fn a_group_id_in_the_allow_list_is_warned_about_and_a_direct_chat_is_not() {
         config.gateway.allowed_chat_ids = vec![-1001234567890];
         config
     };
-    let check = crate::doctor::check_gateway_allow_list(&config);
+    let check = crate::platform::doctor::check_gateway_allow_list(&config);
     assert!(check.detail.contains(&warning), "{}", check.detail);
 
     assert_eq!(group_chat_warning(&[123, 456]), None);

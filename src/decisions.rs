@@ -84,7 +84,7 @@ fn resolve_key(config: &DecisionsConfig, default_env: &str) -> Option<String> {
     let env = config.api_key_env.as_deref().unwrap_or(default_env);
     std::env::var(env)
         .ok()
-        .or_else(|| crate::credentials::get(&config.provider))
+        .or_else(|| crate::platform::credentials::get(&config.provider))
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty())
 }

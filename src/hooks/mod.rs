@@ -4,7 +4,7 @@
 //!
 //! Hooks are declared in `~/.wizard/hooks.toml` and
 //! `<project>/.wizard/hooks.toml` (project hooks run after global ones, and
-//! only once the project is trusted, see [`crate::trust`]) and
+//! only once the project is trusted, see [`crate::platform::trust`]) and
 //! receive a JSON payload on stdin. Exit 0 continues — depending on the
 //! event, stdout may rewrite tool arguments or append extra context. Exit 2
 //! blocks, with stderr as the reason. Any other exit code, a timeout, or a
@@ -86,7 +86,7 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
 
 /// Load hook definitions for a project: global `~/.wizard/hooks.toml` first,
 /// then `<project>/.wizard/hooks.toml` appended after it, the latter only
-/// when the project is trusted ([`crate::trust`]).
+/// when the project is trusted ([`crate::platform::trust`]).
 ///
 /// This is the single funnel every surface goes through (TUI, sovereign,
 /// gateway, GUI, fleet), so the trust gate lives here rather than at the four
@@ -98,7 +98,7 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
 /// TUI owns the terminal in raw mode behind the alternate screen and a blocking
 /// stdin read would freeze the whole app, so an undecided project is refused
 /// rather than asked about. The question is settled once, earlier, by the
-/// surface that still owns its terminal (`crate::trust::preflight`); by the
+/// surface that still owns its terminal (`crate::platform::trust::preflight`); by the
 /// time anything gets here the answer is on record and this only reads it.
 pub fn load(project_root: &Path) -> Vec<HookDef> {
     let mut paths = Vec::new();
@@ -112,7 +112,7 @@ pub fn load(project_root: &Path) -> Vec<HookDef> {
     let mut defs = load_files(&paths);
     defs.extend(load_project(
         project_root,
-        crate::trust::env_trust(),
+        crate::platform::trust::env_trust(),
         &log_refusal,
     ));
     defs
@@ -129,7 +129,11 @@ pub fn load(project_root: &Path) -> Vec<HookDef> {
 /// `hooks.toml` alone. Project-owned files go through the trust gate once,
 /// here, and the bytes it approved are the bytes that are read.
 pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
-    load_specs_with(project_root, crate::trust::env_trust(), &log_refusal)
+    load_specs_with(
+        project_root,
+        crate::platform::trust::env_trust(),
+        &log_refusal,
+    )
 }
 
 fn load_specs_with(
@@ -150,15 +154,15 @@ fn load_specs_with(
         }
         Err(err) => tracing::warn!("could not resolve ~/.wizard for hooks: {err}"),
     }
-    let gate = crate::trust::gate_with_console_env(
+    let gate = crate::platform::trust::gate_with_console_env(
         project_root,
-        crate::trust::Console::Unavailable,
+        crate::platform::trust::Console::Unavailable,
         env_trusted,
     );
     let settings = match &gate {
-        crate::trust::Gate::Allowed(surface) => {
-            if let Some(raw) = surface.contents_of(crate::trust::PROJECT_HOOKS_FILE) {
-                let label = project_root.join(crate::trust::PROJECT_HOOKS_FILE);
+        crate::platform::trust::Gate::Allowed(surface) => {
+            if let Some(raw) = surface.contents_of(crate::platform::trust::PROJECT_HOOKS_FILE) {
+                let label = project_root.join(crate::platform::trust::PROJECT_HOOKS_FILE);
                 let label = label.display().to_string();
                 match std::str::from_utf8(raw) {
                     Ok(text) => match spec::parse_toml(text, &label) {
@@ -170,7 +174,7 @@ fn load_specs_with(
             }
             claude::load(project_root, claude::Trust::Approved(surface))
         }
-        crate::trust::Gate::Refused(why) => {
+        crate::platform::trust::Gate::Refused(why) => {
             report(why);
             claude::load(project_root, claude::Trust::Refused)
         }
@@ -247,16 +251,16 @@ pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
 /// every agent rebuild (`/model`, a provider switch, `/fusion`, crash
 /// recovery), and under the TUI that put a multi-line message straight onto
 /// the alternate screen with the terminal in raw mode, where a bare `\n`
-/// staircases the text across the frame. `crate::logging` is the sink that
+/// staircases the text across the frame. `crate::platform::logging` is the sink that
 /// exists precisely because nothing in this process may write to the terminal
 /// behind the TUI's back.
 ///
 /// A log line is not a notification, so it is not the only thing that happens:
 /// each surface says it once, itself, where its user is actually looking. The
 /// TUI settles the question before it takes the terminal
-/// (`crate::trust::preflight`) and puts any refusal in the transcript; the
+/// (`crate::platform::trust::preflight`) and puts any refusal in the transcript; the
 /// headless runner prints it before the spinner starts; the gateway and the
-/// GUI call `crate::trust::unattended_refusal` and put it in the operator's
+/// GUI call `crate::platform::trust::unattended_refusal` and put it in the operator's
 /// journal and the task's own stream. This is the per-rebuild trace underneath
 /// all of that.
 fn log_refusal(why: &str) {
@@ -279,25 +283,28 @@ type Report<'a> = &'a dyn Fn(&str);
 /// of the project it is working in, and what runs must be what was approved.
 ///
 /// The console declaration is hard-coded to
-/// [`crate::trust::Console::Unavailable`] and not a parameter, because there is
+/// [`crate::platform::trust::Console::Unavailable`] and not a parameter, because there is
 /// no caller for which it could be anything else: this is the funnel every
 /// surface shares, including the mid-turn rebuilds that run underneath a live
 /// TUI. `env_trusted` *is* a parameter so a test can say which side of the
 /// opt-in it is testing instead of inheriting the shell's.
 fn load_project(project_root: &Path, env_trusted: bool, report: Report<'_>) -> Vec<HookDef> {
-    match crate::trust::gate_with_console_env(
+    match crate::platform::trust::gate_with_console_env(
         project_root,
-        crate::trust::Console::Unavailable,
+        crate::platform::trust::Console::Unavailable,
         env_trusted,
     ) {
-        crate::trust::Gate::Allowed(surface) => {
-            match surface.contents_of(crate::trust::PROJECT_HOOKS_FILE) {
-                Some(raw) => parse_bytes(&project_root.join(crate::trust::PROJECT_HOOKS_FILE), raw),
+        crate::platform::trust::Gate::Allowed(surface) => {
+            match surface.contents_of(crate::platform::trust::PROJECT_HOOKS_FILE) {
+                Some(raw) => parse_bytes(
+                    &project_root.join(crate::platform::trust::PROJECT_HOOKS_FILE),
+                    raw,
+                ),
                 // No project hooks file at all: the common case.
                 None => Vec::new(),
             }
         }
-        crate::trust::Gate::Refused(why) => {
+        crate::platform::trust::Gate::Refused(why) => {
             report(&why);
             Vec::new()
         }
@@ -672,7 +679,8 @@ mod tests {
     #[tokio::test]
     async fn an_untrusted_projects_session_start_hook_never_runs() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::trust::record(&root, crate::trust::Decision::Deny).expect("record the refusal");
+        crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
+            .expect("record the refusal");
 
         // `load`, the production entry point: a recorded refusal outranks the
         // environment opt-in, so this holds whatever the suite was started
@@ -695,7 +703,8 @@ mod tests {
     #[tokio::test]
     async fn a_trusted_projects_session_start_hook_still_runs() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::trust::record(&root, crate::trust::Decision::Trust).expect("record the approval");
+        crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
+            .expect("record the approval");
 
         let defs = load(&root);
         assert_eq!(defs.len(), 1, "the project hook is loaded: {defs:?}");
@@ -719,12 +728,15 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         assert!(
             matches!(
-                crate::trust::answer_for_test(&root, true),
-                crate::trust::Gate::Allowed(_)
+                crate::platform::trust::answer_for_test(&root, true),
+                crate::platform::trust::Gate::Allowed(_)
             ),
             "answering yes allows"
         );
-        assert_eq!(crate::trust::status(&root), crate::trust::Status::Trusted);
+        assert_eq!(
+            crate::platform::trust::status(&root),
+            crate::platform::trust::Status::Trusted
+        );
 
         let defs = load(&root);
         assert_eq!(defs.len(), 1, "the approved project's hook loads: {defs:?}");
@@ -744,10 +756,13 @@ mod tests {
         // recorded, and it is a decision rather than a re-ask.
         let (root, sentinel) = project_with_session_start_hook();
         assert!(matches!(
-            crate::trust::answer_for_test(&root, false),
-            crate::trust::Gate::Refused(_)
+            crate::platform::trust::answer_for_test(&root, false),
+            crate::platform::trust::Gate::Refused(_)
         ));
-        assert_eq!(crate::trust::status(&root), crate::trust::Status::Denied);
+        assert_eq!(
+            crate::platform::trust::status(&root),
+            crate::platform::trust::Status::Denied
+        );
 
         let defs = load(&root);
         assert!(defs.is_empty(), "a refused project loads nothing: {defs:?}");
@@ -761,7 +776,8 @@ mod tests {
     #[test]
     fn a_refused_project_contributes_no_hooks_on_any_rebuild() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::trust::record(&root, crate::trust::Decision::Deny).expect("record the refusal");
+        crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
+            .expect("record the refusal");
 
         // `load` runs again on every agent rebuild (`/model`, a provider
         // switch, `/fusion`, crash recovery), and each of those must be silent
@@ -834,8 +850,8 @@ mod tests {
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
         assert_eq!(
-            crate::trust::status(&root),
-            crate::trust::Status::Unknown,
+            crate::platform::trust::status(&root),
+            crate::platform::trust::Status::Unknown,
             "the unattended refusal is not recorded as the user's answer"
         );
 
@@ -845,7 +861,8 @@ mod tests {
     #[tokio::test]
     async fn editing_the_hooks_file_revokes_the_old_approval() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::trust::record(&root, crate::trust::Decision::Trust).expect("record the approval");
+        crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
+            .expect("record the approval");
         assert_eq!(load(&root).len(), 1, "approved as it stands");
 
         // Same path, edited command: the approval covered the old content

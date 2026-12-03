@@ -1448,7 +1448,7 @@ async fn a_plugins_state_is_per_process_and_cannot_be_per_session() {
 ///
 /// This is the second half of the rule the test above opens. That one asks
 /// where a subsystem's *state* lives; this one asks how core *reaches* the
-/// answer, and it is the question that decided `src/hardware.rs` stays Rust.
+/// answer, and it is the question that decided `src/platform/hardware.rs` stays Rust.
 /// Machine detection has no session state at all — it is exactly the
 /// "registry of things the machine has" that `docs/plugins.md` calls
 /// Lua-shaped — but every core caller consults it synchronously and rarely:

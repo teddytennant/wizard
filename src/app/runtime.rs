@@ -97,7 +97,7 @@ pub async fn run_tui(
     // after it. So a blocking `read_line` is safe *here* and catastrophic
     // three hundred lines further down, which is why `trust` takes the
     // capability as a declaration from the caller rather than probing for a
-    // tty (see `crate::trust::Console`).
+    // tty (see `crate::platform::trust::Console`).
     //
     // Everything downstream keeps declaring nothing: `build_agent` below and
     // every mid-session rebuild (`/model`, a provider switch, `/fusion`, crash
@@ -112,7 +112,7 @@ pub async fn run_tui(
     // back through the event loop, and a rebuild is not a turn: nothing owns
     // its answer, `/model` would hang behind a modal, and it would re-ask on
     // every branch switch. One question, before the TUI, is the smaller design.
-    let trust_refusal = crate::trust::preflight(&project_root);
+    let trust_refusal = crate::platform::trust::preflight(&project_root);
     crate::pi_plugins::found::preflight(&project_root);
 
     let mut skills = load_skill_roots();

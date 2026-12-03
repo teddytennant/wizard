@@ -437,7 +437,7 @@ fn api_key_endpoint(
     credential_names: &[&str],
 ) -> Option<ImageEndpoint> {
     for name in credential_names {
-        if let Some(key) = crate::credentials::get(name)
+        if let Some(key) = crate::platform::credentials::get(name)
             && !key.trim().is_empty()
         {
             return Some(ImageEndpoint {

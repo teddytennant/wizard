@@ -684,8 +684,11 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             surface.notice(text);
         }
         SlashCommand::Doctor => {
-            let checks = crate::doctor::run_checks(&surface.project_root()).await;
-            surface.notice(format!("doctor:\n{}", crate::doctor::render(&checks)));
+            let checks = crate::platform::doctor::run_checks(&surface.project_root()).await;
+            surface.notice(format!(
+                "doctor:\n{}",
+                crate::platform::doctor::render(&checks)
+            ));
         }
 
         SlashCommand::Btw(question) => surface.btw(question).await,

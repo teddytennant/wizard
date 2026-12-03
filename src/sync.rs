@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::SyncCmd;
 use crate::config::Config;
 use crate::platform::secrets;
-use crate::update::sha256_hex;
+use crate::platform::update::sha256_hex;
 
 /// Bundle format version; bump on incompatible manifest changes.
 const BUNDLE_VERSION: u32 = 1;
@@ -150,7 +150,7 @@ impl SyncPaths {
                 rel(Config::scripted_tools_dir()?)?,
             ],
             credential_files: vec![
-                rel(crate::credentials::path()?)?,
+                rel(crate::platform::credentials::path()?)?,
                 rel(crate::llm::xai_oauth::token_path()?)?,
             ],
             wizard_dir,
@@ -454,7 +454,7 @@ fn pack(paths: &SyncPaths, out: &Path, include_credentials: bool) -> Result<Pack
     let manifest = Manifest {
         version: BUNDLE_VERSION,
         created_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        wizard_version: crate::update::current_version().to_string(),
+        wizard_version: crate::platform::update::current_version().to_string(),
         host: host_name(),
         includes_credentials,
         public_key: BASE64.encode(key.verifying_key().to_bytes()),
@@ -896,7 +896,10 @@ fn configured_source() -> Option<String> {
 async fn fetch_source(source: &str) -> Result<Vec<u8>> {
     if source.starts_with("http://") || source.starts_with("https://") {
         let client = reqwest::Client::builder()
-            .user_agent(format!("wizard/{}", crate::update::current_version()))
+            .user_agent(format!(
+                "wizard/{}",
+                crate::platform::update::current_version()
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .context("building HTTP client")?;

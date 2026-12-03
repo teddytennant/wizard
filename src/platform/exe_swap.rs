@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use crate::platform::host::is_executable;
 
-    /// Suffix used by the tests only; the real ones live in `crate::update`.
+    /// Suffix used by the tests only; the real ones live in `crate::platform::update`.
     const TEST_SUFFIX: &str = "bak";
 
     #[test]

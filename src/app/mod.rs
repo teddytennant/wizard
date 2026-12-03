@@ -1426,7 +1426,7 @@ impl App {
                         "xai",
                         "web search: using your xAI sign-in (no new login needed)",
                     );
-                } else if crate::credentials::get("xai").is_some() {
+                } else if crate::platform::credentials::get("xai").is_some() {
                     self.set_web_backend("xai", "web search: using xAI (stored API key)");
                 } else {
                     self.set_web_backend(
@@ -1471,7 +1471,7 @@ impl App {
             self.notice("cancelled (no key entered)");
             return None;
         }
-        if let Err(err) = crate::credentials::store(&id, &key) {
+        if let Err(err) = crate::platform::credentials::store(&id, &key) {
             self.notice(format!("could not save the {id} API key: {err:#}"));
             return None;
         }

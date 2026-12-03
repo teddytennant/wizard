@@ -37,7 +37,7 @@
 //! `defang` reached into `crate::plugins::mesh` for its "what draws as nothing"
 //! predicate. `mesh` is on its way out of core too, so that was a
 //! plugin-to-plugin edge waiting to happen; the table moved down into
-//! [`crate::text`] and both callers ask core. Nothing about the table changed
+//! [`crate::platform::text`] and both callers ask core. Nothing about the table changed
 //! — what is invisible is a property of Unicode, not of the mesh.
 //!
 //! # What is still core about the web
@@ -1026,7 +1026,7 @@ fn resolve_xai_auth(ctx: &ToolContext) -> Result<XaiSearch, String> {
             .map_err(|err| format!("opening the xAI OAuth token store: {err:#}"))?;
         return Ok(XaiSearch::oauth(source).with_model_override(model));
     }
-    if let Some(key) = crate::credentials::get("xai")
+    if let Some(key) = crate::platform::credentials::get("xai")
         && !key.trim().is_empty()
     {
         return Ok(XaiSearch::api_key(key).with_model_override(model));
@@ -1396,7 +1396,7 @@ impl WebSearchTool {
     /// or onboarding (stored in `~/.wizard/credentials.toml` under the backend
     /// name), then falls back to a configured env var.
     fn api_key(ctx: &ToolContext, backend: &str) -> Result<String, String> {
-        if let Some(key) = crate::credentials::get(backend)
+        if let Some(key) = crate::platform::credentials::get(backend)
             && !key.trim().is_empty()
         {
             return Ok(key);

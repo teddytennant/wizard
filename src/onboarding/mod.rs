@@ -22,8 +22,8 @@ use anyhow::{Context, Result};
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
 };
-use crate::hardware::{self, GgufModel};
 use crate::import_claude::ImportSelection;
+use crate::platform::hardware::{self, GgufModel};
 use crate::skin::Skin;
 use crate::theme;
 
@@ -165,14 +165,14 @@ impl Answers {
 
 /// Persist the secrets [`Answers`] carries and [`Answers::into_config`]
 /// deliberately drops. `store` is the credential writer
-/// ([`crate::credentials::store`] in production, which writes 0600).
+/// ([`crate::platform::credentials::store`] in production, which writes 0600).
 ///
 /// The *names* it is called with are the contract, because each secret is read
 /// back from somewhere else entirely: the provider key under
 /// `provider_name`, which is what [`crate::config::ProviderConfig`] resolves
 /// against; the web-search key under the backend name the `web_search` tool
 /// resolves at call time; the bot token under
-/// [`crate::credentials::GATEWAY_TOKEN`], which is what the gateway
+/// [`crate::platform::credentials::GATEWAY_TOKEN`], which is what the gateway
 /// reads. A typo in any of those stores the secret where nothing looks for it
 /// and leaves a setup that looks finished and 401s on the first turn, which is
 /// exactly the failure asking for the key was meant to remove. Injecting the
@@ -202,7 +202,7 @@ fn store_pasted_secrets(answers: &Answers, mut store: impl FnMut(&str, &str) -> 
         &format!("{} API key", answers.web_search_backend),
     );
     persist(
-        crate::credentials::GATEWAY_TOKEN,
+        crate::platform::credentials::GATEWAY_TOKEN,
         answers.gateway_bot_token.as_deref(),
         "Telegram bot token",
     );
@@ -1007,7 +1007,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
         }
         Plan::Check => {
             if let Some(key) = &pasted {
-                crate::credentials::stage(&name, key);
+                crate::platform::credentials::stage(&name, key);
             }
             let shown = match (&pasted, active.key_env_name()) {
                 (Some(key), _) => widgets::masked(key),
@@ -1015,7 +1015,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
                 (None, None) => "no key".to_string(),
             };
             let verdict = check_credential(screen, &config, &title, &shown).await;
-            crate::credentials::unstage(&name);
+            crate::platform::credentials::unstage(&name);
             match verdict {
                 Check::Ok => {}
                 Check::Rejected(reason) => return Ok(Finished::Rejected(reason)),
@@ -1024,7 +1024,7 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
         }
     }
     if let Some(key) = &pasted {
-        crate::credentials::store(&name, key).context("saving the API key")?;
+        crate::platform::credentials::store(&name, key).context("saving the API key")?;
     }
     config.save().context("saving config from onboarding")?;
     Ok(Finished::Saved {
@@ -1739,7 +1739,7 @@ mod tests {
                 ("openai".to_string(), "sk-provider".to_string()),
                 ("brave".to_string(), "brv-secret-key".to_string()),
                 (
-                    crate::credentials::GATEWAY_TOKEN.to_string(),
+                    crate::platform::credentials::GATEWAY_TOKEN.to_string(),
                     "123456:ABC-test-token".to_string()
                 ),
             ]
@@ -2323,9 +2323,12 @@ mod tests {
     #[test]
     fn a_rejected_key_is_never_written() {
         let name = "first-run-rejected-test";
-        crate::credentials::stage(name, "sk-bad");
-        assert_eq!(crate::credentials::get(name).as_deref(), Some("sk-bad"));
-        crate::credentials::unstage(name);
-        assert_eq!(crate::credentials::get(name), None);
+        crate::platform::credentials::stage(name, "sk-bad");
+        assert_eq!(
+            crate::platform::credentials::get(name).as_deref(),
+            Some("sk-bad")
+        );
+        crate::platform::credentials::unstage(name);
+        assert_eq!(crate::platform::credentials::get(name), None);
     }
 }

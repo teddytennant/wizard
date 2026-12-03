@@ -247,7 +247,7 @@ impl Surface {
             buf.extend_from_slice(format!("\n{}\n", file.contents.len()).as_bytes());
             buf.extend_from_slice(&file.contents);
         }
-        crate::update::sha256_hex(&buf)
+        crate::platform::update::sha256_hex(&buf)
     }
 
     /// Comma-separated paths, for a one-line message.
@@ -1807,7 +1807,7 @@ mod tests {
         ];
         // Plus the files that may merely *name* the capability: this module
         // defines it, and `hooks` documents where the answer comes from.
-        let may_mention: [&Path; 2] = [Path::new("trust.rs"), Path::new("hooks/mod.rs")];
+        let may_mention: [&Path; 2] = [Path::new("platform/trust.rs"), Path::new("hooks/mod.rs")];
 
         let mut offenders: Vec<String> = Vec::new();
         let mut wired: Vec<String> = Vec::new();
@@ -1836,9 +1836,9 @@ mod tests {
                 "plugins/gateway/setup.rs".to_string(),
                 "registry_client.rs".to_string(),
             ],
-            "every console-owning call site is still wired up; without the first \
-             and third a project's hooks can never be approved through the product, \
-             without registry_client an install cannot ask before it runs an author's \
+            "every console-owning call site is still wired up; without the TUI and \
+             the headless runner a project's hooks can never be approved through the \
+             product, without the registry client an install cannot ask before it runs an author's \
              code, and without gateway/setup a first-run gateway is back to reading \
              its own chat id out of a refusal in the journal"
         );

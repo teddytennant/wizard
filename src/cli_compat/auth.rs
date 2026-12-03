@@ -159,8 +159,8 @@ fn logout(provider: Option<&str>) -> Result<i32> {
         );
         return Ok(0);
     }
-    if crate::credentials::get(&name).is_some() {
-        crate::credentials::remove(&name)?;
+    if crate::platform::credentials::get(&name).is_some() {
+        crate::platform::credentials::remove(&name)?;
         println!("removed the stored key for {name}");
         return Ok(0);
     }

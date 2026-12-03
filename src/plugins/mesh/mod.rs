@@ -70,7 +70,7 @@
 //!   up missing.
 //! - **Nothing a peer sends is trusted input.** Every string that crosses the
 //!   boundary is a [`PeerText`], sanitised at construction, and it must never
-//!   reach a system prompt. [`crate::trust`] draws exactly this line for
+//!   reach a system prompt. [`crate::platform::trust`] draws exactly this line for
 //!   project files; this is the same line, one machine further out.
 //!
 //! # Watching a peer's session
@@ -120,7 +120,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::agent::AgentEvent;
-use crate::text::is_invisible;
+use crate::platform::text::is_invisible;
 
 pub use capability::{Capability, CapabilityKind, LimitExceeded, Limits};
 pub use consent::{Consent, TrustLedger};
@@ -157,7 +157,7 @@ pub use turn::PeerTurn;
 ///   `Default_Ignorable_Code_Point`. That set is where the zero-width space,
 ///   the zero-width joiner, the word joiner, the soft hyphen, the byte-order
 ///   mark, the variation selectors, the Hangul fillers and the whole
-///   `U+E0000` Tag block live. See [`crate::text::is_invisible`] for the
+///   `U+E0000` Tag block live. See [`crate::platform::text::is_invisible`] for the
 ///   tables and for what is deliberately *not* in them.
 /// - **Bidirectional formatting overrides** (`U+202A`..`U+202E`,
 ///   `U+2066`..`U+2069`, and the LRM/RLM/ALM marks). The trojan-source class:
@@ -312,7 +312,7 @@ fn sanitize_label(raw: &str, max_chars: usize) -> String {
 ///
 /// The same danger and a different shape, so a different policy. What is
 /// removed is identical in spirit to [`sanitize_label`]: invisible characters
-/// deleted (the tables in [`crate::text::is_invisible`], which is what closes
+/// deleted (the tables in [`crate::platform::text::is_invisible`], which is what closes
 /// the trojan-source and zero-width classes), and every control character replaced
 /// by a space, because `ESC` in a transcript is somebody else repainting this
 /// terminal.
@@ -435,7 +435,7 @@ impl<'de> Deserialize<'de> for PeerText {
 
 /// May this peer have what it is asking for?
 ///
-/// Shaped after [`crate::trust::Gate`]: an answer, plus a line meant for the
+/// Shaped after [`crate::platform::trust::Gate`]: an answer, plus a line meant for the
 /// operator when the answer is no. The refusal is for a human to read, not for
 /// a model to act on.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -375,7 +375,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// collapsing its layout would damage the thing the tool exists to deliver.
 /// What goes is the set that draws nothing and moves things: C0 and C1 controls
 /// other than `\n`/`\t`, and the invisible/bidi set that
-/// [`crate::text::is_invisible`] already defines — reused rather than
+/// [`crate::platform::text::is_invisible`] already defines — reused rather than
 /// re-listed, so there is one audited answer to "what is invisible" instead of
 /// three that can drift.
 ///
@@ -386,7 +386,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// ask core.
 pub(crate) fn defang(text: &str) -> String {
     text.chars()
-        .filter(|ch| !crate::text::is_invisible(*ch))
+        .filter(|ch| !crate::platform::text::is_invisible(*ch))
         .map(|ch| match ch {
             '\n' | '\t' => ch,
             ch if ch.is_control() => ' ',

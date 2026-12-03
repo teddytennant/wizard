@@ -541,16 +541,17 @@ impl Evolver {
     /// tested against a scratch destination instead of the running test
     /// binary.
     fn install_over(&self, built: &Path, exe: &Path) -> Result<PathBuf> {
-        let backup = exe_swap::install_executable(built, exe, crate::update::EVOLVE_BACKUP_SUFFIX)
-            .with_context(|| {
-                format!(
-                    "installing the rebuilt binary over {}; install it by hand with: \
+        let backup =
+            exe_swap::install_executable(built, exe, crate::platform::update::EVOLVE_BACKUP_SUFFIX)
+                .with_context(|| {
+                    format!(
+                        "installing the rebuilt binary over {}; install it by hand with: \
                  sudo install -m755 {} {}",
-                    exe.display(),
-                    built.display(),
-                    exe.display()
-                )
-            })?;
+                        exe.display(),
+                        built.display(),
+                        exe.display()
+                    )
+                })?;
         self.status(&format!(
             "Installed the new binary over {}. To roll back: mv {} {}",
             exe.display(),
@@ -654,7 +655,7 @@ fn repo_url() -> String {
 
 /// The running executable, resolved through symlinks.
 ///
-/// Canonicalizing is the whole point, and `crate::update` does the same for
+/// Canonicalizing is the whole point, and `crate::platform::update` does the same for
 /// the same reason. A managed install is usually a symlink
 /// (`/usr/local/bin/wizard` into a Homebrew cellar, a Nix store path); without
 /// resolving it the swap renames a fresh regular file over the *link*, so the
@@ -664,7 +665,7 @@ fn repo_url() -> String {
 /// wherever the agent's cwd happened to be.
 ///
 /// An error rather than a `None` that the caller shrugs off, matching
-/// `crate::update`. The failure is not hypothetical: once anything has renamed
+/// `crate::platform::update`. The failure is not hypothetical: once anything has renamed
 /// over the running binary (which is exactly what an install does), Linux
 /// reports `/proc/self/exe` as `<path> (deleted)` for the still-running
 /// process and `canonicalize` fails with ENOENT. Treating that as "nothing

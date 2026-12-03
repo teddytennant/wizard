@@ -15,7 +15,7 @@
 //! layers; scalars and `env` entries are won by the later layer. A project's
 //! files hand Wizard code to run (`hooks`, `env`, `statusLine`, helper
 //! commands), so they sit behind the same trust gate as `.wizard/hooks.toml`;
-//! see [`crate::trust`]. Without trust a project still contributes its `deny`
+//! see [`crate::platform::trust`]. Without trust a project still contributes its `deny`
 //! and `ask` rules, which can only narrow what Wizard does.
 //!
 //! `model` is honored only from the Wizard-named files: a Claude model id
@@ -30,7 +30,7 @@ use serde_json::Value;
 use super::claude_policy::{self, PolicyKeys};
 use crate::hooks::spec::{self, HookSpec};
 use crate::permissions::{PermissionMode, Rule};
-use crate::trust::Surface;
+use crate::platform::trust::Surface;
 
 /// Keys that make a project settings file executable. A file with none of
 /// them is only data and is not part of the trust surface.

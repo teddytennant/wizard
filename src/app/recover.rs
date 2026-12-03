@@ -21,7 +21,7 @@ use futures_util::FutureExt;
 use tokio::sync::mpsc;
 
 use crate::event::Event;
-use crate::text::panic_message;
+use crate::platform::text::panic_message;
 
 /// Spawn a background task that cannot fail to answer the main loop.
 ///

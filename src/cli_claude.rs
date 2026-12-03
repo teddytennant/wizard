@@ -494,8 +494,8 @@ impl ClaudeFlags {
                 Some(None) => "debug".to_string(),
                 None => "info".to_string(),
             };
-            if std::env::var_os(crate::logging::FILTER_ENV).is_none() {
-                set(crate::logging::FILTER_ENV, filter.into());
+            if std::env::var_os(crate::platform::logging::FILTER_ENV).is_none() {
+                set(crate::platform::logging::FILTER_ENV, filter.into());
             }
         }
     }

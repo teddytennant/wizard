@@ -336,7 +336,7 @@ mod tests {
     /// silent drift where `WIZARD_PROFILE=server` builds something the binary
     /// then reports as custom. Sourcing the script with `WIZARD_SELFTEST=1`
     /// defines its functions without installing anything, which is the same
-    /// door `crate::update`'s installer tests go through.
+    /// door `crate::platform::update`'s installer tests go through.
     #[test]
     fn the_installer_agrees_about_every_profile() {
         let installer = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");

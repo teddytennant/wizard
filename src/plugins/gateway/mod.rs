@@ -49,7 +49,7 @@ use crate::agent::{
 };
 use crate::cli::GatewayCmd;
 use crate::config::{Config, GatewayKind, Mode};
-use crate::text::panic_message;
+use crate::platform::text::panic_message;
 
 /// Telegram's hard cap is 4096 UTF-16 code units; stay well under it.
 const MAX_MESSAGE_CHARS: usize = 4000;
@@ -517,12 +517,12 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
 
     // The gateway has no console at all: it is a daemon whose only user is on
     // the other end of a chat. So it declares nothing (`build_headless_agent`
-    // below loads hooks through `crate::trust::Console::Unavailable`) and an
+    // below loads hooks through `crate::platform::trust::Console::Unavailable`) and an
     // undecided project's hooks simply do not run. Say so once, out loud,
     // rather than leaving the operator to discover that `session_start` never
     // fired: this goes to stdout and to the log, which under systemd is the
     // same journal the refusals themselves land in.
-    if let Some(why) = crate::trust::unattended_refusal(project_root) {
+    if let Some(why) = crate::platform::trust::unattended_refusal(project_root) {
         println!("wizard: {why}");
         tracing::warn!("{why}");
     }

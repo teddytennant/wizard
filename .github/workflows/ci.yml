@@ -396,7 +396,7 @@ jobs:
   # tree today still carries roughly 75 `cfg(unix)` / `cfg(windows)` sites
   # across two dozen files outside it, only about ten of which have a
   # `#[cfg(not(unix))]` arm beside them (the llama.cpp plugin's process group,
-  # src/trust.rs, src/logging.rs, src/credentials.rs and src/config.rs are
+  # src/platform/trust.rs, src/platform/logging.rs, src/platform/credentials.rs and src/config.rs are
   # unpaired), plus a live `#[cfg(target_os = "windows")]` clipboard path in
   # src/app/paste.rs that the platform layer does not know about at all.
   # Finishing F4 (extract the platform layer) is what makes the port one entry
@@ -726,7 +726,7 @@ jobs:
 
   # install.sh is the documented way to get Wizard, it is 1,900+ lines of
   # branching, and the only other things that look at it are shellcheck and the
-  # installer tests in `src/update.rs` (which source it with WIZARD_SELFTEST=1
+  # installer tests in `src/platform/update.rs` (which source it with WIZARD_SELFTEST=1
   # and drive its download path against a stub curl). This runs it, for real,
   # against the published release, on the distros whose differences it actually
   # branches on, and then runs the binary it installed.

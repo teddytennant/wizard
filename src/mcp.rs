@@ -20,7 +20,7 @@
 //! - [`crate::evolve`] upserts a `[[server]]` the model proposed.
 //! - [`crate::import_claude`] translates Claude Code's `mcpServers` into
 //!   these types and writes the file, on a machine that may never run one.
-//! - [`crate::doctor`] lists what is configured before it probes anything.
+//! - [`crate::platform::doctor`] lists what is configured before it probes anything.
 //!
 //! That is the `[web]`/`[mesh]`/`[fleet]` rule with one more consumer than
 //! usual: a config file that was valid yesterday does not stop parsing
@@ -114,7 +114,7 @@ pub trait McpClient: Send + Sync {
     async fn disconnect(&self);
 }
 
-/// How a plugin makes an [`McpClient`], and how [`crate::doctor`] asks after
+/// How a plugin makes an [`McpClient`], and how [`crate::platform::doctor`] asks after
 /// one server without making one.
 ///
 /// Two methods because core asks two questions of the protocol it does not

@@ -39,7 +39,7 @@ pub fn is_termux() -> bool {
     Path::new("/data/data/com.termux/files/usr").is_dir()
 }
 
-/// True on NixOS. Detected the same way `install.sh` / [`crate::update`] do so
+/// True on NixOS. Detected the same way `install.sh` / [`crate::platform::update`] do so
 /// the musl-vs-gnu asset preference stays consistent.
 pub fn is_nixos() -> bool {
     Path::new("/etc/NIXOS").exists()

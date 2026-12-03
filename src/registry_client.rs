@@ -71,8 +71,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::SkillsCmd;
 use crate::config::Config;
-use crate::trust::Console;
-use crate::update::sha256_hex;
+use crate::platform::trust::Console;
+use crate::platform::update::sha256_hex;
 
 /// Where the published registry lives. `WIZARD_REGISTRY_URL` overrides it, so
 /// a fork can point at its own registry and the tests can point at a file the
@@ -100,7 +100,7 @@ const RECEIPT_SUFFIX: &str = "registry.json";
 /// the checksum they verify comes from the index they used.
 const INDEX_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// HTTP connect timeout, mirroring `crate::update`.
+/// HTTP connect timeout, mirroring `crate::platform::update`.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Largest artifact this client will hold in memory to verify. A SKILL.md or a
@@ -573,7 +573,7 @@ pub struct InstallOptions {
     pub trust: bool,
     /// Whether a blocking question may be put on this terminal. Defaults to
     /// [`Console::Unavailable`], so a caller that has not thought about it
-    /// refuses instead of blocking. Same rule as `crate::trust`.
+    /// refuses instead of blocking. Same rule as `crate::platform::trust`.
     pub console: Console,
     /// Restrict resolution to one kind (`--skills` / `--tools`). `None` looks
     /// at both and refuses a name published as each, rather than picking one.
@@ -1031,7 +1031,10 @@ impl RegistryClient {
 
     async fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
-            .user_agent(format!("wizard/{}", crate::update::current_version()))
+            .user_agent(format!(
+                "wizard/{}",
+                crate::platform::update::current_version()
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .context("building HTTP client")?;
@@ -1656,7 +1659,7 @@ fn kind_filter(skills: bool, tools: bool) -> Option<EntryKind> {
 /// either never returns or takes whatever byte happens to be on stdin as
 /// consent, so the answer there is [`Console::Unavailable`] and the install
 /// refuses instead of guessing. Same rule, and the same reasoning, as
-/// [`crate::trust`].
+/// [`crate::platform::trust`].
 fn console() -> Console {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         Console::Owned

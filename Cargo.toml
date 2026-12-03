@@ -48,7 +48,7 @@ categories = [
 # the binary and excluding it breaks the build rather than slimming it:
 # `assets/themes/*.toml` is `include_str!`d by `src/theme.rs`. `build.rs`,
 # `WIZARD.md` (`include_str!` in `src/agent/prompts.rs` and `src/tools/manual.rs`)
-# and `wizard-release.pub` (`include_str!` in `src/update.rs`) are all load-bearing
+# and `wizard-release.pub` (`include_str!` in `src/platform/update.rs`) are all load-bearing
 # too and stay in. Check for a new `include_bytes!`/`include_str!` before adding a
 # line here.
 exclude = [
@@ -116,7 +116,7 @@ acp = ["dep:agent-client-protocol"]
 # `src/plugins/fleet/`. See docs/fleet.md.
 #
 # What stays in core when this is left out is what other things use or would
-# use: `src/git_util.rs` (async git plumbing), `progress::fleet_bars` (a
+# use: `src/platform/git.rs` (async git plumbing), `progress::fleet_bars` (a
 # progress *style*, and styles live in one file), and `[fleet]` in
 # `config.toml`, which follows `[web]` — a config section is a promise about
 # what this process does, and a build without the plugin still parses and

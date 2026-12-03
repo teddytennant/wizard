@@ -205,7 +205,7 @@ else
 fi
 # The minisign public key wizard releases are signed with. It is the exact key
 # line published at the repository root as wizard-release.pub, and the exact key
-# compiled into the binary (src/update.rs), so the installer and `wizard update`
+# compiled into the binary (src/platform/update.rs), so the installer and `wizard update`
 # trust one key and a test asserts the two copies have not drifted. Editing this
 # line is editing what this script will install.
 WIZARD_RELEASE_PUBKEY="RWQVojXCTN+B/wZ//qcSQpiznLrxQd6DKKnhovJjGLrjWk2Gfftu3Gbi"
@@ -949,7 +949,7 @@ detect_memory() {
     # MemTotal below, which already excludes what the kernel keeps for itself:
     # an "8 GB" Linux laptop reads 7 GB there while an 8 GB Mac would read a
     # flat 8 here, clear the 8 GB tier boundary and be handed a model macOS
-    # will not let it load. Net off the same 6% (src/hardware.rs's
+    # will not let it load. Net off the same 6% (src/platform/hardware.rs's
     # OS_RESERVED_PERCENT) so both readings mean the same thing, and MEM_GB is
     # usable memory rather than the machine's nameplate figure.
     if [ "$OS" = "macos" ]; then
@@ -1007,7 +1007,7 @@ select_model() {
     fi
     say "Detected ${MEM_GB} GB of ${MEM_SOURCE} usable by models"
 
-    # These boundaries are the shell copy of src/hardware.rs's tier table
+    # These boundaries are the shell copy of src/platform/hardware.rs's tier table
     # (suggest_ollama_model / suggest_gguf_model); the two are pinned together
     # by install_sh_tier_table_matches_the_rust_tier_table. When they drift the
     # installer downloads one model and wizard's preflight refuses it.
@@ -1201,7 +1201,7 @@ resolve_mirror_base() {
     local host="$WIZARD_MIRROR" tag
     # Case-insensitively, and with `tr` rather than bash 4's ${x,,}: macOS still
     # ships bash 3.2 and this script runs there. Same off-switches as
-    # `mirror_root` in src/update.rs, so one documented spelling works on both.
+    # `mirror_root` in src/platform/update.rs, so one documented spelling works on both.
     case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
         "" | 0 | off | none | false) return 0 ;;
     esac
@@ -1586,7 +1586,7 @@ verify_signature() {
 # True when the trusted comment $1 names the release tag $2.
 #
 # A whole-word match rather than a fixed wording, mirroring binds_to_tag() in
-# src/update.rs so the installer and `wizard update` agree: the release workflow
+# src/platform/update.rs so the installer and `wizard update` agree: the release workflow
 # signs `-t "wizard <tag> checksums, signed by the wizard release key"`, and that
 # sentence must be free to change without breaking verification. What it cannot
 # do is match a *different* release's comment, which is the whole point.
@@ -2533,7 +2533,7 @@ main() {
 # Sourced with WIZARD_SELFTEST=1, the script stops here: every function above is
 # defined and nothing is installed, so the suite can drive the download and
 # verification helpers directly against a stub `curl` (see the installer tests in
-# `src/update.rs`). Any other invocation runs the installer, which is what the
+# `src/platform/update.rs`). Any other invocation runs the installer, which is what the
 # `curl | bash` one-liner does.
 if [ "${WIZARD_SELFTEST:-0}" != "1" ]; then
     main "$@"

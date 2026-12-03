@@ -6,8 +6,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderKind};
-use crate::hardware;
 use crate::import_claude::{self, ImportSelection};
+use crate::platform::hardware;
 use crate::skin::Skin;
 use crate::theme;
 
@@ -62,7 +62,7 @@ pub fn run_full_blocking(print: bool) -> Result<Option<Config>> {
 
     let import = answers.claude_import;
     // The pasted secrets go to credentials.toml (0600), never into config.
-    store_pasted_secrets(&answers, crate::credentials::store);
+    store_pasted_secrets(&answers, crate::platform::credentials::store);
     let mut config = answers.into_config();
 
     // Perform the Claude Code import (MCP/commands file writes + spinner verbs)
@@ -115,7 +115,8 @@ pub fn run_gateway_setup_blocking() -> Result<Option<Config>> {
         .bot_token
         .as_deref()
         .filter(|token| !token.is_empty())
-        && let Err(err) = crate::credentials::store(crate::credentials::GATEWAY_TOKEN, token)
+        && let Err(err) =
+            crate::platform::credentials::store(crate::platform::credentials::GATEWAY_TOKEN, token)
     {
         eprintln!("warning: could not save the Telegram bot token: {err:#}");
     }
@@ -1253,7 +1254,7 @@ fn print_summary(config: &Config) {
                 // Report the actual state rather than a generic instruction: a
                 // summary that says "Wizard is configured" over a setup with no
                 // key anywhere is how the first turn came to 401 in silence.
-                let stored = crate::credentials::get(&provider.name)
+                let stored = crate::platform::credentials::get(&provider.name)
                     .is_some_and(|key| !key.trim().is_empty());
                 let env = provider.api_key_env.as_deref();
                 let exported = env.is_some_and(|name| {
@@ -1278,8 +1279,9 @@ fn print_summary(config: &Config) {
 
     if config.gateway.kind == GatewayKind::Telegram {
         let env = config.gateway.token_env();
-        let token_stored = crate::credentials::get(crate::credentials::GATEWAY_TOKEN)
-            .is_some_and(|t| !t.trim().is_empty());
+        let token_stored =
+            crate::platform::credentials::get(crate::platform::credentials::GATEWAY_TOKEN)
+                .is_some_and(|t| !t.trim().is_empty());
         if token_stored {
             println!("  • Telegram bot token: stored in ~/.wizard/credentials.toml");
         } else {

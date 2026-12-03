@@ -21,7 +21,7 @@ const MAX_FAILURE_CHARS: usize = 8_000;
 
 /// Suffix `evolve undo` parks the binary it just displaced under
 /// (`wizard.undone`), so undoing an undo is still possible. Distinct from the
-/// `.prev` and `.bak` suffixes `crate::update` owns.
+/// `.prev` and `.bak` suffixes `crate::platform::update` owns.
 const UNDONE_BACKUP_SUFFIX: &str = "undone";
 
 /// One line of `~/.wizard/evolution.jsonl` — every evolution, both tiers.
@@ -299,7 +299,7 @@ fn undo_outcome(outcome: &EvolveOutcome) -> Result<()> {
                 .context("the recorded binary path has no file name")?;
             let prev = binary.with_file_name(format!(
                 "{file_name}.{}",
-                crate::update::EVOLVE_BACKUP_SUFFIX
+                crate::platform::update::EVOLVE_BACKUP_SUFFIX
             ));
             if !prev.is_file() {
                 bail!(

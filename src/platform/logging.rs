@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(records.len(), 1, "one line per event");
         let record = &records[0];
         assert_eq!(record["level"], "WARN");
-        assert_eq!(record["target"], "wizard::logging::tests");
+        assert_eq!(record["target"], "wizard::platform::logging::tests");
         assert_eq!(record["fields"]["message"], "provider call failed");
         assert_eq!(record["fields"]["attempt"], 3);
         assert!(
@@ -671,10 +671,14 @@ mod tests {
         assert_eq!(messages(&records), vec!["now recorded"]);
 
         let targeted = dir.path().join("targeted.jsonl");
-        let records = capture(&targeted, Some("wizard::logging::tests=error"), || {
-            tracing::warn!("below the target's level");
-            tracing::error!("kept");
-        });
+        let records = capture(
+            &targeted,
+            Some("wizard::platform::logging::tests=error"),
+            || {
+                tracing::warn!("below the target's level");
+                tracing::error!("kept");
+            },
+        );
         assert_eq!(messages(&records), vec!["kept"]);
 
         let silenced = dir.path().join("off.jsonl");
@@ -972,7 +976,7 @@ mod tests {
             .as_str()
             .expect("the panic's location is recorded");
         assert!(
-            location.contains("logging.rs"),
+            location.contains("platform/logging.rs"),
             "location points at the panicking line: {location}"
         );
         assert!(
@@ -1027,7 +1031,11 @@ mod tests {
         let exe = std::env::current_exe().expect("test binary path");
         let mut command = std::process::Command::new(exe);
         command
-            .args(["--exact", &format!("logging::tests::{name}"), "--nocapture"])
+            .args([
+                "--exact",
+                &format!("platform::logging::tests::{name}"),
+                "--nocapture",
+            ])
             .env(gate, "1");
         match filter {
             Some(filter) => command.env(FILTER_ENV, filter),
@@ -1131,7 +1139,7 @@ mod tests {
         );
         // `off` really was in force: nothing but the panic is in the file.
         assert!(
-            !logged.contains("\"target\":\"wizard::logging::tests\""),
+            !logged.contains("\"target\":\"wizard::platform::logging::tests\""),
             "the filter was not off after all:\n{logged}"
         );
         // And the hook stays off the terminal it was called from.

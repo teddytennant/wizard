@@ -42,8 +42,8 @@ fn main() {
     // before the subscriber is installed is dropped, and the surfaces below
     // (the TUI, the ACP and MCP stdio servers, the GUI) are exactly the ones
     // that cannot print a diagnostic themselves. Failure is silent by design:
-    // see `wizard::logging::init`.
-    let _ = wizard::logging::init();
+    // see `wizard::platform::logging::init`.
+    let _ = wizard::platform::logging::init();
 
     // If the TUI is up when something panics, raw mode and the alternate
     // screen must be torn down before the panic message prints, or the
@@ -53,7 +53,7 @@ fn main() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         wizard::app::restore_terminal_best_effort();
-        wizard::logging::log_panic(info);
+        wizard::platform::logging::log_panic(info);
         default_hook(info);
     }));
 

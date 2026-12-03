@@ -12,10 +12,10 @@ use crate::hooks::{Handler, HookSpec};
 use crate::permissions::{PermissionMode, Policy, Rule};
 
 fn trust_line(root: &Path) -> &'static str {
-    match crate::trust::status(root) {
-        crate::trust::Status::Trusted => "trusted",
-        crate::trust::Status::Denied => "denied",
-        crate::trust::Status::Unknown => "no decision",
+    match crate::platform::trust::status(root) {
+        crate::platform::trust::Status::Trusted => "trusted",
+        crate::platform::trust::Status::Denied => "denied",
+        crate::platform::trust::Status::Unknown => "no decision",
     }
 }
 

@@ -177,7 +177,7 @@ impl SubagentRunner {
     /// A detached worktree of HEAD for one agent, or why there is none.
     async fn make_worktree(&self, request: &AgentRequest) -> Result<(PathBuf, String), String> {
         let repo = self.ctx.cwd.clone();
-        let base = crate::git_util::rev_parse(&repo, "HEAD")
+        let base = crate::platform::git::rev_parse(&repo, "HEAD")
             .await
             .map_err(|e| {
                 format!("isolation 'worktree' needs a git repository with a commit: {e:#}")
@@ -190,7 +190,7 @@ impl SubagentRunner {
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        crate::git_util::worktree_add(&repo, &dest, &base)
+        crate::platform::git::worktree_add(&repo, &dest, &base)
             .await
             .map_err(|e| format!("{e:#}"))?;
         Ok((dest, base))
@@ -209,11 +209,11 @@ impl AgentRunner for SubagentRunner {
         };
         let outcome = self.run_in(&request, Some(&path)).await;
         let unchanged = matches!(
-            crate::git_util::head_and_dirty(&path).await,
+            crate::platform::git::head_and_dirty(&path).await,
             Some((head, false)) if head == base
         );
         if unchanged {
-            crate::git_util::worktree_remove(&self.ctx.cwd, &path).await;
+            crate::platform::git::worktree_remove(&self.ctx.cwd, &path).await;
             return outcome;
         }
         // Changed work stays on disk; say where, so it is not lost.

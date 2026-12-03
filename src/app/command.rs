@@ -1516,7 +1516,7 @@ impl CommandContext<'_> {
         }
         if let Some(key) = api_key.as_deref()
             && !key.is_empty()
-            && let Err(err) = crate::credentials::store(&name, key)
+            && let Err(err) = crate::platform::credentials::store(&name, key)
         {
             self.app
                 .notice(format!("could not save API key for '{name}': {err:#}"));
