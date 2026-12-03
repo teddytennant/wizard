@@ -48,7 +48,10 @@
 use crate::agent::DoneReason;
 use crate::agent::subagent::SubagentConfig;
 use crate::config::StepBudget;
-use crate::llm::{ChatMessage, Role};
+use crate::llm::{ChatMessage, Role, ToolResultBlock};
+use crate::tools::ToolAccess;
+use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -436,7 +439,7 @@ fn cycle_review_system_prompt() -> String {
     format!(
         "You are reviewing one cycle of a continuous autonomous run. You never saw the agent \
          work and you get none of its reasoning: only the mission, the report it ended the \
-         cycle with, and the machine it left behind.\n\n{CYCLE_CHECK}\n\n\
+         cycle with, and the machine it left behind.\n\n{CYCLE_CHECK}\n\n{RECORD_NOTE}\n\n\
          Judge, do not build. Do not write, edit, or delete anything, and do not finish the \
          work yourself.\n\n\
          The FIRST line of your reply is your verdict, exactly one of:\n  \
@@ -448,8 +451,9 @@ fn cycle_review_system_prompt() -> String {
     )
 }
 
-/// The task handed to either verifier on a continuous cycle.
-fn cycle_task(mission: &str, report: &str, project_root: &Path) -> String {
+/// The task handed to either verifier on a continuous cycle. `record` is
+/// [`run_record`] for the review and empty for the critic.
+fn cycle_task(mission: &str, report: &str, project_root: &Path, record: &str) -> String {
     let report = if report.trim().is_empty() {
         "(no report: the cycle ended without saying what it did. Check what it changed and \
          that the project still builds and its tests still pass.)"
@@ -459,8 +463,9 @@ fn cycle_task(mission: &str, report: &str, project_root: &Path) -> String {
     format!(
         "The standing mission, verbatim between the markers:\n\n<mission>\n{mission}\n</mission>\
          \n\nThe report the agent ended this cycle with, verbatim between the markers:\n\n\
-         <report>\n{report}\n</report>\n\nIt ran in {root}. Check whether the report is true \
-         and return your verdict now.",
+         <report>\n{report}\n</report>{record}\n\nIt ran in {root}. Check whether the report \
+         is true and return your verdict now.",
+        record = record_section(record),
         root = project_root.display()
     )
 }
@@ -474,21 +479,22 @@ pub fn critic_run(claim: Claim<'_>, project_root: &Path) -> (SubagentConfig, Str
                 system_prompt: cycle_critic_system_prompt(),
                 ..critic_config()
             },
-            cycle_task(mission, report, project_root),
+            cycle_task(mission, report, project_root, ""),
         ),
     }
 }
 
-/// The reviewer's definition and task for `claim`.
-pub fn review_run(claim: Claim<'_>, project_root: &Path) -> (SubagentConfig, String) {
+/// The reviewer's definition and task for `claim`. `record` is
+/// [`run_record`] of the run under review.
+pub fn review_run(claim: Claim<'_>, project_root: &Path, record: &str) -> (SubagentConfig, String) {
     match claim {
-        Claim::Finished(request) => (review_config(), review_task(request, project_root)),
+        Claim::Finished(request) => (review_config(), review_task(request, project_root, record)),
         Claim::Cycle { mission, report } => (
             SubagentConfig {
                 system_prompt: cycle_review_system_prompt(),
                 ..review_config()
             },
-            cycle_task(mission, report, project_root),
+            cycle_task(mission, report, project_root, record),
         ),
     }
 }
@@ -603,8 +609,9 @@ pub fn plan_self_check(enabled: bool, effects: u64, rounds_used: u32, turn_secs:
 const REVIEW_SYSTEM_PROMPT: &str = "\
 You are reviewing a finished autonomous run. You never saw the agent work and \
 you get none of its reasoning, its summary, or its claims: only the request it \
-was given and the machine it left behind. Answer one question: is the request \
-satisfied right now, on this machine?\n\
+was given, the machine it left behind, and Wizard's record of what it ran and \
+wrote. Answer one question: is the request satisfied right now, on this \
+machine?\n\
 \n\
 Work through these in order.\n\
 1. Restate the request in your own words, and list every deliverable it names.\n\
@@ -614,7 +621,9 @@ on its own, and say which one it was.\n\
 3. If the request states how the work will be checked (a command to run, a \
 scenario to reproduce, an input with an expected output), run it literally, as \
 written, from where the request says to run it. Do not substitute a variation \
-you believe is equivalent.\n\
+you believe is equivalent. If the record shows that exact command passing and \
+nothing after it in the record could change its result, quote it instead of \
+running it again.\n\
 4. Ask whether the result still holds when the inputs change. If the work could \
 have been fitted to one example, construct a second case the request also \
 covers and run that too. If anything was reset, restarted, moved, or cleaned up \
@@ -624,7 +633,7 @@ Judge, do not build. Do not write, edit, or delete anything, and do not finish \
 the work yourself. Your job is to report what is there, not to repair it.\n\
 \n\
 The FIRST line of your reply is your verdict, exactly one of:\n\
-  PASS   the request is satisfied, and you ran something that shows it\n\
+  PASS   the request is satisfied, and something you ran or quoted shows it\n\
   FAIL   it is not; on the next line, say what is wrong and quote the command \
 output that shows it, in one or two sentences\n\
 \n\
@@ -649,16 +658,101 @@ pub fn review_config() -> SubagentConfig {
     }
 }
 
-/// The task handed to the reviewer: the request, verbatim, and where it ran.
+/// The task handed to the reviewer: the request, verbatim, the record of what
+/// the run did, and where it ran.
 ///
 /// Verbatim matters. A summary of the request is the agent's own reading of it,
 /// and the agent's reading is the thing under review.
-pub fn review_task(request: &str, project_root: &Path) -> String {
+pub fn review_task(request: &str, project_root: &Path, record: &str) -> String {
     format!(
         "This is the request the agent was given, verbatim between the markers. The agent has \
-         reported it complete.\n\n<request>\n{request}\n</request>\n\nIt ran in {root}. Check \
-         whether the request is satisfied there and return your verdict now.",
+         reported it complete.\n\n<request>\n{request}\n</request>{record}\n\nIt ran in {root}. \
+         Check whether the request is satisfied there and return your verdict now.",
+        record = record_section(record),
         root = project_root.display()
+    )
+}
+
+/// What the cycle reviewer is told about the record.
+const RECORD_NOTE: &str = "You also get Wizard's record of the commands the cycle ran and the \
+files it wrote, with how each one ended. It comes from the tools, not from the agent. A command \
+the record shows passing, with nothing after it that could change its result, is evidence you \
+can quote instead of running it again.";
+
+/// Most recent effects shown to the reviewer, and how much of each.
+const RECORD_CALLS: usize = 12;
+const RECORD_COMMAND_CHARS: usize = 300;
+const RECORD_OUTPUT_CHARS: usize = 600;
+
+/// What the run did to the machine, as Wizard recorded it: each file it wrote
+/// and each command it ran, with how it ended and the end of its output, the
+/// last [`RECORD_CALLS`] of them, oldest first.
+///
+/// It is built from the tool results, never from what the agent said, so the
+/// reviewer stays independent of the claim and can still take a slow check
+/// that already passed as evidence instead of paying for it twice. `access`
+/// says how each tool touches the world; read-only calls are left out.
+pub fn run_record(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolAccess>) -> String {
+    let results: HashMap<&str, &ToolResultBlock> = history
+        .iter()
+        .flat_map(ChatMessage::tool_results)
+        .map(|result| (result.tool_use_id.as_str(), result))
+        .collect();
+    let mut entries = Vec::new();
+    for call in history.iter().flat_map(ChatMessage::tool_calls) {
+        let (name, args) = (&call.function.name, &call.function.arguments);
+        let result = results.get(call.id.as_str());
+        let status = match result {
+            None => "no result",
+            Some(result) if result.is_error == Some(true) => "failed",
+            Some(_) => "ok",
+        };
+        let entry = match access(name) {
+            None | Some(ToolAccess::ReadOnly) => continue,
+            Some(ToolAccess::Edit) => {
+                let path = ["path", "file_path", "notebook_path"]
+                    .iter()
+                    .find_map(|key| args.get(*key).and_then(Value::as_str))
+                    .unwrap_or_default();
+                format!("- {name} {path}\n  {status}")
+            }
+            Some(ToolAccess::Execute) => {
+                let what = args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| args.to_string(), str::to_string);
+                let what = brief(&what.replace('\n', " "), RECORD_COMMAND_CHARS);
+                let mut entry = format!("- {name}: {what}\n  {status}");
+                let output = result.map_or("", |result| result.content.trim_end());
+                let start = output.len().saturating_sub(RECORD_OUTPUT_CHARS);
+                let start = (start..=output.len())
+                    .find(|at| output.is_char_boundary(*at))
+                    .unwrap_or(output.len());
+                if !output.is_empty() {
+                    entry.push_str(", output ends:");
+                    for line in output[start..].lines() {
+                        entry.push_str("\n    ");
+                        entry.push_str(line);
+                    }
+                }
+                entry
+            }
+        };
+        entries.push(entry);
+    }
+    let skip = entries.len().saturating_sub(RECORD_CALLS);
+    entries[skip..].join("\n")
+}
+
+/// The record as it sits in a verifier's task, or nothing when the run left
+/// none.
+fn record_section(record: &str) -> String {
+    if record.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nWizard's record of what the run did, oldest first. It comes from the tools, not \
+         from the agent:\n\n<record>\n{record}\n</record>"
     )
 }
 
@@ -1015,12 +1109,115 @@ mod tests {
         );
     }
 
+    fn access(name: &str) -> Option<ToolAccess> {
+        match name {
+            "write_file" => Some(ToolAccess::Edit),
+            "read_file" => Some(ToolAccess::ReadOnly),
+            "execute" => Some(ToolAccess::Execute),
+            _ => None,
+        }
+    }
+
+    fn answered(call: &crate::llm::ToolCall, text: &str, failed: bool) -> ChatMessage {
+        let mut message = ChatMessage::tool_result(&call.id, &call.function.name, text);
+        if let Some(crate::llm::ContentBlock::ToolResult(block)) = message.content.first_mut() {
+            block.is_error = Some(failed);
+        }
+        message
+    }
+
+    #[test]
+    fn the_record_is_what_ran_and_how_it_ended_never_what_was_said() {
+        use crate::llm::ToolCall;
+        use serde_json::json;
+        let write = ToolCall::new(
+            "write_file",
+            json!({"path": "config.json", "content": "body"}),
+        );
+        let read = ToolCall::new("read_file", json!({"path": "config.json"}));
+        let check = ToolCall::new("execute", json!({"command": "./check.sh"}));
+        let after = ToolCall::new("execute", json!({"command": "rm config.json"}));
+        let history = vec![
+            ChatMessage::user("make config.json pass ./check.sh"),
+            ChatMessage::assistant_turn(
+                "writing it now",
+                vec![],
+                vec![write.clone(), read.clone()],
+            ),
+            answered(&write, "wrote 4 bytes", false),
+            answered(&read, "body", false),
+            ChatMessage::assistant_turn("", vec![], vec![check.clone()]),
+            answered(&check, "FAIL: 3 tests\nexit code: 1", true),
+            ChatMessage::assistant_turn("all tests pass", vec![], vec![after]),
+        ];
+        assert_eq!(
+            run_record(&history, access),
+            "- write_file config.json\n  ok\n\
+             - execute: ./check.sh\n  failed, output ends:\n    FAIL: 3 tests\n    exit code: 1\n\
+             - execute: rm config.json\n  no result"
+        );
+    }
+
+    #[test]
+    fn the_record_keeps_the_newest_calls_and_the_end_of_each_output() {
+        let mut history = Vec::new();
+        for n in 0..20 {
+            let call = crate::llm::ToolCall::new(
+                "execute",
+                serde_json::json!({"command": format!("step {n}")}),
+            );
+            history.push(ChatMessage::assistant_turn("", vec![], vec![call.clone()]));
+            history.push(answered(
+                &call,
+                &format!("{}END{n}", "é".repeat(700)),
+                false,
+            ));
+        }
+        let record = run_record(&history, access);
+        let entries: Vec<&str> = record.split("\n- ").collect();
+        assert_eq!(entries.len(), RECORD_CALLS);
+        assert!(
+            entries[0].starts_with("- execute: step 8\n"),
+            "{}",
+            entries[0]
+        );
+        assert!(record.ends_with("END19"), "the end of the output is kept");
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.chars().count() < RECORD_OUTPUT_CHARS + 80)
+        );
+    }
+
+    #[test]
+    fn only_the_review_gets_the_record() {
+        let root = Path::new("/work");
+        let record = "- execute: ./check.sh\n  ok";
+        let (_, task) = review_run(Claim::Finished("pass ./check.sh"), root, record);
+        assert!(
+            task.contains(&format!("<record>\n{record}\n</record>")),
+            "{task}"
+        );
+        assert!(!review_task("x", root, "").contains("<record>"));
+        let cycle = Claim::Cycle {
+            mission: MISSION,
+            report: REPORT,
+        };
+        assert!(review_run(cycle, root, record).1.contains(record));
+        assert!(!critic_run(cycle, root).1.contains("<record>"));
+        assert!(
+            review_config()
+                .system_prompt
+                .contains("quote it instead of running it again")
+        );
+    }
+
     #[test]
     fn a_finished_claim_gets_exactly_the_verifiers_it_always_had() {
         let root = Path::new("/work");
-        let (config, task) = review_run(Claim::Finished("serve it on :8080"), root);
+        let (config, task) = review_run(Claim::Finished("serve it on :8080"), root, "");
         assert_eq!(config.system_prompt, review_config().system_prompt);
-        assert_eq!(task, review_task("serve it on :8080", root));
+        assert_eq!(task, review_task("serve it on :8080", root, ""));
         let (config, task) = critic_run(Claim::Finished("ship the parser"), root);
         assert_eq!(config.system_prompt, critic_config().system_prompt);
         assert_eq!(task, critic_task("ship the parser", root));
@@ -1035,7 +1232,7 @@ mod tests {
         };
         for (config, task, finished_prompt) in [
             {
-                let (c, t) = review_run(claim, root);
+                let (c, t) = review_run(claim, root, "");
                 (c, t, review_config().system_prompt)
             },
             {
@@ -1058,7 +1255,7 @@ mod tests {
         // Same budgets and names as the finished-run verifiers: only the
         // question changes.
         assert_eq!(
-            review_run(claim, root).0.max_steps,
+            review_run(claim, root, "").0.max_steps,
             review_config().max_steps
         );
         assert_eq!(critic_run(claim, root).0.name, critic_config().name);
@@ -1072,6 +1269,7 @@ mod tests {
                 report: "  \n",
             },
             Path::new("/work"),
+            "",
         );
         assert!(task.contains("no report"), "{task}");
     }

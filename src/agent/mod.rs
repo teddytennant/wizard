@@ -102,6 +102,8 @@ pub struct CritiqueContext {
     ctx: ToolContext,
     breaker: breaker::LlmBreaker,
     cancel: Option<CancelHandle>,
+    /// [`critic::run_record`] of the run, for the completion review.
+    record: String,
 }
 
 impl CritiqueContext {
@@ -127,7 +129,9 @@ impl CritiqueContext {
     ///
     /// Same independence as the critic and one more capability: the reviewer
     /// gets `execute` as well as the read-only tools, because re-running the
-    /// request's own acceptance command is most of what it is for. An unclear
+    /// request's own acceptance command is most of what it is for. It also
+    /// gets [`critic::run_record`], so a check that already passed after the
+    /// last change does not have to be paid for twice. An unclear
     /// reply is `Unclear`, never a pass and never a rework: a reviewer that
     /// names no gap gives the agent nothing to fix.
     pub async fn review(
@@ -135,7 +139,7 @@ impl CritiqueContext {
         claim: critic::Claim<'_>,
         budget: Option<Duration>,
     ) -> Result<critic::ReviewVerdict> {
-        let (config, task) = critic::review_run(claim, &self.ctx.cwd);
+        let (config, task) = critic::review_run(claim, &self.ctx.cwd, &self.record);
         let output = self
             .run(config, task, subagent::RunScope::Inspect, budget)
             .await?;
@@ -1727,8 +1731,9 @@ impl Agent {
     /// or a continuous cycle's report, and return its verdict.
     ///
     /// The claim under review is the agent's own "done", so the reviewer is
-    /// spawned with none of its history: it reads the request and the machine,
-    /// and nothing the agent said about either. See [`crate::agent::critic`].
+    /// spawned with none of its history: it reads the request, the machine and
+    /// Wizard's record of what ran, and nothing the agent said about any of
+    /// them. See [`crate::agent::critic`].
     /// `budget` is what is left of the run's own deadline, so the review cannot
     /// outlive the run it is reviewing.
     pub async fn review_completion(
@@ -1757,10 +1762,14 @@ impl Agent {
     pub fn critique_context(&self, events: Option<mpsc::Sender<AgentEvent>>) -> CritiqueContext {
         let mut ctx = self.ctx.clone();
         ctx.events = events;
+        let registry = self.dispatcher.registry();
         CritiqueContext {
             client: Arc::clone(&self.client),
             model: self.model.clone(),
-            registry: self.dispatcher.registry().snapshot(),
+            record: critic::run_record(self.history(), |name| {
+                registry.get(name).map(|tool| tool.access())
+            }),
+            registry: registry.snapshot(),
             hooks: Arc::clone(&self.hooks),
             ctx,
             breaker: self.llm_breaker.clone(),
