@@ -10,7 +10,7 @@
 //! `docs/claude-code-parity.md` has the table.
 
 mod auth;
-mod mcp_cmd;
+pub(crate) mod mcp_cmd;
 mod misc;
 mod plugin_cmd;
 

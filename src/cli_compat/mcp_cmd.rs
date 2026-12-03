@@ -447,7 +447,7 @@ fn remove(store: &Store, name: &str, scope: Option<Scope>) -> Result<i32> {
 }
 
 /// The connection state of one server, for `list` and `get`.
-enum Health {
+pub(crate) enum Health {
     Connected(String),
     Failed(String),
     Pending,
@@ -492,19 +492,26 @@ async fn health(entry: &Entry, approvals: &Approvals, project_trusted: bool) -> 
     }
 }
 
-async fn list(store: &Store) -> Result<i32> {
-    let entries = store.entries();
-    if entries.is_empty() {
-        println!("No MCP servers configured. Use `wizard mcp add` to add a server.");
-        return Ok(0);
-    }
-    println!("Checking MCP server health\u{2026}\n");
+/// One configured server and how it answered, for `list` and `wizard doctor`.
+pub(crate) struct Row {
+    pub name: String,
+    pub command: String,
+    pub health: Health,
+    /// The state as `list` prints it.
+    pub state: String,
+}
+
+/// Every server `list` shows, probed at the same time.
+pub(crate) async fn probe_all(store: &Store) -> Vec<Row> {
+    let entries: Vec<std::sync::Arc<Entry>> = store
+        .entries()
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
     let trusted = crate::claude_dir::mcp::project_trusted(&store.project);
     let refused = crate::trust::status(&store.project) == crate::trust::Status::Denied;
     let approvals = std::sync::Arc::new(Approvals::read(&store.project));
     let mut tasks = tokio::task::JoinSet::new();
-    let entries: Vec<std::sync::Arc<Entry>> =
-        entries.into_iter().map(std::sync::Arc::new).collect();
     for (at, entry) in entries.iter().enumerate() {
         let entry = entry.clone();
         let approvals = approvals.clone();
@@ -516,14 +523,33 @@ async fn list(store: &Store) -> Result<i32> {
             results[at] = Some(state);
         }
     }
-    for (entry, state) in entries.iter().zip(results) {
-        let command = entry
-            .server
-            .as_ref()
-            .map(describe_command)
-            .unwrap_or_else(|| format!("({})", entry.kind));
-        let state = state.map(|s| s.line(refused)).unwrap_or_default();
-        println!("{}: {command} - {state}", entry.name);
+    entries
+        .iter()
+        .zip(results)
+        .map(|(entry, health)| {
+            let health = health.unwrap_or(Health::Failed("probe did not finish".into()));
+            Row {
+                name: entry.name.clone(),
+                command: entry
+                    .server
+                    .as_ref()
+                    .map(describe_command)
+                    .unwrap_or_else(|| format!("({})", entry.kind)),
+                state: health.line(refused),
+                health,
+            }
+        })
+        .collect()
+}
+
+async fn list(store: &Store) -> Result<i32> {
+    if store.entries().is_empty() {
+        println!("No MCP servers configured. Use `wizard mcp add` to add a server.");
+        return Ok(0);
+    }
+    println!("Checking MCP server health\u{2026}\n");
+    for row in probe_all(store).await {
+        println!("{}: {} - {}", row.name, row.command, row.state);
     }
     Ok(0)
 }

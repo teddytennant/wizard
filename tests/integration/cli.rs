@@ -1083,3 +1083,28 @@ fn help_lists_a_plugin_subcommand_exactly_when_this_build_has_it() {
         assert!(stderr.contains("--features acp"), "{stderr}");
     }
 }
+
+#[test]
+fn doctor_reads_the_mcp_servers_and_hooks_the_listings_read() {
+    let home = TempDir::new();
+    std::fs::write(
+        home.0.join(".mcp.json"),
+        r#"{"mcpServers":{"probe-me":{"command":"/nonexistent/mcp-server"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+    std::fs::write(
+        home.0.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    let trusted = [("WIZARD_TRUST_PROJECT", "1")];
+    let doctor =
+        String::from_utf8_lossy(&run_wizard(&home.0, &["doctor"], &trusted).stdout).into_owned();
+    let list = String::from_utf8_lossy(&run_wizard(&home.0, &["mcp", "list"], &trusted).stdout)
+        .into_owned();
+    assert!(list.contains("probe-me"), "{list}");
+    assert!(doctor.contains("mcp probe-me"), "{doctor}");
+    assert!(!doctor.contains("no MCP servers configured"), "{doctor}");
+    assert!(doctor.contains("hook(s) from"), "{doctor}");
+}
