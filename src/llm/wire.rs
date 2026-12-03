@@ -1281,14 +1281,8 @@ where
                 return Ok(Some((queued, state)));
             }
             // Drain complete lines, returning the first content delta we find.
-            while let Some(pos) = state.buf.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = state.buf.drain(..=pos).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
-                let line = line.trim();
-                let Some(payload) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let payload = payload.trim();
+            while let Some(payload) = crate::llm::sse::next_data(&mut state.buf) {
+                let payload = payload.as_str();
                 if payload == "[DONE]" {
                     state.saw_done = true;
                     state.terminated = true;

@@ -8,6 +8,7 @@ pub mod fusion;
 pub mod oauth_callback;
 pub mod provider;
 pub mod registry;
+pub mod sse;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod wire;
