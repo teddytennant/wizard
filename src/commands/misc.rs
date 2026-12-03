@@ -79,7 +79,7 @@ pub const NOT_AVAILABLE: &[(&str, &str)] = &[
     ),
     (
         "powerup",
-        "/help lists the commands, and docs/getting-started.md walks through them.",
+        "/help lists the commands, and docs/commands.md describes them.",
     ),
     (
         "radio",
