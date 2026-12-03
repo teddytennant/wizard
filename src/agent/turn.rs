@@ -2331,6 +2331,7 @@ impl Agent {
             }
             PromptSubmit::Continue(None) => input.to_string(),
         };
+        self.hooks.turn_start(&input).await;
         // Turn boundary: a fresh checkpoint turn for the dispatcher's
         // snapshots, anchored in the session file so /rewind can truncate
         // here. Best-effort — a marker failure never blocks the turn.

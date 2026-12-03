@@ -1,34 +1,15 @@
 //! The async event bus: ordered handlers that may observe, rewrite, or veto.
 //!
-//! This is the interception surface `src/ext/hooks/` has today, generalised. A
-//! `hooks.toml` entry can rewrite `pre_tool_use` arguments, append context, or
-//! exit 2 to block; every one of those is a [`Verdict`] here, and a shell hook
-//! becomes a plugin that subscribes rather than a second mechanism with its own
-//! payload format and its own failure semantics.
+//! The hook engine fires lifecycle events here after the shell hooks for the
+//! same moment ([`crate::ext::hooks::HookEngine::run_event`]), and plugins emit
+//! their own through `ctx.emit`.
 //!
-//! Three properties are load-bearing, and the tests at the bottom exist for
-//! them rather than for the happy path:
-//!
-//! - **Order is total and stable.** Handlers run by ascending priority, and
-//!   handlers that tie run in subscription order. A bus whose order depends on
-//!   `HashMap` iteration is a bus where a plugin's veto lands or does not land
-//!   depending on the allocator.
-//! - **A rewrite is visible to everything downstream.** A handler that returns
-//!   [`Verdict::Rewrite`] changes the payload the *next* handler sees, not just
-//!   the one the caller gets back. Otherwise "rewrite the arguments" means
-//!   "rewrite them unless somebody else also did", which is not a contract
-//!   anybody can write against.
-//! - **A broken handler cannot wedge a turn.** An error is logged and skipped;
-//!   so is a panic, which is why every handler future is driven inside
-//!   `catch_unwind`. `src/ext/hooks/` gives this guarantee today for shell hooks
-//!   (any exit code that is not 0 or 2 is a warning and the pipeline
-//!   continues), and a plugin bus that gave less would be a regression dressed
-//!   as a generalisation.
-//!
-//! A veto stops the chain. That is the one place where a handler's decision is
-//! allowed to cost another handler its run, and it has to be: a `pre_tool_use`
-//! subscriber that blocked a command would look ridiculous if a lower-priority
-//! subscriber then rewrote the arguments of a call that is not going to happen.
+//! - Handlers run by ascending priority, ties in subscription order, so whether
+//!   a veto lands never depends on hash order.
+//! - A rewrite changes the payload every later handler sees, and the caller's.
+//! - A handler that errors or panics is logged and skipped, so a broken plugin
+//!   cannot wedge a turn.
+//! - A veto stops the chain.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -41,13 +22,14 @@ use futures_util::FutureExt;
 use serde_json::Value;
 
 use super::lifecycle::PluginId;
+use crate::ext::hooks::HookEvent;
 
 /// A lifecycle point a plugin can subscribe to.
 ///
-/// The six that [`crate::ext::hooks::HookEvent`] already has keep their exact names,
-/// so a `hooks.toml` file and a plugin subscription name the same instant. The
-/// rest are the points Lua plugins need and `hooks.toml` never had: the model
-/// call itself, compaction, checkpoints, and the plugin graph changing under
+/// The hook engine fires every event [`Event::from_hook`] maps, plus
+/// `turn_start`. `pre_model_call`, `post_model_call`, `checkpoint`,
+/// `plugin_loaded`, `plugin_unloaded` and `config_reload` are reserved names: a
+/// plugin may subscribe to them and emit them itself, but Wizard does not fire
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Event {
@@ -116,20 +98,19 @@ impl Event {
         Event::ALL.into_iter().find(|event| event.name() == raw)
     }
 
-    /// The `hooks.toml` event this one is the same instant as, where there is
-    /// one. Nothing in the kernel reads it yet; it is what a later phase's
-    /// shell-hook plugin uses to map one mechanism onto the other without a
-    /// second table of string literals.
-    pub fn hook_event(self) -> Option<crate::ext::hooks::HookEvent> {
-        match self {
-            Event::SessionStart => Some(crate::ext::hooks::HookEvent::SessionStart),
-            Event::SessionEnd => Some(crate::ext::hooks::HookEvent::SessionEnd),
-            Event::UserPrompt => Some(crate::ext::hooks::HookEvent::UserPromptSubmit),
-            Event::TurnEnd => Some(crate::ext::hooks::HookEvent::TurnEnd),
-            Event::PreToolUse => Some(crate::ext::hooks::HookEvent::PreToolUse),
-            Event::PostToolUse => Some(crate::ext::hooks::HookEvent::PostToolUse),
-            _ => None,
-        }
+    /// The plugin event a hook event is the same instant as. The hook engine
+    /// fires these on the bus after the shell hooks for the same event.
+    pub fn from_hook(event: HookEvent) -> Option<Event> {
+        Some(match event {
+            HookEvent::SessionStart => Event::SessionStart,
+            HookEvent::SessionEnd => Event::SessionEnd,
+            HookEvent::UserPromptSubmit => Event::UserPrompt,
+            HookEvent::TurnEnd => Event::TurnEnd,
+            HookEvent::PreToolUse => Event::PreToolUse,
+            HookEvent::PostToolUse => Event::PostToolUse,
+            HookEvent::PreCompact => Event::Compaction,
+            _ => return None,
+        })
     }
 }
 
@@ -482,20 +463,18 @@ mod tests {
     }
 
     #[test]
-    fn the_six_events_hooks_already_has_map_onto_it() {
-        // The mapping is the promise that a shell hook and a plugin name the
-        // same instant. If a HookEvent spelling ever drifts from an Event
-        // spelling this is what notices.
-        for event in Event::ALL {
-            if let Some(hook) = event.hook_event() {
+    fn hook_events_map_onto_plugin_events_of_the_same_name() {
+        for hook in HookEvent::ALL {
+            if let Some(event) = Event::from_hook(hook) {
                 let expected = match event {
                     Event::UserPrompt => "user_prompt_submit",
+                    Event::Compaction => "pre_compact",
                     other => other.name(),
                 };
                 assert_eq!(hook.name(), expected, "{event}");
             }
         }
-        assert_eq!(Event::Compaction.hook_event(), None);
+        assert_eq!(Event::from_hook(HookEvent::Stop), None);
     }
 
     #[tokio::test]

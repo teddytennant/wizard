@@ -434,6 +434,48 @@ async fn a_js_handler_observes_rewrites_and_vetoes() {
 }
 
 #[tokio::test]
+async fn a_js_veto_blocks_a_tool_call_through_the_hook_engine() {
+    let dir = TempDir::new("js-hook-veto");
+    let kernel = kernel_in(&dir.path);
+    load(
+        &kernel,
+        "policy",
+        &[],
+        PluginSource::FirstParty,
+        r#"
+        export default {
+          apply(ctx) {
+            ctx.on("pre_tool_use", (_, payload) => {
+              if (payload.args.command === "rm -rf /") return { veto: "no" };
+            });
+          },
+        };
+        "#,
+    )
+    .await
+    .expect("loads");
+    let hooks = crate::ext::hooks::HookEngine::from_specs(vec![], dir.path.clone(), "s".into())
+        .with_bus(kernel.bus().clone());
+    let fire = |command: &'static str| {
+        let args = json!({ "command": command });
+        let hooks = &hooks;
+        async move {
+            hooks
+                .pre_tool_use("execute", &args, Default::default(), None)
+                .await
+        }
+    };
+    assert!(matches!(
+        fire("rm -rf /").await,
+        crate::ext::hooks::PreToolUse::Block(reason) if reason == "no (plugin policy)"
+    ));
+    assert!(matches!(
+        fire("ls").await,
+        crate::ext::hooks::PreToolUse::Continue(None)
+    ));
+}
+
+#[tokio::test]
 async fn a_js_handler_that_throws_is_skipped_rather_than_wedging_the_turn() {
     let dir = TempDir::new("js-handler-error");
     let kernel = kernel_in(&dir.path);

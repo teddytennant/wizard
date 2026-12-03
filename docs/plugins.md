@@ -147,10 +147,17 @@ TypeScript to one. `ctx` is the same in every language (Lua calls it as
 | `config()` | This plugin's `[plugins.<name>]` table from `config.toml` |
 | `name()` | The manifest name |
 
-Events: `session_start`, `session_end`, `user_prompt`, `turn_start`,
-`turn_end`, `pre_tool_use`, `post_tool_use`, `pre_model_call`,
-`post_model_call`, `compaction`, `checkpoint`, `plugin_loaded`,
-`plugin_unloaded`, `config_reload`.
+Events Wizard fires, each after the shell hooks for the same moment and with
+the same payload a `hooks.toml` hook reads: `session_start`, `session_end`,
+`user_prompt` (`UserPromptSubmit`), `turn_start`, `turn_end`, `pre_tool_use`,
+`post_tool_use` and `compaction` (`PreCompact`). A veto on `pre_tool_use`
+denies the call, on `user_prompt` drops the prompt and on `compaction` cancels
+it. A `pre_tool_use` handler that rewrites `args` changes the call's
+arguments. Plugins do not run when a shell hook already blocked.
+
+`pre_model_call`, `post_model_call`, `checkpoint`, `plugin_loaded`,
+`plugin_unloaded` and `config_reload` are reserved: a plugin can subscribe to
+them and `emit` them, but Wizard does not fire them.
 
 `wizard`, always present: `plugin`, `runtime` (`"luajit"` or `"quickjs"`),
 `fs.read` and `fs.write`, `limits` (byte budgets `output`, `diff`, `search`,

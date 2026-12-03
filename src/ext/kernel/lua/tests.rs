@@ -413,6 +413,48 @@ async fn a_lua_handler_observes_rewrites_and_vetoes() {
 }
 
 #[tokio::test]
+async fn a_lua_veto_blocks_a_tool_call_through_the_hook_engine() {
+    let dir = TempDir::new("lua-hook-veto");
+    let kernel = kernel_in(&dir.path);
+    load(
+        &kernel,
+        "policy",
+        &[],
+        PluginSource::FirstParty,
+        r#"
+        return {
+          apply = function(ctx)
+            ctx:on("pre_tool_use", function(_, payload)
+              if payload.args.command == "rm -rf /" then return { veto = "no" } end
+            end)
+          end,
+        }
+        "#,
+    )
+    .await
+    .expect("loads");
+    let hooks = crate::ext::hooks::HookEngine::from_specs(vec![], dir.path.clone(), "s".into())
+        .with_bus(kernel.bus().clone());
+    let fire = |command: &'static str| {
+        let args = json!({ "command": command });
+        let hooks = &hooks;
+        async move {
+            hooks
+                .pre_tool_use("execute", &args, Default::default(), None)
+                .await
+        }
+    };
+    assert!(matches!(
+        fire("rm -rf /").await,
+        crate::ext::hooks::PreToolUse::Block(reason) if reason == "no (plugin policy)"
+    ));
+    assert!(matches!(
+        fire("ls").await,
+        crate::ext::hooks::PreToolUse::Continue(None)
+    ));
+}
+
+#[tokio::test]
 async fn a_lua_handler_that_errors_is_skipped_rather_than_wedging_the_turn() {
     let dir = TempDir::new("lua-handler-error");
     let kernel = kernel_in(&dir.path);

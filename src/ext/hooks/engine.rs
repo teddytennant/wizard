@@ -24,6 +24,7 @@ use super::{
 use crate::agent::permissions::{Decision, Policy, Rule};
 use crate::agent::{AgentEvent, PermissionAnswer, PermissionGate};
 use crate::config::Mode;
+use crate::ext::kernel::{Event, EventBus};
 use crate::tools::ToolAccess;
 
 /// Services a hook handler may need that the engine does not own: a model for
@@ -203,6 +204,8 @@ pub struct HookEngine {
     /// The to-do list as of the last `todo` write, to tell new items from
     /// finished ones.
     todos: Mutex<BTreeMap<String, String>>,
+    /// Where plugin `on` handlers live. `None` means the process kernel's bus.
+    bus: Option<EventBus>,
 }
 
 impl HookEngine {
@@ -265,7 +268,23 @@ impl HookEngine {
             backend: Mutex::new(None),
             request: Mutex::new(String::new()),
             todos: Mutex::new(BTreeMap::new()),
+            bus: None,
         }
+    }
+
+    /// Send plugin events to `bus` instead of the process kernel's.
+    pub fn with_bus(mut self, bus: EventBus) -> Self {
+        self.bus = Some(bus);
+        self
+    }
+
+    /// The plugin bus when a handler is subscribed to `event`. Never builds a
+    /// kernel: a process that loaded no plugins has no handlers to tell.
+    fn plugin_bus(&self, event: Event) -> Option<EventBus> {
+        self.bus
+            .clone()
+            .or_else(|| crate::ext::plugins::built_kernel().map(|kernel| kernel.bus().clone()))
+            .filter(|bus| bus.subscriber_count(event) > 0)
     }
 
     /// True when no hooks are configured (the default).
@@ -891,6 +910,20 @@ impl HookEngine {
         .await;
     }
 
+    /// `turn_start` for plugins; there is no shell hook for it. Observational.
+    pub async fn turn_start(&self, prompt: &str) {
+        let Some(bus) = self.plugin_bus(Event::TurnStart) else {
+            return;
+        };
+        let payload = json!({
+            "session_id": self.session_id(),
+            "cwd": self.cwd,
+            "event": Event::TurnStart.name(),
+            "prompt": prompt,
+        });
+        bus.emit(Event::TurnStart, payload).await;
+    }
+
     /// `turn_end`: observational; output is ignored.
     pub async fn turn_end(&self, mode: Mode, events: Option<&mpsc::Sender<AgentEvent>>) {
         self.run_event(Fire::new(HookEvent::TurnEnd, mode, events))
@@ -943,7 +976,7 @@ impl HookEngine {
                 (None, true, _) | (Some(_), _, None) => continue,
                 _ => {}
             }
-            let payload = self.payload(hook, &fire, tool_now);
+            let payload = self.payload(hook.spec.origin, &fire, tool_now);
             if hook.spec.is_async {
                 self.spawn_async(hook, payload);
                 continue;
@@ -965,7 +998,40 @@ impl HookEngine {
                 out.updated_input = args_now.clone();
             }
         }
+        if hook_veto(&out).is_none() {
+            self.run_plugins(&fire, args_now.as_ref(), &mut out).await;
+        }
         out
+    }
+
+    /// Hand `fire` to plugin `on` handlers, after the shell hooks and with
+    /// their rewrites applied. A veto blocks an event that can be blocked; on
+    /// `pre_tool_use` a changed `args` replaces the call's arguments.
+    async fn run_plugins(&self, fire: &Fire<'_>, args_now: Option<&Value>, out: &mut Outcome) {
+        let Some(event) = Event::from_hook(fire.event) else {
+            return;
+        };
+        let Some(bus) = self.plugin_bus(event) else {
+            return;
+        };
+        let tool = fire
+            .tool
+            .map(|(name, args)| (name, args_now.unwrap_or(args)));
+        let payload = self.payload(Origin::Native, fire, tool);
+        let dispatch = bus.emit(event, payload).await;
+        if let Some(veto) = dispatch.veto {
+            if fire.event.blockable() {
+                out.block = Some(format!("{} (plugin {})", veto.reason, veto.plugin));
+            }
+            return;
+        }
+        if fire.event == HookEvent::PreToolUse
+            && let Some((_, args)) = tool
+            && let Some(rewritten) = dispatch.payload.get("args")
+            && rewritten != args
+        {
+            out.updated_input = Some(rewritten.clone());
+        }
     }
 
     /// Fold one hook's result into `out`. Returns true when the chain should
@@ -1220,7 +1286,7 @@ impl HookEngine {
     /// (`tool_name` is `Bash`, `tool_input` carries `file_path`). Both get
     /// both sets of common fields, so a script written for either reads the
     /// same payload.
-    fn payload(&self, hook: &CompiledHook, fire: &Fire<'_>, tool: Option<(&str, &Value)>) -> Value {
+    fn payload(&self, origin: Origin, fire: &Fire<'_>, tool: Option<(&str, &Value)>) -> Value {
         let event = fire.event;
         let mut payload = json!({
             "session_id": self.session_id(),
@@ -1230,7 +1296,7 @@ impl HookEngine {
             "permission_mode": self.policy.read().unwrap().mode.as_str(),
         });
         let map = payload.as_object_mut().expect("payload is an object");
-        match (hook.spec.origin, tool) {
+        match (origin, tool) {
             (Origin::Native, Some((name, args))) => {
                 map.insert("tool_name".into(), json!(name));
                 map.insert("args".into(), args.clone());
@@ -1247,7 +1313,7 @@ impl HookEngine {
             }
             (Origin::Claude, None) => {}
         }
-        if hook.spec.origin == Origin::Native {
+        if origin == Origin::Native {
             map.insert("event".into(), json!(event.name()));
             map.insert("mode".into(), json!(fire.mode.to_string()));
         }

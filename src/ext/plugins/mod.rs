@@ -195,6 +195,11 @@ pub fn kernel() -> &'static Kernel {
     })
 }
 
+/// The process kernel if something already built it, without building one.
+pub fn built_kernel() -> Option<&'static Kernel> {
+    KERNEL.get()
+}
+
 thread_local! {
     /// True on the thread that is inside [`kernel`]'s initializer.
     ///
