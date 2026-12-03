@@ -1102,3 +1102,35 @@ fn acp_expands_custom_commands_and_answers_unknown_ones() {
     let turns = acp.model_turns();
     assert!(turns.last().expect("a model turn").contains("plum"));
 }
+
+/// A steer that arrives between turns was read by none of them. The client
+/// saw that and sends it again as a prompt of its own, so the copy left here
+/// must not reach the model as well. A notification nobody defined is ignored.
+#[test]
+fn acp_a_steer_that_missed_its_turn_is_not_delivered_later() {
+    let meta = serde_json::json!({"wizard": {"subagents": true}});
+    let mut acp = AcpSession::start_with("steer", meta);
+    assert_eq!(acp.prompt("one").0, "end_turn");
+    for (method, params) in [
+        (
+            "_wizard/steer",
+            serde_json::json!({"sessionId": acp.session_id, "text": "a late steer"}),
+        ),
+        ("_made/up", serde_json::json!({})),
+    ] {
+        let frame = serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params});
+        writeln!(acp.stdin, "{frame}").expect("write notification");
+    }
+    let (stop, updates) = acp.prompt("two");
+    assert_eq!(stop, "end_turn");
+    assert_eq!(said(&updates), "the model answered");
+    assert!(
+        !updates
+            .iter()
+            .any(|update| update["sessionUpdate"] == "user_message_chunk"),
+        "{updates:?}"
+    );
+    let turns = acp.model_turns();
+    assert_eq!(turns.len(), 2);
+    assert!(turns.iter().all(|body| !body.contains("a late steer")));
+}

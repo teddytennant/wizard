@@ -56,9 +56,8 @@ impl Piece {
             Piece::User(t) => transcript::user_short(t, cols, ctx.caps.semantic_prompts()),
             Piece::Markdown(src) => transcript::markdown(src, cols),
             Piece::Call(c) => {
-                let mut head = transcript::tool_header(
-                    &c.call, "●", c.elapsed, c.children, cols, ctx.caps, ctx.cwd,
-                );
+                let mut head =
+                    transcript::tool_header(&c.call, "●", c.elapsed, c.children, cols, ctx.cwd);
                 if let Some(q) = c.quiet {
                     transcript::mark_quiet(&mut head, q, cols);
                 }

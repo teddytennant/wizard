@@ -52,7 +52,7 @@ pub const SECTIONS: &[Section] = &[
             "## Required deliverables first",
             "- When the instruction lists allowed IDs",
             "- Match demonstration schemas",
-            "- If multiple winning answers",
+            "- If multiple answers or IDs",
             "- For JSON/JSONL/fixed-format files",
         ],
     },
@@ -68,8 +68,8 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         id: "images",
-        question: "The request involves looking at an image, screenshot, photo, diagram, chart or game board to answer or act on it.",
-        parts: &["- Images/boards/screenshots"],
+        question: "The request involves looking at an image, screenshot, photo, diagram or chart to answer or act on it.",
+        parts: &["- Images and screenshots"],
     },
 ];
 
@@ -419,12 +419,11 @@ mod tests {
             "site-packages",
             "## Changing an existing codebase",
             "## Required deliverables first",
-            "cwe-93",
             "demonstration schemas",
-            "multiple winning answers",
+            "multiple answers or IDs",
             "json.loads",
-            "Images/boards",
-            "FEN",
+            "Images and screenshots",
+            "counting",
         ] {
             assert!(!core.contains(gone), "{gone:?} survived");
         }
@@ -449,7 +448,7 @@ mod tests {
         assert!(!one.contains("## Install-from-source"));
         assert_eq!(
             section_text(&["images"]).lines().next(),
-            Some("- Images/boards/screenshots: `read_file` returns the image. Look at it; don't")
+            Some("- Images and screenshots: `read_file` returns the image. Look at it; don't")
         );
         assert!(section_text(&["services"]).ends_with("cleaned up when the agent ends."));
     }

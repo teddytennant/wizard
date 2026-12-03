@@ -5,6 +5,8 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use ratatui::style::Stylize;
+use ratatui::text::Line;
 
 use super::composer::{Composer, ComposerEvent, FooterCtx};
 use super::key_hint::{alt, shift};
@@ -19,8 +21,10 @@ pub struct BottomPane {
     /// The status row is hidden while answer text is being committed (spec B.16.1).
     pub status_hidden: bool,
     pub view: Option<Box<dyn BottomView>>,
-    /// Steers typed mid-turn, shown as `Messages to be submitted when the turn ends`.
+    /// Steers typed mid-turn that the agent has not read yet, shown above the composer.
     pub steers: Vec<String>,
+    /// Subagent runs, one dim row each under the status row.
+    pub subagents: Vec<agent_core::Subagent>,
     /// Tab-queued drafts, sent when the turn ends.
     pub queued: Vec<String>,
     pub footer: FooterCtx,
@@ -34,6 +38,7 @@ impl BottomPane {
             status_hidden: false,
             view: None,
             steers: Vec::new(),
+            subagents: Vec::new(),
             queued: Vec::new(),
             footer: FooterCtx::default(),
         }
@@ -62,12 +67,17 @@ impl BottomPane {
         if let Some(s) = status {
             h += s.desired_height();
         }
+        let runs = self.subagent_rows(width).len() as u16;
         let preview = pending_preview_lines(&self.steers, &self.queued, width).len() as u16;
-        if status.is_some() || preview > 0 {
+        if status.is_some() || runs > 0 || preview > 0 {
             h += 1;
         }
-        h += preview;
+        h += runs + preview;
         h + self.composer.desired_height(width, &self.footer)
+    }
+
+    fn subagent_rows(&self, width: u16) -> Vec<String> {
+        agent_core::subagents::lines(&self.subagents, (width as usize).saturating_sub(2))
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
@@ -83,8 +93,14 @@ impl BottomPane {
                 y += 1;
             }
         }
+        let runs = self.subagent_rows(area.width);
+        for row in &runs {
+            let line = Line::from(format!("• {row}")).dim();
+            tuikit::paint::put_line(buf, area.x, y, &line, area);
+            y += 1;
+        }
         let preview = pending_preview_lines(&self.steers, &self.queued, area.width);
-        if has_status || !preview.is_empty() {
+        if has_status || !runs.is_empty() || !preview.is_empty() {
             y += 1;
         }
         for l in &preview {

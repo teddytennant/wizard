@@ -6,7 +6,7 @@ independently and critiques the others over N rounds. The synthesizer then
 produces the final, tool-capable answer, using the panel's drafts as guidance.
 Independent models catch each other's mistakes in the critique rounds.
 
-Fusion is just another provider under the hood (a `FusionProvider` implementing
+Fusion is another provider (a `FusionProvider` implementing
 the same `LlmProvider` trait), so the agent loop, tools, modes, and streaming are
 unchanged. `/fusion` swaps the active provider to the panel and back.
 
@@ -88,7 +88,7 @@ sweet spot).
 ## Cost
 
 Fusion is expensive: each *step* makes `panel × (1 + rounds)` advisory calls plus
-one synthesis call, so a turn that calls N tools pays that N times — several
+one synthesis call, so a turn that calls N tools pays that N times, several
 times the tokens of a single-model turn, and more on agentic work. While it is
 on, the status bar shows the fusion label (e.g. `fusion: claude+openrouter ×1`)
 in a loud accent style, so it's never left running unnoticed. Toggling fusion,

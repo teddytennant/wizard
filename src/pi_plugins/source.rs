@@ -117,7 +117,7 @@ pub fn parse(input: &str) -> Result<Source> {
         return git(spec).ok_or_else(|| anyhow!("{HINT}"));
     }
     if let Some(path) = spec.strip_prefix("file:") {
-        return Ok(Source::Local(expand_home(path)));
+        return Ok(Source::Local(crate::platform::paths::expand_home(path)));
     }
     if ["./", "../", "/", "~/"]
         .iter()
@@ -125,7 +125,7 @@ pub fn parse(input: &str) -> Result<Source> {
         || spec == "."
         || (cfg!(windows) && spec.get(1..3) == Some(":\\"))
     {
-        return Ok(Source::Local(expand_home(spec)));
+        return Ok(Source::Local(crate::platform::paths::expand_home(spec)));
     }
     if let Some((host, _)) = spec.split_once('/')
         && host.contains('.')
@@ -134,15 +134,6 @@ pub fn parse(input: &str) -> Result<Source> {
         return git(spec).ok_or_else(|| anyhow!("{HINT}"));
     }
     npm(spec).ok_or_else(|| anyhow!("{HINT}"))
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir()
-            .map(|home| home.join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    }
 }
 
 fn npm(spec: &str) -> Option<Source> {

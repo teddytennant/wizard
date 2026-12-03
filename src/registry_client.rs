@@ -859,8 +859,8 @@ impl RegistryClient {
         })
     }
 
-    /// A client over explicit roots. For tests, and for any caller that wants
-    /// to install somewhere other than `~/.wizard`.
+    /// A client over explicit roots, for tests.
+    #[cfg(test)]
     pub fn with_roots(
         base: impl Into<String>,
         cache_dir: impl Into<PathBuf>,
@@ -1757,7 +1757,9 @@ async fn install_cli(client: &RegistryClient, name: &str, opts: InstallOptions) 
     );
     println!("  from    {}", receipt.source);
     println!("  sha256  {}", receipt.checksum);
-    println!("  stdlib  {}", stdlib_label(receipt.trust));
+    if let Some(label) = stdlib_label(receipt.kind, receipt.trust) {
+        println!("  stdlib  {label}");
+    }
     for path in &installed.paths {
         println!("  wrote   {}", path.display());
     }
@@ -1771,11 +1773,13 @@ async fn install_cli(client: &RegistryClient, name: &str, opts: InstallOptions) 
     Ok(0)
 }
 
-/// What an install's [`Trust`] means where a person reads it.
-fn stdlib_label(trust: Trust) -> &'static str {
-    match trust {
-        Trust::Sandboxed => "sandboxed (no os, no io, no package)",
-        Trust::Full => "FULL (os.execute, io.open, os.getenv)",
+/// What an install's [`Trust`] means where a person reads it. A skill is
+/// Markdown and never runs, so it has no standard library to describe.
+fn stdlib_label(kind: EntryKind, trust: Trust) -> Option<&'static str> {
+    match (kind, trust) {
+        (EntryKind::Skill, _) => None,
+        (EntryKind::Tool, Trust::Sandboxed) => Some("sandboxed (no os, no io, no package)"),
+        (EntryKind::Tool, Trust::Full) => Some("FULL (os.execute, io.open, os.getenv)"),
     }
 }
 
@@ -1817,14 +1821,15 @@ fn list_cli(client: &RegistryClient) -> Result<i32> {
     }
     let mut granted = 0usize;
     for receipt in &receipts {
-        println!(
+        let row = format!(
             "{:<6} {:<24} {:<10} {:<16} {}",
             receipt.kind.to_string(),
             receipt.name,
             receipt.version,
             receipt.author,
-            stdlib_label(receipt.trust)
+            stdlib_label(receipt.kind, receipt.trust).unwrap_or("")
         );
+        println!("{}", row.trim_end());
         if receipt.trust == Trust::Full {
             granted += 1;
         }
@@ -2735,10 +2740,17 @@ type = "string"
     fn the_stdlib_label_never_makes_a_full_grant_look_ordinary() {
         // This string is the only thing between a user and "I installed a
         // thing", so it names the functions rather than a reassuring word.
-        let full = stdlib_label(Trust::Full);
+        let full = stdlib_label(EntryKind::Tool, Trust::Full).expect("a tool has a label");
         assert!(full.contains("FULL"), "{full}");
         assert!(full.contains("os.execute"), "{full}");
-        assert!(stdlib_label(Trust::Sandboxed).contains("no os"));
+        let sandboxed =
+            stdlib_label(EntryKind::Tool, Trust::Sandboxed).expect("a tool has a label");
+        assert!(sandboxed.contains("no os"));
+    }
+
+    #[test]
+    fn a_markdown_skill_has_no_stdlib_to_report() {
+        assert_eq!(stdlib_label(EntryKind::Skill, Trust::Sandboxed), None);
     }
 
     /// A client whose base URL is the only field the test needs. Nothing here

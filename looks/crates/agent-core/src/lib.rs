@@ -8,7 +8,9 @@ pub mod commands;
 pub mod export;
 pub mod mock;
 pub mod procs;
+pub mod quiet;
 pub mod status;
+pub mod subagents;
 pub mod transcript;
 
 use serde::{Deserialize, Serialize};
@@ -78,6 +80,35 @@ pub struct FileDiff {
     pub new: String,
 }
 
+/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
+/// it is found in the file: the new text once the edit is made, the old text before. With the
+/// file on both sides the diff shows real line numbers and the lines around the change.
+pub fn place_diff(cwd: &std::path::Path, d: FileDiff) -> FileDiff {
+    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
+        return d;
+    };
+    // An absolute path replaces `cwd` in the join.
+    let Ok(file) = std::fs::read_to_string(cwd.join(&d.path)) else {
+        return d;
+    };
+    if file == d.new || file == old {
+        return d;
+    }
+    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
+        (file.replacen(&d.new, &old, 1), file)
+    } else if file.contains(&old) {
+        let after = file.replacen(&old, &d.new, 1);
+        (file, after)
+    } else {
+        return d;
+    };
+    FileDiff {
+        path: d.path,
+        old: Some(before),
+        new: after,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub id: String,
@@ -112,6 +143,21 @@ pub struct Todo {
     /// Present-tense phrasing shown while the task is in progress ("Running the tests").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
+}
+
+/// One subagent run, as the backend reports it. [`subagents::rows`] words it for the screen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Subagent {
+    pub name: String,
+    /// What it is doing now: the tool it runs, or `thinking`.
+    pub activity: String,
+    /// It was started detached and outlives the turn that started it.
+    pub background: bool,
+    /// Unix seconds.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// Why it did not finish its task, when it did not.
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -301,6 +347,17 @@ pub enum Event {
     /// New call, or a full replacement of one already announced (same id).
     Tool(ToolCall),
     Todos(Vec<Todo>),
+    /// Every subagent run the backend knows of, running or just finished. Replaces the list.
+    /// Sent again every second while [`subagents::live`], so a look that redraws on events
+    /// keeps the clocks moving.
+    Subagents(Vec<Subagent>),
+    /// What became of a [`Request::Steer`]: accepted and waiting (`read` false), then read by
+    /// the agent, at this point in the turn. A steer the turn ended too soon to read is sent
+    /// as the next prompt, and is `read` when that turn starts.
+    Steered {
+        text: String,
+        read: bool,
+    },
     Usage(Usage),
     TurnEnd(StopReason),
     /// Out-of-band text: slash-command output, retries, warnings.
@@ -348,8 +405,10 @@ pub enum Request {
         #[serde(default)]
         note: String,
     },
-    /// Stop what is running and send this text next. Backends without a better mechanism
-    /// treat it as `Cancel` followed by `Prompt`.
+    /// Have the running turn read this text as soon as it can, without stopping it: wizard
+    /// reads it at the top of its next step. Answered with [`Event::Steered`]. With no turn
+    /// running it is a `Prompt`. Backends without such a mechanism treat it as `Cancel`
+    /// followed by `Prompt`.
     Steer(String),
     /// A prompt with images attached. Backends that cannot take images treat it as `Prompt(text)`.
     PromptWith {

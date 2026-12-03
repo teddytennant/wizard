@@ -14,8 +14,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 
 use super::{
-    accent, context_meter, dim, format_cwd, git_branch, mode_span, model_span, muted,
-    truncate_line, warning,
+    accent, dim, format_cwd, git_branch, mode_span, model_span, muted, truncate_line, warning,
 };
 use crate::app::App;
 use crate::skin::{self, WelcomeStyle};
@@ -127,8 +126,8 @@ fn draw_welcome_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) 
 /// The house empty state: the name and version, then where you are, then
 /// how to start.
 ///
-/// The block under the title is model, mode, directory and branch, and the
-/// context meter — aligned, not decorated. Up to three recent sessions (or
+/// The block under the title is the model and the directory and branch,
+/// aligned, not decorated. Up to three recent sessions (or
 /// starter prompts, when there are none) sit under that, and one dim hint
 /// is last. Startup problems go between the title and the block, where they
 /// cannot be missed. No wordmark, no divider, no fill.
@@ -160,32 +159,17 @@ fn draw_empty_state(frame: &mut Frame, app: &App, area: Rect) {
     draw_welcome_lines(frame, area, lines);
 }
 
-/// Four aligned rows. Labels share a column; the values are the text.
+/// Two aligned rows: what is not on the status line (the directory), and the
+/// model, which is the first thing a new session is asked about. The mode and
+/// the context meter are one row down, on the status line, and saying them
+/// twice on an empty screen taught nothing.
 fn session_block(app: &App) -> Vec<Line<'static>> {
-    let mode = if app.omakase {
-        Span::styled("omakase", accent().add_modifier(Modifier::BOLD))
-    } else if app.plan_mode {
-        Span::styled("plan", accent())
-    } else {
-        mode_span(app.status.mode)
-    };
     vec![
         labeled(
             "model",
             Span::styled(app.status.model.clone(), theme::style(Token::Text)),
         ),
-        labeled("mode", mode),
         labeled("dir", Span::styled(place_label(app), muted())),
-        labeled(
-            "context",
-            Span::styled(
-                context_meter(
-                    app.status.context_tokens,
-                    app.config.max_context_tokens as u64,
-                ),
-                dim(),
-            ),
-        ),
     ]
 }
 

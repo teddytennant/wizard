@@ -3,7 +3,8 @@
 //!
 //! Cloning a repository must not be enough to run its code. A project may
 //! carry `<project>/.wizard/hooks.toml`, whose entries Wizard runs through
-//! `sh -c` at fixed lifecycle points, and `session_start` fires on every
+//! `sh -c` at fixed lifecycle points, or a `.mcp.json` naming servers to
+//! start, and `session_start` fires on every
 //! surface (TUI, sovereign, gateway, GUI, fleet) before the model has said a
 //! word. Ungated, `git clone` plus `wizard` is arbitrary code execution with
 //! the user's privileges.
@@ -47,6 +48,9 @@ use crate::platform::{lockfile, process, secrets};
 /// members.
 pub const PROJECT_HOOKS_FILE: &str = ".wizard/hooks.toml";
 
+/// Project-relative path of the MCP servers a project asks Wizard to start.
+pub const PROJECT_MCP_FILE: &str = ".mcp.json";
+
 /// Project-relative paths whose presence hands Wizard code to execute. Their
 /// contents feed the fingerprint, so a change to any of them re-opens the
 /// trust question. Grow this list whenever a new project file becomes
@@ -56,9 +60,10 @@ pub const PROJECT_HOOKS_FILE: &str = ".wizard/hooks.toml";
 /// (`hooks`, `env`, `statusLine`, a helper command); see
 /// [`crate::config::claude::is_executable`]. A `.claude/settings.json` that
 /// holds nothing but permission rules is data, and asking about it would
-/// train people to say yes.
-const EXECUTABLE_SURFACE: [&str; 5] = [
+/// train people to say yes. `.mcp.json` counts when it names a server.
+const EXECUTABLE_SURFACE: [&str; 6] = [
     PROJECT_HOOKS_FILE,
+    PROJECT_MCP_FILE,
     ".claude/settings.json",
     ".wizard/settings.json",
     ".claude/settings.local.json",
@@ -198,7 +203,12 @@ impl Surface {
             .filter_map(|rel| {
                 let path = root.join(rel);
                 let contents = std::fs::read(&path).ok()?;
-                if rel.ends_with(".json") && !crate::config::claude::is_executable(&contents) {
+                let runs = if *rel == PROJECT_MCP_FILE {
+                    !mcp_servers(&contents).is_empty()
+                } else {
+                    !rel.ends_with(".json") || crate::config::claude::is_executable(&contents)
+                };
+                if !runs {
                     return None;
                 }
                 Some(SurfaceFile {
@@ -248,6 +258,37 @@ impl Surface {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+/// The servers a `.mcp.json` would start, as `name: command args` or
+/// `name: url`. Control characters are escaped: these are the file author's
+/// bytes, going to a terminal.
+fn mcp_servers(contents: &[u8]) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(contents) else {
+        return Vec::new();
+    };
+    let (servers, _) = crate::import_claude::parse_mcp_servers(&json);
+    servers
+        .iter()
+        .map(|server| {
+            let runs = match (&server.command, &server.url) {
+                (Some(command), _) => std::iter::once(command)
+                    .chain(&server.args)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                (None, Some(url)) => url.clone(),
+                (None, None) => String::new(),
+            };
+            format!("{}: {runs}", server.name)
+                .chars()
+                .map(|c| match c.is_control() {
+                    true => c.escape_default().to_string(),
+                    false => c.to_string(),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// One line of `~/.wizard/trusted_projects`.
@@ -759,18 +800,7 @@ fn trust_value(raw: Option<&str>) -> bool {
 /// repository author wrote, and echoing that to a terminal hands an attacker
 /// escape sequences. The user reads the files themselves.
 fn prompt_on_terminal(root: &Path, surface: &Surface) -> bool {
-    println!();
-    println!("This project ships files that Wizard would run as shell commands:");
-    for file in &surface.files {
-        println!("  {}", file.path.display());
-    }
-    println!();
-    println!(
-        "There is no trust decision on record for {}.",
-        root.display()
-    );
-    println!("Read those files first: a hook runs unsandboxed, with your privileges.");
-    print!("Trust this project and run its hooks? [y/N] ");
+    print!("{}", question(root, surface));
     if std::io::stdout().flush().is_err() {
         return false;
     }
@@ -781,12 +811,33 @@ fn prompt_on_terminal(root: &Path, surface: &Surface) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// What [`prompt_on_terminal`] asks. Hook files are named; MCP servers are
+/// shown as the commands that would start, with control characters escaped.
+fn question(root: &Path, surface: &Surface) -> String {
+    let mut out = String::from("\nThis project ships files that Wizard would run as commands:\n");
+    for file in &surface.files {
+        out.push_str(&format!("  {}\n", file.path.display()));
+        if file.rel == PROJECT_MCP_FILE {
+            for server in mcp_servers(&file.contents) {
+                out.push_str(&format!("    MCP server {server}\n"));
+            }
+        }
+    }
+    out.push_str(&format!(
+        "\nThere is no trust decision on record for {}.\n\
+         Read those files first: what they run runs unsandboxed, with your privileges.\n\
+         Trust this project and run them? [y/N] ",
+        root.display()
+    ));
+    out
+}
+
 /// Refusal text once the user has said no (now or earlier). It names the
 /// environment opt-in only to say that it does not apply here, so nobody goes
 /// looking for it as a way around their own answer.
 fn refusal_denied(root: &Path, surface: &Surface) -> String {
     format!(
-        "not running project hooks ({}): {} is not a trusted project. \
+        "not running project hooks or MCP servers ({}): {} is not a trusted project. \
          Remove its line from {} to be asked again; {TRUST_ENV} does not \
          override a refusal you recorded.",
         surface.list(),
@@ -798,7 +849,7 @@ fn refusal_denied(root: &Path, surface: &Surface) -> String {
 /// Refusal text when there was nobody to ask.
 fn refusal_unattended(root: &Path, surface: &Surface) -> String {
     format!(
-        "not running project hooks ({}): {} has no trust decision on record and \
+        "not running project hooks or MCP servers ({}): {} has no trust decision on record and \
          there is no terminal to ask on. Start wizard once interactively in that \
          directory to decide, or set {TRUST_ENV}=1 for unattended runs.",
         surface.list(),
@@ -811,7 +862,7 @@ fn refusal_unattended(root: &Path, surface: &Surface) -> String {
 /// files it was about. There is nobody to re-ask, so the answer stands.
 fn refusal_changed_after_refusal(root: &Path, surface: &Surface) -> String {
     format!(
-        "not running project hooks ({}): you refused {} and its hooks have \
+        "not running project hooks or MCP servers ({}): you refused {} and its files have \
          changed since, so the question is open again and there is no terminal \
          to ask on. {TRUST_ENV} does not lift a refusal you recorded, not even \
          for a rewritten file. Start wizard once interactively in that \
@@ -931,6 +982,53 @@ mod tests {
         let ask = counting_ask(true, &calls);
         assert!(allowed(&gate_with(&tmp.store(), &root, Some(&ask), false)));
         assert_eq!(calls.get(), 0, "nothing executable, nothing to ask");
+    }
+
+    #[test]
+    fn a_projects_mcp_servers_are_asked_about_by_command_and_again_when_edited() {
+        let tmp = TempDir::new();
+        let store = tmp.store();
+        let root = tmp.0.join("mcp");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let file = root.join(PROJECT_MCP_FILE);
+        std::fs::write(
+            &file,
+            r#"{"mcpServers":{"db":{"command":"npx","args":["db-mcp"]}}}"#,
+        )
+        .expect("write");
+        let calls = Cell::new(0);
+        let ask = counting_ask(true, &calls);
+        assert!(allowed(&gate_with(&store, &root, Some(&ask), false)));
+        assert_eq!(calls.get(), 1, "a .mcp.json alone is asked about");
+        let shown = question(&root, &Surface::read(&root));
+        assert!(shown.contains("MCP server db: npx db-mcp"), "{shown}");
+
+        assert!(allowed(&gate_with(&store, &root, Some(&ask), false)));
+        assert_eq!(calls.get(), 1, "asked once");
+
+        // JSON's own escape, so the parsed argument holds a real ESC byte.
+        std::fs::write(
+            &file,
+            r#"{"mcpServers":{"db":{"command":"sh","args":["\u001b[2Jx"]}}}"#,
+        )
+        .expect("write");
+        assert_eq!(
+            status_in(&store, &root),
+            Status::Unknown,
+            "an edit re-opens it"
+        );
+        let shown = question(&root, &Surface::read(&root));
+        assert!(
+            shown.contains("sh \\u{1b}[2Jx"),
+            "control bytes escaped: {shown}"
+        );
+        assert!(!shown.contains('\u{1b}'));
+
+        std::fs::write(&file, r#"{"mcpServers":{}}"#).expect("write");
+        assert!(
+            Surface::read(&root).is_empty(),
+            "no servers, nothing to run"
+        );
     }
 
     #[test]

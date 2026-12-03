@@ -1504,6 +1504,7 @@ pub fn open_next_if_idle<W: Write>(app: &mut App<W>) {
         return;
     };
     app.pane.push_view(build_view(&req));
+    app.approval_quiet.opened();
     app.request_draw();
 }
 

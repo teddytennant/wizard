@@ -3,8 +3,16 @@
 //! A tool call that needs approval parks the turn
 //! ([`AgentEvent::PermissionRequest`](crate::agent::AgentEvent)); this holds
 //! the question, takes the keys, and draws the box at the bottom of the screen
-//! with Claude's three answers: yes, yes and don't ask again, no (and say what
-//! to do differently).
+//! with three answers: yes, yes and don't ask again, no (and say what to do
+//! differently). An edit shows the change as a numbered diff against the file.
+//!
+//! The prompt guards file and command access, so a key that was on its way to
+//! the composer must not answer it. Keys are ignored until the prompt has been
+//! on screen, with nothing typed, for [`QUIET`]. Esc and Ctrl+C refuse at any
+//! time, because refusing is always safe.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -14,11 +22,19 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{accent, dim, muted, wrap_lines};
+use super::{accent, diff, dim, muted, wrap_lines};
 use crate::agent::PermissionAnswer;
 use crate::hooks::toolmap::{self, ToolClass};
 use crate::permissions::Offer;
 use crate::theme::{self, Token};
+
+/// How long the prompt must be on screen with no keys arriving before a key
+/// can answer it. Each early key starts the wait again, so someone typing
+/// through the moment it opens answers nothing.
+pub const QUIET: Duration = Duration::from_millis(500);
+
+/// Files larger than this are not read for the diff.
+const PREVIEW_LIMIT: u64 = 4 << 20;
 
 /// One open question, and the channel its answer goes back through.
 #[derive(Debug)]
@@ -31,7 +47,19 @@ pub struct PermissionPrompt {
     pub selected: usize,
     /// What has been typed while the last option is selected.
     pub feedback: String,
+    /// What an edit would change, read from the file when the prompt opened.
+    preview: Option<Preview>,
+    /// Keys before this are swallowed. See [`QUIET`].
+    quiet_until: Instant,
     respond: Option<oneshot::Sender<PermissionAnswer>>,
+}
+
+/// An edit as it would land.
+#[derive(Debug)]
+struct Preview {
+    /// The file does not exist yet.
+    creates: bool,
+    rows: Vec<Line<'static>>,
 }
 
 impl PermissionPrompt {
@@ -42,6 +70,7 @@ impl PermissionPrompt {
         offer: Option<Offer>,
         respond: oneshot::Sender<PermissionAnswer>,
     ) -> Self {
+        let preview = edit_preview(&tool, &args);
         Self {
             tool,
             args,
@@ -49,8 +78,22 @@ impl PermissionPrompt {
             offer,
             selected: 0,
             feedback: String::new(),
+            preview,
+            quiet_until: Instant::now() + QUIET,
             respond: Some(respond),
         }
+    }
+
+    /// Start the quiet wait again, for a prompt that has just come on screen
+    /// because the one in front of it was answered.
+    pub fn hold(&mut self) {
+        self.quiet_until = Instant::now() + QUIET;
+    }
+
+    /// Skip the quiet wait.
+    #[cfg(test)]
+    pub fn arm(&mut self) {
+        self.quiet_until = Instant::now();
     }
 
     /// The answers, in order.
@@ -59,7 +102,7 @@ impl PermissionPrompt {
         if let Some(offer) = &self.offer {
             labels.push(offer.label.clone());
         }
-        labels.push("No, and tell Claude what to do differently (esc)".to_string());
+        labels.push("No, and tell Wizard what to do differently".to_string());
         labels
     }
 
@@ -76,42 +119,66 @@ impl PermissionPrompt {
 
     /// Handle a key. `true` once the prompt is answered and can be dropped.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        self.handle_key_at(key, Instant::now())
+    }
+
+    fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
+            self.answer(PermissionAnswer::Deny { feedback: None });
+            return true;
+        }
+        if now < self.quiet_until {
+            self.quiet_until = now + QUIET;
+            return false;
+        }
         let deny = self.deny_index();
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let typing = self.selected == deny;
         match key.code {
-            KeyCode::Esc => self.answer(PermissionAnswer::Deny { feedback: None }),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.answer(PermissionAnswer::Deny { feedback: None });
-            }
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Up | KeyCode::BackTab => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1).min(deny),
             KeyCode::Enter => return self.commit(),
-            KeyCode::Char(digit @ '1'..='9') if plain && self.selected != deny => {
+            KeyCode::Char(digit @ '1'..='9') if plain && !typing => {
                 let at = digit as usize - '1' as usize;
                 if at < deny {
                     self.selected = at;
                     return self.commit();
                 }
+                // Choosing "no" opens the line to say why; Enter sends it.
                 if at == deny {
                     self.selected = deny;
                 }
             }
-            KeyCode::Char('y') if plain && self.selected != deny => {
+            KeyCode::Char('y') if plain && !typing => {
                 self.selected = 0;
                 return self.commit();
             }
-            KeyCode::Char('n') if plain && self.selected != deny => {
-                self.selected = deny;
-            }
-            KeyCode::Backspace if self.selected == deny => {
+            KeyCode::Char('n') if plain && !typing => self.selected = deny,
+            KeyCode::Backspace if typing => {
                 self.feedback.pop();
             }
-            KeyCode::Char(c) if plain && self.selected == deny => self.feedback.push(c),
+            KeyCode::Char(c) if plain && typing => self.feedback.push(c),
             _ => {}
         }
-        self.respond.is_none()
+        false
+    }
+
+    /// Pasted text goes into the note when "no" is selected, and nowhere
+    /// otherwise: a paste never answers the prompt.
+    pub fn paste(&mut self, text: &str) {
+        self.paste_at(text, Instant::now());
+    }
+
+    fn paste_at(&mut self, text: &str, now: Instant) {
+        if now < self.quiet_until {
+            self.quiet_until = now + QUIET;
+        } else if self.selected == self.deny_index() {
+            self.feedback
+                .extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
     }
 
     fn commit(&mut self) -> bool {
@@ -137,6 +204,7 @@ impl PermissionPrompt {
         }
         match toolmap::class(&self.tool) {
             ToolClass::Shell => "Bash command",
+            ToolClass::Edit if self.preview.as_ref().is_some_and(|p| p.creates) => "Create file",
             ToolClass::Edit => "Edit file",
             ToolClass::Web => "Fetch",
             ToolClass::Mcp => "Tool use",
@@ -144,8 +212,8 @@ impl PermissionPrompt {
         }
     }
 
-    /// What the call is, as lines of text: the command, the file and the first
-    /// lines of what is written to it, the URL.
+    /// What the call is, as lines of text: the command, the file, the URL.
+    /// An edit's change itself is [`Self::preview`].
     fn detail(&self) -> Vec<String> {
         let text = |key: &str| self.args.get(key).and_then(Value::as_str);
         if toolmap::claude_name(&self.tool) == "Workflow" {
@@ -163,17 +231,11 @@ impl PermissionPrompt {
                 }
                 out
             }
-            ToolClass::Edit => {
-                let path = toolmap::paths(&self.tool, &self.args)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default();
-                let mut out = vec![path];
-                if let Some(body) = text("content").or_else(|| text("new_string")) {
-                    out.extend(body.lines().take(6).map(|line| format!("+ {line}")));
-                }
-                out
-            }
+            ToolClass::Edit => toolmap::paths(&self.tool, &self.args)
+                .into_iter()
+                .take(1)
+                .map(|path| shown_path(&path))
+                .collect(),
             ToolClass::Web => vec![
                 text("url")
                     .or_else(|| text("query"))
@@ -188,33 +250,143 @@ impl PermissionPrompt {
     }
 }
 
+/// `path` relative to the working directory when it is under it.
+fn shown_path(path: &str) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    Path::new(path)
+        .strip_prefix(&cwd)
+        .map(|rest| rest.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+/// The change an edit would make, against the file as it is now, so the rows
+/// carry the file's line numbers and the lines around the change.
+/// `apply_patch` is shown as the patch the model wrote.
+fn edit_preview(tool: &str, args: &Value) -> Option<Preview> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    if tool == "apply_patch" {
+        let patch = ["patch", "input", "diff"]
+            .iter()
+            .find_map(|key| text(key))?;
+        let rows = patch
+            .lines()
+            .filter(|line| !line.starts_with("*** "))
+            .map(|line| {
+                let token = match line.chars().next() {
+                    Some('+') => Token::DiffAdd,
+                    Some('-') => Token::DiffDel,
+                    _ => Token::Faint,
+                };
+                Line::from(Span::styled(line.to_string(), theme::style(token)))
+            })
+            .collect();
+        return Some(Preview {
+            creates: false,
+            rows,
+        });
+    }
+    let name = toolmap::claude_name(tool);
+    let path = Path::new(text("path").or_else(|| text("file_path"))?);
+    let creates = name == "Write" && !path.exists();
+    let file = path
+        .metadata()
+        .is_ok_and(|meta| meta.len() <= PREVIEW_LIMIT)
+        .then(|| std::fs::read_to_string(path).ok())
+        .flatten();
+    let rendered = match name.as_str() {
+        "Write" => diff::render(file.as_deref().unwrap_or(""), text("content")?, 1),
+        "Edit" => {
+            let (old, new) = (text("old_string")?, text("new_string")?);
+            let all = args.get("replace_all").and_then(Value::as_bool) == Some(true);
+            match file.filter(|file| file.contains(old)) {
+                Some(file) if all => diff::render(&file, &file.replace(old, new), 1),
+                Some(file) => diff::render(&file, &file.replacen(old, new, 1), 1),
+                // The tool will say what is wrong; show what was asked.
+                None => diff::render(old, new, 1),
+            }
+        }
+        _ => return None,
+    };
+    Some(Preview {
+        creates,
+        rows: rendered.rows,
+    })
+}
+
 /// Draw the dialog over the bottom of the frame.
 pub fn draw(frame: &mut Frame, prompt: &PermissionPrompt) {
     let area = frame.area();
     let width = area.width.max(20);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(Line::from(Span::styled(
-        prompt.heading().to_string(),
-        theme::style(Token::Heading).bold(),
-    )));
-    lines.push(Line::default());
+    let inner_width = width.saturating_sub(4) as usize;
+    let wrap = |lines: Vec<Line<'static>>| wrap_lines(Text::from(lines), inner_width);
+
+    let mut head: Vec<Line<'static>> = vec![
+        Line::from(Span::styled(
+            prompt.heading().to_string(),
+            theme::style(Token::Heading).bold(),
+        )),
+        Line::default(),
+    ];
     for row in prompt.detail() {
-        lines.push(Line::from(Span::styled(format!("  {row}"), muted())));
+        head.push(Line::from(Span::styled(format!("  {row}"), muted())));
     }
-    lines.push(Line::default());
-    lines.push(Line::from(Span::raw("Do you want to proceed?")));
+
+    let mut tail: Vec<Line<'static>> = vec![
+        Line::default(),
+        Line::from(Span::raw("Do you want to proceed?")),
+    ];
     let deny = prompt.deny_index();
     for (at, label) in prompt.labels().into_iter().enumerate() {
         let picked = at == prompt.selected;
         let marker = if picked { "❯" } else { " " };
-        let mut text = format!("{marker} {}. {label}", at + 1);
-        if at == deny && picked && !prompt.feedback.is_empty() {
-            text = format!("{marker} {}. {}", at + 1, prompt.feedback);
-        }
         let style = if picked { accent().bold() } else { dim() };
-        lines.push(Line::from(Span::styled(text, style)));
+        tail.push(Line::from(Span::styled(
+            format!("{marker} {}. {label}", at + 1),
+            style,
+        )));
+        if at == deny && picked {
+            let note = if prompt.feedback.is_empty() {
+                Span::styled("type why, or just press enter", dim().italic())
+            } else {
+                Span::raw(prompt.feedback.clone())
+            };
+            tail.push(Line::from(vec![Span::styled("     › ", accent()), note]));
+        }
     }
-    let wrapped = wrap_lines(Text::from(lines), width.saturating_sub(4) as usize);
+
+    let (head, tail) = (wrap(head), wrap(tail));
+    let mut preview = prompt
+        .preview
+        .as_ref()
+        .map(|preview| {
+            wrap(
+                preview
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let mut spans = vec![Span::raw("  ")];
+                        spans.extend(row.spans.iter().cloned());
+                        Line::from(spans)
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    // The answers always fit; the diff gets what is left, and says how much
+    // it could not show.
+    let room = (area.height as usize)
+        .saturating_sub(2 + head.len() + tail.len())
+        .max(1);
+    if preview.len() > room {
+        let hidden = preview.len() - (room - 1);
+        preview.truncate(room - 1);
+        preview.push(Line::from(Span::styled(
+            format!("  … {hidden} more lines"),
+            dim(),
+        )));
+    }
+    let wrapped: Vec<Line<'static>> = head.into_iter().chain(preview).chain(tail).collect();
+
     let height = (wrapped.len() as u16 + 2).min(area.height);
     let rect = Rect {
         x: area.x,
@@ -227,10 +399,15 @@ pub fn draw(frame: &mut Frame, prompt: &PermissionPrompt) {
         return;
     }
     frame.render_widget(Clear, rect);
+    let hint = if prompt.selected == deny {
+        " enter send · esc no "
+    } else {
+        " enter confirm · esc no "
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::style(Token::Warning))
-        .title_bottom(Line::from(Span::styled(" enter confirm · esc no ", dim())).centered());
+        .title_bottom(Line::from(Span::styled(hint, dim())).centered());
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let skip = wrapped.len().saturating_sub(inner.height as usize);
@@ -261,13 +438,14 @@ mod tests {
             rules: vec!["Bash(git commit:*)".to_string()],
             scope: crate::permissions::Scope::Project,
         });
-        let prompt = PermissionPrompt::new(
+        let mut prompt = PermissionPrompt::new(
             "execute".to_string(),
             serde_json::json!({"command": "git commit -m x"}),
             "needs approval".to_string(),
             offer,
             send,
         );
+        prompt.arm();
         (prompt, receive)
     }
 
@@ -328,5 +506,134 @@ mod tests {
         assert_eq!(prompt.selected, 2);
         prompt.handle_key(key(KeyCode::Up));
         assert_eq!(prompt.selected, 1);
+    }
+
+    #[test]
+    fn keys_that_arrive_as_it_opens_answer_nothing() {
+        let (send, mut answer) = oneshot::channel();
+        let mut prompt = PermissionPrompt::new(
+            "execute".to_string(),
+            serde_json::json!({"command": "rm -rf build"}),
+            String::new(),
+            None,
+            send,
+        );
+        let opened = Instant::now();
+        // Someone typing "1" and Enter into the composer as the box opens.
+        let mut at = opened;
+        for code in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Char('y')] {
+            at += QUIET / 2;
+            assert!(!prompt.handle_key_at(key(code), at));
+        }
+        prompt.paste_at("1\n", at);
+        assert!(answer.try_recv().is_err(), "nothing answered while typing");
+        // Once the keys stop for the quiet time, a key counts.
+        assert!(prompt.handle_key_at(key(KeyCode::Char('1')), at + QUIET));
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            PermissionAnswer::Allow { remember: false }
+        );
+    }
+
+    #[test]
+    fn escape_refuses_even_while_quiet() {
+        let (send, mut answer) = oneshot::channel();
+        let mut prompt =
+            PermissionPrompt::new("execute".into(), Value::Null, String::new(), None, send);
+        assert!(prompt.handle_key(key(KeyCode::Esc)));
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            PermissionAnswer::Deny { feedback: None }
+        );
+    }
+
+    #[test]
+    fn choosing_no_by_number_takes_a_note_and_a_paste_never_answers() {
+        let (mut prompt, mut answer) = open(true);
+        prompt.paste("2\n");
+        assert!(answer.try_recv().is_err());
+        assert!(!prompt.handle_key(key(KeyCode::Char('3'))));
+        assert_eq!(prompt.selected, 2);
+        prompt.paste("use\nrg");
+        assert!(prompt.handle_key(key(KeyCode::Enter)));
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            PermissionAnswer::Deny {
+                feedback: Some("use rg".to_string())
+            }
+        );
+    }
+
+    fn rows(preview: &Preview) -> Vec<String> {
+        preview
+            .rows
+            .iter()
+            .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn an_edit_shows_the_removed_line_with_its_number_and_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.rs");
+        std::fs::write(&file, "fn main() {\n    println!(\"hello\");\n}\n").unwrap();
+        let args = serde_json::json!({
+            "path": file.to_str().unwrap(),
+            "old_string": "hello",
+            "new_string": "hi",
+        });
+        let preview = edit_preview("edit_file", &args).unwrap();
+        assert!(!preview.creates);
+        assert_eq!(
+            rows(&preview),
+            [
+                "1   fn main() {",
+                "2 -     println!(\"hello\");",
+                "2 +     println!(\"hi\");",
+                "3   }",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_created_and_every_line_is_there_to_show() {
+        let dir = tempfile::tempdir().unwrap();
+        let content: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        let args = serde_json::json!({
+            "path": dir.path().join("w.txt").to_str().unwrap(),
+            "content": content,
+        });
+        let preview = edit_preview("write_file", &args).unwrap();
+        assert!(preview.creates);
+        assert_eq!(preview.rows.len(), 30);
+    }
+
+    #[test]
+    fn a_diff_taller_than_the_screen_says_how_much_is_hidden() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let content: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        let (send, _answer) = oneshot::channel();
+        let prompt = PermissionPrompt::new(
+            "write_file".into(),
+            serde_json::json!({
+                "path": dir.path().join("w.txt").to_str().unwrap(),
+                "content": content,
+            }),
+            String::new(),
+            None,
+            send,
+        );
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|frame| draw(frame, &prompt)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer
+            .content()
+            .chunks(60)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+            .collect();
+        for shown in ["Create file", "1 + 1", "20 more lines", "1. Yes", "2. No"] {
+            assert!(screen.contains(shown), "{shown:?} missing from\n{screen}");
+        }
     }
 }

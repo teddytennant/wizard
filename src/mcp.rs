@@ -417,7 +417,7 @@ pub enum McpTransport {
 }
 
 /// One `[[server]]` entry in `mcp.toml`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     /// Unique server name; used to namespace colliding tool names.
     pub name: String,

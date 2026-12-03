@@ -179,11 +179,6 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         self.ctx.project_root.to_path_buf()
     }
 
-    /// No keyboard: the only key bindings here are Telegram's own.
-    fn help_keys(&self) -> Option<&'static str> {
-        None
-    }
-
     /// One channel. A chat message is a chat message, and a refusal that
     /// arrived as a second kind of message would still be one line of text in
     /// the same bubble.

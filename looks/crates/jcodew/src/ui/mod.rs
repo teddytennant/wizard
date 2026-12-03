@@ -191,7 +191,9 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     let queued_h = app.queue.len().min(3) as u16;
     let notif_h = u16::from(app.notice.is_some() || app.hotkey_note.is_some());
     let input_h = input::input_height(app, w);
-    let fixed = 1 + queued_h + notif_h + input_h + 1;
+    let runs = agent_core::subagents::lines(&app.tr.subagents, (w as usize).saturating_sub(2));
+    let runs_h = runs.len() as u16;
+    let fixed = 1 + queued_h + runs_h + notif_h + input_h + 1;
     let wide = (w - 1) as usize;
     let band = widgets::todo_band(app, wide, h.saturating_sub(fixed) as usize);
     let band_h = band.len() as u16;
@@ -248,11 +250,16 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
         r
     };
     let queued = take(queued_h);
+    let subagents = take(runs_h);
     let status = take(1);
     let notification = take(notif_h);
     let composer = take(input_h);
     let session = take(1);
     input::draw_queued(buf, queued, app);
+    let dim = Style::new().add_modifier(Modifier::DIM);
+    for (row, y) in runs.iter().zip(subagents.y..subagents.bottom()) {
+        put(buf, 1, y, &[Span::styled(row.as_str(), dim)], w - 1);
+    }
     if status.height > 0 {
         input::draw_status(buf, status, app);
     }

@@ -237,34 +237,6 @@ fn save_skin(app: &mut App, skin: skin::Skin) -> Result<()> {
     saved.save()
 }
 
-/// The key bindings appended to `/help` here. The *commands* half of that
-/// answer is derived from [`crate::commands::COMMANDS`] on every surface:
-/// there used to be a hand-written list in this file, and it had already lost
-/// `/exit`. Keys are the terminal's own, and have no table to come from.
-const HELP_KEYS: &str = "keys:\n  \
-Tab / \u{2192}                     accept command completion\n  \
-Shift+Tab                   cycle genie, plan, omakase\n  \
-\u{2191} / \u{2193}                       select suggestion \u{b7} browse input history\n  \
-PgUp/PgDn \u{b7} wheel           scroll the transcript (stays put while streaming)\n  \
-Esc \u{b7} Ctrl-End              jump back to the live tail\n  \
-\u{2193}                           focus subagents \u{b7} enter opens one \u{b7} esc back\n  \
-Tab                         when the composer is empty, focus the next \u{25b8} line \u{b7} enter opens it\n  \
-click a \u{25b8} line              open that turn's work \u{b7} click again to fold it\n  \
-drag                        select text \u{2014} copied on release. A click expands;\n  \
-                            a drag selects. Ctrl-Y copies the last reply\n  \
-                            (the terminal's own selection is off while the mouse is captured)\n  \
-Ctrl-Y                      copy the last reply (works over SSH, tmux, zellij)\n  \
-click a tool card           expand / collapse its output\n  \
-Ctrl-O                      compact / full view, saved\n  \
-Ctrl-P                      model picker  \u{b7}  Ctrl-T open or close every collapsed turn\n  \
-                            (in the full view, Ctrl-T toggles the last tool card)\n  \
-Ctrl-A · Ctrl-E · Home · End · \u{2190}/\u{2192}  move cursor   \u{b7} Ctrl-W/U/K kill word/to start/to end\n  \
-Ctrl-G                      edit the prompt in $EDITOR\n  \
-Ctrl-C                      interrupt \u{b7} press twice to quit\n  \
-Esc                         close what is open; interrupt a running turn at the tail\n  \
-Ctrl-F                      search the transcript  \u{b7}  Ctrl-R search history\n  \
-Ctrl-B                      background output  \u{b7}  ? keys";
-
 /// Everything a slash command may touch, borrowed from the main loop for
 /// the duration of one dispatch.
 pub(super) struct CommandContext<'a> {
@@ -369,46 +341,69 @@ impl CommandContext<'_> {
         self.app.notice("conversation cleared");
     }
 
-    /// Open the interactive model picker with all installed models.
+    /// Open the interactive model picker. It paints at once on the current
+    /// model and the rest of the provider's list follows when it answers, so a
+    /// slow or hanging `/models` never freezes the screen; Esc drops the
+    /// request.
     async fn open_model_picker(&mut self) {
         if self.agent_unavailable("switch models") {
             return;
         }
-        match self.client.list_models().await {
-            Ok(models) if !models.is_empty() => {
-                let current = self.app.status.model.clone();
-                let claude =
-                    self.app.config.active().kind == crate::config::ProviderKind::CLAUDE_CODE;
-                // An alias is in use: its row says which model it means.
-                let listed = models.clone();
-                let alias = Some(current.clone()).filter(|c| claude && !listed.contains(c));
-                let items: Vec<PickerItem> = models
-                    .into_iter()
-                    .chain(alias)
-                    .map(|model| PickerItem {
-                        current: model == current
-                            || model.split(':').next() == Some(current.as_str()),
-                        detail: claude
-                            .then(|| crate::llm::claude_names::title(&model, &listed))
-                            .flatten()
-                            .unwrap_or_default(),
-                        value: model,
-                    })
-                    .collect();
-                let selected = items.iter().position(|item| item.current).unwrap_or(0);
-                self.app.picker = Some(Picker {
-                    kind: PickerKind::Model,
-                    title: " select model ".to_string(),
-                    items,
-                    selected,
-                    filter: String::new(),
-                });
-            }
-            Ok(_) => self
-                .app
-                .notice("no models installed — try `ollama pull <model>`"),
-            Err(err) => self.app.notice(format!("could not list models: {err:#}")),
+        let current = self.app.status.model.clone();
+        let claude = self.app.config.active().kind == crate::config::ProviderKind::CLAUDE_CODE;
+        let id = self.app.start_feed(PickerKind::Model);
+        let client = Arc::clone(self.client);
+        let tx = self.events.sender();
+        let listed = current.clone();
+        let task = tokio::spawn(async move {
+            let (rows, notice) = match client.list_models().await {
+                Ok(models) => {
+                    let notice = models
+                        .is_empty()
+                        .then(|| "no models installed — try `ollama pull <model>`".to_string());
+                    let rows = models
+                        .iter()
+                        // The open row is the current model; a tagged copy of
+                        // it (`name:latest`) would be the same pick twice.
+                        .filter(|model| {
+                            model.split(':').next() != Some(listed.as_str()) || **model == listed
+                        })
+                        .map(|model| PickerItem {
+                            current: *model == listed,
+                            detail: claude
+                                .then(|| crate::llm::claude_names::title(model, &models))
+                                .flatten()
+                                .unwrap_or_default(),
+                            value: model.clone(),
+                        })
+                        .collect();
+                    (rows, notice)
+                }
+                Err(err) => (Vec::new(), Some(format!("could not list models: {err:#}"))),
+            };
+            let _ = tx
+                .send(Event::PickerRows {
+                    feed: id,
+                    rows,
+                    done: true,
+                    notice,
+                })
+                .await;
+        });
+        if let Some(feed) = self.app.feed.as_mut() {
+            feed.abort_with(task.abort_handle());
         }
+        self.app.picker = Some(Picker {
+            kind: PickerKind::Model,
+            title: format!(" select model{} ", crate::app::feed::LOADING),
+            items: vec![PickerItem {
+                detail: String::new(),
+                current: true,
+                value: current,
+            }],
+            selected: 0,
+            filter: String::new(),
+        });
     }
 
     /// Switch models off the event loop: the validation probe and any agent
@@ -745,32 +740,12 @@ impl CommandContext<'_> {
             return;
         }
         let cwd = self.app.project_root.display().to_string();
-        let matches: Vec<_> = crate::session_registry::claude_chats(&cwd)
-            .into_iter()
-            .filter(|row| row.id.starts_with(&id))
-            .collect();
-        let row = match matches.as_slice() {
-            [only] => only.clone(),
-            [] => {
-                self.app.notice(format!(
-                    "no Claude Code session here has an id starting with {id:?}"
-                ));
+        let path = match crate::session_registry::claude_transcript(&cwd, &id) {
+            Ok(path) => path,
+            Err(why) => {
+                self.app.notice(why);
                 return;
             }
-            many => {
-                self.app.notice(format!(
-                    "{id:?} matches {} Claude Code sessions; give more of the id",
-                    many.len()
-                ));
-                return;
-            }
-        };
-        let crate::session_registry::Origin::Claude { path, leaf, .. } = row.origin else {
-            // `claude_chats` produces nothing else. Reported rather than
-            // asserted: the wrong row is a reason to say so, not to abort a
-            // session the user is working in.
-            self.app.notice("that row did not come from Claude Code");
-            return;
         };
 
         // Off the UI thread: this parses a whole transcript, and a large one
@@ -778,10 +753,9 @@ impl CommandContext<'_> {
         // freezes the frame loop, which reads as the TUI having hung at
         // exactly the moment the user is waiting to see a conversation.
         let root = self.app.project_root.clone();
-        let imported = tokio::task::spawn_blocking(move || {
-            crate::claude_resume::import(&path, leaf.as_deref(), &root)
-        })
-        .await;
+        let imported =
+            tokio::task::spawn_blocking(move || crate::claude_resume::import(&path, None, &root))
+                .await;
         let imported = match imported {
             Ok(Ok(imported)) => imported,
             Ok(Err(err)) => {
@@ -1866,8 +1840,10 @@ impl CommandSurface for CommandContext<'_> {
         self.project_root.to_path_buf()
     }
 
-    fn help_keys(&self) -> Option<&'static str> {
-        Some(HELP_KEYS)
+    /// The panel `?` opens, over the conversation instead of in it. Its first
+    /// entry points at `/` for the commands.
+    async fn help(&mut self) {
+        self.app.keys_help = true;
     }
 
     /// One channel: a refusal reads like any other line of the transcript.
@@ -2022,8 +1998,8 @@ impl CommandSurface for CommandContext<'_> {
             Chooser::Mode => self.open_mode_picker(),
             Chooser::Effort => self.open_effort_picker(),
             Chooser::Rewind => self.open_rewind_picker(),
-            Chooser::Resume => self.app.open_resume_picker(),
-            Chooser::ResumeClaude => self.app.open_resume_claude_picker(),
+            Chooser::Resume => self.app.open_resume_picker(self.events.sender(), false),
+            Chooser::ResumeClaude => self.app.open_resume_picker(self.events.sender(), true),
             Chooser::Agents => self.open_agents_picker(),
             Chooser::Provider => self.app.open_provider_picker(),
             Chooser::Settings => self.app.open_settings_picker(),

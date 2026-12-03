@@ -1045,6 +1045,11 @@ fn resolve_xai_auth(ctx: &ToolContext) -> Result<XaiSearch, String> {
     }
 }
 
+/// Whether `x_search` has an xAI sign-in or key to use.
+pub fn xai_auth_available(ctx: &ToolContext) -> bool {
+    resolve_xai_auth(ctx).is_ok()
+}
+
 impl XaiSearch {
     /// Search using the stored xAI OAuth session (web search by default).
     fn oauth(source: XaiTokenSource) -> Self {

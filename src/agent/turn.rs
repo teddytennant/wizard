@@ -351,6 +351,10 @@ pub(super) struct Policy {
     /// output is its last text, so one that spends its final step on a tool
     /// call hands its parent a half-sentence instead of an answer.
     pub last_step_notice: bool,
+    /// Whether finishing ends the process, and with it every background
+    /// command and subagent: a headless run. A reply that finishes over
+    /// running work is then sent back once (see [`still_running`]).
+    pub finish_ends_background: bool,
 }
 
 impl Policy {
@@ -372,17 +376,20 @@ impl Policy {
                 .map(|effort| effort.as_str().to_string()),
             breaker: agent.llm_breaker.clone(),
             // In continuous mode the breaker is the *only* thing that shapes
-            // the ladder, which is why the budget is `None` there.
-            retry_budget: if agent.config.continuous {
+            // the ladder, which is why the budget is `None` there. The same
+            // goes for any other run nobody is watching.
+            retry_budget: if agent.config.continuous || agent.unattended {
                 None
             } else {
                 Some(RETRY_ATTEMPTS)
             },
             // A standing mission outlives any one outage: the breaker's job
-            // there is to space the retries out, not to end the run. An
-            // interactive turn does the opposite — somebody is waiting, and
-            // being told the provider is down beats a silent quarter-hour.
-            wait_out_outage: agent.config.continuous,
+            // there is to space the retries out, not to end the run. So does
+            // a one-shot run started by a timer or a script, which used to
+            // lose hours of work to a seven-minute rate limit. An interactive
+            // turn does the opposite — somebody is waiting, and being told
+            // the provider is down beats a silent quarter-hour.
+            wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
             // it is positioned to try again, and in sovereign mode the failure
             // is the end of the run.
@@ -397,6 +404,7 @@ impl Policy {
             operator_control: agent.mode == crate::config::Mode::Sovereign,
             pressure_signal: true,
             last_step_notice: false,
+            finish_ends_background: agent.unattended,
         }
     }
 
@@ -479,6 +487,9 @@ impl Policy {
             // does without is being *told* about the pressure it cannot act on.
             pressure_signal: false,
             last_step_notice: true,
+            // Declined: a sub-run's background work is its own registry's,
+            // and its parent is still there when it finishes.
+            finish_ends_background: false,
         }
     }
 }
@@ -581,8 +592,10 @@ pub(super) trait Host: Send {
 
     /// Cut the history down, unconditionally — the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
-    /// the owner (see [`context::Anchor`]).
-    async fn compact(&mut self, sink: &Sink);
+    /// the owner (see [`context::Anchor`]). `refused` is the estimated size of
+    /// a prompt the provider just refused as too long
+    /// ([`context::Pass::refused`]).
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
     /// Run one tool call through [`Dispatcher::dispatch`] — the same pipeline
     /// for both hosts, under the [`Pipeline`](crate::dispatch) each was built
@@ -626,6 +639,10 @@ pub(super) trait Host: Send {
     /// an interrupt can still say how far the run got after the future is
     /// dropped. A turn has no such caller; the default does nothing.
     fn note_step(&self, _step: u32) {}
+
+    /// Publish what the model just said on its way to calling a tool, for the
+    /// same reason: a stopped sub-run can still hand back what it had found.
+    fn note_text(&self, _text: &str) {}
 }
 
 /// Claude Code's `StopFailure` matcher value for an error message.
@@ -679,6 +696,73 @@ impl Ran {
 
 const PROMISE_NUDGE: &str = "You stopped on what you are about to do, not on a result. Nobody \
     is watching to say go on. Do it now, or if the work is finished, say what was done.";
+
+/// Opens the note [`still_running`] writes.
+const STILL_RUNNING_PREFIX: &str = "Still running in the background: ";
+
+/// The note for a reply that finishes while background commands or subagents
+/// are still running, or `None` when nothing is.
+fn still_running(ctx: &ToolContext) -> Option<String> {
+    let mut running: Vec<String> = ctx
+        .tasks
+        .list()
+        .into_iter()
+        .filter(|task| !task.status.is_finished())
+        .map(|task| format!("task #{} `{}`", task.id, task.command))
+        .collect();
+    running.extend(
+        ctx.subagents
+            .list()
+            .into_iter()
+            .filter(|run| run.result.is_none())
+            .map(|run| format!("subagent #{} ({})", run.id, run.name)),
+    );
+    if running.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{STILL_RUNNING_PREFIX}{}. This run ends when you finish, and they are \
+         killed with it. If you need a result, wait for it (task_output with wait_secs) before \
+         you finish. A service that has to outlive the run must be started with \
+         `nohup <cmd> > log 2>&1 &` instead. If none of that applies, finish again.",
+        running.join(", ")
+    ))
+}
+
+const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
+    part of the task.";
+
+/// Opens the user message a `Stop` hook's feedback rides on.
+const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
+
+/// Opens each tool result under the JSON tool protocol ([`tool_feedback`]).
+const TOOL_RESULT_PREFIX: &str = "Tool result for `";
+
+/// Opens the user message a tool's images ride back on.
+const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
+
+/// Whether `text`, found on a user-role message, is something this loop wrote
+/// rather than something the user said: a nudge, or tool output riding the
+/// user role. Compaction repeats the user's words in its note
+/// ([`context::compact`]) and must not take these for them.
+pub(super) fn is_loop_text(text: &str) -> bool {
+    [
+        PROMISE_NUDGE,
+        CUT_OFF_NUDGE,
+        NO_CALL_NUDGE,
+        LAST_STEP_NOTICE,
+        SKIP_NOTICE,
+    ]
+    .contains(&text)
+        || [
+            STOP_HOOK_PREFIX,
+            TOOL_RESULT_PREFIX,
+            TOOL_IMAGES_PREFIX,
+            STILL_RUNNING_PREFIX,
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
 
 /// Times one turn is told to go on after stopping on a promise.
 const PROMISE_NUDGE_LIMIT: u32 = 3;
@@ -748,6 +832,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
     let mut promise_nudges = 0;
     let mut continuations = 0;
     let mut stop_continuations = 0u32;
+    let mut background_nudged = false;
 
     for step in 1..=policy.max_steps {
         steps_used = step;
@@ -778,7 +863,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // parent history is cut before it sends anything.
         let mut reading = measure(host, policy).await;
         if reading.level == PressureLevel::Critical && policy.auto_compact {
-            host.compact(sink).await;
+            host.compact(sink, None).await;
             reading = measure(host, policy).await;
         } else if policy.prune_after_tokens > 0 && reading.tokens >= policy.prune_after_tokens {
             // Long before the window is full, and for free: the oldest tool
@@ -799,6 +884,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
 
         let completion = completion(host, policy, sink).await;
         detach_notes(host, notes);
+        let completion = match completion {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => {
+                recover_overflow(host, policy, sink, err).await
+            }
+            other => other,
+        };
 
         let streamed = match completion {
             // Cancelled mid-stream: the partial completion is discarded (it
@@ -856,6 +947,15 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             ..
         } = streamed;
         if images.is_empty() && completion_is_empty(&content, &tool_calls) {
+            // A sub-run that ends on nothing is reported to its parent as
+            // having no final text. A turn has nobody above it to say so, and
+            // "Completed" here was a headless run exiting 0 on no answer.
+            if matches!(sink, Sink::Turn(_)) {
+                anyhow::bail!(
+                    "the model returned an empty response {} times in a row",
+                    EMPTY_RETRY_LIMIT + 1
+                );
+            }
             sink.error("model returned an empty response".to_string())
                 .await;
             return Ok(Ran::ended(DoneReason::Completed, steps_used, last_text));
@@ -927,6 +1027,17 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 host.push(ChatMessage::user(PROMISE_NUDGE));
                 continue;
             }
+            // Finishing ends the run, and the run takes its background work
+            // with it. Say so once rather than report done over a command
+            // whose result nobody will read.
+            if policy.finish_ends_background
+                && !background_nudged
+                && let Some(note) = still_running(host.ctx())
+            {
+                background_nudged = true;
+                host.push(ChatMessage::user(note));
+                continue;
+            }
             // `Stop` hooks: a hook may send the model back to work. Capped, so
             // a hook that always objects cannot hold the run open forever.
             if stop_continuations < crate::hooks::lifecycle::STOP_CONTINUATION_CAP
@@ -935,7 +1046,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     .await
             {
                 stop_continuations += 1;
-                host.push(ChatMessage::user(format!("Stop hook feedback: {feedback}")));
+                host.push(ChatMessage::user(format!("{STOP_HOOK_PREFIX}{feedback}")));
                 continue;
             }
             return Ok(Ran::ended(DoneReason::Completed, steps_used, content));
@@ -943,6 +1054,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         stop_continuations = 0;
         if !content.trim().is_empty() {
             last_text = content.clone();
+            host.note_text(&content);
             // What the model said on its way to calling something, for a pane
             // that renders whole messages. Nothing to render when it said
             // nothing.
@@ -983,12 +1095,26 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     &tool_calls[index..],
                     "(not executed — interrupted by user)",
                 );
-                ended = Some(DoneReason::Stopped);
+                ended = Some(cancelled_reason(policy));
                 break;
             }
             let mut outcome = match host.intercept(call, sink).await {
                 Some(outcome) => outcome,
-                None => CallOutcome::dispatched(host.dispatch(call, sink).await),
+                None => {
+                    let dispatched =
+                        until_interrupted(policy.cancel.as_ref(), host.dispatch(call, sink)).await;
+                    match dispatched {
+                        Some(dispatched) => CallOutcome::dispatched(dispatched),
+                        None => {
+                            let cut = ToolOutput::error(super::session::INTERRUPTED_TOOL_RESULT);
+                            sink.tool_finished(&call.function.name, &cut).await;
+                            CallOutcome {
+                                failed: true,
+                                ..CallOutcome::ended(cut.content, cancelled_reason(policy))
+                            }
+                        }
+                    }
+                }
             };
             if call.function.name == "read_file"
                 && outcome.images.is_empty()
@@ -1044,7 +1170,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 .await;
             if !announced.is_empty() {
                 host.push(ChatMessage::user_with_images(
-                    format!("Image(s) returned by `{tool}`:"),
+                    format!("{TOOL_IMAGES_PREFIX}{tool}`:"),
                     announced,
                 ));
             }
@@ -1076,6 +1202,12 @@ pub(super) async fn drain_background(host: &mut impl Host, sink: &Sink) {
     }
     let mail = host.ctx().inbox.take();
     for message in mail {
+        if message.from == crate::tools::subagent_tasks::FROM_USER {
+            host.push(ChatMessage::user(message.text.clone()));
+            sink.turn_event(AgentEvent::UserMessageRead(message.text))
+                .await;
+            continue;
+        }
         host.push(ChatMessage::system(format!(
             "[message from {}] {}",
             message.from, message.text
@@ -1142,21 +1274,41 @@ pub(super) async fn honor_loop_control(
                 };
                 match woke {
                     Wake::Poll => {}
-                    Wake::Cancelled => return Some(DoneReason::Stopped),
+                    // The deadline raises the cancel handle too.
+                    Wake::Cancelled => return Some(cancelled_reason(policy)),
                     Wake::Deadline => return Some(DoneReason::TimeLimit),
                 }
             }
             Some(LoopControl::Skip) => {
                 clear_loop_control(&root);
-                host.push(ChatMessage::user(
-                    "Operator control: skip the current sub-task and move on to the next \
-                     part of the task.",
-                ));
+                host.push(ChatMessage::user(SKIP_NOTICE));
                 return None;
             }
             None => return None,
         }
     }
+}
+
+/// How long a tool call may keep running once its turn is interrupted.
+///
+/// Longer than the 1.5 s the TUI and the gateway wait before they abort a
+/// turn outright, so their own rule still decides there.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+
+/// Run one tool call, but not far past an interrupt. A tool that watches the
+/// cancel handle returns at once with its own result. Any other gets
+/// [`INTERRUPT_GRACE`] to finish (a file write does) and is then dropped,
+/// which is `None`.
+async fn until_interrupted<T>(
+    cancel: Option<&super::CancelHandle>,
+    call: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(call);
+    tokio::select! {
+        done = &mut call => return Some(done),
+        () = super::cancelled(cancel) => {}
+    }
+    tokio::time::timeout(INTERRUPT_GRACE, call).await.ok()
 }
 
 /// Which of the three things a paused run is waiting on woke it.
@@ -1177,21 +1329,15 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 
 /// How full the next call's prompt is, from the numbers this run has.
 async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
-    let last_prompt = host.last_prompt();
-    context::pressure(context::Measured {
-        tokens: last_prompt.unwrap_or_else(|| crate::llm::estimate_history_tokens(host.history())),
-        window: context::effective_window(
+    context::measure(
+        host.history(),
+        host.last_prompt(),
+        context::effective_window(
             host.client().context_window(&policy.model).await,
             policy.max_context_tokens,
         ),
-        bytes: host
-            .history()
-            .iter()
-            .map(|message| message.text().len())
-            .sum(),
-        byte_threshold: policy.byte_threshold,
-        last_prompt,
-    })
+        policy.byte_threshold,
+    )
 }
 
 /// Push the ephemeral notes the next completion rides with — how full the
@@ -1337,7 +1483,7 @@ async fn recover_truncated(
     // Compact before the reading is taken, so the pressure note the retry
     // carries describes the history it is actually being sent with.
     if overflowed {
-        host.compact(sink).await;
+        host.compact(sink, None).await;
     }
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
@@ -1354,6 +1500,57 @@ async fn recover_truncated(
         retry::Climbed::Done(streamed) => Some(streamed),
         retry::Climbed::Cancelled => None,
     })
+}
+
+/// Times one step compacts and asks again after the provider refuses its
+/// prompt as too long.
+const OVERFLOW_RETRIES: u32 = 3;
+
+/// The provider refused the prompt as too long
+/// ([`ProviderError::is_context_overflow`](crate::llm::ProviderError::is_context_overflow)):
+/// compact, and send the step again.
+///
+/// This used to end the run, and `--resume` then sent the same history into
+/// the same refusal. It is reached when the reading that triggers compaction
+/// ahead of a request was wrong: the window is a guess from the model's name,
+/// the session was resumed or forked with no reported size yet, or one step
+/// added more than the headroom.
+///
+/// Each pass is told the size that was refused and aims for half of it
+/// ([`context::Pass::refused`]), so [`OVERFLOW_RETRIES`] passes get down to an
+/// eighth of the first refusal. The estimate is compared before and after
+/// every pass, and a pass that did not make the prompt smaller ends the climb
+/// at once with the provider's refusal: sending the same prompt again cannot
+/// work, and the session file still loads for a resume on a larger model or
+/// with a shorter request. Nothing here is a nudge, because the refused
+/// request produced no reply for the model to be told about.
+async fn recover_overflow(
+    host: &mut impl Host,
+    policy: &Policy,
+    sink: &Sink,
+    mut refusal: anyhow::Error,
+) -> Result<retry::Climbed<Streamed>> {
+    for _ in 0..OVERFLOW_RETRIES {
+        let before = crate::llm::estimate_history_tokens(host.history());
+        host.compact(sink, Some(before)).await;
+        if crate::llm::estimate_history_tokens(host.history()) >= before {
+            return Err(refusal.context(format!(
+                "the provider refused the prompt as too long and compaction could not make it \
+                 smaller (about {before} tokens)"
+            )));
+        }
+        let reading = measure(host, policy).await;
+        let notes = attach_notes(host, policy, &reading);
+        let retried = completion(host, policy, sink).await;
+        detach_notes(host, notes);
+        match retried {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => refusal = err,
+            other => return other,
+        }
+    }
+    Err(refusal.context(format!(
+        "the prompt is still too long for the provider after {OVERFLOW_RETRIES} compactions"
+    )))
 }
 
 /// The request one step sends.
@@ -1463,10 +1660,14 @@ async fn stream(
     if cancel.is_some_and(super::CancelHandle::is_cancelled) {
         return Ok(None);
     }
-    let mut stream = client
-        .chat_stream(request)
-        .await
-        .context("starting chat completion")?;
+    // Raced from the first byte of the request, not the first byte of the
+    // reply: a provider that accepts the connection and then says nothing
+    // used to hold the run here, out of reach of Ctrl-C and SIGTERM alike.
+    let mut stream = tokio::select! {
+        biased;
+        () = super::cancelled(cancel) => return Ok(None),
+        started = client.chat_stream(request) => started.context("starting chat completion")?,
+    };
 
     let mut streamed = Streamed::default();
     let mut gate = (!policy.native_tools).then(CallGate::default);
@@ -1474,13 +1675,10 @@ async fn stream(
         let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next());
         let chunk = tokio::select! {
             biased;
+            // The deadline lands here too: it raises this same handle (see
+            // [`Agent::turn_inner`]), so a reply still streaming when
+            // `--max-hours` runs out is dropped rather than finished and acted on.
             () = super::cancelled(cancel) => return Ok(None),
-            // The deadline, mid-stream. Without this arm `--max-hours` could
-            // only be noticed between steps, so a run cut off during a long
-            // reply went on streaming it, ran every tool call it asked for,
-            // and only then looked at the clock — minutes of work, and writes
-            // to the workspace, after the run was over.
-            () = sleep_until_deadline(policy.deadline) => return Ok(None),
             chunk = next => match chunk {
                 // A stream that has gone silent is not a stream that ended:
                 // raise it as a transport failure so the ladder redials
@@ -1774,7 +1972,7 @@ pub(super) fn tool_feedback(native_tools: bool, results: Vec<ToolResultBlock>) -
     // same way the calls themselves arrived as JSON in the model's text.
     let text = results
         .iter()
-        .map(|result| format!("Tool result for `{}`:\n{}", result.name, result.content))
+        .map(|result| format!("{TOOL_RESULT_PREFIX}{}`:\n{}", result.name, result.content))
         .collect::<Vec<_>>()
         .join("\n\n");
     ChatMessage::user(text)
@@ -1849,8 +2047,8 @@ impl Host for TurnHost<'_> {
             .await;
     }
 
-    async fn compact(&mut self, sink: &Sink) {
-        let outcome = self.agent.compact_now().await;
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
+        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         match &outcome {
             super::CompactOutcome::Nothing => return,
             // Success is informational; only a truncation (the summary LLM
@@ -1990,6 +2188,10 @@ impl Agent {
         // Arm cancellation for this turn; a stale request from a previous
         // turn must not kill this one.
         self.cancel.clear();
+        // The tool breakers judge one turn. Left tripped, the eight failures
+        // that ended a continuous run's cycle ended every later cycle on its
+        // first failing command.
+        self.dispatcher.reset_failures();
         self.usage.begin_turn();
         self.turn_routing = None;
         // Republish to the plugin host bridge now that the turn's event
@@ -2180,7 +2382,22 @@ impl Agent {
         let policy = Policy::turn(self);
         let sink = Sink::Turn(events.clone());
         let mut host = TurnHost { agent: self };
-        match run(&mut host, &policy, &sink).await {
+        // One interrupt for everything in flight. Ctrl-C, SIGTERM and the
+        // deadline all raise the turn's cancel handle, and the model call, the
+        // backoff sleeps, the tools and the foreground subagents all watch
+        // that. [`cancelled_reason`] tells the deadline apart afterwards.
+        let alarm = async {
+            sleep_until_deadline(policy.deadline).await;
+            if let Some(cancel) = &policy.cancel {
+                cancel.cancel();
+            }
+            std::future::pending::<std::convert::Infallible>().await
+        };
+        let ran = tokio::select! {
+            ran = run(&mut host, &policy, &sink) => ran,
+            never = alarm => match never {},
+        };
+        match ran {
             Ok(ran) => Ok(ran.reason),
             // Endpoint breaker open: end the turn as a circuit breaker (rolled
             // back and clean in sovereign) rather than a hard error.
@@ -2668,6 +2885,42 @@ mod tests {
                 .any(|message| message.text().contains("output-token limit")),
             "nor into history"
         );
+    }
+
+    /// What compaction must not mistake for the user's words: every user-role
+    /// message the loop writes itself, tool output under the JSON protocol
+    /// included.
+    #[test]
+    fn the_loop_recognizes_its_own_user_messages() {
+        let feedback = tool_feedback(
+            false,
+            vec![ToolResultBlock {
+                tool_use_id: "id".to_string(),
+                name: "execute".to_string(),
+                content: "a build log".to_string(),
+                is_error: None,
+            }],
+        );
+        assert_eq!(feedback.role, Role::User);
+        for text in [
+            feedback.text(),
+            format!("{STOP_HOOK_PREFIX}the tests fail"),
+            format!("{TOOL_IMAGES_PREFIX}read_file`:"),
+            PROMISE_NUDGE.to_string(),
+            CUT_OFF_NUDGE.to_string(),
+            NO_CALL_NUDGE.to_string(),
+            LAST_STEP_NOTICE.to_string(),
+            SKIP_NOTICE.to_string(),
+        ] {
+            assert!(is_loop_text(&text), "{text}");
+        }
+        for text in [
+            "fix the parser",
+            "Tool results are wrong, look again",
+            "Stop. hook feedback later",
+        ] {
+            assert!(!is_loop_text(text), "{text}");
+        }
     }
 
     /// The other cutoff, which has the opposite remedy.
@@ -3581,8 +3834,10 @@ mod tests {
             pressure_signal,
             last_step_notice,
             time_budget,
+            finish_ends_background,
         } = policy;
         assert!(auto_compact, "a sub-run keeps its own context in bounds");
+        assert!(!finish_ends_background, "its parent outlives it");
 
         // What it carries.
         assert_eq!(max_steps, 50);

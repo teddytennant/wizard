@@ -133,6 +133,16 @@ pub struct ScheduleFile {
     pub entries: Vec<ScheduleEntry>,
 }
 
+/// `--cwd` as given, or the directory `wizard schedule add` was run from.
+fn resolve_cwd(cwd: Option<PathBuf>) -> Result<PathBuf> {
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => std::env::current_dir().context("reading the current directory")?,
+    };
+    cwd.canonicalize()
+        .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))
+}
+
 /// Dispatch a `wizard schedule` subcommand against the default schedule
 /// file. Returns the process exit code (`run` propagates the child's).
 pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
@@ -146,9 +156,7 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
             max_hours,
             mode,
         } => {
-            let cwd = cwd
-                .canonicalize()
-                .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))?;
+            let cwd = resolve_cwd(cwd)?;
             let entry = ScheduleEntry {
                 name,
                 cron,
@@ -664,6 +672,11 @@ fn spawn_job(entry: &ScheduleEntry, jobs_dir: &Path) -> Result<RunningJob> {
     })
 }
 
+/// Whether a run of the entry called `name` is still in `jobs`.
+fn still_running(jobs: &[RunningJob], name: &str) -> bool {
+    jobs.iter().any(|job| job.name == name)
+}
+
 /// Reap finished children and kill the ones past their deadline.
 async fn reap_jobs(jobs: &mut Vec<RunningJob>, log_path: &Path) {
     let mut kept = Vec::with_capacity(jobs.len());
@@ -853,6 +866,17 @@ pub async fn run_daemon() -> Result<i32> {
             .collect();
         for entry in due {
             last_fired.insert(entry.name.clone(), now);
+            // One run of an entry at a time. `jobs` holds the children this
+            // daemon spawned and has just been reaped, so a run that crashed
+            // is already gone from it, and no pid is compared: an entry cannot
+            // be blocked by a stale file or by a pid somebody else got.
+            if still_running(&jobs, &entry.name) {
+                log_line(
+                    &log_path,
+                    &format!("skipped '{}': its previous run is still going", entry.name),
+                );
+                continue;
+            }
             if entry.spent_after_firing(now.with_timezone(&chrono::Utc)) {
                 match remove_entry(&schedule_path, &entry.name) {
                     Ok(()) => log_line(
@@ -1276,6 +1300,18 @@ mod tests {
     }
 
     #[test]
+    fn no_cwd_means_the_current_directory() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(resolve_cwd(None).unwrap(), here);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_cwd(Some(dir.path().to_path_buf())).unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
+        assert!(resolve_cwd(Some(dir.path().join("missing"))).is_err());
+    }
+
+    #[test]
     fn add_rejects_invalid_cron_name_mode_and_cwd() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("schedule.toml");
@@ -1421,6 +1457,43 @@ mod tests {
             child_args(&e),
             vec!["--continuous", "-p", "keep improving", "--cwd", "/srv/app"]
         );
+    }
+
+    /// One run of an entry at a time, for exactly as long as it is running.
+    /// A run that dies without a word is reaped on the next pass, so it
+    /// cannot hold its entry back for good.
+    #[tokio::test]
+    async fn an_entry_is_held_back_only_while_its_last_run_is_alive() {
+        let log = std::env::temp_dir().join(format!("wizard-sched-{}.log", uuid::Uuid::new_v4()));
+        let child = tokio::process::Command::new("sleep")
+            .arg("300")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleep");
+        let mut jobs = vec![RunningJob {
+            name: "nightly".to_string(),
+            child,
+            started: Instant::now(),
+            deadline: None,
+            log_path: log.clone(),
+        }];
+        reap_jobs(&mut jobs, &log).await;
+        assert!(still_running(&jobs, "nightly"));
+        assert!(!still_running(&jobs, "weekly"), "another entry is free");
+
+        jobs[0].child.start_kill().expect("kill");
+        for _ in 0..200 {
+            reap_jobs(&mut jobs, &log).await;
+            if jobs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !still_running(&jobs, "nightly"),
+            "a dead run blocks nothing"
+        );
+        let _ = std::fs::remove_file(&log);
     }
 
     #[test]

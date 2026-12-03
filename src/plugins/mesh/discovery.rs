@@ -195,6 +195,7 @@ impl Discovery {
 
     /// Whether this node is advertising itself, as opposed to only listening
     /// for others.
+    #[cfg(test)]
     pub fn is_advertising(&self) -> bool {
         self.registered.is_some()
     }

@@ -41,7 +41,7 @@
 
 use crate::highlight::highlight_code_to_lines;
 use crate::hyperlink::{
-    HyperlinkLine, annotate_web_urls_in_line, remap_wrapped_line, visible_lines, web_destination,
+    HyperlinkLine, annotate_links_in_line, remap_wrapped_line, visible_lines, web_destination,
 };
 use crate::line_utils::line_to_static;
 use crate::width::{char_width, display_width};
@@ -1051,7 +1051,7 @@ where
         } else if self.link.is_some() || self.in_code_block {
             HyperlinkLine::new(Line::from(span))
         } else {
-            annotate_web_urls_in_line(Line::from(span))
+            annotate_links_in_line(Line::from(span))
         };
         if let Some(table_state) = self.table_state.as_mut()
             && let Some(cell) = table_state.current_cell.as_mut()
@@ -1994,7 +1994,7 @@ where
         } else if self.link.is_some() || self.in_code_block {
             HyperlinkLine::new(Line::from(span))
         } else {
-            annotate_web_urls_in_line(Line::from(span))
+            annotate_links_in_line(Line::from(span))
         };
         self.push_annotated(annotated);
     }

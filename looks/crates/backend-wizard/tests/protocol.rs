@@ -53,16 +53,8 @@ fn prompt_during_a_turn_waits_for_it() {
     assert_eq!((starts, ends), (2, 1));
 }
 
-#[test]
-fn steer_stops_the_turn_and_sends_the_text_next() {
-    let mut run = ready();
-    run.request(Request::Prompt("first".into()));
-    run.request(Request::Steer("also this".into()));
-    assert!(run.sent.iter().any(|m| m["method"] == "session/cancel"));
-    let id = last_id(&run, "session/prompt");
-    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}));
-    let texts: Vec<_> = run
-        .sent
+fn prompt_texts(run: &common::Run) -> Vec<String> {
+    run.sent
         .iter()
         .filter(|m| m["method"] == "session/prompt")
         .map(|m| {
@@ -71,8 +63,164 @@ fn steer_stops_the_turn_and_sends_the_text_next() {
                 .unwrap()
                 .to_string()
         })
+        .collect()
+}
+
+fn steered(run: &common::Run) -> Vec<(String, bool)> {
+    let events = run.events.iter();
+    events
+        .filter_map(|e| match e {
+            Event::Steered { text, read } => Some((text.clone(), *read)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_steer_goes_to_the_running_turn_and_is_read_without_stopping_it() {
+    let mut run = ready();
+    run.request(Request::Prompt("first".into()));
+    drain(&mut run);
+    run.request(Request::Steer("also this".into()));
+    let steer = run.sent.last().unwrap();
+    assert_eq!(steer["method"], "_wizard/steer");
+    assert_eq!(
+        steer["params"],
+        json!({"sessionId": "s1", "text": "also this"})
+    );
+    assert!(!run.sent.iter().any(|m| m["method"] == "session/cancel"));
+    assert_eq!(steered(&run), [("also this".to_string(), false)]);
+
+    // wizard read it: the text comes back at that point in the turn, which goes on
+    run.line(&chunk("s1", "user_message_chunk", "also this"));
+    run.line(&chunk("s1", "agent_message_chunk", "doing both"));
+    assert_eq!(steered(&run).last(), Some(&("also this".to_string(), true)));
+    assert!(!run.events.iter().any(|e| matches!(e, Event::TurnEnd(_))));
+    let id = last_id(&run, "session/prompt");
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    assert_eq!(
+        prompt_texts(&run),
+        ["first", "/status"],
+        "read once, sent once"
+    );
+}
+
+#[test]
+fn a_steer_the_turn_never_read_is_the_next_prompt_even_after_a_cancel() {
+    for stop in ["end_turn", "cancelled"] {
+        let mut run = ready();
+        run.request(Request::Prompt("first".into()));
+        run.request(Request::Prompt("queued".into()));
+        run.request(Request::Steer("read this now".into()));
+        if stop == "cancelled" {
+            run.request(Request::Cancel);
+        }
+        drain(&mut run);
+        let asked = |run: &common::Run| -> Vec<String> {
+            let texts = prompt_texts(run).into_iter();
+            texts.filter(|t| t != "/status").collect()
+        };
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop}}));
+        assert_eq!(asked(&run), ["first", "read this now"], "{stop}");
+        assert_eq!(steered(&run), [("read this now".to_string(), true)]);
+
+        // a cancel drops what was queued for later, not what was meant for now
+        let id = last_id(&run, "session/prompt");
+        run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+        assert_eq!(
+            asked(&run).contains(&"queued".to_string()),
+            stop == "end_turn"
+        );
+    }
+}
+
+#[test]
+fn a_steer_with_no_model_turn_to_read_it_is_a_prompt() {
+    let mut run = ready();
+    run.request(Request::Steer("hello".into()));
+    assert_eq!(prompt_texts(&run), ["hello"]);
+    // a command is never handed to the model's turn
+    run.request(Request::Steer("/model".into()));
+    assert!(!run.sent.iter().any(|m| m["method"] == "_wizard/steer"));
+    assert!(steered(&run).is_empty());
+}
+
+fn rows(session: &str, rows: serde_json::Value) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","method":"_wizard/subagents","params":{"sessionId":session,"subagents":rows}})
+}
+
+#[test]
+fn subagent_rows_are_asked_for_and_passed_on() {
+    let mut run = ready();
+    let init = run.sent.iter().find(|m| m["method"] == "initialize");
+    assert_eq!(
+        init.unwrap()["params"]["_meta"]["wizard"]["subagents"],
+        true
+    );
+    drain(&mut run);
+
+    // two at once, one of them detached, then one fails
+    run.line(&rows(
+        "s1",
+        json!([
+            {"run":1,"name":"worker","task":"t","background":false,"activity":"thinking","started":100,"ended":null,"failed":null},
+            {"run":2,"name":"reviewer","task":"t","background":true,"activity":"execute: cargo test","started":101,"ended":null,"failed":null},
+        ]),
+    ));
+    run.line(&rows(
+        "s1",
+        json!([
+            {"run":1,"name":"worker","task":"t","background":false,"activity":"thinking","started":100,"ended":104,"failed":"401 Unauthorized"},
+            {"run":2,"name":"reviewer","task":"t","background":true,"activity":"thinking","started":101,"ended":null,"failed":null},
+        ]),
+    ));
+    run.line(&rows(
+        "other",
+        json!([{"run":9,"name":"stranger","started":1}]),
+    ));
+    let lists: Vec<&Vec<Subagent>> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Subagents(runs) => Some(runs),
+            _ => None,
+        })
         .collect();
-    assert_eq!(texts, ["first", "/status", "also this"]);
+    assert_eq!(lists.len(), 2, "another session's rows are not ours");
+    assert_eq!(lists[0][1].activity, "execute: cargo test");
+    assert!(lists[0][1].background && !lists[0][0].background);
+    assert_eq!(lists[1][0].failed.as_deref(), Some("401 Unauthorized"));
+    assert_eq!((lists[1][0].started, lists[1][0].ended), (100, Some(104)));
+    assert_eq!(lists[1][1].ended, None);
+
+    // the clock in a look's row is the backend's to keep moving
+    assert!(run.core.subagents_live(), "one is still running");
+    run.line(&rows("s1", json!([])));
+    assert!(!run.core.subagents_live());
+}
+
+#[test]
+fn a_new_or_resumed_session_starts_with_no_subagent_rows() {
+    let mut run = ready();
+    run.line(&rows(
+        "s1",
+        json!([{"run":1,"name":"worker","background":true,"activity":"thinking","started":100}]),
+    ));
+    drain(&mut run);
+    run.request(Request::LoadSession("s2".into()));
+    let id = last_id(&run, "session/load");
+    // the replayed transcript holds a message that was once a steer: it is history now
+    let mut replayed = chunk("s2", "user_message_chunk", "an old steer");
+    replayed["params"]["update"]["_meta"] = json!({"isReplay": true});
+    run.line(&replayed);
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{}}));
+    assert!(run.events.contains(&Event::Subagents(Vec::new())));
+    assert!(steered(&run).is_empty());
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::History { items, .. } if items == &[HistoryItem::User("an old steer".into())])));
 }
 
 #[test]

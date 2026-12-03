@@ -58,6 +58,7 @@ pub async fn run(scripted: bool) -> Result<()> {
     // different question.
     crate::plugins::install_tools_into(&mut registry);
     let ctx = ToolContext::new(std::env::current_dir()?);
+    drop_unservable(&mut registry, x_search_signed_in(&ctx));
 
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();
@@ -87,6 +88,39 @@ pub async fn run(scripted: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Tools that only work inside a running agent: `run_command` needs the
+/// slash-command queue, `compact` the live history, the subagent pair a
+/// subagent to ask about, and `publish` forks a repository on GitHub, which a
+/// client asking for file tools did not agree to.
+const NEEDS_AN_AGENT: &[&str] = &[
+    "run_command",
+    "compact",
+    "subagent_status",
+    "subagent_kill",
+    "publish",
+];
+
+/// Take out what a client could list but never use. `x_search` goes too when
+/// there is no xAI sign-in or key, since every call would only say so.
+fn drop_unservable(registry: &mut ToolRegistry, x_search: bool) {
+    for name in NEEDS_AN_AGENT {
+        registry.remove(name);
+    }
+    if !x_search {
+        registry.remove("x_search");
+    }
+}
+
+#[cfg(feature = "tool-web")]
+fn x_search_signed_in(ctx: &ToolContext) -> bool {
+    crate::plugins::web::xai_auth_available(ctx)
+}
+
+#[cfg(not(feature = "tool-web"))]
+fn x_search_signed_in(_: &ToolContext) -> bool {
+    false
 }
 
 /// Answer one JSON-RPC request. Returns `None` for a notification (no `id`),
@@ -270,6 +304,54 @@ mod tests {
                 tool["name"]
             );
         }
+    }
+
+    #[test]
+    fn tools_that_need_an_agent_are_not_served() {
+        let mut registry = registry();
+        for name in NEEDS_AN_AGENT {
+            if *name != "publish" {
+                assert!(
+                    registry.get(name).is_some(),
+                    "{name} should start out registered"
+                );
+            }
+        }
+        drop_unservable(&mut registry, true);
+        for name in NEEDS_AN_AGENT {
+            assert!(registry.get(name).is_none(), "{name} is still served");
+        }
+        assert!(registry.get("read_file").is_some());
+        assert!(registry.get("execute").is_some());
+    }
+
+    #[test]
+    fn x_search_is_served_only_with_xai_auth() {
+        struct Stub;
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for Stub {
+            fn name(&self) -> &str {
+                "x_search"
+            }
+            fn description(&self) -> &str {
+                "stub"
+            }
+            fn parameters(&self) -> Value {
+                json!({"type": "object"})
+            }
+            async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::ok("x"))
+            }
+        }
+        let mut with = registry();
+        with.register(std::sync::Arc::new(Stub));
+        drop_unservable(&mut with, true);
+        assert!(with.get("x_search").is_some());
+
+        let mut without = registry();
+        without.register(std::sync::Arc::new(Stub));
+        drop_unservable(&mut without, false);
+        assert!(without.get("x_search").is_none());
     }
 
     #[tokio::test]

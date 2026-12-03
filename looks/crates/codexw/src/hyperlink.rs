@@ -6,9 +6,7 @@
 //! (`term::history_insert`, `term::inline`) turn it into `ESC ] 8 ; ; URL BEL` around the cells.
 //! No writer ever emits the underline colour itself, so the tag never reaches the terminal as SGR.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Mutex, OnceLock};
 
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
@@ -44,13 +42,15 @@ impl HyperlinkLine {
     }
 
     pub fn push_span(&mut self, mut span: Span<'static>, destination: Option<&str>) {
-        if let Some(dest) = destination.and_then(web_destination) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let honest = destination.and_then(|d| tuikit::link::markdown(&span.content, d, &cwd));
+        if let Some(dest) = honest.filter(|d| !d.starts_with("file:")) {
             let start = self.width();
             self.hyperlinks.push(TerminalHyperlink {
                 columns: start..start + display_width(&span.content),
                 destination: dest.clone(),
             });
-            span.style.underline_color = Some(tag_for(&dest));
+            span.style.underline_color = Some(tuikit::link::tag(&dest));
         }
         self.line.push_span(span);
     }
@@ -69,115 +69,30 @@ pub fn plain_hyperlink_lines(lines: Vec<Line<'static>>) -> Vec<HyperlinkLine> {
     lines.into_iter().map(HyperlinkLine::new).collect()
 }
 
-/// Tag every bare http(s) URL in the line so it is written as a link. Spans are split at the URL
-/// edges; text without a URL comes back untouched.
-pub fn annotate_web_urls_in_line(line: Line<'static>) -> HyperlinkLine {
+/// Tag every web address and existing file in the line so it is written as a link (see
+/// `tuikit::link`). Spans are split at the link edges; text without one comes back untouched.
+pub fn annotate_links_in_line(line: Line<'static>) -> HyperlinkLine {
+    let cwd = std::env::current_dir().unwrap_or_default();
     let mut out = HyperlinkLine::new(Line::default().style(line.style));
     out.line.alignment = line.alignment;
-    for span in line.spans {
-        let text = span.content.to_string();
-        let found = find_urls(&text);
-        if found.is_empty() {
-            out.push_span(span, None);
-            continue;
+    let mut at_col = 0;
+    for span in tuikit::link::tag_spans(line.spans, &cwd) {
+        let w = display_width(&span.content);
+        if let Some(url) = span.style.underline_color.and_then(tuikit::link::url_of) {
+            out.hyperlinks.push(TerminalHyperlink {
+                columns: at_col..at_col + w,
+                destination: url,
+            });
         }
-        let mut at = 0;
-        for r in found {
-            if r.start > at {
-                out.push_span(
-                    Span::styled(text[at..r.start].to_string(), span.style),
-                    None,
-                );
-            }
-            let url = text[r.clone()].to_string();
-            out.push_span(Span::styled(url.clone(), span.style), Some(&url));
-            at = r.end;
-        }
-        if at < text.len() {
-            out.push_span(Span::styled(text[at..].to_string(), span.style), None);
-        }
+        at_col += w;
+        out.line.push_span(span);
     }
     out
-}
-
-/// Byte ranges of the http(s) URLs in `text`. A URL ends at whitespace; trailing sentence
-/// punctuation and an unbalanced closing bracket are left out of it.
-pub fn find_urls(text: &str) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while from < text.len() {
-        let rest = &text[from..];
-        let Some(off) = ["https://", "http://"]
-            .iter()
-            .filter_map(|p| rest.find(p))
-            .min()
-        else {
-            break;
-        };
-        let start = from + off;
-        let mut end = text[start..]
-            .find(|c: char| c.is_whitespace())
-            .map_or(text.len(), |i| start + i);
-        loop {
-            let tail = &text[start..end];
-            let Some(last) = tail.chars().last() else {
-                break;
-            };
-            let unbalanced = |open: char, close: char| {
-                last == close && tail.matches(close).count() > tail.matches(open).count()
-            };
-            if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>')
-                || unbalanced('(', ')')
-                || unbalanced('[', ']')
-                || unbalanced('{', '}')
-            {
-                end -= last.len_utf8();
-            } else {
-                break;
-            }
-        }
-        if web_destination(&text[start..end]).is_some() {
-            out.push(start..end);
-        }
-        from = end.max(start + 1);
-    }
-    out
-}
-
-type Interner = (Vec<String>, HashMap<String, u32>);
-
-fn registry() -> &'static Mutex<Interner> {
-    static R: OnceLock<Mutex<Interner>> = OnceLock::new();
-    R.get_or_init(|| Mutex::new((Vec::new(), HashMap::new())))
-}
-
-/// The underline-colour tag standing for `url`. Ids start at 1 so black is never a tag.
-pub fn tag_for(url: &str) -> Color {
-    let mut r = registry().lock().unwrap();
-    let id = match r.1.get(url) {
-        Some(id) => *id,
-        None => {
-            r.0.push(url.to_string());
-            let id = r.0.len() as u32;
-            r.1.insert(url.to_string(), id);
-            id
-        }
-    };
-    Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)
 }
 
 /// The destination a tag stands for.
 pub fn url_of(tag: Option<Color>) -> Option<String> {
-    let Some(Color::Rgb(r, g, b)) = tag else {
-        return None;
-    };
-    let id = ((r as usize) << 16) | ((g as usize) << 8) | b as usize;
-    registry()
-        .lock()
-        .unwrap()
-        .0
-        .get(id.checked_sub(1)?)
-        .cloned()
+    tuikit::link::url_of(tag?)
 }
 
 /// OSC 8 open (`Some`) or close (`None`), BEL-terminated like Codex's `terminal_hyperlinks.rs`.
@@ -192,12 +107,7 @@ pub fn remap_wrapped_line(
     plain_hyperlink_lines(wrapped)
 }
 
-/// `Some` for an http or https destination with a host (what OSC 8 would be allowed to carry).
+/// `Some` for an http or https destination with a plain host (what OSC 8 may carry).
 pub fn web_destination(destination: &str) -> Option<String> {
-    let d: String = destination.chars().filter(|c| !c.is_control()).collect();
-    let rest = d
-        .strip_prefix("https://")
-        .or_else(|| d.strip_prefix("http://"))?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    (!host.is_empty()).then_some(d)
+    tuikit::link::web(destination)
 }

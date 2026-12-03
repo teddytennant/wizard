@@ -149,6 +149,8 @@ pub struct App<W: Write> {
     pub pending_perms: crate::ui::approval::PendingPerms,
     /// Last key press, so an approval does not land on a half-typed draft.
     pub last_input: Instant,
+    /// Keeps what was being typed from answering an approval that opens under it.
+    pub approval_quiet: agent_core::quiet::Quiet,
     /// Where a `!cmd` thread reports; `None` runs the command inline (headless tests).
     pub msg_tx: Option<UnboundedSender<Msg>>,
     pub should_exit: bool,
@@ -273,6 +275,7 @@ impl<W: Write> App<W> {
             esc_primed: false,
             pending_perms: Default::default(),
             last_input: Instant::now(),
+            approval_quiet: Default::default(),
             msg_tx: None,
             should_exit: false,
             switched: false,
@@ -462,9 +465,24 @@ impl<W: Write> App<W> {
             Event::Permission(req) => {
                 crate::ui::approval::on_permission(self, req.clone());
             }
+            Event::Subagents(runs) => self.pane.subagents = runs.clone(),
+            // The preview shows a steer while it waits. Once the agent has read it, it is
+            // part of the conversation, at the point where it was read.
+            Event::Steered { read: false, .. } => {}
+            Event::Steered { read: true, .. } => {
+                for c in self.log.apply(&ev) {
+                    self.push_cell(c);
+                }
+                if !self.pane.steers.is_empty() {
+                    let text = self.pane.steers.remove(0);
+                    self.push_cell(Box::new(UserCell { text: text.clone() }));
+                    self.export.push_user(&text);
+                }
+            }
             Event::TurnEnd(reason) => {
-                let steers = std::mem::take(&mut self.pane.steers);
-                let interrupted = matches!(reason, StopReason::Cancelled) && !steers.is_empty();
+                // wizard sends an unread steer as the next turn, and says so with `Steered`
+                let steers = !self.pane.steers.is_empty();
+                let interrupted = matches!(reason, StopReason::Cancelled) && steers;
                 let end = match interrupted {
                     true => Event::TurnEnd(StopReason::EndTurn),
                     false => ev.clone(),
@@ -480,12 +498,8 @@ impl<W: Write> App<W> {
                 }
                 self.set_running(false);
                 if self.rewind.is_some() {
-                    // the steers wait behind the rewind, first in the queue
-                    self.pane.queued.splice(0..0, steers);
                     self.finish_rewind();
-                } else if !steers.is_empty() {
-                    self.submit_prompt(steers.join("\n"));
-                } else {
+                } else if !steers {
                     self.send_queued();
                 }
             }
@@ -823,6 +837,11 @@ impl<W: Write> App<W> {
             self.request_draw();
             return;
         }
+        // Esc and Ctrl+C refuse an approval at once; any other key waits for a quiet moment.
+        let refuses = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c'));
+        if self.pane.view.is_some() && !refuses && !self.approval_quiet.allows() {
+            return;
+        }
         // Anything but Esc resets the primed backtrack.
         if !matches!(key.code, KeyCode::Esc) {
             self.esc_primed = false;
@@ -938,14 +957,21 @@ impl<W: Write> App<W> {
     }
 
     /// Text from the composer: a steer while a turn runs, else a new turn. Slash commands never
-    /// get here; the composer dispatches them itself. Wizard cannot add to a running turn, so a
-    /// steer waits for the turn to end, or for Esc to end it.
+    /// get here; the composer dispatches them itself.
     fn submit_plain(&mut self, text: String) {
         if self.running {
-            self.pane.steers.push(text);
+            self.steer(text);
         } else {
             self.submit_prompt(text);
         }
+    }
+
+    /// Hand the running turn a message. It reads it at its next step, without stopping, and
+    /// until then the preview above the composer shows it.
+    fn steer(&mut self, text: String) {
+        let send = self.outgoing(&text);
+        self.pane.steers.push(text);
+        let _ = self.tx.send(Request::Steer(send));
     }
 
     /// Run `!cmd` now, even while a turn runs, and print the result above the composer.
@@ -1025,7 +1051,7 @@ impl<W: Write> App<W> {
             return;
         }
         if self.running {
-            self.pane.steers.push(text);
+            self.steer(text);
         } else {
             self.submit_prompt(text);
         }
@@ -1035,7 +1061,9 @@ impl<W: Write> App<W> {
         if let Some(ov) = &mut self.overlay {
             ov.handle_paste(text);
         } else if let Some(v) = &mut self.pane.view {
-            v.handle_paste(text);
+            if self.approval_quiet.allows() {
+                v.handle_paste(text);
+            }
         } else {
             self.pane.composer.handle_paste(text);
         }

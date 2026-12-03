@@ -1022,8 +1022,9 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
 fn tell_about_claude_sessions(root: &std::path::Path) {
     let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let has_wizard_session = crate::config::Config::sessions_dir().is_ok_and(|dir| {
-        crate::agent::session::summaries(&dir)
+        crate::agent::session::files_newest_first(&dir)
             .iter()
+            .filter_map(|(id, path)| crate::agent::session::summarize(id, path))
             .any(|session| {
                 session.cwd.as_deref().is_some_and(|cwd| {
                     std::path::Path::new(cwd)
@@ -1035,16 +1036,25 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     if has_wizard_session {
         return;
     }
-    let rows = crate::session_registry::claude_chats(&root.display().to_string());
+    let Some(projects) = crate::import_claude::claude_projects_dir() else {
+        return;
+    };
+    // The newest few only: this runs before the session opens, and a project
+    // can have thousands.
+    let cwd = root.display().to_string();
+    let (paths, verify_cwd) = crate::claude_session::session_paths(&projects, &cwd);
+    let rows: Vec<_> = paths
+        .iter()
+        .filter_map(|path| crate::claude_session::preview_file(path))
+        .filter(|row| crate::claude_session::belongs(row, &cwd, verify_cwd))
+        .take(5)
+        .collect();
     if rows.is_empty() {
         return;
     }
-    eprintln!(
-        "wizard: no Wizard session here to resume; Claude Code recorded {} for this directory:",
-        rows.len()
-    );
-    for row in rows.iter().take(5) {
-        eprintln!("  {}  {}", row.id, row.title);
+    eprintln!("wizard: no Wizard session here to resume; Claude Code's newest for this directory:");
+    for row in &rows {
+        eprintln!("  {}  {}", row.session_id, row.title);
     }
     eprintln!("`wizard resume --claude` continues one (`--list` shows them all).");
 }
@@ -1060,36 +1070,6 @@ fn read_stdin_for(wait: std::time::Duration) -> String {
         let _ = tx.send(text);
     });
     rx.recv_timeout(wait).unwrap_or_default()
-}
-
-/// The prompt a `--input-format stream-json` stdin carries: every user
-/// message's text, in order. Lines that are not JSON, or not user messages,
-/// are skipped.
-pub fn prompt_from_stream_json(stdin: &str) -> Option<String> {
-    let mut texts = Vec::new();
-    for line in stdin.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if value.get("type").and_then(|t| t.as_str()) != Some("user") {
-            continue;
-        }
-        let content = value.get("message").and_then(|m| m.get("content"));
-        match content {
-            Some(serde_json::Value::String(text)) => texts.push(text.clone()),
-            Some(serde_json::Value::Array(blocks)) => {
-                let joined: Vec<&str> = blocks
-                    .iter()
-                    .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                    .collect();
-                texts.push(joined.join("\n"));
-            }
-            _ => {}
-        }
-    }
-    let joined = texts.join("\n\n");
-    (!joined.trim().is_empty()).then_some(joined)
 }
 
 /// Create the git worktree `--worktree` asks for and return its path.
@@ -1355,18 +1335,6 @@ mod tests {
             None,
             "an exact name is a subcommand"
         );
-    }
-
-    #[test]
-    fn stream_json_input_yields_the_user_text() {
-        let input = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n\
-                     {\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n\
-                     {\"type\":\"system\"}\nnot json\n";
-        assert_eq!(
-            prompt_from_stream_json(input).as_deref(),
-            Some("first\n\nsecond")
-        );
-        assert_eq!(prompt_from_stream_json("{\"type\":\"result\"}"), None);
     }
 
     #[test]

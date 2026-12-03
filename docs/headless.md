@@ -50,7 +50,7 @@ Silent until the run ends, then exactly one JSON object on stdout. It carries Cl
 }
 ```
 
-`images` collects, in order, every image the run announced (`generate_image`, an image-carrying tool result, a subagent's), as a reference to where it was written — so a script consuming the summary can pick the files up.
+`images` collects, in order, every image the run announced (`generate_image`, an image-carrying tool result, a subagent's), as a reference to where it was written, so a script consuming the summary can pick the files up.
 
 `permission_denials` lists each tool call that policy refused (a deny rule, a hook's veto, or an ask nobody was there to answer), as Claude Code does: `{"tool_name": "Bash", "tool_use_id": "toolu_...", "tool_input": {...}}`, with the id of the matching `tool_use` block. In the text format such a call shows as `← execute [denied]`.
 
@@ -92,7 +92,12 @@ request and the machine, checks that what the request named exists and is not
 empty, runs the request's own acceptance command when it states one, and returns
 `PASS` or `FAIL`. A `FAIL` goes back to the agent as one more turn, with what is
 wrong; the rework turn does not consume `--loop`, which is the budget for the
-work itself. The review's own bound is one round.
+work itself. The review's own bound is one round of feedback.
+
+A `FAIL` is not cleared by the agent saying "fixed". When the rework turn of a
+one-shot run changed anything, the reviewer looks once more, and that verdict is
+final. If it fails again, or the rework changed nothing, the run ends with
+`review still failing after its rework round: ...` and exit code 6.
 
 The review is skipped when the turn wrote nothing and ran nothing, when the claim
 has already had its round, and in the last minute of `--max-hours`. The verdict arrives as a notice, so it
@@ -109,12 +114,22 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted — only when a positive `max_steps` caps the turn |
+| 2 | step budget exhausted: only when a positive `max_steps` caps the turn |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |
+| 6 | the completion review said `FAIL` and no later review passed (one-shot runs) |
+| 130 / 143 | a one-shot run stopped by SIGINT / SIGTERM (`128 + signal`; SIGHUP is 129) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault — a tool that could not be run at all — reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. Exit 0 also covers a user interrupt, not only `.wizard/loop-control`.
+Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault, a tool that could not be run at all, reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
+
+A model that returns nothing at all, four times in a row, is a hard error (exit 1), not a finished run.
+
+## Signals
+
+SIGINT, SIGTERM and SIGHUP stop a headless run within a few seconds, whatever it is doing: waiting on the provider, sleeping between retries, running a command, a subagent or a gate. The command in flight is killed with everything it started, its call is saved with a result saying it was interrupted, and the session can be resumed. Background tasks the run started are killed too. A service started with `nohup <cmd> > log 2>&1 &` is left running. A second signal exits at once.
+
+A one-shot run exits `128 + signal`. A `--continuous` run stops the same way and exits 0, with `mission.toml` stamped, so a service manager stopping a mission does not read it as a failure.
 
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":
 
@@ -127,4 +142,4 @@ case $? in
 esac
 ```
 
-A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes — that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.
+A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes; that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.

@@ -66,8 +66,8 @@
 #   WIZARD_USE_OLLAMA            1 = local flavor on Ollama instead of llama.cpp
 #                                    (implies WIZARD_LOCAL)    (default 0)
 #   WIZARD_SKIP_OLLAMA_INSTALL   1 = Ollama managed elsewhere (default 0)
-#   WIZARD_PROFILE               which plugins to build in: minimal, pi, server,
-#                                default or full. Unset (the default) installs
+#   WIZARD_PROFILE               which plugins to build in: minimal, pi, server
+#                                or default. Unset (the default) installs
 #                                the published binary, which is the `default`
 #                                profile. Anything else is a different cargo
 #                                feature set, so it is built from source here.
@@ -77,10 +77,10 @@
 #                                           no JS backend — Raspberry Pi, small ARM
 #                                  server   the stock build without the P2P mesh
 #                                           — headless boxes
-#                                  default  every backend and every tool, no
-#                                           window (what a release binary is)
-#                                  full     default plus the GUI, in one binary
-#                                `wizard plugin profiles` prints this list off
+#                                  default  every backend and every tool,
+#                                           which is what a release
+#                                           binary is
+#                                `wizard builtins profiles` prints this list off
 #                                an installed binary. See docs/plugins.md.
 #                                NOTE: unrelated to WIZARD_MINIMAL, which is
 #                                about what the installer sets up, not about
@@ -278,14 +278,14 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 # Cargo's `default` feature list, alphabetically. Restated rather than read out
 # of Cargo.toml for the reason above: at this point there is no checkout to read
 # it from, and the profile has to be resolved before the clone.
-WIZARD_DEFAULT_FEATURES="acp,fleet,gateway,graph,mcp,mesh,plugin-js,provider-anthropic,provider-chatgpt,provider-claude-code,provider-cloudflare,provider-cursor,provider-llamacpp,provider-ollama,provider-openai,provider-xai,tool-git,tool-json,tool-publish,tool-web"
+WIZARD_DEFAULT_FEATURES="acp,fleet,gateway,mcp,mesh,plugin-js,provider-anthropic,provider-chatgpt,provider-claude-code,provider-cloudflare,provider-cursor,provider-llamacpp,provider-ollama,provider-openai,provider-xai,tool-git,tool-json,tool-publish,tool-web"
 
 # The default list with the named features removed, comma-joined.
 #
 # A filter over the whole list rather than a substring delete, because a feature
 # that another kept feature enables is not removed by dropping it from the list:
-# `graph = ["mesh"]`, so `server` has to drop both or cargo turns the mesh back
-# on. Written with `if` rather than `[ ... ] && x=1` because callers run under
+# `tool-json = ["plugin-js"]`, so a profile without the JS backend has to drop
+# both or cargo turns it back on. Written with `if` rather than `[ ... ] && x=1` because callers run under
 # `set -e`, where a test that is simply false is a failed command.
 profile_default_minus() {
     local out="" f d skip
@@ -307,7 +307,7 @@ profile_features() {
     case "${1:-}" in
         minimal) printf 'provider-anthropic,provider-openai,tool-git' ;;
         pi)      printf 'provider-llamacpp,provider-ollama,tool-git' ;;
-        server)  profile_default_minus graph mesh ;;
+        server)  profile_default_minus mesh ;;
         default) printf '%s' "$WIZARD_DEFAULT_FEATURES" ;;
         *)       return 1 ;;
     esac

@@ -401,7 +401,8 @@ impl<'t> Renderer<'t> {
         if self.inline.is_empty() {
             return;
         }
-        let spans = std::mem::take(&mut self.inline);
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let spans = crate::link::tag_spans(std::mem::take(&mut self.inline), &cwd);
         // Only whitespace between block elements, nothing to draw.
         if spans.iter().all(|s| s.content.trim().is_empty()) {
             return;
@@ -795,6 +796,16 @@ impl<'t> Renderer<'t> {
                     .into_iter()
                     .rev()
                     .collect();
+                let cwd = std::env::current_dir().unwrap_or_default();
+                if let Some(target) = crate::link::markdown(label.trim(), &url, &cwd) {
+                    let tag = crate::link::tag(&target);
+                    for s in self.inline.iter_mut().rev() {
+                        if !s.style.add_modifier.contains(Modifier::UNDERLINED) {
+                            break;
+                        }
+                        s.style = s.style.underline_color(tag);
+                    }
+                }
                 if !url.is_empty() && label.trim() != url && !url.starts_with('#') {
                     let style = Style::new().fg(self.t.markdown_link);
                     self.inline
@@ -1514,7 +1525,15 @@ mod tests {
             find_span(&lines, "docs").style.fg,
             Some(t.markdown_link_text)
         );
-        assert_eq!(find_span(&lines, "(https").style.fg, Some(t.markdown_link));
+        // the address is its own span, linked to itself, and so is the label
+        let url = find_span(&lines, "https://x.dev");
+        assert_eq!(url.style.fg, Some(t.markdown_link));
+        let link = |s: &Span<'_>| s.style.underline_color.and_then(crate::link::url_of);
+        assert_eq!(link(url).as_deref(), Some("https://x.dev"));
+        assert_eq!(
+            link(find_span(&lines, "docs")).as_deref(),
+            Some("https://x.dev")
+        );
     }
 
     #[test]

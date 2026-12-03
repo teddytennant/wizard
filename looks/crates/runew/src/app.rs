@@ -362,6 +362,7 @@ pub struct App {
     pub payout: Option<Payout>,
     pub calls: HashMap<String, ToolCall>,
     pub todos: Vec<Todo>,
+    pub subagents: Vec<agent_core::Subagent>,
     pub usage: Usage,
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
@@ -565,6 +566,7 @@ impl App {
             payout: None,
             calls: HashMap::new(),
             todos: Vec::new(),
+            subagents: Vec::new(),
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
@@ -737,10 +739,7 @@ impl App {
         if !self.version.is_empty() {
             l.push(span(format!(" {}", self.version), style::dim()));
         }
-        let url = self
-            .caps
-            .file_url(&self.cwd, &self.cwd.display().to_string());
-        l.push(span(format!("  {dir}"), style::dim()).link(url));
+        l.push(span(format!("  {dir}"), style::dim()));
         l.truncate(self.cols)
     }
 
@@ -938,6 +937,12 @@ impl App {
             Event::Usage(u) => self.on_usage(u),
             Event::TurnEnd(stop) => self.end_turn(stop),
             Event::Notice { level, text } => self.on_notice(level, text),
+            // drawn above the composer, not in the transcript
+            Event::Subagents(runs) => self.subagents = runs,
+            Event::Steered { text, read } => self.on_notice(
+                NoticeLevel::Info,
+                agent_core::subagents::steer_note(&text, read),
+            ),
             Event::Fatal(e) => {
                 self.flush_text(true);
                 self.gap(Block::Notice);
@@ -2115,7 +2120,7 @@ impl App {
         let one = |c: &ToolCall, cols: usize| {
             let running = matches!(c.status, ToolStatus::Running | ToolStatus::Pending);
             let glyph = if running { "◐" } else { "●" };
-            let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.caps, &self.cwd);
+            let mut head = transcript::tool_header(c, glyph, None, 0, cols, &self.cwd);
             if let Some(v) = self.quiet_calls.get(&c.id) {
                 transcript::mark_quiet(&mut head, v, cols);
             }

@@ -334,6 +334,41 @@ fn exec_approval_escape_cancels_the_turn() {
     );
 }
 
+/// An approval can open under the user's hands. What they were typing, pasting or sending must
+/// not answer it: its keys count only once it has been on screen for a quiet moment. Esc
+/// refuses at once.
+#[test]
+fn keys_typed_as_an_approval_opens_do_not_answer_it() {
+    let mut h = harness(120, 36, 6);
+    ready(&mut h);
+    h.app.approval_quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    h.app.on_backend(Event::Permission(bash_request()));
+    h.draw();
+    for code in [
+        KeyCode::Char('y'),
+        KeyCode::Char('p'),
+        KeyCode::Char('1'),
+        KeyCode::Enter,
+    ] {
+        h.key(code);
+    }
+    h.app.on_paste("y\n");
+    h.draw();
+    assert!(h.screen.text().contains("Would you like to run"));
+    assert!(
+        h.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+
+    h.key(KeyCode::Esc);
+    let sent = h.sent();
+    assert!(
+        sent.iter()
+            .any(|r| matches!(r, Request::Decide { allow: false, .. })),
+        "Esc refuses without waiting: {sent:?}"
+    );
+}
+
 #[test]
 fn approval_keys_not_on_the_list_do_nothing_and_p_always_allows() {
     let mut h = harness(120, 36, 6);

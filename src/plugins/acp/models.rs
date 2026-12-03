@@ -72,6 +72,26 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 /// does not bury the configured ones.
 const MODELS_PER_PROVIDER: usize = 60;
 
+/// One provider's models, or `None` when it failed or did not answer within
+/// [`LIST_TIMEOUT`].
+pub(super) async fn fetch(provider: &ProviderConfig) -> Option<Vec<String>> {
+    let listed = async {
+        let client = provider.build()?;
+        client.list_models().await
+    };
+    match tokio::time::timeout(LIST_TIMEOUT, listed).await {
+        Ok(Ok(models)) => Some(models),
+        Ok(Err(err)) => {
+            tracing::debug!("acp: listing models for {} failed: {err:#}", provider.name);
+            None
+        }
+        Err(_) => {
+            tracing::debug!("acp: listing models for {} timed out", provider.name);
+            None
+        }
+    }
+}
+
 /// What one session runs: a provider and model, an effort, and a mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Selection {
@@ -132,7 +152,7 @@ impl Selection {
 
 /// The providers a session can pick from: every configured one, or the
 /// synthesized local default when there are none.
-fn providers(config: &Config) -> Vec<ProviderConfig> {
+pub(super) fn providers(config: &Config) -> Vec<ProviderConfig> {
     if config.providers.is_empty() {
         vec![config.active()]
     } else {
@@ -362,21 +382,7 @@ impl Catalog {
     /// times out keeps its previous list, if it had one.
     pub async fn refresh(&self, config: &Config) -> Self {
         let fetches = providers(config).into_iter().map(|provider| async move {
-            let listed = async {
-                let client = provider.build()?;
-                client.list_models().await
-            };
-            let models = match tokio::time::timeout(LIST_TIMEOUT, listed).await {
-                Ok(Ok(models)) => Some(models),
-                Ok(Err(err)) => {
-                    tracing::debug!("acp: listing models for {} failed: {err:#}", provider.name);
-                    None
-                }
-                Err(_) => {
-                    tracing::debug!("acp: listing models for {} timed out", provider.name);
-                    None
-                }
-            };
+            let models = fetch(&provider).await;
             (provider, models)
         });
         let now = now_secs();
@@ -385,29 +391,44 @@ impl Catalog {
             ..Self::default()
         };
         for (provider, models) in futures_util::future::join_all(fetches).await {
-            let entry = match models {
-                Some(models) => {
-                    let mut kept: Vec<String> = Vec::new();
-                    for tag in models {
-                        if is_chat_model(&tag) && !kept.contains(&tag) {
-                            kept.push(tag);
-                        }
-                    }
-                    kept.truncate(MODELS_PER_PROVIDER);
-                    CatalogEntry {
-                        fingerprint: fingerprint(&provider),
-                        fetched_at: now,
-                        models: kept,
+            match models {
+                Some(models) => next.record(&provider, models, now),
+                None => {
+                    if let Some(previous) = self.entry(&provider) {
+                        next.providers
+                            .insert(provider.name.clone(), previous.clone());
                     }
                 }
-                None => match self.entry(&provider) {
-                    Some(previous) => previous.clone(),
-                    None => continue,
-                },
-            };
-            next.providers.insert(provider.name.clone(), entry);
+            }
         }
         next
+    }
+
+    /// Put what `provider` listed in the catalog: its chat models, newest
+    /// first, at most [`MODELS_PER_PROVIDER`].
+    pub fn record(&mut self, provider: &ProviderConfig, models: Vec<String>, fetched_at: u64) {
+        let mut kept: Vec<String> = Vec::new();
+        for tag in models {
+            if is_chat_model(&tag) && !kept.contains(&tag) {
+                kept.push(tag);
+            }
+        }
+        kept.truncate(MODELS_PER_PROVIDER);
+        self.version = CATALOG_VERSION;
+        self.providers.insert(
+            provider.name.clone(),
+            CatalogEntry {
+                fingerprint: fingerprint(provider),
+                fetched_at,
+                models: kept,
+            },
+        );
+    }
+
+    /// Drop the lists of providers `config` no longer has.
+    pub fn retain_configured(&mut self, config: &Config) {
+        let names: Vec<String> = providers(config).into_iter().map(|p| p.name).collect();
+        self.providers.retain(|name, _| names.contains(name));
     }
 
     #[cfg(test)]

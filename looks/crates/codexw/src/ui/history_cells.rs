@@ -73,7 +73,8 @@ enum ToolClass {
     /// A shell command or an explore tool (`Read`, `List`, `Search` rows).
     Exec(ExecCall),
     /// An edit tool; the change is missing when wizard sent none (a failed call has no diff).
-    Edit(Option<Change>, String),
+    /// The flag is set when the change could not be placed in its file.
+    Edit(Option<(Change, bool)>, String),
     Plan(Vec<Todo>),
     Search(String),
     Mcp(String, String),
@@ -111,6 +112,25 @@ pub fn display_path(path: &str, cwd: Option<&std::path::Path>) -> String {
         return rest.to_string_lossy().into_owned();
     }
     path.to_string()
+}
+
+/// An edit's change with the whole file around it, so its hunk carries the file's line numbers
+/// and context. Wizard sends the replaced snippet; the flag is set when the file no longer
+/// holds it and the change is only that snippet.
+fn file_change(diff: &FileDiff, cwd: Option<&std::path::Path>) -> (Change, bool) {
+    let placed = agent_core::place_diff(cwd.unwrap_or(std::path::Path::new("")), diff.clone());
+    let snippet = placed.old.is_some() && placed.old == diff.old;
+    let change = match placed.old {
+        None => Change::Add {
+            content: placed.new,
+        },
+        Some(old) => Change::Update {
+            old,
+            new: placed.new,
+            move_to: None,
+        },
+    };
+    (change, snippet)
 }
 
 fn todos_of(call: &ToolCall) -> Option<Vec<Todo>> {
@@ -198,19 +218,9 @@ fn classify_tool(call: &ToolCall, cwd: Option<&std::path::Path>) -> ToolClass {
             );
         }
         "edit_file" | "write_file" | "edit" | "write" | "apply_patch" => {
-            if let Some(FileDiff { path, old, new }) = &call.diff {
-                let shown = display_path(path, cwd);
-                let change = match old {
-                    None => Change::Add {
-                        content: new.clone(),
-                    },
-                    Some(old) => Change::Update {
-                        old: old.clone(),
-                        new: new.clone(),
-                        move_to: None,
-                    },
-                };
-                return ToolClass::Edit(Some(change), shown);
+            if let Some(diff) = &call.diff {
+                let shown = display_path(&diff.path, cwd);
+                return ToolClass::Edit(Some(file_change(diff, cwd)), shown);
             }
             let path = str_in(input, &["path", "file_path"]).unwrap_or("");
             return ToolClass::Edit(None, display_path(path, cwd));
@@ -404,16 +414,7 @@ impl ChatLog {
             return out;
         }
         self.flush_all(&mut out);
-        let change = match &diff.old {
-            None => Change::Add {
-                content: diff.new.clone(),
-            },
-            Some(old) => Change::Update {
-                old: old.clone(),
-                new: diff.new.clone(),
-                move_to: None,
-            },
-        };
+        let (change, _) = file_change(diff, self.cwd.as_deref());
         let shown = display_path(&diff.path, self.cwd.as_deref());
         out.push(Box::new(PatchCell::new(vec![(shown, change)])));
         self.previewed_edits.push(diff.clone());
@@ -624,6 +625,8 @@ impl ChatLog {
                 self.flush_all(&mut out);
                 out.push(Box::new(ErrorCell { text: msg.clone() }));
             }
+            // the user's message comes next, after what the agent had written when it read it
+            Event::Steered { read: true, .. } => self.flush_all(&mut out),
             _ => {}
         }
         out
@@ -792,9 +795,8 @@ impl ChatLog {
                         return;
                     }
                     match change {
-                        Some(change) if !failed => {
+                        Some((change, snippet)) if !failed => {
                             out.push(Box::new(PatchCell::new(vec![(path, change)])));
-                            let snippet = !matches!(call.diff.as_ref(), Some(d) if d.old.is_none());
                             if self.notes && !self.replay && snippet && !self.patch_note_shown {
                                 self.patch_note_shown = true;
                                 out.push(Box::new(NoteCell {

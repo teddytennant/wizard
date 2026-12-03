@@ -487,3 +487,18 @@ fn export_writes_the_conversation() {
     std::fs::remove_file(&out).unwrap();
     assert_eq!(md, "## You\n\nhi\n\n## Wizard\n\nhello\n\n");
 }
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let mut h = Harness::new(100, 30);
+    start_turn(&mut h, "go");
+    h.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = h.text();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    h.event(Event::Subagents(Vec::new()));
+    assert!(!h.text().contains("worker ·"));
+}

@@ -420,8 +420,8 @@ Tips:
 - Use for new files or full rewrites; prefer `edit_file` for surgical changes.
 - Write required deliverables as soon as you know the path and a schema-valid payload — do not defer the only required output to a narration-only final turn.
 - When a verification script already found the answer, write the file in that same step.
-- For JSONL/CWE reports, copy the demonstration schema exactly (key names, types; `cwe_id` is a **list** of lowercase `cwe-N` strings). Only use IDs from the task's candidate list.
-- When multiple answers/IDs/moves are required, write them all."#
+- Copy a demonstration schema exactly (key names, types, casing), and use only the IDs and labels the task lists.
+- When multiple answers or IDs are required, write them all."#
     }
 
     fn parameters(&self) -> Value {

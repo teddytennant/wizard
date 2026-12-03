@@ -63,11 +63,6 @@ pub fn write_vm_state(state: &VmState) -> Result<()> {
     write_atomic("vm.json", &serde_json::to_vec_pretty(state)?)
 }
 
-pub fn read_vm_state() -> Option<VmState> {
-    let raw = std::fs::read(dir().ok()?.join("vm.json")).ok()?;
-    serde_json::from_slice(&raw).ok()
-}
-
 pub fn clear_vm_state() {
     if let Ok(dir) = dir() {
         let _ = std::fs::remove_file(dir.join("vm.json"));

@@ -204,3 +204,19 @@ fn a_snippet_edit_is_widened_to_the_file_lines_around_it() {
         "only three lines of context after:\n{t}"
     );
 }
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let mut h = Harness::new(120, 36);
+    h.at(100);
+    h.long_turn(0);
+    h.event(agent_core::Event::Subagents(agent_core::subagents::sample()));
+    let text = h.text();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    h.event(agent_core::Event::Subagents(Vec::new()));
+    assert!(!h.text().contains("worker ·"));
+}

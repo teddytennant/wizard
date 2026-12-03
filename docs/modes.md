@@ -53,7 +53,11 @@ Sovereign mode is the autonomous, proactive agent. It runs headless for a single
 - Auto-approves all tool calls (no per-action y/n)
 - Temperature: 0.6 (tighter tool-call formatting)
 - Loop limit: none by default; a `max_steps` capped below 100 is raised to 100, since nobody is at the prompt to say "continue"
-- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn — at 3 the model is nudged to change approach first — or 8 consecutive failures of one tool whatever the arguments
+- Circuit breakers: 6 consecutive *identical* tool failures (sovereign only) ends the turn, at 3 the model is nudged to change approach first, or 8 failures of one tool with nothing succeeding in between, counting only repeats: the same command again, or the same error from a different one. The first trip in a turn is a warning that asks the model to save its notes; the next one ends the turn. The counts start again with each turn, so a trip in one `--continuous` cycle does not end the next cycle on its first failure
+- Repeats: a call that keeps returning the same result (the same file read again and again, a failing command alternated with one that succeeds) is pointed out to the model at 5, 10, 20, ... repeats, and from the 11th each further one is held back, a second at first and a minute at most. It never ends the run, because waiting on a build or a deploy looks the same. A new edit or a new command that succeeds starts the counts again
+- Outages: a headless sovereign run, and any headless run given `--max-hours`, waits out a provider that is down or rate limiting, as a continuous run does, up to the deadline or 12 hours. A bad key, an unknown model and a bad request still fail at once. A plain `--print`, `--mode chat -p` and the TUI give up after six retries
+- `--max-hours` is enforced inside a model call, a retry wait, a command, a foreground subagent and a gate, not only between steps. The command in flight is killed with everything it started
+- Background work: a reply that finishes while a background command or subagent is still running is sent back once, since the run ends them when it ends. Start a service that has to outlive the run with `nohup <cmd> > log 2>&1 &`
 - Best for: long-running refactors, test suites, multi-file features, CI/scripted runs
 
 ### Flags
@@ -79,9 +83,9 @@ During a long sovereign-mode run, write to `.wizard/loop-control` in the project
 
 All three are read between steps inside a turn *and* at the boundary between outer
 cycles, so a command written into the gap between one cycle finishing and the next
-starting is not lost. Every wait the loop performs — the `cycle_pause_secs` idle pause,
+starting is not lost. Every wait the loop performs (the `cycle_pause_secs` idle pause,
 the git-idle backoff after a cycle that did not move the tree, the backoff after a
-failed cycle, and a `pause` hold itself — wakes twice a second to
+failed cycle, and a `pause` hold itself) wakes twice a second to
 re-read this file, so `stop` takes effect within about a second however long the wait
 was configured to be. `--max-hours` is checked in the same places: a hold or a pause
 cannot outlive the run's deadline.
@@ -97,7 +101,7 @@ the table below. The line is ephemeral: it rides after the cached prefix, it nev
 the session file, and a run with no deadline adds nothing, so an interactive session sends
 exactly what it sent before.
 
-If the task text named output paths that still don't exist, the late lines name them:
+If the task text named output paths that still don't exist and could be created here, the late lines name them:
 `Not written yet: /app/out.txt.` What counts as a path is deliberately narrow. Quoted
 tokens, tokens with a known file extension, and relative paths under the working
 directory are taken; URLs, globs, `$VAR` paths, `..`, `~`, email addresses and version
@@ -162,6 +166,7 @@ Reaching a limit is not success. The exit code says whether the work is verified
 |------|---------|
 | `0` | The run finished and every gate passed (or none was configured) |
 | `5` | A gate was failing when the run ended, however it ended: attempts spent, `--max-hours`, or an operator stop |
+| `6` | No gate was failing, but the [completion review](#completion-review) said `FAIL` and no later review passed |
 | `2` / `3` / `4` | The usual step-budget / breaker / time-limit codes, for runs that never reached a gate check |
 
 The failing gate is named on the last line of output (on stderr under
@@ -198,7 +203,10 @@ tools plus `execute`, so it can run the check; it has no tool that writes a file
 so it cannot quietly finish the work itself.
 
 Then `PASS` and the run finishes, or `FAIL` and what is wrong goes back as one
-more turn. One more, not a conversation. A second reviewer over the first, or a
+more turn. In a one-shot run that changed something in its rework turn, the
+reviewer then looks once more and that verdict is final: a second `FAIL`, or a
+rework that changed nothing, ends the run with exit code 6 instead of 0. One
+round of feedback, not a conversation. A second reviewer over the first, or a
 third round of "it is done" / "no it is not", costs a model call each and finds
 less than the first pass did; whatever survives one round of specific feedback
 is not going to fall to another round of the same prompt.
@@ -283,8 +291,8 @@ below keep it safe.
   with a cycle count, a rolling progress log, and a liveness stamp (see
   [Watching a run](#watching-a-run)). It survives restarts and binary self-replacement:
   relaunch with `--continuous` (no `-p`) and it resumes the mission.
-- **Failed cycles do not end the run.** A hard error — a malformed tool call, an
-  unreadable path, a provider error that is not transient — ends the *cycle*, not the
+- **Failed cycles do not end the run.** A hard error (a malformed tool call, an
+  unreadable path, a provider error that is not transient) ends the *cycle*, not the
   mission. The loop rolls the cycle back (if `rollback_failed_cycles` is on), records
   what happened in `mission.toml`, waits out a backoff that doubles per failure from
   `retry_base_secs` to `retry_max_secs`, and opens the next cycle with a prompt that
@@ -295,7 +303,7 @@ below keep it safe.
   in between gives up. Set it to `0` to disable the bound entirely.
 - **Circuit-breaker trips are waited out, not fatal.** The endpoint breaker opens after
   8 consecutive transient model-call failures and closes itself by admitting one
-  recovery probe once its cooldown expires — 30 seconds after a first trip, then
+  recovery probe once its cooldown expires: 30 seconds after a first trip, then
   doubling per consecutive trip up to a 15-minute cap, so a provider in a long
   outage is retried a handful of times an hour rather than a hundred. A continuous
   run sleeps out that cooldown and starts the next cycle instead of exiting;
@@ -316,7 +324,11 @@ below keep it safe.
   older history is summarized into a compact progress note so a run can continue
   indefinitely without overflowing the model's context window. The mission itself is
   pinned verbatim in the system prompt, which compaction never summarizes, so its
-  exact wording survives every pass. Well before that,
+  exact wording survives every pass. In a one-shot run the prompt and the todo
+  list are repeated word for word in the note instead. If the provider refuses a
+  prompt as too long anyway, the step is compacted and sent again rather than
+  failing the cycle, and a resumed run starts from its last compaction
+  ([Token-aware compaction](usage.md#token-aware-compaction)). Well before that,
   past `prune_after_tokens`, old tool results stop being re-sent whole; that pass
   costs no model call. The agent is also
   taught to compact deliberately (and to save durable facts with `memory` when the
@@ -329,7 +341,7 @@ below keep it safe.
   the wall clock left on `--max-hours` and the `--output-format` selection. An 8-hour
   run that evolves itself at hour one comes back with 7 hours, not with no deadline;
   a `--output-format json` run does not start printing prose into a consumer's stream.
-  If less than a minute of the deadline is left, the re-exec is skipped entirely — the
+  If less than a minute of the deadline is left, the re-exec is skipped entirely: the
   new binary is already on disk and the next launch picks it up.
 
 ### Watching a run
@@ -339,7 +351,7 @@ carries:
 
 | Field | Meaning |
 |-------|---------|
-| `phase` | What the loop believed it was doing — `cycle 12: running turn`, `cycle 12: backing off 40s after a failed cycle`, `held by operator pause (.wizard/loop-control)` |
+| `phase` | What the loop believed it was doing: `cycle 12: running turn`, `cycle 12: backing off 40s after a failed cycle`, `held by operator pause (.wizard/loop-control)` |
 | `heartbeat` | When `phase` was last stamped |
 | `consecutive_failures` | Failed cycles since the last one that landed, against `max_consecutive_failures` |
 
@@ -355,7 +367,7 @@ The same `.wizard/loop-control` file is the kill switch: write `stop` for a grac
 shutdown after the current step, or `pause` to hold. Otherwise a continuous run ends
 on `--max-hours`, or on `max_consecutive_failures` cycles in a row that ended in a hard
 error or a tripped breaker with nothing succeeding in between. A single circuit-breaker
-trip does not end it — see above. Deep self-modification remains gated by an automated
+trip does not end it. See above. Deep self-modification remains gated by an automated
 `cargo build --release --locked`, `cargo test --release --locked`, and `--version` smoke
 test (see [evolve.md](evolve.md#the-gate); the test rung makes it slow), with the
 previous binary kept as `wizard.prev` for one-`mv` rollback and every evolution appended
@@ -372,7 +384,7 @@ to `~/.wizard/evolution.jsonl`.
 | `idle_backoff_secs` | `60` | After a cycle that did not change git, wait this long before the next one (then double each idle cycle). `0` disables |
 | `idle_backoff_max_secs` | `900` | Cap on the idle backoff ladder |
 | `max_consecutive_failures` | `5` | Failed cycles in a row before a continuous run gives up; `0` disables the bound |
-| `compact_threshold_bytes` | `48000` | History size that triggers compaction |
+| `compact_threshold_bytes` | `48000` | History size, without the system prompt, that triggers compaction when the model's window is unknown |
 | `max_context_tokens` | `150000` | Cap on the window compaction measures against; `0` uses the whole window |
 | `prune_after_tokens` | `0` | Prompt size past which old tool results are cut down between compactions; `0`, the default, disables |
 | `time_wrap_up_at` | `0.6` | Fraction of a timed run spent before the per-step line asks for the deliverable on disk; `1.0` turns the stage off |

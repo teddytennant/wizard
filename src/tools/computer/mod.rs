@@ -145,14 +145,6 @@ pub fn configure(registry: &mut ToolRegistry, config: &ComputerConfig) {
     }
 }
 
-/// Locate `bin` on `PATH`.
-pub(crate) fn which(bin: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(bin))
-        .find(|candidate| candidate.is_file())
-}
-
 /// The built-in driver for this OS. Unsupported OSes get a stub whose every
 /// method explains the limitation.
 fn native() -> Box<dyn Backend> {

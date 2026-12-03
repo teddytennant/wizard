@@ -30,9 +30,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
-use super::PeerText;
-use super::capability::{Capability, LimitExceeded, Limits, Meter};
-use super::node::{Identity, Node, NodeId};
+use super::capability::{LimitExceeded, Limits, Meter};
+use super::node::{Node, NodeId};
+#[cfg(test)]
+use super::{Capability, Identity, PeerText};
 use crate::platform::secrets;
 
 /// On-disk format version for `peers.json`. Bump on an incompatible change.
@@ -180,13 +181,12 @@ pub struct Peer {
     /// peer.
     #[serde(default)]
     pub limits: Limits,
-    /// How many delegations have gone to this peer. The weight on the graph's
-    /// delegation edge, and a number an operator can sanity-check a bill
-    /// against.
+    /// How many delegations have gone to this peer: a number an operator can
+    /// sanity-check a bill against.
     #[serde(default)]
     pub delegations: u32,
     /// Which peer this one was learned from, when it was not pasted in by
-    /// hand. Draws the graph's `observed` edge; `None` for a manual add.
+    /// hand; `None` for a manual add.
     #[serde(default)]
     pub observed_via: Option<NodeId>,
 }
@@ -565,13 +565,11 @@ impl PeerStore {
 
 /// Domain separator for synthetic seeds. Keeps a synthetic key from ever
 /// colliding with a key derived for anything else, now or later.
+#[cfg(test)]
 const SYNTHETIC_DOMAIN: &[u8] = b"wizard-mesh-synthetic-v1";
 
-/// Generate `count` deterministic peers.
-///
-/// For tests and for the GUI's performance bar, which the plan sets at 50
-/// synthetic nodes at 60fps. Deterministic in `seed`, so a layout bug found at
-/// one seed can be reproduced at that seed.
+/// Generate `count` deterministic peers for tests. Deterministic in `seed`, so
+/// a bug found at one seed can be reproduced at that seed.
 ///
 /// **These are not identities.** Their private keys are a sha256 of this
 /// module's domain separator, the seed and the index, so anyone reading this
@@ -579,14 +577,11 @@ const SYNTHETIC_DOMAIN: &[u8] = b"wizard-mesh-synthetic-v1";
 /// never reach a real store: they are handed back rather than written, and
 /// [`synthetic_store`] builds a [`PeerStore::ephemeral`], whose `save`
 /// refuses. They do carry a spread of trust states, [`Trust::Trusted`]
-/// included, because a renderer that has never drawn a trusted node is a
-/// renderer that has not been tested; the spread is safe precisely because
-/// none of it is persisted.
+/// included; the spread is safe precisely because none of it is persisted.
 ///
-/// The set deliberately covers every state the explorer has to draw: all three
-/// presence states, all three trust states, peers with and without an
-/// `observed_via` edge, and delegation counts spread across the range so edge
-/// weights are visibly different.
+/// The set covers all three presence states, all three trust states, peers
+/// with and without `observed_via`, and a spread of delegation counts.
+#[cfg(test)]
 pub fn synthetic_peers(count: usize, seed: u64, now: DateTime<Utc>) -> Vec<Peer> {
     use sha2::{Digest, Sha256};
 
@@ -626,8 +621,7 @@ pub fn synthetic_peers(count: usize, seed: u64, now: DateTime<Utc>) -> Vec<Peer>
             _ => Trust::Known,
         };
         peer.delegations = (index as u32 * 7) % 23;
-        // Every other peer past the first was "learned from" its predecessor,
-        // so the explorer has observed edges to draw as well as peer edges.
+        // Every other peer past the first was "learned from" its predecessor.
         if index >= 2 && index % 2 == 0 {
             peer.observed_via = Some(peers[index - 1].id());
         }
@@ -636,8 +630,9 @@ pub fn synthetic_peers(count: usize, seed: u64, now: DateTime<Utc>) -> Vec<Peer>
     peers
 }
 
-/// An ephemeral store pre-loaded with [`synthetic_peers`]. The GUI's own node
-/// uses this for its performance bar; nothing here can reach the disk.
+/// An ephemeral store pre-loaded with [`synthetic_peers`]; nothing here can
+/// reach the disk.
+#[cfg(test)]
 pub fn synthetic_store(count: usize, seed: u64, now: DateTime<Utc>) -> PeerStore {
     let mut store = PeerStore::ephemeral();
     for peer in synthetic_peers(count, seed, now) {

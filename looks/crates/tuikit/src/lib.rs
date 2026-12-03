@@ -27,6 +27,7 @@ pub mod fuzzy;
 pub mod fuzzysort;
 pub mod git;
 pub mod input;
+pub mod link;
 pub mod markdown;
 pub mod paint;
 pub mod private;

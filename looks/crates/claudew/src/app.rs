@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
 use agent_core::{
-    Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
+    place_diff, Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
     PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
     ToolStatus, Usage,
 };
@@ -276,6 +276,8 @@ pub enum Hint {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     /// The conversation as `/export` writes it.
     pub export: agent_core::export::Log,
@@ -299,6 +301,9 @@ pub struct App {
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
     pub todos: Vec<Todo>,
+    pub subagents: Vec<agent_core::Subagent>,
+    /// Keeps what was being typed from answering a permission prompt that opens under it.
+    pub quiet: agent_core::quiet::Quiet,
     pub show_todos: bool,
     pub usage: Usage,
     pub editor: Editor,
@@ -441,6 +446,7 @@ impl App {
         let plan = opts.plan || handed.is_some();
         let pending_prompts = opts.prompts.clone();
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             truecolor: crate::truecolor::supported(),
             opts,
             tx,
@@ -460,6 +466,8 @@ impl App {
             files: Vec::new(),
             blocks: Vec::new(),
             todos: Vec::new(),
+            subagents: Vec::new(),
+            quiet: Default::default(),
             show_todos: true,
             usage: Usage::default(),
             editor: Editor::new(),
@@ -1137,6 +1145,12 @@ impl App {
                 }
                 self.no_session = true;
             }
+            // drawn above the prompt, not in the transcript
+            Event::Subagents(runs) => self.subagents = runs,
+            Event::Steered { text, read } => self.blocks.push(Block::Notice {
+                level: NoticeLevel::Info,
+                text: agent_core::subagents::steer_note(&text, read),
+            }),
             Event::Notice { text, .. }
                 if text.starts_with("Could not change the setting") && self.waiting_on_option() =>
             {
@@ -1262,6 +1276,7 @@ impl App {
                 self.feedback_cur = 0;
                 self.plan_saved = false;
                 self.dialog = Some(Dialog::Permission { req, sel: 0 });
+                self.quiet.opened();
             }
             Event::RewindPreview(_) => {}
         }
@@ -2432,6 +2447,12 @@ impl App {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        // Esc turns a permission prompt down at once; any other key waits for a quiet moment.
+        // A paste never reaches a dialog at all.
+        let asks = matches!(dialog, Dialog::Permission { .. });
+        if asks && key.code != KeyCode::Esc && !self.quiet.allows() {
+            return;
+        }
         if let Dialog::Permission { req, sel } = &dialog {
             if is_plan(req) {
                 return self.plan_key(req.clone(), *sel, key);
@@ -3285,39 +3306,6 @@ pub fn permission_options(req: &PermissionRequest, auto: bool) -> Vec<(String, C
     v
 }
 
-/// An edit's diff with the whole file around it. Wizard sends only the replaced snippet, so
-/// it is found in the file: the new text once the edit is made, the old text before. With the
-/// file on both sides the diff shows real line numbers and the lines around the change.
-pub fn place_diff(cwd: &Path, d: agent_core::FileDiff) -> agent_core::FileDiff {
-    let Some(old) = d.old.clone().filter(|o| !o.is_empty() && !d.new.is_empty()) else {
-        return d;
-    };
-    let path = if Path::new(&d.path).is_absolute() {
-        PathBuf::from(&d.path)
-    } else {
-        cwd.join(&d.path)
-    };
-    let Ok(file) = std::fs::read_to_string(&path) else {
-        return d;
-    };
-    if file == d.new || file == old {
-        return d;
-    }
-    let (before, after) = if file.contains(&d.new) && !file.contains(&old) {
-        (file.replacen(&d.new, &old, 1), file)
-    } else if file.contains(&old) {
-        let after = file.replacen(&old, &d.new, 1);
-        (file, after)
-    } else {
-        return d;
-    };
-    agent_core::FileDiff {
-        path: d.path,
-        old: Some(before),
-        new: after,
-    }
-}
-
 /// `(turn, prompt)` pairs from a wizard session file, for `/rewind <turn>`.
 pub fn rewind_markers(path: &Path) -> Vec<(u64, String)> {
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -3649,6 +3637,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
             if app.truecolor {
                 crate::truecolor::paint(f.buffer_mut(), app.opts.light);
             }
+            app.link_pass.scan(f.buffer_mut());
             // no terminal cursor is set: ui::draw paints the inverse cell Claude Code uses
         })?;
         Ok(())
@@ -3658,6 +3647,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
     // rewrite: the whole screen goes again
     if before.iter().any(|s| !app.link_spots.contains(s)) {
         terminal.clear()?;
+        app.link_pass.forget();
         frame(terminal, app)?;
     }
     if !app.link_spots.is_empty() {
@@ -3687,6 +3677,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {
         let _ = crossterm::queue!(out, RestorePosition);
         let _ = std::io::Write::flush(&mut out);
     }
+    app.link_pass.write(&mut std::io::stdout())?;
     Ok(())
 }
 
@@ -3705,6 +3696,7 @@ pub async fn run(
         if app.repaint {
             app.repaint = false;
             terminal.clear()?;
+            app.link_pass.forget();
             app.dirty = true;
         }
         if app.dirty {

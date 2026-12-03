@@ -191,6 +191,14 @@ pub struct ToolItemOutput {
     pub is_error: bool,
 }
 
+impl ToolItemOutput {
+    /// How the row reads when permission was refused and the call never
+    /// ran: `denied`, with the person's note if they left one.
+    pub fn denial(&self) -> Option<String> {
+        crate::permissions::denial(&self.content)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Change signalling
 // ---------------------------------------------------------------------------
@@ -273,6 +281,13 @@ pub struct TranscriptModel {
     /// [`TranscriptModel::record`] can tell "first change of this call"
     /// (replace) from "another change in the same call" (merge).
     group: u64,
+    /// [`AgentEvent::StreamRetrying`] was the last thing heard, so the error
+    /// that follows is the notice for that retry.
+    retry_announced: bool,
+    /// The row holding the newest retry notice. The error that lands directly
+    /// on it takes its row: the wait it described is over, and a failing
+    /// provider is one line that changes, not a screen of them.
+    retry_row: Option<usize>,
 }
 
 impl TranscriptModel {
@@ -291,6 +306,12 @@ impl TranscriptModel {
     /// What the most recent mutating call did. See [`Change`].
     pub fn last_change(&self) -> Change {
         self.change
+    }
+
+    /// Whether the last row is a retry notice: the turn is waiting to call
+    /// the model again, or has and nothing has come back yet.
+    pub fn retrying(&self) -> bool {
+        self.retry_row.is_some_and(|at| at + 1 == self.items.len())
     }
 
     /// Open a mutating call. Every public mutator starts with this, and the
@@ -419,6 +440,8 @@ impl TranscriptModel {
         self.open.clear();
         self.thinking.clear();
         self.text.clear();
+        self.retry_announced = false;
+        self.retry_row = None;
         self.record(Change::Reset);
     }
 
@@ -520,7 +543,25 @@ impl TranscriptModel {
             }
             AgentEvent::Error(message) => {
                 self.commit_inner();
-                self.push(TranscriptItem::Notice(format!("error: {message}")));
+                let notice = TranscriptItem::Notice(format!("error: {message}"));
+                let stale = self
+                    .retry_row
+                    .take()
+                    .filter(|at| at + 1 == self.items.len());
+                let at = match stale {
+                    Some(at) => {
+                        self.items[at] = notice;
+                        self.record(Change::Mutated(at));
+                        at
+                    }
+                    None => {
+                        self.push(notice);
+                        self.items.len() - 1
+                    }
+                };
+                if std::mem::take(&mut self.retry_announced) {
+                    self.retry_row = Some(at);
+                }
             }
             AgentEvent::Notice(message) => {
                 self.commit_inner();
@@ -531,6 +572,7 @@ impl TranscriptModel {
             AgentEvent::StreamRetrying => {
                 self.text.clear();
                 self.thinking.clear();
+                self.retry_announced = true;
                 self.record(Change::Streaming);
             }
             AgentEvent::HookFired {
@@ -622,6 +664,7 @@ impl TranscriptModel {
             | AgentEvent::Usage { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::TodoUpdated(_)
+            | AgentEvent::UserMessageRead(_)
             | AgentEvent::TaskStarted { .. }
             | AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentRunStarted { .. }
@@ -642,7 +685,12 @@ impl TranscriptModel {
     /// whole file) still reports usable per-message changes.
     pub fn fold_message(&mut self, message: &ChatMessage) {
         self.group();
-        let text = message.text();
+        // A compaction note also repeats what the user said, for the model. A
+        // reader has those messages above it, so only the summary is shown.
+        let text = match crate::agent::note_summary(message) {
+            Some(summary) => summary.to_string(),
+            None => message.text(),
+        };
         match message.role {
             // Only flagged system notes are persisted mid-conversation:
             // background-task reports, subagent reports, hook output, and the
@@ -970,6 +1018,7 @@ pub fn looks_like_failure(content: &str) -> bool {
         || head.starts_with("invalid arguments")
         || head.starts_with("blocked by")
         || head.starts_with("(not executed")
+        || head.starts_with("(interrupted")
 }
 
 /// A message's images as the references a surface renders from.
@@ -1008,6 +1057,7 @@ mod tests {
             timestamp: chrono::Utc::now(),
             message,
             system_note: false,
+            keeps: None,
         })
     }
 
@@ -1487,6 +1537,48 @@ mod tests {
         assert_eq!(
             live.into_items(),
             [TranscriptItem::Text("the full answer".to_string())]
+        );
+    }
+
+    /// A provider that keeps failing is one row that changes, and the error
+    /// that ends the turn takes that row too.
+    #[test]
+    fn retry_notices_replace_each_other() {
+        let mut live = TranscriptModel::new();
+        live.apply(&AgentEvent::Error("unrelated".to_string()));
+        for attempt in 1..=3 {
+            live.apply(&AgentEvent::StreamRetrying);
+            live.apply(&AgentEvent::Error(format!("retry {attempt}")));
+            assert!(live.retrying());
+        }
+        assert_eq!(live.last_change(), Change::Mutated(1));
+        live.apply(&AgentEvent::Error("gave up".to_string()));
+        assert!(!live.retrying());
+        assert_eq!(
+            live.into_items(),
+            [
+                TranscriptItem::Notice("error: unrelated".to_string()),
+                TranscriptItem::Notice("error: gave up".to_string()),
+            ]
+        );
+    }
+
+    /// Once the retry gets somewhere, its notice is history: a later failure
+    /// starts a row of its own under what was said in between.
+    #[test]
+    fn a_retry_notice_is_kept_once_the_retry_answers() {
+        let mut live = TranscriptModel::new();
+        live.apply(&AgentEvent::StreamRetrying);
+        live.apply(&AgentEvent::Error("retry 1".to_string()));
+        live.apply(&AgentEvent::TextDelta("an answer".to_string()));
+        live.apply(&AgentEvent::Error("later".to_string()));
+        assert_eq!(
+            live.into_items(),
+            [
+                TranscriptItem::Notice("error: retry 1".to_string()),
+                TranscriptItem::Text("an answer".to_string()),
+                TranscriptItem::Notice("error: later".to_string()),
+            ]
         );
     }
 

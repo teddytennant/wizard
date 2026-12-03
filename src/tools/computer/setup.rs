@@ -11,7 +11,7 @@ use std::process::Command;
 
 use anyhow::Result;
 
-use super::which;
+use crate::platform::host::find_on_path as which;
 
 /// Package families Wizard knows how to drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

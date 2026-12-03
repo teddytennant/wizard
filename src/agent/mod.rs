@@ -42,7 +42,7 @@ use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
     COMPACT_SUMMARY_HEADING, CONTEXT_PRESSURE_HEADING, CompactOutcome, ContextPressure,
-    PressureLevel,
+    PressureLevel, note_summary,
 };
 #[cfg(test)]
 pub(crate) use context::{KEEP_RECENT, PRESSURE_ELEVATED_FRACTION};
@@ -846,6 +846,9 @@ pub struct Agent {
     /// The same deadline with what the model is told about it: how much is
     /// left, and which of the task's named outputs are still not on disk.
     time_budget: Option<budget::TimeBudget>,
+    /// Nobody is watching this run and the process ends when it does
+    /// ([`Self::set_unattended`]).
+    unattended: bool,
     /// Warning from session resume (corrupt/unreadable file), emitted on
     /// the next turn so the UI can surface it.
     load_warning: Option<String>,
@@ -1107,6 +1110,9 @@ impl Agent {
             .with_checkpoints(Arc::clone(&checkpoints))
             .with_usage(Arc::clone(&usage))
             .with_cancel(cancel.clone());
+        if let Ok(mut todos) = ctx.todos.lock() {
+            *todos = crate::tools::todo::last_written(&prior);
+        }
         if let Some(images) = open_image_store(&session.id) {
             ctx = ctx.with_images(images);
         }
@@ -1147,6 +1153,7 @@ impl Agent {
             memory_index,
             deadline: None,
             time_budget: None,
+            unattended: false,
             load_warning,
             plan_mode,
             plan_prompt_on: false,
@@ -1314,16 +1321,15 @@ impl Agent {
     /// by [`context::pressure`] — the same reading a subagent takes of its own
     /// history, from the same numbers.
     pub async fn context_pressure(&self) -> ContextPressure {
-        context::pressure(context::Measured {
-            tokens: self.context_tokens(),
-            window: context::effective_window(
+        context::measure(
+            &self.history,
+            self.usage.last_prompt_tokens(),
+            context::effective_window(
                 self.client.context_window(&self.model).await,
                 self.config.max_context_tokens,
             ),
-            bytes: self.history.iter().map(|msg| msg.text().len()).sum(),
-            byte_threshold: self.config.compact_threshold_bytes,
-            last_prompt: self.usage.last_prompt_tokens(),
-        })
+            self.config.compact_threshold_bytes,
+        )
     }
 
     /// Session this agent persists to.
@@ -1406,6 +1412,30 @@ impl Agent {
         self.time_budget = budget;
     }
 
+    /// Mark this as a headless run nobody is watching: sovereign mode, a
+    /// continuous mission, or any run given a deadline. Not a plain
+    /// `--print`, and not a chat somebody is reading.
+    ///
+    /// Two things follow. A provider outage is waited out the way a
+    /// continuous mission waits (bounded by the deadline and by the ladder's
+    /// own patience) instead of ending the run after six retries. And a reply
+    /// that finishes over background work still running is sent back once,
+    /// because that work dies with the process.
+    pub fn set_unattended(&mut self, unattended: bool) {
+        self.unattended = unattended;
+    }
+
+    /// Kill the background commands and subagents this agent started and
+    /// wait, briefly, until the commands are gone.
+    ///
+    /// Dropping the agent only asks for the kill. A headless run exits right
+    /// after, and the exit used to win: the commands carried on with nothing
+    /// left to read them.
+    pub async fn stop_background(&self) {
+        self.ctx.subagents.kill_all();
+        self.ctx.tasks.stop_all(Duration::from_secs(2)).await;
+    }
+
     /// `/clear`: drop everything but the system prompt and start a fresh
     /// session file. Background work from the old conversation is killed
     /// and detached (fresh registries; late monitors hold the old ones, so
@@ -1442,6 +1472,15 @@ impl Agent {
     /// no task aborts, no agent rebuild, background work keeps running.
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
+    }
+
+    /// Where a surface leaves what the user typed while a turn holds the
+    /// agent (`push` with [`FROM_USER`](crate::tools::subagent_tasks::FROM_USER)).
+    /// The turn reads it at the top of its next step and says so with
+    /// [`AgentEvent::UserMessageRead`]; what it ended too soon to read stays
+    /// here for the surface to take back and send as the next turn.
+    pub fn inbox(&self) -> Arc<crate::tools::subagent_tasks::Inbox> {
+        Arc::clone(&self.ctx.inbox)
     }
 
     /// Shared handle on the background-shell-task registry, so a surface can
@@ -2173,11 +2212,12 @@ impl Agent {
     /// needs an [`Agent`]: persisting the note, and invalidating the reading
     /// that triggered the pass.
     ///
-    /// On success the progress note is appended to the session as a system note
-    /// so resume and the model both see that stewardship happened (the full
-    /// pre-compact transcript remains earlier in the JSONL).
+    /// The note is appended to the session with the number of messages kept
+    /// after it, so a resume starts from the note
+    /// ([`Session::load_history`]). Nothing is removed from the file: the full
+    /// pre-compact transcript remains earlier in the JSONL.
     pub async fn compact_now(&mut self) -> CompactOutcome {
-        self.compact_with(&|_, _| {}, "auto").await
+        self.compact_with(&|_, _| {}, "auto", None).await
     }
 
     /// [`compact_now`] with a chunk counter. `report(done, total)` runs before
@@ -2187,16 +2227,18 @@ impl Agent {
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
     ) -> CompactOutcome {
-        self.compact_with(report, "manual").await
+        self.compact_with(report, "manual", None).await
     }
 
     /// The shared core: `PreCompact` hooks may cancel the pass, and
     /// `PostCompact` hooks hear about one that cut something. `trigger` is
-    /// Claude Code's `manual` or `auto`.
+    /// Claude Code's `manual` or `auto`. `refused` is
+    /// [`context::Pass::refused`].
     async fn compact_with(
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
         trigger: &str,
+        refused: Option<u64>,
     ) -> CompactOutcome {
         if let Some(reason) = self.hooks.pre_compact(trigger, None, self.mode, None).await {
             tracing::info!("compaction cancelled by a PreCompact hook: {reason}");
@@ -2209,21 +2251,30 @@ impl Agent {
             ),
             byte_threshold: self.config.compact_threshold_bytes,
         };
-        let compacted = context::compact_reporting(
+        let todos = self.todos();
+        let compacted = context::compact(
             &mut self.history,
-            context::Anchor::Conversation,
-            budget,
-            &self.client,
-            &self.model,
-            report,
+            context::Pass {
+                anchor: context::Anchor::Conversation,
+                budget,
+                client: &self.client,
+                model: &self.model,
+                backoff: (self.config.retry_base_secs, self.config.retry_max_secs),
+                pinned: self.mission.as_deref(),
+                todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
+                refused,
+                report,
+            },
         )
         .await;
         self.record_compaction_usage(&compacted.usage);
-        // Persist the note so resume replays the stewardship breadcrumb; the
-        // in-memory middle span is already replaced (the full transcript stays
-        // earlier in the append-only JSONL).
+        // Persist the note with how much of the history is still behind it, so
+        // a resume starts here. The note sits at index 1, and everything after
+        // it is the kept tail.
         if let Some(note) = &compacted.note
-            && let Err(err) = self.session.append_system_note(note)
+            && let Err(err) = self
+                .session
+                .append_compaction(note, self.history.len().saturating_sub(2))
         {
             tracing::warn!("session append failed for compact note: {err}");
         }
@@ -2267,7 +2318,7 @@ impl Agent {
     /// finished (two mutex-guarded scans, no I/O).
     pub fn drain_finished_notifications(&mut self) -> Vec<FinishedNotification> {
         let mut notifications = Vec::new();
-        for message in self.ctx.inbox.take() {
+        for message in self.ctx.inbox.take_agents() {
             self.push(ChatMessage::system(format!(
                 "[message from {}] {}",
                 message.from, message.text

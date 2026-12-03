@@ -274,6 +274,10 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
     let th = &cx.theme;
     let w = cx.width;
     let mut out: Lines = Vec::new();
+    let runs = agent_core::subagents::lines(&app.transcript.subagents, (w as usize).max(1) - 1);
+    for row in runs {
+        out.push(Line::from(vec![span(format!(" {row}"), th.fg(Tok::Dim))]));
+    }
     // queued messages
     if !app.queue.is_empty() {
         out.push(blank());

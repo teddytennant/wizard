@@ -453,52 +453,53 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 ///
 /// So the first signal is treated as exactly what `.wizard/loop-control` calls
 /// `stop`: cancel the turn in flight (the agent unwinds it to
-/// [`DoneReason::Stopped`], synthesizing results for the tool calls it skips)
-/// and refuse to start another cycle. The run then ends through its ordinary
-/// path and everything downstream of the loop still happens.
+/// [`DoneReason::Stopped`], answering the tool call it interrupts and the ones
+/// it skips) and refuse to start another cycle. The run then ends through its
+/// ordinary path and everything downstream of the loop still happens.
 ///
-/// The second signal is left to the default handler. A graceful stop still has
-/// to wait for the current tool call to return, and a run wedged on one would
-/// otherwise be unkillable by the very key the user reaches for first; two
-/// Ctrl-Cs must always end it.
-fn install_shutdown_signals(cancel: crate::agent::CancelHandle) {
+/// The second signal exits at once. Stopping gracefully still means waiting
+/// for whatever the first one interrupted to unwind, and a run wedged there
+/// would otherwise be unkillable by the very key the user reaches for first.
+/// It has to be done by hand: once tokio listens for a signal its default
+/// disposition never comes back, so the "left to the default handler" this
+/// used to promise meant a second Ctrl-C did nothing at all.
+fn install_shutdown_signals(agent: &Agent) {
     #[cfg(unix)]
     {
+        let cancel = agent.cancel_handle();
+        let (tasks, subagents) = (agent.task_registry(), agent.subagent_registry());
         tokio::spawn(async move {
             use tokio::signal::unix::{SignalKind, signal};
             // A failure to register is not worth ending the run over: it costs
-            // the graceful path, not the run, and the default disposition still
-            // stops the process.
-            let mut term = match signal(SignalKind::terminate()) {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::warn!("could not listen for SIGTERM: {err}");
-                    return;
-                }
+            // the graceful path, not the run.
+            let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+                signal(SignalKind::hangup()),
+            ) else {
+                tracing::warn!("could not listen for shutdown signals");
+                return;
             };
-            let mut hup = match signal(SignalKind::hangup()) {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::warn!("could not listen for SIGHUP: {err}");
-                    return;
+            loop {
+                let signo = tokio::select! {
+                    _ = int.recv() => libc::SIGINT,
+                    _ = term.recv() => libc::SIGTERM,
+                    _ = hup.recv() => libc::SIGHUP,
+                };
+                if SHUTDOWN.swap(true, Ordering::SeqCst) {
+                    std::process::exit(128 + signo);
                 }
-            };
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = hup.recv() => {}
-                result = tokio::signal::ctrl_c() => {
-                    if let Err(err) = result {
-                        tracing::warn!("could not listen for SIGINT: {err}");
-                        return;
-                    }
-                }
+                SIGNAL.store(signo, Ordering::SeqCst);
+                cancel.cancel();
+                // Background work goes now, not at the end of the run: a
+                // second signal would exit before the end got to it.
+                tasks.kill_all();
+                subagents.kill_all();
             }
-            SHUTDOWN.store(true, Ordering::SeqCst);
-            cancel.cancel();
         });
     }
     #[cfg(not(unix))]
-    let _ = cancel;
+    let _ = agent;
 }
 
 /// Raised once a shutdown signal has been seen. Process-global because the
@@ -507,6 +508,19 @@ fn install_shutdown_signals(cancel: crate::agent::CancelHandle) {
 /// signature that exists for testing the *timing* logic, not the signal.
 /// Tests never set it, so it reads false throughout them.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+/// Which signal raised [`SHUTDOWN`], for the exit code of a one-shot run.
+static SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Exit code of a run a signal ended: `128 + signal`, which is what a shell
+/// reports for a process the signal killed (130 for Ctrl-C, 143 for SIGTERM).
+///
+/// A continuous run keeps the code it had. Its stop was always graceful, and
+/// a service manager that stopped a mission should not read that as a failure.
+fn signal_exit_code(continuous: bool) -> Option<i32> {
+    let signo = SIGNAL.load(Ordering::SeqCst);
+    (signo != 0 && !continuous).then_some(128 + signo)
+}
 
 /// Whether a shutdown signal has been received.
 fn shutdown_requested() -> bool {
@@ -548,8 +562,18 @@ fn skipped_mcp_line(pending: &[String]) -> Option<String> {
     ))
 }
 
-/// One completion review. `Some(prompt)` is the rework turn it asked for;
-/// `None` means the run may finish.
+/// What one completion review found.
+enum Reviewed {
+    /// Nothing to fix, or the reviewer had nothing to say.
+    Pass,
+    /// Something is wrong. `rework` is the turn that may fix it, while this
+    /// claim still has a round left.
+    Fail { why: String, rework: Option<String> },
+    /// The reviewer could not run, so nothing is known either way.
+    NotRun,
+}
+
+/// One completion review.
 ///
 /// A reviewer that could not run at all does not fail the run. Nothing about
 /// the work is known either way at that point, and ending a run that may be
@@ -562,7 +586,7 @@ async fn run_completion_review(
     rounds_used: u32,
     budget: Option<Duration>,
     events: &mpsc::Sender<AgentEvent>,
-) -> Option<String> {
+) -> Reviewed {
     let notice = |message: String| async move {
         let _ = events.send(AgentEvent::Notice(message)).await;
     };
@@ -574,24 +598,17 @@ async fn run_completion_review(
                 "review could not run ({err:#}); the claim of done was not checked"
             ))
             .await;
-            return None;
+            return Reviewed::NotRun;
         }
     };
     notice(format!("review: {}", verdict.summary())).await;
-    match critic::plan_after_review(claim, &verdict, rounds_used) {
+    let rework = match critic::plan_after_review(claim, &verdict, rounds_used) {
         critic::ReviewAction::Rework(prompt) => Some(prompt),
-        critic::ReviewAction::Accept => {
-            // Out of rounds with the review still unhappy. The work lands
-            // because arguing costs more than it finds, but the run must not
-            // go quiet about it.
-            if let critic::ReviewVerdict::Fail(why) = &verdict {
-                notice(format!(
-                    "review still failing after its rework round: {why}"
-                ))
-                .await;
-            }
-            None
-        }
+        critic::ReviewAction::Accept => None,
+    };
+    match verdict {
+        critic::ReviewVerdict::Fail(why) => Reviewed::Fail { why, rework },
+        critic::ReviewVerdict::Pass | critic::ReviewVerdict::Unclear => Reviewed::Pass,
     }
 }
 
@@ -809,6 +826,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         });
     let deadline = time_budget.as_ref().map(|budget| budget.deadline());
     agent.set_time_budget(time_budget);
+    // Unattended is something the user said, not something read off the
+    // terminal: sovereign mode, a continuous mission, or a deadline. A plain
+    // `--print` is somebody (or a script) waiting on one answer, and it keeps
+    // the retry limit it always had.
+    agent.set_unattended(
+        config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some(),
+    );
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::gates`] for why a run that
@@ -1024,6 +1048,11 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Reviews spent on the claim currently being judged. Reset when one lands,
     // so a continuous mission gets a review per cycle rather than one ever.
     let mut review_rounds: u32 = 0;
+    // A one-shot run's review that said FAIL and has not been answered by a
+    // later PASS: the effect count when it failed, and what it found. Still
+    // set at the end, the run does not exit 0. A continuous run has its goal
+    // critic for the second look, and no exit code to speak of.
+    let mut review_failed: Option<(u64, String)> = None;
     // Effect count (files written, commands run) as of the last claim that
     // landed. A turn that only read and then said it was finished has nothing
     // for a reviewer to look at.
@@ -1040,7 +1069,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // flight, so this is read at the boundary to stop the *next* cycle from
     // starting — a signal that lands between cycles has no turn to cancel, and
     // the cancel flag resets itself at the start of the next turn.
-    install_shutdown_signals(agent.cancel_handle());
+    install_shutdown_signals(&agent);
 
     loop {
         iteration += 1;
@@ -1188,7 +1217,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                         // too, where acting on it means recording a completed
                         // cycle and moving the mission on.
                         let decision = match gates.as_mut() {
-                            Some(gates) => gates.check(deadline, &tx).await,
+                            Some(gates) => {
+                                // A signal ends a gate too. Dropping the check
+                                // kills the gate's whole process tree.
+                                let cancel = agent.cancel_handle();
+                                tokio::select! {
+                                    decision = gates.check(deadline, &tx) => decision,
+                                    () = cancel.cancelled() => {
+                                        crate::gates::GateDecision::GiveUp
+                                    }
+                                }
+                            }
                             None => crate::gates::GateDecision::Finish,
                         };
                         match decision {
@@ -1209,6 +1248,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 // the gate verdict (see `gates::exit_code`).
                                 if deadline_passed(deadline, Instant::now()) {
                                     final_reason = DoneReason::TimeLimit;
+                                } else if shutdown_requested() {
+                                    final_reason = DoneReason::Stopped;
                                 }
                                 break;
                             }
@@ -1228,45 +1269,90 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                     critic::last_reply(agent.history()).unwrap_or_default();
                                 let claim =
                                     critic::Claim::for_run(config.continuous, &goal, &report);
-                                let rework = match critic::plan_review(
-                                    review_on,
-                                    agent.effects().saturating_sub(effects_mark),
-                                    review_rounds,
-                                    secs_left(deadline),
-                                ) {
-                                    Err(_)
-                                        if critic::plan_self_check(
-                                            self_check_on,
-                                            agent.effects().saturating_sub(effects_mark),
-                                            review_rounds,
-                                            turn_began.elapsed().as_secs(),
-                                        ) =>
+                                let failed_at = review_failed.as_ref().map(|(at, _)| *at);
+                                let rework = if let Some(failed_at) = failed_at {
+                                    // The rework a failed review asked for is
+                                    // over. "Fixed" is the claim that already
+                                    // failed once, so the machine is read once
+                                    // more when the turn changed anything, and
+                                    // that verdict is final. An unchanged tree
+                                    // has its answer already.
+                                    if critic::plan_review(
+                                        review_on,
+                                        agent.effects().saturating_sub(failed_at),
+                                        0,
+                                        secs_left(deadline),
+                                    )
+                                    .is_ok()
                                     {
-                                        review_rounds = review_rounds.saturating_add(1);
-                                        Some(critic::SELF_CHECK_PROMPT.to_string())
-                                    }
-                                    Err(skip) => {
-                                        tracing::debug!(
-                                            "completion review skipped: {}",
-                                            skip.summary()
-                                        );
-                                        None
-                                    }
-                                    Ok(()) => {
-                                        review_rounds = review_rounds.saturating_add(1);
-                                        stamp(
-                                            mission_state.as_mut(),
-                                            &project_root,
-                                            format!("cycle {iteration}: reviewing the claim"),
-                                        );
-                                        run_completion_review(
+                                        match run_completion_review(
                                             &agent,
                                             claim,
-                                            review_rounds,
+                                            critic::REVIEW_MAX_ROUNDS + 1,
                                             secs_left(deadline).map(Duration::from_secs),
                                             &tx,
                                         )
                                         .await
+                                        {
+                                            Reviewed::Pass => review_failed = None,
+                                            Reviewed::Fail { why, .. } => {
+                                                review_failed = Some((agent.effects(), why));
+                                            }
+                                            Reviewed::NotRun => {}
+                                        }
+                                    }
+                                    None
+                                } else {
+                                    match critic::plan_review(
+                                        review_on,
+                                        agent.effects().saturating_sub(effects_mark),
+                                        review_rounds,
+                                        secs_left(deadline),
+                                    ) {
+                                        Err(_)
+                                            if critic::plan_self_check(
+                                                self_check_on,
+                                                agent.effects().saturating_sub(effects_mark),
+                                                review_rounds,
+                                                turn_began.elapsed().as_secs(),
+                                            ) =>
+                                        {
+                                            review_rounds = review_rounds.saturating_add(1);
+                                            Some(critic::SELF_CHECK_PROMPT.to_string())
+                                        }
+                                        Err(skip) => {
+                                            tracing::debug!(
+                                                "completion review skipped: {}",
+                                                skip.summary()
+                                            );
+                                            None
+                                        }
+                                        Ok(()) => {
+                                            review_rounds = review_rounds.saturating_add(1);
+                                            stamp(
+                                                mission_state.as_mut(),
+                                                &project_root,
+                                                format!("cycle {iteration}: reviewing the claim"),
+                                            );
+                                            match run_completion_review(
+                                                &agent,
+                                                claim,
+                                                review_rounds,
+                                                secs_left(deadline).map(Duration::from_secs),
+                                                &tx,
+                                            )
+                                            .await
+                                            {
+                                                Reviewed::Fail { why, rework } => {
+                                                    if !config.continuous {
+                                                        review_failed =
+                                                            Some((agent.effects(), why));
+                                                    }
+                                                    rework
+                                                }
+                                                Reviewed::Pass | Reviewed::NotRun => None,
+                                            }
+                                        }
                                     }
                                 };
                                 if let Some(prompt) = rework {
@@ -1410,20 +1496,6 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                         // a designed-in thirty-second outage into a permanent
                         // one, and contradicted what `docs/modes.md` promised.
                         //
-                        // One caveat this loop cannot fix from here: the *tool*
-                        // failure counters in `crate::dispatch` are the
-                        // agent's, they survive the end of a turn, and nothing
-                        // outside `Agent::clear` / `Agent::rewind_to` clears
-                        // them. When the trip came from a tool rather than the
-                        // provider, the recovery cycle starts with the counter
-                        // still at its threshold, so it survives only until its
-                        // first tool error. That is why the recovery prompt
-                        // insists on a materially different approach — a cycle
-                        // whose first tool call succeeds resets the counter,
-                        // and one that repeats the failing call does not
-                        // deserve to continue anyway. An `Agent` method to
-                        // clear them outright is requested; see the branch
-                        // notes.
                         failure_streak += 1;
                         let detail = "the circuit breaker opened — the provider failed \
                                       repeatedly, or one tool failed the same way over and over";
@@ -1547,6 +1619,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         );
         idle_streak = new_idle;
         if wait_secs > 0 {
+            if text_mode {
+                spinner.println(&format!("[nothing changed; waiting {wait_secs}s]"));
+            }
             stamp(
                 mission_state.as_mut(),
                 &project_root,
@@ -1572,6 +1647,19 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                     break;
                 }
             }
+        }
+    }
+
+    // The run is over and the process is about to be. What it left running in
+    // the background goes first, and is waited for: the exit used to win that
+    // race. A service started with `nohup ... &` was never tracked here.
+    agent.stop_background().await;
+
+    if let Some((_, why)) = &review_failed {
+        let line = format!("review still failing after its rework round: {why}");
+        let _ = tx.send(AgentEvent::Notice(line.clone())).await;
+        if !text_mode {
+            crate::output::eprint_line(&format!("wizard: {line}"));
         }
     }
 
@@ -1733,10 +1821,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     if schema_failed {
         return Ok(1);
     }
+    if let Some(code) = signal_exit_code(config.continuous) {
+        return Ok(code);
+    }
     // Gates outrank the loop's own reason for stopping: a caller scripting
     // `wizard … && deploy` is asking whether the work is verified, not why the
-    // loop exited.
-    Ok(crate::gates::exit_code(final_reason, gates.as_ref()))
+    // loop exited. A review that still fails is the same answer for a run
+    // that would otherwise report success.
+    match crate::gates::exit_code(final_reason, gates.as_ref()) {
+        0 if review_failed.is_some() => Ok(critic::EXIT_REVIEW_FAILED),
+        code => Ok(code),
+    }
 }
 
 #[cfg(test)]

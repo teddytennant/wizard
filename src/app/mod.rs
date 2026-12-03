@@ -3,7 +3,9 @@
 //! [`crate::event`].
 
 mod command;
+pub(crate) mod feed;
 mod goal;
+mod link;
 mod paste;
 mod picker;
 mod program_status;
@@ -361,6 +363,10 @@ pub struct App {
     pub project_root: PathBuf,
     /// Open selection popup (model / mode / rewind / subagent picker), if any.
     pub picker: Option<Picker>,
+    /// The reading that fills `picker` after it opened, if any.
+    pub feed: Option<feed::Feed>,
+    /// Feeds started so far, for the next one's id.
+    feeds: u64,
     /// In-progress interactive provider setup, when the composer is collecting
     /// fields ([`InputMode::Prompt`]).
     pub prompt: Option<ProviderPrompt>,
@@ -568,6 +574,9 @@ pub struct App {
     /// been written to the transcript + history on enqueue. Capped at
     /// [`MESSAGE_QUEUE_CAP`].
     pub message_queue: VecDeque<crate::commands::Preprocessed>,
+    /// The running turn's inbox. A message typed while it runs goes here and
+    /// the agent reads it at the top of its next step. `None` between turns.
+    pub steer: Option<Arc<crate::tools::subagent_tasks::Inbox>>,
     /// True while the background MCP connect is in flight (servers spawning,
     /// `initialize` round-trips). Drives a transient status-bar indicator so a
     /// message sent before the tools arrive isn't a silent surprise. Cleared on
@@ -679,6 +688,8 @@ impl App {
             custom_commands: Vec::new(),
             project_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             picker: None,
+            feed: None,
+            feeds: 0,
             prompt: None,
             web_key_backend: None,
             pending_images: Vec::new(),
@@ -742,6 +753,7 @@ impl App {
             mcp_merge_pending: false,
             pending_agent_commands: Vec::new(),
             message_queue: VecDeque::new(),
+            steer: None,
             mcp_connecting: false,
             provider_health_error: None,
             // Joined by `run_tui` once the session has an id to stamp events
@@ -944,7 +956,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::Settings,
-            title: " settings · ↑↓ move · enter select · esc close ".to_string(),
+            title: " settings ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1065,7 +1077,7 @@ impl App {
         ];
         self.picker = Some(Picker {
             kind: PickerKind::ClaudeImport,
-            title: " import from claude code · space toggles · enter runs ".to_string(),
+            title: " import from claude code ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1097,7 +1109,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::FusionPanel,
-            title: " fusion panel · space toggles · enter saves ".to_string(),
+            title: " fusion panel ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1134,7 +1146,7 @@ impl App {
         });
         self.picker = Some(Picker {
             kind: PickerKind::UltraLenses,
-            title: " ultra roster · space toggles · enter saves ".to_string(),
+            title: " ultra roster ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1142,112 +1154,126 @@ impl App {
     }
 
     /// Open the `/resume` picker: every past session on disk, newest first,
-    /// each row labeled with its first prompt. The current session is marked
-    /// and selecting it is a no-op. The conversations Claude Code recorded for
-    /// this directory follow, marked `claude`; choosing one imports a copy, as
-    /// `/resume-claude` does.
-    pub fn open_resume_picker(&mut self) {
-        let dir = match crate::config::Config::sessions_dir() {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.notice(format!("cannot locate sessions: {err:#}"));
-                return;
+    /// each row labeled with its first prompt and age, then the conversations
+    /// Claude Code recorded for this directory, marked `claude` (choosing one
+    /// imports a copy, as `/resume-claude` does). `claude_only` is
+    /// `/resume-claude`, which lists only those.
+    ///
+    /// It paints at once and the rows stream in from a thread
+    /// ([`feed::read_resume_rows`]) as each file's first lines are read; the
+    /// current session is marked, and selecting it is a no-op.
+    pub fn open_resume_picker(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<crate::event::Event>,
+        claude_only: bool,
+    ) {
+        let sessions = if claude_only {
+            None
+        } else {
+            match crate::config::Config::sessions_dir() {
+                Ok(dir) => Some(dir),
+                Err(err) => {
+                    self.notice(format!("cannot locate sessions: {err:#}"));
+                    return;
+                }
             }
         };
-        let summaries = crate::agent::session::summaries(&dir);
-        let claude = session_registry::claude_chats(&self.project_root.display().to_string());
-        if summaries.is_empty() && claude.is_empty() {
-            self.notice("no past sessions to resume");
+        let (kind, title) = if claude_only {
+            // Says what Enter *does*, because it is not what the other
+            // picker's Enter does: this one copies a conversation out of
+            // another program rather than reopening one of Wizard's own.
+            (
+                PickerKind::ResumeClaude,
+                " continue from claude code · enter imports a copy",
+            )
+        } else {
+            (PickerKind::Resume, " resume session")
+        };
+        let id = self.start_feed(kind);
+        let cancel = self
+            .feed
+            .as_ref()
+            .map(feed::Feed::cancelled)
+            .expect("just started");
+        let cwd = self.project_root.display().to_string();
+        let current = self.session_id.clone();
+        let reader = std::thread::Builder::new()
+            .name("resume-list".to_string())
+            .spawn(move || {
+                feed::read_resume_rows(id, sessions.as_deref(), &cwd, &current, &cancel, &tx);
+            });
+        if let Err(err) = reader {
+            self.feed = None;
+            self.notice(format!("cannot list sessions: {err}"));
             return;
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let mut items: Vec<PickerItem> = summaries
-            .into_iter()
-            .map(|session| {
-                let plural = if session.messages == 1 { "" } else { "s" };
-                PickerItem {
-                    detail: format!("{} · {} msg{plural}", session.summary, session.messages),
-                    current: session.id == self.session_id,
-                    value: session.id,
-                }
-            })
-            .collect();
-        items.extend(claude.into_iter().map(|row| PickerItem {
-            detail: format!(
-                "claude · {} · {}",
-                row.title,
-                session_registry::relative_age(row.updated_unix, now)
-            ),
-            current: false,
-            value: format!("{CLAUDE_ROW}{}", row.id),
-        }));
         self.picker = Some(Picker {
-            kind: PickerKind::Resume,
-            title: " resume session · ↑↓ move · enter select · esc close ".to_string(),
-            items,
+            kind,
+            title: format!("{title}{} ", feed::LOADING),
+            items: Vec::new(),
             selected: 0,
             filter: String::new(),
         });
     }
 
-    /// `/resume-claude`: the conversations Claude Code recorded for this
-    /// directory, as the same picker `/resume` opens.
-    ///
-    /// Rows come from [`session_registry::claude_chats`], which is what the
-    /// window's sidebar reads, so the two surfaces cannot list different
-    /// sessions. Claude Code files its history under a slug of the working
-    /// directory, so an empty list here usually means Claude Code was run
-    /// somewhere else rather than never run — the notice says so, because
-    /// "no sessions" on its own sends people looking for a bug.
-    ///
-    /// Nothing is imported yet: selecting a row is what does that, in
-    /// [`AppCommand::resume_claude`](crate::app::command::AppCommand). The
-    /// branch-point count is on the row because it is why a conversation can
-    /// come back shorter than the file it came from.
-    pub fn open_resume_claude_picker(&mut self) {
-        let cwd = self.project_root.display().to_string();
-        let rows = session_registry::claude_chats(&cwd);
-        if rows.is_empty() {
-            self.notice(format!(
-                "Claude Code has no sessions recorded for {cwd}. It files them under a slug of \
-                 the working directory, so this is also what you get when it was run elsewhere."
-            ));
+    /// Start a new [`feed::Feed`] for a picker of `kind`, ending any earlier
+    /// one, and return its id.
+    pub(crate) fn start_feed(&mut self, kind: PickerKind) -> u64 {
+        self.feeds += 1;
+        self.feed = Some(feed::Feed::new(self.feeds, kind));
+        self.feeds
+    }
+
+    /// Rows for the picker `feed` opened. Ignored, and the reading behind it
+    /// stopped, when that picker has closed.
+    pub fn take_rows(
+        &mut self,
+        feed: u64,
+        rows: Vec<PickerItem>,
+        done: bool,
+        notice: Option<String>,
+    ) {
+        let ours = self.feed.as_ref().filter(|open| open.id == feed);
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| ours.is_some_and(|open| open.kind == picker.kind))
+        else {
+            if ours.is_some() {
+                self.feed = None;
+            }
             return;
-        }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let items: Vec<PickerItem> = rows
-            .into_iter()
-            .map(|row| {
-                let ago = session_registry::relative_age(row.updated_unix, now);
-                let branches = match &row.origin {
-                    session_registry::Origin::Claude { branch_points, .. } => *branch_points,
-                    // Not reachable: `claude_chats` only produces Claude rows.
-                    // Reported as unbranched rather than panicking on a row
-                    // this picker did not build.
-                    session_registry::Origin::Wizard => 0,
-                };
-                let detail = match branches {
-                    0 => format!("{} · {ago}", row.title),
-                    1 => format!("{} · {ago} · 1 branch point", row.title),
-                    n => format!("{} · {ago} · {n} branch points", row.title),
-                };
-                PickerItem {
-                    detail,
-                    current: false,
-                    value: row.id,
+        };
+        for row in rows {
+            // The model picker opens on the current model; the list names it
+            // again, with the detail the first row did not have yet.
+            match picker.items.first_mut() {
+                Some(first) if picker.kind == PickerKind::Model && first.value == row.value => {
+                    first.detail = row.detail;
                 }
-            })
-            .collect();
-        self.picker = Some(Picker {
-            kind: PickerKind::ResumeClaude,
-            // Says what Enter *does*, because it is not what the other picker's
-            // Enter does: this one copies a conversation out of another
-            // program rather than reopening one of Wizard's own.
-            title: " continue from claude code · enter imports a copy · esc close ".to_string(),
-            items,
-            selected: 0,
-            filter: String::new(),
-        });
+                _ => picker.items.push(row),
+            }
+        }
+        if done {
+            self.feed = None;
+            picker.title = picker.title.replace(feed::LOADING, "");
+            if picker.items.is_empty() {
+                let kind = picker.kind;
+                self.picker = None;
+                self.notice(match kind {
+                    PickerKind::ResumeClaude => format!(
+                        "Claude Code has no sessions recorded for {}. It files them under a slug \
+                         of the working directory, so this is also what you get when it was run \
+                         elsewhere.",
+                        self.project_root.display()
+                    ),
+                    _ => "no past sessions to resume".to_string(),
+                });
+            }
+        }
+        if let Some(notice) = notice {
+            self.notice(notice);
+        }
     }
 
     /// Rebuild the transcript view from a session's persisted messages, so a
@@ -1310,7 +1336,7 @@ impl App {
         });
         self.picker = Some(Picker {
             kind: PickerKind::Provider,
-            title: " providers · ↑↓ move · enter select · esc close ".to_string(),
+            title: " providers ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1349,7 +1375,7 @@ impl App {
         }
         self.picker = Some(Picker {
             kind: PickerKind::ProviderType,
-            title: " add provider · ↑↓ move · enter select · esc close ".to_string(),
+            title: " add provider ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1370,7 +1396,7 @@ impl App {
             .collect();
         self.picker = Some(Picker {
             kind: PickerKind::WebBackend,
-            title: " web search · ↑↓ move · enter select · esc close ".to_string(),
+            title: " web search ".to_string(),
             items,
             selected: 0,
             filter: String::new(),
@@ -1740,6 +1766,15 @@ impl App {
         match self.attached.and_then(|index| self.panes.get_mut(index)) {
             Some(pane) => pane.transcript.scroll_to_bottom(),
             None => self.transcript.scroll_to_bottom(),
+        }
+    }
+
+    /// Jump a pane (or the main transcript when no pane is attached) to its
+    /// first line.
+    fn scroll_to_top(&mut self) {
+        match self.attached.and_then(|index| self.panes.get_mut(index)) {
+            Some(pane) => pane.transcript.scroll_to_top(),
+            None => self.transcript.scroll_to_top(),
         }
     }
 
@@ -2412,6 +2447,10 @@ impl App {
             "history:search" => self.open_overlay(OverlayKind::History),
             "history:previous" => self.history_prev(),
             "history:next" => self.history_next(),
+            "scroll:pageUp" => self.transcript.scroll_pages(1),
+            "scroll:pageDown" => self.transcript.scroll_pages(-1),
+            "scroll:top" => self.scroll_to_top(),
+            "scroll:bottom" => self.scroll_to_bottom(),
             "chat:cancel" if self.status.busy => return Some(AppAction::Interrupt),
             "chat:clearInput" => self.clear_input(),
             "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
@@ -2635,7 +2674,13 @@ impl App {
     /// the main loop must perform (start a turn, run a slash command, ...).
     pub fn handle_event(&mut self, event: Event) -> Result<Option<AppAction>> {
         match event {
-            Event::Key(key) => self.handle_key(key),
+            Event::Key(key) => {
+                let action = self.handle_key(key)?;
+                if matches!(action, Some(AppAction::Interrupt)) {
+                    self.transcript.stop_running();
+                }
+                Ok(action)
+            }
             Event::Mouse(mouse) => {
                 let cell = (mouse.column, mouse.row);
                 match mouse.kind {
@@ -2728,10 +2773,22 @@ impl App {
                 Ok(None)
             }
             Event::Paste(text) => {
-                self.handle_paste(&text);
+                match self.permission_prompts.first_mut() {
+                    Some(prompt) => prompt.paste(&text),
+                    None => self.handle_paste(&text),
+                }
                 Ok(None)
             }
             Event::Resize(_, _) => Ok(None),
+            Event::PickerRows {
+                feed,
+                rows,
+                done,
+                notice,
+            } => {
+                self.take_rows(feed, rows, done, notice);
+                Ok(None)
+            }
             Event::InputClosed(why) => {
                 // Nothing can reach this session again, so staying up only
                 // produces a window that repaints forever and answers nothing.
@@ -2867,6 +2924,10 @@ impl App {
                 // during a long stream.
                 KeyCode::End => {
                     self.scroll_to_bottom();
+                    return Ok(None);
+                }
+                KeyCode::Home => {
+                    self.scroll_to_top();
                     return Ok(None);
                 }
                 KeyCode::Char('u') => {
@@ -3047,12 +3108,19 @@ impl App {
                     self.scroll_pane(index, -1);
                     return Ok(None);
                 }
-                KeyCode::PageUp => {
-                    self.scroll_pane(index, 10);
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    let pages = if key.code == KeyCode::PageUp { 1 } else { -1 };
+                    if let Some(pane) = self.panes.get_mut(index) {
+                        pane.transcript.scroll_pages(pages);
+                    }
                     return Ok(None);
                 }
-                KeyCode::PageDown => {
-                    self.scroll_pane(index, -10);
+                KeyCode::Home => {
+                    self.scroll_to_top();
+                    return Ok(None);
+                }
+                KeyCode::End => {
+                    self.scroll_to_bottom();
                     return Ok(None);
                 }
                 KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -3125,6 +3193,9 @@ impl App {
         if !self.permission_prompts.is_empty() {
             if self.permission_prompts[0].handle_key(key) {
                 self.permission_prompts.remove(0);
+                if let Some(next) = self.permission_prompts.first_mut() {
+                    next.hold();
+                }
             }
             return Ok(None);
         }
@@ -3205,9 +3276,11 @@ impl App {
                 }
                 KeyCode::Esc => {
                     self.picker = None;
+                    self.feed = None;
                 }
                 KeyCode::Enter => {
                     let picker = self.picker.take().expect("picker is open");
+                    self.feed = None;
                     let Some((_, item)) = picker.visible_items().nth(picker.selected) else {
                         // Empty filter result: keep the picker open.
                         self.picker = Some(picker);
@@ -3628,6 +3701,16 @@ impl App {
             }
             // Line-scoped, like Ctrl-A/Ctrl-E and like every other editor. On
             // a single line — wrapped or not — this is identical to what it was.
+            // With nothing typed there is no line to move along, so Home and
+            // End go to the top and the bottom of the conversation.
+            KeyCode::Home if self.input.is_empty() => {
+                self.transcript.scroll_to_top();
+                None
+            }
+            KeyCode::End if self.input.is_empty() => {
+                self.transcript.scroll_to_bottom();
+                None
+            }
             KeyCode::Home => {
                 self.cursor = self.line_bounds().0;
                 None
@@ -3714,11 +3797,11 @@ impl App {
                 None
             }
             KeyCode::PageUp => {
-                self.scroll_transcript(10);
+                self.transcript.scroll_pages(1);
                 None
             }
             KeyCode::PageDown => {
-                self.scroll_transcript(-10);
+                self.transcript.scroll_pages(-1);
                 None
             }
             KeyCode::Up => {
@@ -4181,6 +4264,14 @@ impl App {
             if !prepared.images.iter().any(|p| p == &path) {
                 prepared.images.push(path);
             }
+        }
+        if let Some(inbox) = self.steer.as_ref().filter(|_| prepared.images.is_empty()) {
+            inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
+            self.push_history(&input);
+            self.clear_input();
+            self.record_prompt(input);
+            self.notice("queued: the agent reads it at its next step");
+            return None;
         }
         if self.status.busy {
             if self.message_queue.len() >= MESSAGE_QUEUE_CAP {
@@ -4804,6 +4895,10 @@ impl App {
                 error,
                 ..
             } => self.finish_pane(run, completed, output, error),
+            AgentEvent::UserMessageRead(text) => {
+                let line = text.lines().next().unwrap_or_default();
+                self.notice(format!("read: {line}"));
+            }
             AgentEvent::TodoUpdated(items) => {
                 self.todos = items;
                 // Auto-show the overlay the first time the agent starts a

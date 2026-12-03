@@ -2501,7 +2501,7 @@ fn what_is_not_known_of_an_edit_is_said_and_never_counted() {
         (&over, ["overwrite", "old text not known"]),
         (&swap, ["6 places", "12 - old"]),
     ] {
-        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.caps, &app.cwd).text();
+        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.cwd).text();
         let body = runew::transcript::tool_body(c, 80, true);
         let text: String = body.iter().map(|l| l.text() + "\n").collect();
         assert!(!head.contains("+1") && !head.contains('−'), "{head}");
@@ -2938,4 +2938,22 @@ fn the_footer_names_the_model() {
         let footer = live.last().expect("a footer").text();
         assert_eq!(footer.trim(), said);
     }
+}
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let (mut app, _rx) = app();
+    let live = |app: &mut App| -> String {
+        let (rows, ..) = runew::live::build(app);
+        rows.iter().map(|l| l.text() + "\n").collect()
+    };
+    app.on_event(Event::Subagents(agent_core::subagents::sample()));
+    let text = live(&mut app);
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    app.on_event(Event::Subagents(Vec::new()));
+    assert!(!live(&mut app).contains("worker ·"));
 }

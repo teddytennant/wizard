@@ -344,13 +344,6 @@ fn git_url(source: &str) -> String {
     }
 }
 
-fn expand_home(source: &str) -> PathBuf {
-    match source.strip_prefix("~/").zip(dirs::home_dir()) {
-        Some((rest, home)) => home.join(rest),
-        None => PathBuf::from(source),
-    }
-}
-
 fn git_clone(url: &str, into: &Path) -> Result<(), String> {
     let out = std::process::Command::new("git")
         .args(["clone", "--depth", "1", "--quiet", url])
@@ -365,25 +358,6 @@ fn git_clone(url: &str, into: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
-}
-
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let target = to.join(&name);
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,7 +504,7 @@ pub fn marketplace_add_named(source: &str) -> Result<(String, String), String> {
         let message = format!("added marketplace {name} ({} plugins)", plugins.len());
         return Ok((name, message));
     }
-    let path = expand_home(source);
+    let path = crate::platform::paths::expand_home(source);
     let (name, plugins) = read_marketplace(&path)?;
     let canonical = path.canonicalize().map_err(|err| err.to_string())?;
     std::fs::write(
@@ -640,7 +614,7 @@ fn install_dir(src: &Path, origin: &str) -> Result<String, String> {
     })?;
     let target = installed_dir()?.join(&plugin.name);
     let _ = std::fs::remove_dir_all(&target);
-    copy_tree(src, &target).map_err(|err| err.to_string())?;
+    crate::platform::paths::copy_tree(src, &target, &[".git"]).map_err(|err| err.to_string())?;
     let _ = std::fs::write(target.join(".wizard-origin"), origin);
     Ok(format!(
         "installed {}{} ({})",
@@ -700,7 +674,7 @@ pub fn install(spec: &str) -> Result<String, String> {
     let installed = if is_git_source(spec) {
         install_git(&git_url(spec), spec)
     } else {
-        install_dir(&expand_home(spec), spec)
+        install_dir(&crate::platform::paths::expand_home(spec), spec)
     };
     installed.map(with_trust_message)
 }

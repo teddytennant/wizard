@@ -317,6 +317,8 @@ impl Chunks {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub theme: PiTheme,
     /// What the terminal has said about its colours, which the `system` theme is generated from.
     pub term: TermColors,
@@ -430,6 +432,7 @@ impl App {
         let mut autocomplete = Autocomplete::new();
         autocomplete.max_visible = settings.autocomplete_max_visible;
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             theme,
             term,
             color_query: ColorQuery::new(),
@@ -997,6 +1000,11 @@ impl App {
                 self.sync_items();
             }
             Event::Todos(_) | Event::Permission(_) | Event::RewindPreview(_) => {}
+            // subagent rows are drawn in the dock; a steer is said in the transcript
+            Event::Subagents(_) | Event::Steered { .. } => {
+                self.transcript.apply(&ev);
+                self.sync_items();
+            }
             Event::Usage(_) => {
                 self.transcript.apply(&ev);
                 self.context_unknown = false;
@@ -2526,7 +2534,9 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
     terminal.draw(|f| {
         ui::draw(f.buffer_mut(), app);
         tuikit::depth::reduce(f.buffer_mut(), depth);
+        app.link_pass.scan(f.buffer_mut());
     })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.title_dirty {
         app.title_dirty = false;

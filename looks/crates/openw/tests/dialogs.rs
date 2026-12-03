@@ -890,6 +890,33 @@ fn export_writes_the_chosen_file_and_honors_the_options() {
     assert!(md.contains("## User") && md.contains("Hello there."));
 }
 
+/// A prompt can open under the user's hands. What they were typing or pasting must not answer
+/// it: its keys count only once it has been on screen for a quiet moment. Esc refuses at once.
+#[test]
+fn keys_typed_as_a_permission_prompt_opens_do_not_answer_it() {
+    let mut h = Harness::new(120, 36);
+    session(&mut h);
+    h.app.quiet = agent_core::quiet::Quiet::new(std::time::Duration::from_secs(60));
+    h.event(Event::Permission(bash_perm()));
+    h.sent();
+    h.type_str("yes");
+    press(&mut h, KeyCode::Enter);
+    h.paste("\n");
+    assert!(
+        h.sent().is_empty(),
+        "nothing typed in that moment is an answer"
+    );
+    assert!(h.text().contains("Permission required"));
+
+    press(&mut h, KeyCode::Esc);
+    assert!(
+        h.sent()
+            .iter()
+            .any(|r| matches!(r, agent_core::Request::Decide { allow: false, .. })),
+        "Esc refuses without waiting"
+    );
+}
+
 #[test]
 fn a_permission_decision_goes_back_to_the_backend_and_clears_the_prompt() {
     let mut h = Harness::new(120, 36);
@@ -1162,4 +1189,19 @@ fn the_ok_and_confirm_buttons_take_clicks() {
     up(&mut h, x + 1, y);
     assert_eq!(h.app.toasts.current().unwrap().message, "done");
     assert!(!h.app.dialogs.is_open());
+}
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let mut h = Harness::new(120, 36);
+    session(&mut h);
+    h.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = h.text();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    h.event(Event::Subagents(Vec::new()));
+    assert!(!h.text().contains("worker ·"));
 }

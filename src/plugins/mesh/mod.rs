@@ -97,14 +97,6 @@
 //! - Delivery is lossy under backpressure and bounded on both axes: at most
 //!   [`transport::SUBSCRIPTION_BUFFER`] events queued per subscription and at
 //!   most [`PeerTurn::MAX_TEXT`] characters of text per event.
-//!
-//! # For the graph explorer
-//!
-//! The explorer renders from cached state, offline, and must not lie: see
-//! [`peer::Presence`], which distinguishes "seen just now" from "seen a while
-//! ago" from "pasted in and never heard from". [`Graph`] turns a store into
-//! the vertices and edges to draw, and [`peer::synthetic_peers`] generates a
-//! deterministic mesh for tests and for the 50-nodes-at-60fps performance bar.
 
 pub mod capability;
 pub mod cli;
@@ -121,7 +113,6 @@ pub mod turn;
 pub mod wire;
 pub mod x509;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
@@ -204,8 +195,8 @@ pub use turn::PeerTurn;
 ///
 /// What rejecting would have bought is the ability to keep two peers from
 /// rendering identically, and that is worth having, so it is done one layer
-/// out instead and unconditionally: [`Graph::build`] disambiguates any two
-/// node vertices that would carry the same label, by address.
+/// out instead and unconditionally: `wizard peers list` prints every peer's
+/// address beside its name.
 ///
 /// # What this does not do
 ///
@@ -214,7 +205,7 @@ pub use turn::PeerTurn;
 /// worth making. So mixed-script homoglyphs survive: Cyrillic `а` renders like
 /// Latin `a` and always will. Nothing string-shaped fixes that, which is why
 /// the module's first claim is that identity is the *address* and never the
-/// name, and why the graph prints the address the moment two labels collide.
+/// name, and why every listing prints the address.
 ///
 /// There is deliberately no `Display` impl. Rendering goes through
 /// [`PeerText::as_str`], which is greppable, and the absence of `Display`
@@ -505,8 +496,8 @@ impl Mesh {
     /// file can be hand-edited, restored from another machine's backup, or
     /// written by a future transport that folds an observed set into it. Such
     /// a record would let [`Mesh::admit`] consult a planted trust decision
-    /// about the local node instead of refusing it by name, and would draw a
-    /// self-loop on the graph. It is not a peer record, so it is not kept.
+    /// about the local node instead of refusing it by name. It is not a peer
+    /// record, so it is not kept.
     ///
     /// The ledger this builds is its own and is not shared with anything, which
     /// is correct for [`LoopbackTransport`] (whose subscribers are in this
@@ -638,8 +629,8 @@ impl Mesh {
     /// Add a peer that another peer mentioned, recording who mentioned it.
     ///
     /// Still not a decision: the new peer lands at [`Trust::Known`] like any
-    /// other paste. `via` only draws the graph's observed edge, so an operator
-    /// looking at a node they did not add by hand can see where it came from.
+    /// other paste. `via` is kept so an operator looking at a node they did
+    /// not add by hand can see where it came from.
     pub fn add_observed_peer(
         &mut self,
         address: &str,
@@ -650,8 +641,8 @@ impl Mesh {
         self.store.record_observed_via(&id, via);
         self.refresh_consent();
         // Persisted once, after both halves: a file holding the peer without
-        // the edge it was learned through is a graph that has forgotten where
-        // a node came from.
+        // the peer it was learned through has forgotten where a node came
+        // from.
         self.persist()?;
         Ok((id, trust))
     }
@@ -742,11 +733,10 @@ impl Mesh {
     /// peer seen at `now`.
     ///
     /// The whole record, not only the capability: a peer's name is the label
-    /// the explorer draws, and this is the only path it has. An address is
+    /// `wizard peers` prints, and this is the only path it has. An address is
     /// pasted ([`Node::from_address`], which carries no name) and a name is
-    /// announced, so a mesh that fetched capabilities alone would render every
-    /// peer as its own address forever and [`Graph::disambiguate_node_labels`]
-    /// would be an answer to a question nothing could ask.
+    /// announced, so a mesh that fetched capabilities alone would show every
+    /// peer as its own address forever.
     ///
     /// Refuses a blocked peer: a blocked node is not contacted at all. The
     /// capability is re-normalised on arrival even though the transport is
@@ -795,8 +785,7 @@ impl Mesh {
     /// session id is peer-supplied text: subscribing by name would mean asking
     /// a peer to route by a string it chose, and "the session that is called
     /// `main` on that machine right now" is not something this side can pin.
-    /// The frame carries the id so a watcher can demux, and
-    /// [`Graph::add_session`] draws the ones it has actually seen.
+    /// The frame carries the id so a watcher can demux.
     ///
     /// The decision recorded here is this machine's, about whether it will
     /// *take* a stream. The other half of the question, whether a peer may
@@ -885,8 +874,7 @@ impl Mesh {
         self.store.charge(id, usd, now);
     }
 
-    /// Count one delegation to a peer; the weight on the graph's delegation
-    /// edge.
+    /// Count one delegation to a peer.
     pub fn record_delegation(&mut self, id: &NodeId) {
         self.store.record_delegation(id);
     }
@@ -894,305 +882,6 @@ impl Mesh {
     /// Note that a peer was heard from.
     pub fn mark_seen(&mut self, id: &NodeId, now: DateTime<Utc>) {
         self.store.mark_seen(id, now);
-    }
-
-    /// The graph to draw, from cached state, at `now`.
-    pub fn graph(&self, now: DateTime<Utc>) -> Graph {
-        Graph::build(&self.local_node(), &self.store, now)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The graph the explorer draws
-// ---------------------------------------------------------------------------
-
-/// One endpoint in the explorer's graph.
-///
-/// Capability vertices are shared: two peers that both offer `qwen3.6:27b`
-/// point at one vertex, which is what turns a list of peers into a graph worth
-/// looking at.
-///
-/// Session vertices are **not**, and the asymmetry is the point. A capability
-/// with the same name on two nodes really is the same capability, so collapsing
-/// it says something true. A session with the same name on two nodes is two
-/// sessions: the name is peer-supplied text chosen by the far end, `main` is
-/// what everybody calls their session, and a shared vertex would draw two
-/// machines collaborating on one session that does not exist. So a session is
-/// keyed by the node it runs on as well as by its name.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Vertex {
-    /// A mesh node (this one, or a peer).
-    Node(NodeId),
-    /// A named capability: a model, tool, skill or subagent.
-    Capability(CapabilityKind, String),
-    /// A session running on one named node.
-    Session(NodeId, String),
-}
-
-/// What kind of relationship an edge records. The five the plan names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EdgeKind {
-    /// This machine has the far end in its peer store.
-    Peer,
-    /// The far end was learned about through the near end, rather than pasted
-    /// in by hand.
-    Observed,
-    /// Work has been delegated along this edge. [`Edge::weight`] is how often.
-    Delegation,
-    /// A node is running a session.
-    Session,
-    /// A node advertises a capability.
-    Capability,
-}
-
-impl EdgeKind {
-    /// Lower-case label, for the explorer's legend.
-    pub fn label(self) -> &'static str {
-        match self {
-            EdgeKind::Peer => "peer",
-            EdgeKind::Observed => "observed",
-            EdgeKind::Delegation => "delegation",
-            EdgeKind::Session => "session",
-            EdgeKind::Capability => "capability",
-        }
-    }
-}
-
-/// One edge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Edge {
-    pub from: Vertex,
-    pub to: Vertex,
-    pub kind: EdgeKind,
-    /// How much of the relationship there is: the delegation count for
-    /// [`EdgeKind::Delegation`], `1` for the kinds that either exist or do
-    /// not.
-    pub weight: u32,
-}
-
-/// What a vertex is, for the renderer that has to decide how to draw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VertexDetail {
-    /// This machine.
-    Local,
-    /// A peer, with everything the explorer needs to colour it honestly.
-    Peer {
-        trust: Trust,
-        presence: Presence,
-        address: String,
-    },
-    Capability(CapabilityKind),
-    Session,
-}
-
-/// A vertex with everything needed to draw it, so the renderer never has to
-/// go back to the store mid-frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphNode {
-    pub vertex: Vertex,
-    /// The text to draw. For a node vertex this is unique across the graph:
-    /// see [`Graph::disambiguate_node_labels`], which is what stops two peers
-    /// from rendering as the same machine.
-    pub label: String,
-    pub detail: VertexDetail,
-}
-
-/// A snapshot of the mesh as a graph.
-///
-/// Built from cached state alone: no network call, no clock read of its own
-/// (`now` is passed in), so it renders identically with the network down and
-/// can be regenerated deterministically in a test.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Graph {
-    pub nodes: Vec<GraphNode>,
-    pub edges: Vec<Edge>,
-}
-
-impl Graph {
-    /// Build the graph for `local` plus everything in `store`, as of `now`.
-    pub fn build(local: &Node, store: &PeerStore, now: DateTime<Utc>) -> Self {
-        let mut graph = Graph::default();
-        let mut seen: BTreeSet<Vertex> = BTreeSet::new();
-
-        graph.push_node(
-            &mut seen,
-            Vertex::Node(local.id),
-            local.label(),
-            VertexDetail::Local,
-        );
-        graph.add_capability_edges(&mut seen, local.id, &local.caps);
-
-        for peer in store.iter() {
-            if peer.id() == local.id {
-                // A record claiming to be this node is not a peer record. See
-                // [`Mesh::new`], which drops it from the store outright; this
-                // is the same refusal for a `Graph` built from a store that
-                // never passed through a `Mesh`. Drawing it would silently
-                // discard the local vertex's detail (the vertex is already
-                // there) and leave a self-loop behind.
-                continue;
-            }
-            let vertex = Vertex::Node(peer.id());
-            graph.push_node(
-                &mut seen,
-                vertex.clone(),
-                peer.node.label(),
-                VertexDetail::Peer {
-                    trust: peer.trust,
-                    presence: peer.presence(now),
-                    address: peer.node.addr(),
-                },
-            );
-            graph.edges.push(Edge {
-                from: Vertex::Node(local.id),
-                to: vertex.clone(),
-                kind: EdgeKind::Peer,
-                weight: 1,
-            });
-            if let Some(via) = peer.observed_via {
-                // Only when the referrer is itself on the graph: an edge to a
-                // vertex nobody drew is a dangling line.
-                if via == local.id || store.get(&via).is_some() {
-                    graph.edges.push(Edge {
-                        from: Vertex::Node(via),
-                        to: vertex.clone(),
-                        kind: EdgeKind::Observed,
-                        weight: 1,
-                    });
-                }
-            }
-            if peer.delegations > 0 {
-                graph.edges.push(Edge {
-                    from: Vertex::Node(local.id),
-                    to: vertex,
-                    kind: EdgeKind::Delegation,
-                    weight: peer.delegations,
-                });
-            }
-            graph.add_capability_edges(&mut seen, peer.id(), &peer.node.caps);
-        }
-        graph.disambiguate_node_labels();
-        graph
-    }
-
-    /// Record that `node` is running `session`. The session stream is live
-    /// state, so it is added by whoever is watching it rather than read out of
-    /// the store.
-    ///
-    /// Does nothing when `node` is not already on the graph. Same rule as the
-    /// dropped `observed` edge in [`Graph::build`]: an edge to a vertex nobody
-    /// drew is a dangling line, and this is the path that reaches it, because
-    /// a [`Subscription`] holds buffered events that outlive the peer being
-    /// blocked, forgotten, or reloaded out of the store.
-    pub fn add_session(&mut self, node: NodeId, session: &PeerText) {
-        if session.is_empty() {
-            return;
-        }
-        let from = Vertex::Node(node);
-        if !self.nodes.iter().any(|drawn| drawn.vertex == from) {
-            return;
-        }
-        let vertex = Vertex::Session(node, session.as_str().to_string());
-        let mut seen: BTreeSet<Vertex> = self.nodes.iter().map(|n| n.vertex.clone()).collect();
-        self.push_node(
-            &mut seen,
-            vertex.clone(),
-            session.as_str().to_string(),
-            VertexDetail::Session,
-        );
-        let edge = Edge {
-            from,
-            to: vertex,
-            kind: EdgeKind::Session,
-            weight: 1,
-        };
-        if !self.edges.contains(&edge) {
-            self.edges.push(edge);
-        }
-    }
-
-    /// Every edge of one kind.
-    pub fn edges_of(&self, kind: EdgeKind) -> impl Iterator<Item = &Edge> {
-        self.edges.iter().filter(move |edge| edge.kind == kind)
-    }
-
-    /// Give every node vertex a label no other node vertex has.
-    ///
-    /// A node's label is the name it chose for itself, and a peer chooses its
-    /// own name. Two peers can therefore be called the same thing: by accident
-    /// (two machines both called `workshop`), or on purpose, which is the
-    /// whole of the impersonation attack this graph exists to defeat. The
-    /// sanitiser closes the invisible-character half of it, but nothing
-    /// string-shaped closes the rest: `аlice` in Cyrillic renders like `alice`
-    /// in Latin and always will.
-    ///
-    /// So when two node labels collide, both grow their address. The plan's
-    /// words are that a graph that lies about who is online is worse than a
-    /// plain one that does not; a graph that lies about *who is who* is worse
-    /// still, and drawing two dots a human cannot tell apart is that lie.
-    ///
-    /// The **full** address, not [`NodeId::short`], because short is a prefix
-    /// and its own documentation says prefixes collide. This is the one place
-    /// in the renderer where the label has to be the identity, so it is the
-    /// one place that cannot use an abbreviation of it.
-    fn disambiguate_node_labels(&mut self) {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for node in &self.nodes {
-            if matches!(node.vertex, Vertex::Node(_)) {
-                *counts.entry(node.label.clone()).or_default() += 1;
-            }
-        }
-        for node in &mut self.nodes {
-            if let Vertex::Node(id) = node.vertex {
-                // A node that announced no name is labelled by its own
-                // identity already, and two identities cannot collide. Growing
-                // that label would append the whole address to a prefix of
-                // itself, which reads as two machines rather than one.
-                if node.label == id.short() {
-                    continue;
-                }
-                if counts.get(&node.label).copied().unwrap_or(0) > 1 {
-                    node.label = format!("{} ({})", node.label, id.address());
-                }
-            }
-        }
-    }
-
-    fn push_node(
-        &mut self,
-        seen: &mut BTreeSet<Vertex>,
-        vertex: Vertex,
-        label: String,
-        detail: VertexDetail,
-    ) {
-        if seen.insert(vertex.clone()) {
-            self.nodes.push(GraphNode {
-                vertex,
-                label,
-                detail,
-            });
-        }
-    }
-
-    fn add_capability_edges(
-        &mut self,
-        seen: &mut BTreeSet<Vertex>,
-        node: NodeId,
-        caps: &Capability,
-    ) {
-        for kind in CapabilityKind::ALL {
-            for entry in caps.entries(kind) {
-                let name = entry.as_str().to_string();
-                let vertex = Vertex::Capability(kind, name.clone());
-                self.push_node(seen, vertex.clone(), name, VertexDetail::Capability(kind));
-                self.edges.push(Edge {
-                    from: Vertex::Node(node),
-                    to: vertex,
-                    kind: EdgeKind::Capability,
-                    weight: 1,
-                });
-            }
-        }
     }
 }
 
@@ -1411,15 +1100,13 @@ mod tests {
     async fn two_peers_cannot_hold_visually_identical_names() {
         // The acceptance test. A peer chooses its own name, so a peer can
         // choose *another peer's* name plus something that draws no pixels,
-        // and the explorer would then show a human two entries it cannot tell
+        // and a listing would then show a human two entries they cannot tell
         // apart while claiming to show them an unambiguous trust state.
         //
-        // Two halves, because neither closes it alone. The sanitiser deletes
-        // everything invisible, so the two names collapse into one value
-        // rather than staying two values that render alike. The graph then
-        // refuses to draw one label twice, so the collision that is left (and
-        // there is always one left: two machines may honestly share a name)
-        // is resolved by the only thing that cannot be forged, the address.
+        // The sanitiser deletes everything invisible, so the two names
+        // collapse into one value rather than staying two values that render
+        // alike. The collision that is left (two machines may honestly share
+        // a name) is resolved by the address printed beside every name.
         for (class, invisible) in INVISIBLE_CLASSES {
             let where_ = format!("{class} (U+{:04X})", *invisible as u32);
             let impostor = format!("alice{invisible}");
@@ -1444,109 +1131,7 @@ mod tests {
                 false,
             );
             assert_eq!(caps.models.len(), 1, "{where_}");
-
-            let (mut mesh, transport) = mesh(21);
-            mesh.set_local("alice", Capability::none());
-            let honest = announce_as(&transport, 22, "alice", Capability::none()).await;
-            let forged = announce_as(&transport, 23, &impostor, Capability::none()).await;
-            let (honest_id, _) = mesh.add_peer(&honest, at(0)).expect("add");
-            let (forged_id, _) = mesh.add_peer(&forged, at(0)).expect("add");
-            // A paste is an address and nothing else; the name is a claim the
-            // far end makes, and this is where it arrives.
-            mesh.refresh(&honest_id, at(0)).await.expect("refresh");
-            mesh.refresh(&forged_id, at(0)).await.expect("refresh");
-            mesh.set_trust(&honest_id, Trust::Trusted)
-                .await
-                .expect("trust");
-            mesh.set_trust(&forged_id, Trust::Trusted)
-                .await
-                .expect("trust");
-
-            // Both are trusted, and both are called `alice`: nothing here
-            // pretends a peer can be stopped from choosing a name.
-            assert_eq!(
-                mesh.store().get(&forged_id).expect("peer").node.name,
-                mesh.store().get(&honest_id).expect("peer").node.name,
-                "{where_}"
-            );
-
-            // What is stopped is two trusted entries a human cannot tell
-            // apart. Three node vertices (this machine is called `alice` too),
-            // three labels, all different, each carrying its own address in
-            // full rather than a prefix of one.
-            let graph = mesh.graph(at(1));
-            let labels: Vec<&str> = graph
-                .nodes
-                .iter()
-                .filter(|node| matches!(node.vertex, Vertex::Node(_)))
-                .map(|node| node.label.as_str())
-                .collect();
-            assert_eq!(labels.len(), 3, "{where_}");
-            let unique: BTreeSet<&str> = labels.iter().copied().collect();
-            assert_eq!(unique.len(), 3, "{where_}: {labels:?}");
-            for (id, label) in [
-                (mesh.local_id(), "local"),
-                (honest_id, "honest"),
-                (forged_id, "forged"),
-            ] {
-                let drawn = graph
-                    .nodes
-                    .iter()
-                    .find(|node| node.vertex == Vertex::Node(id))
-                    .map(|node| node.label.clone())
-                    .unwrap_or_else(|| panic!("{where_}: no {label} vertex"));
-                assert!(
-                    drawn.contains(&id.address()),
-                    "{where_}: the {label} label must carry the whole address, got {drawn:?}"
-                );
-                assert!(drawn.starts_with("alice ("), "{where_}: {drawn:?}");
-            }
         }
-    }
-
-    #[tokio::test]
-    async fn a_label_grows_an_address_only_when_it_would_otherwise_repeat() {
-        // The other side of the disambiguation: it must not fire on every
-        // node, or the explorer draws 50 addresses and no names, and the
-        // operator stops reading any of them.
-        let (mut mesh, transport) = mesh(24);
-        mesh.set_local("here", Capability::none());
-        let alone = announce_as(&transport, 25, "workshop", Capability::none()).await;
-        let (alone_id, _) = mesh.add_peer(&alone, at(0)).expect("add");
-        mesh.refresh(&alone_id, at(0)).await.expect("refresh");
-        let label = |graph: &Graph, id: NodeId| {
-            graph
-                .nodes
-                .iter()
-                .find(|node| node.vertex == Vertex::Node(id))
-                .map(|node| node.label.clone())
-                .expect("vertex")
-        };
-        assert_eq!(label(&mesh.graph(at(0)), alone_id), "workshop");
-
-        // A peer that announced no name at all is labelled by its address
-        // already, and two of those cannot collide: the label *is* the
-        // identity, so it is left alone rather than having the address
-        // appended to a prefix of itself.
-        let nameless = announce_as(&transport, 26, "", Capability::none()).await;
-        let (nameless_id, _) = mesh.add_peer(&nameless, at(0)).expect("add");
-        mesh.refresh(&nameless_id, at(0)).await.expect("refresh");
-        assert_eq!(label(&mesh.graph(at(0)), nameless_id), nameless_id.short());
-
-        // …and the moment a second `workshop` shows up, both of them grow.
-        let twin = announce_as(&transport, 27, "workshop", Capability::none()).await;
-        let (twin_id, _) = mesh.add_peer(&twin, at(0)).expect("add");
-        mesh.refresh(&twin_id, at(0)).await.expect("refresh");
-        let graph = mesh.graph(at(0));
-        assert_eq!(
-            label(&graph, alone_id),
-            format!("workshop ({alone})"),
-            "an honest name collision is disambiguated too: nothing here \
-             assumes a duplicate name is an attack"
-        );
-        assert_eq!(label(&graph, twin_id), format!("workshop ({twin})"));
-        assert_eq!(label(&graph, nameless_id), nameless_id.short());
-        assert_eq!(label(&graph, mesh.local_id()), "here");
     }
 
     #[test]
@@ -1818,11 +1403,6 @@ mod tests {
         assert!(matches!(ended.what, PeerEventKind::SessionEnded));
         assert_eq!(watching.dropped(), 0, "nothing was lost at this rate");
 
-        // The explorer can draw what it watched, keyed to the node running it.
-        let mut graph = watcher.graph(at(10));
-        graph.add_session(worker_id, &started.session);
-        assert_eq!(graph.edges_of(EdgeKind::Session).count(), 1);
-
         // The stream is one-way. Watching a peer does not open anything back:
         // nothing subscribed to the watcher, and the watcher published nothing.
         assert_eq!(transport.subscriber_count(&watcher.local_id()), 0);
@@ -2044,182 +1624,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_graph_carries_every_edge_kind_and_tells_the_truth_about_presence() {
-        let (mut mesh, transport) = mesh(13);
-        mesh.set_local(
-            "here",
-            Capability::advertise(&["qwen3.6:27b"], &[], &[], &[], false),
-        );
-        let first = announce(
-            &transport,
-            14,
-            // Shares a model with the local node: one capability vertex, two
-            // edges, which is the thing that makes this a graph.
-            Capability::advertise(&["qwen3.6:27b"], &["web_search"], &[], &[], true),
-        )
-        .await;
-        let second = announce(&transport, 15, Capability::none()).await;
-
-        let (first_id, _) = mesh.add_peer(&first, at(0)).expect("add");
-        let (second_id, _) = mesh
-            .add_observed_peer(&second, first_id, at(0))
-            .expect("add observed");
-        mesh.set_trust(&first_id, Trust::Trusted)
-            .await
-            .expect("trust");
-        mesh.refresh(&first_id, at(10)).await.expect("refresh");
-        mesh.record_delegation(&first_id);
-        mesh.record_delegation(&first_id);
-
-        let mut graph = mesh.graph(at(20));
-        graph.add_session(first_id, &PeerText::sanitize("session-42"));
-        graph.add_session(first_id, &PeerText::sanitize("session-42"));
-
-        assert_eq!(graph.edges_of(EdgeKind::Peer).count(), 2);
-        let observed: Vec<_> = graph.edges_of(EdgeKind::Observed).collect();
-        assert_eq!(observed.len(), 1);
-        assert_eq!(observed[0].from, Vertex::Node(first_id));
-        assert_eq!(observed[0].to, Vertex::Node(second_id));
-        let delegation: Vec<_> = graph.edges_of(EdgeKind::Delegation).collect();
-        assert_eq!(delegation.len(), 1);
-        assert_eq!(delegation[0].weight, 2, "delegation edges carry a count");
-        assert_eq!(
-            graph.edges_of(EdgeKind::Session).count(),
-            1,
-            "the same session twice is one edge"
-        );
-
-        // The shared model is one vertex with an edge from each node.
-        let shared = Vertex::Capability(CapabilityKind::Model, "qwen3.6:27b".to_string());
-        assert_eq!(
-            graph
-                .nodes
-                .iter()
-                .filter(|node| node.vertex == shared)
-                .count(),
-            1
-        );
-        assert_eq!(
-            graph
-                .edges_of(EdgeKind::Capability)
-                .filter(|edge| edge.to == shared)
-                .count(),
-            2
-        );
-
-        // Presence is baked into the snapshot, honestly, per node.
-        let detail = |id: NodeId| {
-            graph
-                .nodes
-                .iter()
-                .find(|node| node.vertex == Vertex::Node(id))
-                .map(|node| node.detail.clone())
-                .expect("vertex")
-        };
-        assert_eq!(detail(mesh.local_id()), VertexDetail::Local);
-        assert_eq!(
-            detail(first_id),
-            VertexDetail::Peer {
-                trust: Trust::Trusted,
-                presence: Presence::Online,
-                address: first,
-            }
-        );
-        assert_eq!(
-            detail(second_id),
-            VertexDetail::Peer {
-                trust: Trust::Known,
-                presence: Presence::Unseen,
-                address: second,
-            },
-            "a pasted address that never answered renders as unseen, not offline"
-        );
-        // Same store, later clock: the first peer ages out with nothing
-        // written and no network reachable.
-        let later = mesh.graph(at(100_000));
-        let VertexDetail::Peer { presence, .. } = later
-            .nodes
-            .iter()
-            .find(|node| node.vertex == Vertex::Node(first_id))
-            .map(|node| node.detail.clone())
-            .expect("vertex")
-        else {
-            panic!("the peer vertex must stay a peer vertex");
-        };
-        assert_eq!(presence, Presence::Stale);
-    }
-
-    #[tokio::test]
-    async fn a_session_belongs_to_one_node_and_needs_that_node_on_the_graph() {
-        // `main` is what everybody calls their session. Keyed on the name
-        // alone, two nodes running one each would share a vertex and the
-        // explorer would draw two machines collaborating on a session that
-        // does not exist: beautiful, and a lie about who is doing what.
-        let (mut mesh, transport) = mesh(28);
-        let first = announce(&transport, 29, Capability::none()).await;
-        let second = announce(&transport, 30, Capability::none()).await;
-        let (first_id, _) = mesh.add_peer(&first, at(0)).expect("add");
-        let (second_id, _) = mesh.add_peer(&second, at(0)).expect("add");
-
-        let main = PeerText::sanitize("main");
-        let mut graph = mesh.graph(at(0));
-        graph.add_session(first_id, &main);
-        graph.add_session(second_id, &main);
-        graph.add_session(first_id, &main);
-
-        let sessions: Vec<&Edge> = graph.edges_of(EdgeKind::Session).collect();
-        assert_eq!(
-            sessions.len(),
-            2,
-            "one edge each, and no third for the repeat"
-        );
-        assert_eq!(sessions[0].from, Vertex::Node(first_id));
-        assert_eq!(sessions[1].from, Vertex::Node(second_id));
-        assert_ne!(
-            sessions[0].to, sessions[1].to,
-            "two nodes running a same-named session are two sessions"
-        );
-        assert_eq!(
-            graph
-                .nodes
-                .iter()
-                .filter(|node| node.detail == VertexDetail::Session)
-                .count(),
-            2
-        );
-
-        // The peer is blocked and forgotten, but a `Subscription` buffers up
-        // to SUBSCRIPTION_BUFFER events, so the explorer can still be holding
-        // one for a node that is no longer on the graph. `Graph::build` drops
-        // an observed edge whose referrer is absent for exactly this reason;
-        // this is the same rule on the path that is written to at runtime.
-        let mut graph = mesh.graph(at(0));
-        let stranger = Identity::from_seed([31u8; 32]).id();
-        graph.add_session(stranger, &main);
-        graph.add_session(mesh.local_id(), &PeerText::sanitize(""));
-        assert_eq!(
-            graph.edges_of(EdgeKind::Session).count(),
-            0,
-            "an edge to a vertex nobody drew is a dangling line"
-        );
-        assert!(
-            graph
-                .nodes
-                .iter()
-                .all(|node| node.detail != VertexDetail::Session),
-            "and it must not leave the orphaned session vertex behind either"
-        );
-        // Every edge on the graph has both endpoints on the graph, which is
-        // the property a renderer resolving endpoints by lookup depends on.
-        graph.add_session(mesh.local_id(), &main);
-        let drawn: BTreeSet<&Vertex> = graph.nodes.iter().map(|node| &node.vertex).collect();
-        for edge in &graph.edges {
-            assert!(drawn.contains(&edge.from), "dangling from: {edge:?}");
-            assert!(drawn.contains(&edge.to), "dangling to: {edge:?}");
-        }
-    }
-
-    #[tokio::test]
     async fn a_trust_decision_is_on_disk_before_the_call_returns() {
         // The forgettable second step. `set_trust` fuses the recording and the
         // revocation because a caller that has to remember one will forget it;
@@ -2307,47 +1711,5 @@ mod tests {
             refusal.reason().expect("refused").contains("not a peer"),
             "refused by name rather than by a trust decision somebody planted: {refusal:?}"
         );
-
-        // And a graph built straight from such a store, without a `Mesh` in
-        // the way, draws neither the self-loop nor a local vertex stripped of
-        // its detail.
-        let mut planted = PeerStore::ephemeral();
-        planted.add(Node::new(local), at(0));
-        let graph = Graph::build(&mesh.local_node(), &planted, at(0));
-        assert_eq!(graph.nodes.len(), 1);
-        assert_eq!(graph.nodes[0].detail, VertexDetail::Local);
-        assert!(graph.edges.is_empty(), "{:?}", graph.edges);
-    }
-
-    #[test]
-    fn a_fifty_node_synthetic_graph_builds_from_cached_state_alone() {
-        // The GUI's performance bar is 50 synthetic nodes at 60fps, and the
-        // explorer rebuilds this snapshot from the store. No transport, no
-        // clock of its own, no file.
-        let now = at(0);
-        let store = peer::synthetic_store(50, 1, now);
-        let local = Identity::from_seed([0u8; 32]).announce("local", Capability::none());
-        let graph = Graph::build(&local, &store, now);
-
-        assert_eq!(graph.edges_of(EdgeKind::Peer).count(), 50);
-        assert!(graph.edges_of(EdgeKind::Observed).count() > 0);
-        assert!(graph.edges_of(EdgeKind::Delegation).count() > 0);
-        assert!(graph.edges_of(EdgeKind::Capability).count() > 0);
-        assert_eq!(graph.nodes[0].vertex, Vertex::Node(local.id));
-        // Deterministic: the same store and clock give the same picture, so a
-        // layout bug is reproducible.
-        assert_eq!(Graph::build(&local, &store, now), graph);
-        // Every presence state is represented, so the renderer's three cases
-        // are all exercised by the bar.
-        for state in [Presence::Online, Presence::Stale, Presence::Unseen] {
-            assert!(
-                graph.nodes.iter().any(|node| matches!(
-                    &node.detail,
-                    VertexDetail::Peer { presence, .. } if *presence == state
-                )),
-                "no synthetic vertex is {}",
-                state.label()
-            );
-        }
     }
 }

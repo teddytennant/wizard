@@ -68,9 +68,12 @@ pub fn inline_with(
                         let url: String = chars[close + 2..end].iter().collect();
                         if !label.is_empty() && !url.contains(' ') {
                             flush(&mut plain, &mut out);
-                            if hyperlinks() {
+                            let cwd = std::env::current_dir().unwrap_or_default();
+                            // only a label that does not hide where it goes stands for its link
+                            let target = tuikit::link::markdown(&label, &url, &cwd);
+                            if let Some(target) = target.filter(|_| hyperlinks()) {
                                 if let Some(l) = links.as_deref_mut() {
-                                    l.push((label.clone(), url));
+                                    l.push((label.clone(), target));
                                 }
                                 out.push((label, base.fg(LINK)));
                             } else {

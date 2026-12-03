@@ -455,10 +455,15 @@ enum Health {
 }
 
 impl Health {
-    fn line(&self) -> String {
+    /// `refused`: the user said no to this project, so starting wizard will
+    /// not ask about its `.mcp.json` again.
+    fn line(&self, refused: bool) -> String {
         match self {
             Health::Connected(_) => "\u{2713} Connected".into(),
             Health::Failed(why) => format!("\u{2718} Failed to connect \u{2014} {why}"),
+            Health::Pending if refused => {
+                "\u{23f8} Refused (`wizard mcp reset-project-choices` to be asked again)".into()
+            }
             Health::Pending => "\u{23f8} Pending approval (run `wizard` to approve)".into(),
             Health::Unsupported(kind) => {
                 format!("\u{2718} Not supported: Wizard has no {kind} transport")
@@ -495,6 +500,7 @@ async fn list(store: &Store) -> Result<i32> {
     }
     println!("Checking MCP server health\u{2026}\n");
     let trusted = crate::claude_dir::mcp::project_trusted(&store.project);
+    let refused = crate::trust::status(&store.project) == crate::trust::Status::Denied;
     let approvals = std::sync::Arc::new(Approvals::read(&store.project));
     let mut tasks = tokio::task::JoinSet::new();
     let entries: Vec<std::sync::Arc<Entry>> =
@@ -516,7 +522,7 @@ async fn list(store: &Store) -> Result<i32> {
             .as_ref()
             .map(describe_command)
             .unwrap_or_else(|| format!("({})", entry.kind));
-        let state = state.map(|s| s.line()).unwrap_or_default();
+        let state = state.map(|s| s.line(refused)).unwrap_or_default();
         println!("{}: {command} - {state}", entry.name);
     }
     Ok(0)
@@ -540,7 +546,8 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
     .await;
     println!("{name}:");
     println!("  Scope: {}", entry.origin.describe());
-    println!("  Status: {}", state.line());
+    let refused = crate::trust::status(&store.project) == crate::trust::Status::Denied;
+    println!("  Status: {}", state.line(refused));
     match &state {
         Health::Failed(why) => println!("  Issue: {why}"),
         Health::Connected(info) => println!("  Server: {info}"),

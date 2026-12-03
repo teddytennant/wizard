@@ -1165,6 +1165,13 @@ pub async fn run_tui(
         }
 
         if turn_done && let Some(handle) = agent_task.take() {
+            // What the turn ended too soon to read is sent as the next one.
+            if let Some(inbox) = app.steer.take() {
+                for text in inbox.take_user().into_iter().rev() {
+                    app.message_queue
+                        .push_front(crate::commands::Preprocessed::text_only(text));
+                }
+            }
             // Whatever ended it — a finished turn, or a cooperative interrupt
             // that landed — this turn is no longer interruptible.
             agent_cancel = None;
@@ -1275,6 +1282,7 @@ pub async fn run_tui(
             interrupt_at = None;
             agent_cancel = None;
             handle.abort();
+            app.steer = None;
             // Aborting drops every subagent loop the turn had in flight
             // mid-poll and whatever `execute` was parked on, so none of them
             // will ever close its own pane or announce that its console
@@ -1357,6 +1365,15 @@ pub async fn run_tui(
 
     drop(_guard);
     restore_terminal_best_effort();
+    // The alternate screen took the conversation with it. Leave the one line
+    // that says how to get it back, unless a look is about to take over.
+    let talked = app
+        .transcript
+        .iter()
+        .any(|item| matches!(item, crate::transcript::TranscriptItem::User { .. }));
+    if talked && app.look.is_none() {
+        println!("wizard --resume continues this conversation");
+    }
     let handoff = agent_slot.as_ref().map(|agent| Handoff {
         session: Some(agent.session().id.clone()),
         provider: app.config.active().name,
@@ -1437,6 +1454,7 @@ fn start_agent_turn(
     // the agent) when the turn does not take the hint.
     *agent_cancel = Some(agent.cancel_handle());
     *interrupt_at = None;
+    app.steer = Some(agent.inbox());
 
     let prompt = prepared.text;
     let images = prepared.images;
@@ -1482,8 +1500,8 @@ fn start_agent_turn(
             std::panic::AssertUnwindSafe(agent.run_turn_with_images(&prompt, images, agent_tx))
                 .catch_unwind()
                 .await;
-        // run_turn normally ends with Done itself; on a hard error — or a
-        // panic — make sure the UI unblocks.
+        // run_turn ends with its own Done, failed or not. A panic sends
+        // nothing, so make sure the UI unblocks.
         if let Some(message) = turn_failure(outcome) {
             let _ = fallback.send(AgentEvent::Error(message)).await;
             let _ = fallback

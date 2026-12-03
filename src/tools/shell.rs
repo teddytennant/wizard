@@ -307,6 +307,30 @@ impl Pipe {
     }
 }
 
+/// Kills a running child's whole process group if it is dropped while armed.
+///
+/// A deadline, an interrupt and a stopped sub-run all cancel a command by
+/// dropping the future that is waiting on it. `kill_on_drop` then reaps the
+/// shell and nothing else, so `sh -c 'cargo test'` left cargo and every test
+/// binary running. Disarmed as soon as the child has exited or changed hands:
+/// from then on the group may hold a service the command started with `nohup`
+/// to outlive it, and that must not be signalled.
+struct TreeGuard(Option<u32>);
+
+impl TreeGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if let Some(leader) = self.0 {
+            crate::platform::process::kill_group(leader);
+        }
+    }
+}
+
 /// SIGKILL `child`'s whole process group and reap it. Mirrors
 /// `tasks::kill_tree`: the shell may fork the command rather than exec it, and
 /// killing only the shell would leave grandchildren running.
@@ -359,14 +383,16 @@ pub(crate) async fn run_command(
     run_capturing(tool, command, timeout, OnTimeout::Kill, None).await
 }
 
-/// [`run_command`] with an explicit policy for outliving the budget.
+/// [`run_command`] with an explicit policy for outliving the budget, ended
+/// early by `cancel` (see [`run_command_cancellable`]).
 pub(crate) async fn run_command_with(
     tool: &str,
     command: Command,
     timeout: Duration,
     on_timeout: OnTimeout<'_>,
+    cancel: Option<&crate::agent::CancelHandle>,
 ) -> Result<CommandResult, ToolError> {
-    run_capturing(tool, command, timeout, on_timeout, None).await
+    run_capturing(tool, command, timeout, on_timeout, cancel).await
 }
 
 /// [`run_command`], additionally ended by the turn's cancel handle.
@@ -378,10 +404,8 @@ pub(crate) async fn run_command_with(
 /// reaps the shell and leaves whatever it forked, so the cancel arm has to be
 /// inside, where [`kill_group`] is.
 ///
-/// The existing capture callers keep their signatures and pass no handle:
-/// `execute` has its own cancellation story (an interactive run observes the
-/// handle while it is parked on a human), and the git/search/scripted callers
-/// run short commands whose result is the whole point of the call.
+/// The git/search/scripted callers pass no handle: they run short commands
+/// whose result is the whole point of the call.
 pub(crate) async fn run_command_cancellable(
     tool: &str,
     command: Command,
@@ -413,6 +437,7 @@ async fn run_capturing(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
+    let mut guard = TreeGuard(child.id());
     let stdout = Pipe::new(child.stdout.take());
     let stderr = Pipe::new(child.stderr.take());
 
@@ -424,13 +449,14 @@ async fn run_capturing(
         biased;
         () = crate::agent::cancelled(cancel) => {
             kill_group(&mut child).await;
+            guard.disarm();
             // Drained rather than dropped so the readers stop before the
             // error goes back up; the bytes themselves have nowhere to go,
             // because an interrupted call has no result to put them in.
             let _ = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
             return Err(ToolError::Execution {
                 tool: tool.to_string(),
-                source: anyhow::anyhow!("interrupted"),
+                source: anyhow::anyhow!("interrupted before it finished; it may have run partly"),
             });
         }
         waited = tokio::time::timeout(timeout, child.wait()) => match waited {
@@ -444,6 +470,9 @@ async fn run_capturing(
             Err(_) => None,
         },
     };
+    // Past the wait, every path below settles the child itself: it exited,
+    // it is handed to the task registry, or it is killed by name.
+    guard.disarm();
 
     if let Some(code) = exited {
         let (stdout, stderr) = tokio::join!(stdout.finish(DRAIN_GRACE), stderr.finish(DRAIN_GRACE));
@@ -623,6 +652,7 @@ pub(crate) async fn run_command_interactive(
         source: anyhow::Error::new(err).context("failed to spawn process"),
     })?;
 
+    let mut guard = TreeGuard(child.id());
     // Held for the life of the command; dropping it is what sends EOF.
     let mut stdin = child.stdin.take();
     let (sink, mut chunks) = mpsc::channel::<(Stream, Vec<u8>)>(64);
@@ -795,6 +825,8 @@ pub(crate) async fn run_command_interactive(
         }
     }
 
+    // The loop is over, and what follows hands the child over or kills it.
+    guard.disarm();
     // Close our end of stdin before draining: a child still reading it would
     // otherwise outlive the loop that was feeding it.
     drop(stdin);
@@ -912,11 +944,16 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
         content.push_str(&format!(
             "[still running after {}s; moved to background task #{}. Output above is \
              what it had produced by then, and you will be notified when it exits — \
-             but background tasks do not outlive the turn, so do not finish on an \
-             answer this one still owes you. task_output({}, wait_secs=N) blocks \
-             until it lands; task_output({}) reads the tail now; task_kill({}) \
-             stops it.]",
-            detached.after, detached.id, detached.id, detached.id, detached.id
+             but background tasks do not outlive the turn and are killed after {} \
+             minutes, so do not finish on an answer this one still owes you. \
+             task_output({}, wait_secs=N) blocks until it lands; task_output({}) \
+             reads the tail now; task_kill({}) stops it.]",
+            detached.after,
+            detached.id,
+            super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60,
+            detached.id,
+            detached.id,
+            detached.id
         ));
         return ToolOutput::ok(truncate_output(content, execute_cap()));
     }
@@ -1084,11 +1121,11 @@ Tips:
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
 - A command that prompts on stdin is answered by the **user**, not by you, and only in an interactive session; elsewhere stdin is /dev/null and the prompt reads EOF. Prefer non-interactive flags (`-y`, `--yes`, `--non-interactive`) when the run may be unattended.
 - The foreground wait is short (30s by default). Past it the command keeps running as a background task and you get its id — carry on with something else and read the notification, or `task_output(id, wait_secs=N)` when you need the result before your next move. Pass `timeout_secs` up front when you would rather wait inline.
-- Durable services (HTTP, QEMU, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent.
+- Durable services (a web server, a VM, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent. A background task is also killed after 30 minutes, so start a job that needs longer the same way.
 - Use `run_in_background=true` only for agent-scoped jobs you will poll or cancel (long builds).
 - Never signal the process running you or its parents: a `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused and not run. Stop what you started by its own pid (`$!`, a pidfile) or `task_kill`.
 - After system-installing a package with native extensions, verify from `cd /tmp` so a local checkout cannot mask a bad install; reinstall after later source edits.
-- Before finishing: `ls` required deliverable paths; for JSON/JSONL, parse and assert task-listed tokens/IDs."#
+- Before finishing: `ls` required deliverable paths; parse structured files (JSON, JSONL) and check the fields and IDs the task names."#
     }
 
     fn parameters(&self) -> Value {
@@ -1160,8 +1197,10 @@ Tips:
             }
             return Ok(ToolOutput::ok(format!(
                 "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 use task_output to inspect it or task_kill to stop it.",
-                args.command
+                 use task_output to inspect it or task_kill to stop it. It is killed if it \
+                 runs longer than {} minutes.",
+                args.command,
+                super::tasks::BACKGROUND_TIMEOUT.as_secs() / 60
             )));
         }
 
@@ -1194,7 +1233,16 @@ Tips:
                 )
                 .await?
             }
-            _ => run_command_with(self.name(), command, timeout, on_timeout).await?,
+            _ => {
+                run_command_with(
+                    self.name(),
+                    command,
+                    timeout,
+                    on_timeout,
+                    ctx.cancel.as_ref(),
+                )
+                .await?
+            }
         };
         // The last stage read all it wanted and exited 0; the stage feeding
         // it was killed for still writing. That is how `| head` ends, and it
@@ -2195,7 +2243,8 @@ mod tests {
     #[tokio::test]
     async fn a_declared_console_with_no_event_stream_still_runs_unattended() {
         let tmp = TempDir::new();
-        let ctx = ToolContext::new(&tmp.0).with_console(ConsoleAccess::Interactive);
+        let mut ctx = ToolContext::new(&tmp.0);
+        ctx.console = ConsoleAccess::Interactive;
         let out = ExecuteTool
             .execute(
                 json!({ "command": r#"read x; echo "[$x]""#, "timeout_secs": 20 }),
@@ -2226,6 +2275,157 @@ mod tests {
     fn a_voided_console_ticket_claims_nothing() {
         let voided: ConsoleGate = serde_json::from_str("0").expect("a ticket is a number");
         assert!(voided.claim().is_none());
+    }
+
+    /// Whether `pid` is still a live process. A zombie is not: its parent has
+    /// not reaped it yet, but it is no longer running anything.
+    fn running(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+    }
+
+    /// Poll until `path` holds a pid, then return it.
+    async fn pid_in(path: &std::path::Path) -> i32 {
+        for _ in 0..200 {
+            if let Some(pid) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    async fn gone(pid: i32) -> bool {
+        for _ in 0..200 {
+            if !running(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// A deadline, an interrupt and a stopped sub-run all cancel a command by
+    /// dropping the future waiting on it. `kill_on_drop` reaped the shell and
+    /// left what the shell had forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_a_running_command_kills_everything_it_started() {
+        let tmp = TempDir::new();
+        let mut command = shell::tokio_command("sleep 300 & echo $! > child.pid; wait");
+        command.current_dir(&tmp.0);
+        let run = run_command("test", command, Duration::from_secs(300));
+        let dropped = tokio::time::timeout(Duration::from_millis(500), run).await;
+        assert!(dropped.is_err(), "the command was still running");
+        let child = pid_in(&tmp.0.join("child.pid")).await;
+        assert!(gone(child).await, "the forked sleep outlived the drop");
+    }
+
+    /// `execute` now watches the turn's cancel handle outside a console too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_interrupt_kills_a_foreground_command_and_what_it_forked() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let pid_file = tmp.0.join("child.pid");
+        let interrupt = async {
+            let child = pid_in(&pid_file).await;
+            cancel.cancel();
+            child
+        };
+        let started = Instant::now();
+        let (result, child) = tokio::join!(
+            ExecuteTool.execute(
+                json!({ "command": "sleep 300 & echo $! > child.pid; wait", "timeout_secs": 300 }),
+                &ctx,
+            ),
+            interrupt,
+        );
+        let err = result.expect_err("an interrupted command has no result");
+        assert!(format!("{:#}", anyhow::Error::new(err)).contains("interrupted"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(gone(child).await, "the forked sleep outlived the interrupt");
+    }
+
+    /// **The case that has to be allowed.** A service started the way the
+    /// tool description says, `nohup <cmd> > log 2>&1 &`, belongs to nobody
+    /// once its command has returned: not to the guard, not to a later
+    /// interrupt, and not to the end of the run.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_service_started_with_nohup_outlives_its_command_and_the_run() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "nohup sleep 300 > /dev/null 2>&1 & echo $! > server.pid" }),
+                &ctx,
+            )
+            .await
+            .expect("the command returns at once");
+        assert!(!out.is_error, "{}", out.content);
+        let server = pid_in(&tmp.0.join("server.pid")).await;
+
+        // The run is interrupted, and then ends.
+        cancel.cancel();
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(running(server), "the service was killed with the run");
+        // SAFETY: the pid is the sleep this test started a moment ago.
+        unsafe { libc::kill(server, libc::SIGKILL) };
+    }
+
+    /// The other half: a background task is the run's own, and the end of the
+    /// run takes it, waited for, with everything it forked.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stopping_the_run_kills_its_background_tasks_before_returning() {
+        let tmp = TempDir::new();
+        let ctx = tmp.ctx();
+        ExecuteTool
+            .execute(
+                json!({
+                    "command": "sleep 300 & echo $! > child.pid; wait",
+                    "run_in_background": true,
+                }),
+                &ctx,
+            )
+            .await
+            .expect("started");
+        let child = pid_in(&tmp.0.join("child.pid")).await;
+        ctx.tasks.stop_all(Duration::from_secs(2)).await;
+        assert!(
+            !running(child),
+            "stop_all returned with the task still alive"
+        );
+    }
+
+    /// A 33 minute test suite was killed at 30 with the model never having
+    /// been told there was a limit, so its natural move was to start it again.
+    #[test]
+    fn the_model_is_told_how_long_a_background_task_may_run() {
+        let minutes = crate::tools::tasks::BACKGROUND_TIMEOUT.as_secs() / 60;
+        let limit = format!("killed after {minutes} minutes");
+        assert!(ExecuteTool.description().contains(&limit));
+        let moved = render_command_result(&CommandResult {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: None,
+            timed_out: None,
+            detached: Some(Detached { id: 1, after: 30 }),
+        });
+        assert!(moved.content.contains(&limit), "{}", moved.content);
     }
 
     #[test]

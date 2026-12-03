@@ -39,6 +39,8 @@ impl Harness {
         let (tx, requests) = unbounded_channel();
         let (mtx, msgs) = unbounded_channel();
         let mut app = App::new(opts, tx, mtx);
+        // a test presses its keys at once; the ones about the wait set it back
+        app.quiet = agent_core::quiet::Quiet::new(Duration::ZERO);
         app.size = (w, h);
         app.frozen = Some(Duration::ZERO);
         app.branch = Some("main".into());

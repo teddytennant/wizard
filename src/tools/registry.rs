@@ -325,11 +325,6 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Full spec for one registered tool, deferred or not.
-    pub fn spec_of(&self, name: &str) -> Option<ToolSpec> {
-        self.tools.get(name).map(|tool| tool.spec())
-    }
-
     /// The specs a request advertises: every tool when nothing is deferred
     /// (identical to [`specs`](Self::specs)), otherwise the core tools in
     /// registration order followed by loaded tools in load order.

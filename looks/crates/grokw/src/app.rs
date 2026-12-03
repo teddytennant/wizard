@@ -165,6 +165,8 @@ pub struct AppOpts {
 
 pub struct App {
     pub opts: AppOpts,
+    /// The links on screen, written as OSC 8 after each frame.
+    pub link_pass: tuikit::link::Links,
     pub tx: UnboundedSender<Request>,
     pub msg_tx: UnboundedSender<Msg>,
     pub theme: Theme,
@@ -262,6 +264,7 @@ impl App {
             Screen::Session
         };
         let mut app = App {
+            link_pass: tuikit::link::Links::default(),
             theme: Theme::from_env(opts.state_dir.as_deref()),
             clock: Clock::new(),
             size: (120, 36),
@@ -1155,7 +1158,7 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App, last: &mut Last) -> std::i
     }
     let mut out = std::io::stdout();
     crossterm::queue!(out, BeginSynchronizedUpdate)?;
-    if let Some(rows) = commit {
+    if let Some(rows) = &commit {
         // finished rows go above the live area, into the terminal's own scrollback
         terminal.insert_before(rows.area.height, |b| {
             let (ox, oy) = (b.area.x, b.area.y);
@@ -1166,9 +1169,29 @@ fn draw_frame(terminal: &mut Terminal, app: &mut App, last: &mut Last) -> std::i
             }
         })?;
         *last = None;
+        app.link_pass.forget();
     }
     let area = terminal.get_frame().area();
-    terminal.draw(|f| tuikit::term::blit(f, &buf, cursor))?;
+    if let Some(rows) = commit {
+        // they now sit right above the live area: link the ones still on screen
+        let on_screen = rows.area.height.min(area.y);
+        let mut placed =
+            Buffer::empty(Rect::new(0, area.y - on_screen, rows.area.width, on_screen));
+        for y in 0..on_screen {
+            for x in 0..rows.area.width {
+                placed[(x, area.y - on_screen + y)] =
+                    rows[(x, rows.area.height - on_screen + y)].clone();
+            }
+        }
+        let mut links = tuikit::link::Links::default();
+        links.scan(&mut placed);
+        links.write(&mut out)?;
+    }
+    terminal.draw(|f| {
+        tuikit::term::blit(f, &buf, cursor);
+        app.link_pass.scan(f.buffer_mut());
+    })?;
+    app.link_pass.write(&mut out)?;
     crossterm::execute!(out, EndSynchronizedUpdate)?;
     if app.opts.screen != ScreenMode::Fullscreen {
         crate::term::note_viewport_bottom(area.y + area.height.saturating_sub(1));
@@ -1198,6 +1221,7 @@ pub async fn run(
             // focus returned under a multiplexer: wipe and write everything again
             app.repaint = false;
             terminal.clear()?;
+            app.link_pass.forget();
             last = None;
             app.dirty = true;
         }

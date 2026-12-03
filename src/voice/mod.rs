@@ -28,6 +28,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::platform::host::find_in;
+
 /// Longest recording unless `[voice] seconds` says otherwise.
 pub const DEFAULT_SECONDS: u64 = 30;
 const MAX_SECONDS: u64 = 300;
@@ -77,12 +79,6 @@ impl VoiceConfig {
             .unwrap_or_default();
         Self::parse(&raw)
     }
-}
-
-fn which(name: &str, path: &OsString) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| crate::platform::host::is_executable(candidate))
 }
 
 /// How to make a recording.
@@ -277,17 +273,17 @@ pub struct Found {
 pub fn detect(config: &VoiceConfig, path: &OsString, home: Option<&Path>) -> Found {
     let recorder = match &config.recorder {
         Some(template) => Some(Recorder::Custom(template.clone())),
-        None => which("arecord", path)
+        None => find_in("arecord", path)
             .map(Recorder::Arecord)
-            .or_else(|| which("ffmpeg", path).map(Recorder::Ffmpeg))
-            .or_else(|| which("sox", path).map(Recorder::Sox))
-            .or_else(|| which("rec", path).map(Recorder::Sox)),
+            .or_else(|| find_in("ffmpeg", path).map(Recorder::Ffmpeg))
+            .or_else(|| find_in("sox", path).map(Recorder::Sox))
+            .or_else(|| find_in("rec", path).map(Recorder::Sox)),
     };
     let mut gap = None;
     let transcriber = match &config.command {
         Some(command) => Some(Transcriber::Custom(command.clone())),
         None => {
-            let whisper = WHISPER_BINARIES.iter().find_map(|n| which(n, path));
+            let whisper = WHISPER_BINARIES.iter().find_map(|n| find_in(n, path));
             let model = config
                 .model
                 .clone()
@@ -305,7 +301,7 @@ pub fn detect(config: &VoiceConfig, path: &OsString, home: Option<&Path>) -> Fou
                     ));
                     None
                 }
-                (None, _) => which("vosk-transcriber", path).map(Transcriber::Vosk),
+                (None, _) => find_in("vosk-transcriber", path).map(Transcriber::Vosk),
             }
         }
     };

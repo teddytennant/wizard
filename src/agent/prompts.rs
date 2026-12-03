@@ -1841,6 +1841,73 @@ mod tests {
         }
     }
 
+    /// The harness was once tuned against ten Terminal-Bench tasks, and hints
+    /// for those tasks (a CWE id to report, chess boards read off a screen, a
+    /// QEMU service, a Numpy 2 port) ended up in what the model reads. A prompt
+    /// should carry rules that help any task, so none of those names may come
+    /// back: not in the sovereign prompt, the tool descriptions, a skill or a
+    /// bundled subagent.
+    #[test]
+    fn no_benchmark_task_hints_reach_the_model() {
+        use crate::tools::Tool;
+        const HINTS: &[&str] = &[
+            "cwe",
+            "crlf",
+            "fen ",
+            "chess",
+            "qemu",
+            "polyglot",
+            "mate uci",
+            "mate-in",
+            "fractions.gcd",
+            "numpy 2",
+            "silhouette",
+            "iou matri",
+        ];
+        let mut texts = vec![
+            (
+                "sovereign prompt".to_string(),
+                SOVEREIGN_SYSTEM_PROMPT.to_string(),
+            ),
+            (
+                "execute".to_string(),
+                crate::tools::shell::ExecuteTool.description().to_string(),
+            ),
+            (
+                "write_file".to_string(),
+                crate::tools::file::WriteFileTool.description().to_string(),
+            ),
+            (
+                "task_output".to_string(),
+                crate::tools::tasks::TaskOutputTool
+                    .description()
+                    .to_string(),
+            ),
+            (
+                "task_kill".to_string(),
+                crate::tools::tasks::TaskKillTool.description().to_string(),
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![root.join("skills"), root.join("loadout")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    texts.push((path.display().to_string(), text));
+                }
+            }
+        }
+        for (name, text) in texts {
+            let lower = text.to_lowercase();
+            for hint in HINTS {
+                assert!(!lower.contains(hint), "{name} still mentions {hint:?}");
+            }
+        }
+    }
+
     /// Per-section byte and token breakdown, in the shape `wizard doctor`
     /// prints. Used as the failure message of the ratchet, so a developer who
     /// trips it can see which section grew without instrumenting anything.

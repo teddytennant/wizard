@@ -510,6 +510,20 @@ fn rejection_wording_matches_the_reference() {
 }
 
 #[test]
+fn a_refusal_reads_back_as_denied() {
+    assert_eq!(denial(&rejection(None)).as_deref(), Some("denied"));
+    assert_eq!(
+        denial(&rejection(Some("use rg"))).as_deref(),
+        Some("denied: use rg")
+    );
+    assert_eq!(
+        denial("Permission to use Bash with command rm -rf / has been denied.").as_deref(),
+        Some("denied")
+    );
+    assert_eq!(denial("error: exit code 1"), None);
+}
+
+#[test]
 fn plan_mode_runs_read_only_command_lines() {
     // oracle: `ls` ran under --permission-mode plan; `touch zz` did not
     assert!(is_read_only_command("ls -la | wc -l"));

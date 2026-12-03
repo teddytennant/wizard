@@ -1291,18 +1291,10 @@ fn binary_runs(binary: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Locate `name` on `PATH`.
-fn find_command(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
 /// A working `cargo`: `PATH` first, then `~/.cargo/bin` for a rustup install
 /// that is not yet on this process's `PATH`.
 fn find_cargo() -> Option<PathBuf> {
-    if let Some(cargo) = find_command("cargo") {
+    if let Some(cargo) = crate::platform::host::find_on_path("cargo") {
         return Some(cargo);
     }
     let candidate = dirs::home_dir()?.join(".cargo").join("bin").join("cargo");
@@ -1338,7 +1330,7 @@ fn source_build_reason(err: &anyhow::Error) -> Option<&'static str> {
 /// Clone `tag` and `cargo build --release --locked` it, then swap the result
 /// in. Trust is the git tag, the same as `WIZARD_BUILD_FROM_SOURCE=1`.
 fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>) -> Result<()> {
-    let git = find_command("git")
+    let git = crate::platform::host::find_on_path("git")
         .context("git is required to build from source but was not found on PATH")?;
     let cargo = find_cargo().context(
         "cargo is required to build from source but was not found; install a Rust toolchain \
@@ -1903,6 +1895,17 @@ pub fn print_startup_notice(cfg: &UpdateConfig) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_binary_aur_package_installs_every_look_a_release_ships() {
+        let pkgbuild = include_str!("../contrib/aur/wizard-bin/PKGBUILD");
+        for look in super::LOOK_BINS {
+            assert!(
+                pkgbuild.contains(look),
+                "wizard-bin does not install {look}"
+            );
+        }
+    }
+
     #[test]
     fn extract_keeps_wizard_and_only_the_bundled_looks() {
         let dir = std::env::temp_dir().join(format!("wizard-looks-test-{}", std::process::id()));
@@ -3694,12 +3697,7 @@ done
         "mkdir", "wc", "tail", "head", "uname", "sort",
     ];
 
-    /// The absolute path to `tool` on the current PATH, or None.
-    fn which(tool: &str) -> Option<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join(tool))
-            .find(|candidate| candidate.is_file())
-    }
+    use crate::platform::host::find_on_path as which;
 
     /// Build a bin directory holding symlinks to exactly `tools`, so a script
     /// run with it as its whole PATH sees that host and no other.

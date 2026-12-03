@@ -221,20 +221,9 @@ pub enum Origin {
     /// session, and the file below is left exactly as it was found.
     Claude {
         /// The transcript file — the only handle
-        /// [`crate::claude_resume::import`] needs.
+        /// [`crate::claude_resume::import`] needs. It resumes from the tip
+        /// Claude Code itself would.
         path: PathBuf,
-        /// The tip to walk the conversation back from: `last-prompt.leafUuid`,
-        /// which is the branch Claude Code itself would resume.
-        ///
-        /// `None` for a file with no `last-prompt` line, where the import falls
-        /// back to the newest leaf. Carried on the row rather than re-derived
-        /// at open time so that what the count in the row describes and what
-        /// the import replays cannot drift apart.
-        leaf: Option<String>,
-        /// How many places that file's history forked. Zero for a session that
-        /// was never edited or rewound; above zero it is the reason the row's
-        /// message count is smaller than the file.
-        branch_points: usize,
     },
 }
 
@@ -402,11 +391,9 @@ pub fn chats(live: &std::collections::HashMap<String, SessionState>) -> Vec<Chat
 // already applied; the two graphical surfaces ask through here, so that what a
 // row *is* (and what its provenance means) is decided once.
 //
-// The parse is not free and the split below is the whole point: `claude_here`
-// is a directory probe cheap enough to ride a five-second refresh, and
-// `claude_chats` reads and parses every transcript in the project — tens of
-// megabytes for a heavily used repository. Surfaces call the first on their
-// timer and the second only when a person asks for the list.
+// `claude_here` is a directory probe cheap enough to ride a five-second
+// refresh. `claude_chats` reads the two ends of every transcript in the
+// project, so surfaces call it only when a person asks for the list.
 
 /// Whether Claude Code has recorded anything against `cwd` on this machine.
 ///
@@ -423,44 +410,61 @@ pub fn claude_here(cwd: &str) -> bool {
 /// Picker rows for every Claude Code session recorded against `cwd`, newest
 /// first.
 ///
-/// **Expensive**: every transcript in the project is read and parsed, because a
-/// row's title and its message count are both properties of the conversation
-/// DAG rather than of the file's first line. Callers put this behind a
-/// deliberate act — expanding a section, hitting a route — never behind a
-/// timer. [`claude_here`] is the cheap question.
-///
 /// Read-only, structurally: everything below is
 /// [`crate::claude_session`], whose own tests fail the build if a write API is
 /// so much as named in it.
 pub fn claude_chats_in(projects_root: &Path, cwd: &str) -> Vec<ChatRow> {
     crate::claude_session::list_sessions(projects_root, cwd)
         .into_iter()
-        .map(|preview| ChatRow {
-            // The timestamps inside the file, falling back to the file itself
-            // for a transcript whose lines carry none.
-            updated_unix: preview
-                .updated
-                .map(|stamp| stamp.timestamp().max(0) as u64)
-                .or_else(|| mtime_unix(&preview.path))
-                .unwrap_or(0),
-            title: preview.title,
-            // The directory the row was listed *for*, not the one recorded in
-            // the file. They agree except when a project directory had to be
-            // matched by prefix, and it is the listing directory that decides
-            // both which group the row lands in and where the imported session
-            // will run.
-            cwd: cwd.to_string(),
-            id: preview.session_id,
-            // Nothing in this process is running it: it is a file, until it is
-            // imported.
-            state: None,
-            origin: Origin::Claude {
-                path: preview.path,
-                leaf: preview.leaf_uuid,
-                branch_points: preview.branch_points,
-            },
-        })
+        .map(|preview| claude_row(preview, cwd))
         .collect()
+}
+
+/// The picker row for one Claude Code transcript listed for `cwd`.
+pub fn claude_row(preview: crate::claude_session::SessionPreview, cwd: &str) -> ChatRow {
+    ChatRow {
+        updated_unix: preview
+            .updated
+            .map(|stamp| stamp.timestamp().max(0) as u64)
+            .or_else(|| mtime_unix(&preview.path))
+            .unwrap_or(0),
+        title: preview.title,
+        // The directory the row was listed *for*, not the one recorded in
+        // the file. They agree except when a project directory had to be
+        // matched by prefix, and it is the listing directory that decides
+        // both which group the row lands in and where the imported session
+        // will run.
+        cwd: cwd.to_string(),
+        id: preview.session_id,
+        // Nothing in this process is running it: it is a file, until it is
+        // imported.
+        state: None,
+        origin: Origin::Claude { path: preview.path },
+    }
+}
+
+/// The Claude Code transcript for `cwd` whose session id starts with
+/// `prefix`, found by file name without reading any of them.
+pub fn claude_transcript(cwd: &str, prefix: &str) -> Result<PathBuf, String> {
+    let root = crate::import_claude::claude_projects_dir()
+        .ok_or_else(|| "Claude Code is not installed here".to_string())?;
+    let (paths, verify_cwd) = crate::claude_session::session_paths(&root, cwd);
+    let mut hits = paths.into_iter().filter(|path| {
+        path.file_stem()
+            .is_some_and(|stem| stem.to_string_lossy().starts_with(prefix))
+            && (!verify_cwd
+                || crate::claude_session::preview_file(path)
+                    .is_some_and(|row| crate::claude_session::belongs(&row, cwd, true)))
+    });
+    match (hits.next(), hits.next()) {
+        (Some(path), None) => Ok(path),
+        (None, _) => Err(format!(
+            "no Claude Code session here has an id starting with {prefix:?}"
+        )),
+        (Some(_), Some(_)) => Err(format!(
+            "{prefix:?} matches more than one Claude Code session; give more of the id"
+        )),
+    }
 }
 
 /// [`claude_chats_in`] against this machine's `~/.claude/projects`. Empty when
@@ -814,11 +818,9 @@ mod tests {
         (tmp, root)
     }
 
-    /// The listing carries provenance and, with it, the two things an import
-    /// needs: which file, and which leaf of that file's DAG. A row that lost
-    /// either would leave the surface guessing at open time.
+    /// The listing carries provenance and, with it, the file an import needs.
     #[test]
-    fn a_claude_row_carries_its_file_and_the_leaf_to_resume_from() {
+    fn a_claude_row_carries_its_file() {
         let cwd = "/src/demo";
         let (_tmp, root) = claude_tree(cwd);
 
@@ -828,36 +830,11 @@ mod tests {
             assert_eq!(row.cwd, cwd, "listed for the workspace, not the file's");
             assert_eq!(row.state, None, "a file is not a running process");
             assert!(row.updated_unix > 0, "the transcript is timestamped");
-            let Origin::Claude {
-                path,
-                leaf,
-                branch_points,
-            } = &row.origin
-            else {
+            let Origin::Claude { path } = &row.origin else {
                 panic!("a Claude transcript is not a Wizard session: {row:?}");
             };
             assert!(path.is_file(), "{}", path.display());
-            let session = crate::claude_session::ClaudeSession::load(path).expect("load");
-            assert_eq!(
-                leaf.as_deref(),
-                session.tip(),
-                "the row names the tip Claude Code itself would resume"
-            );
-            assert_eq!(*branch_points, session.branch_points().len());
         }
-
-        // The branched fixture is the one that forked, and saying so is the
-        // only warning a user gets that the row is one conversation out of
-        // several in that file.
-        let forked: Vec<usize> = rows
-            .iter()
-            .map(|row| match &row.origin {
-                Origin::Claude { branch_points, .. } => *branch_points,
-                Origin::Wizard => 0,
-            })
-            .collect();
-        assert!(forked.contains(&1), "the branched fixture forks once");
-        assert!(forked.contains(&0), "the linear one does not");
     }
 
     /// The common case: no Claude Code on the machine, or none for this

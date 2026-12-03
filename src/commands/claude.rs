@@ -489,10 +489,14 @@ fn mcp_report(root: &Path) -> String {
             out.push_str(&line(server, source));
         }
     }
+    let why = match crate::trust::status(root) {
+        crate::trust::Status::Denied => {
+            "off: you said no to this project. `wizard mcp reset-project-choices` asks again"
+        }
+        _ => "off until approved: start wizard here and it asks, showing what would run",
+    };
     for name in &found.pending {
-        out.push_str(&format!(
-            "  {name:<18} waiting: .mcp.json runs commands, so it loads once the project is trusted (WIZARD_TRUST_PROJECT=1)\n"
-        ));
+        out.push_str(&format!("  {name:<18} {why}\n"));
     }
     for name in &found.unsupported {
         out.push_str(&format!("  {name:<18} skipped: SSE or malformed entry\n"));

@@ -24,6 +24,7 @@ fn records(messages: Vec<crate::llm::ChatMessage>) -> Vec<crate::agent::session:
                 timestamp: chrono::Utc::now(),
                 message,
                 system_note: false,
+                keeps: None,
             })
         })
         .collect()
@@ -314,6 +315,28 @@ fn slash_filters_suggestions_by_prefix() {
     assert!(names[..first_substring].iter().all(|n| n.starts_with("mo")));
     assert!(names.contains(&"memory"));
     assert_eq!(app.input_mode, InputMode::Command);
+}
+
+/// A Claude Code name with nothing behind it here is not offered, and still
+/// answers when someone types it.
+#[test]
+fn the_menu_leaves_out_commands_that_cannot_run_here() {
+    let mut app = app();
+    type_str(&mut app, "/");
+    assert!(!app.suggestions.is_empty());
+    for row in &app.suggestions {
+        assert!(
+            !row.description.contains("not available here"),
+            "/{} is offered",
+            row.name
+        );
+    }
+    assert!(app.suggestions.iter().all(|row| row.name != "stickers"));
+    assert!(matches!(
+        crate::commands::SlashCommand::parse("/stickers"),
+        Some(Ok(_))
+    ));
+    assert!(crate::commands::is_known("stickers"));
 }
 
 #[test]
@@ -1166,8 +1189,8 @@ fn resume_claude_picker_selection_becomes_a_resume_claude_command() {
     assert!(app.picker.is_none(), "the picker closed");
 }
 
-/// With no Claude Code history for this directory the picker does not open at
-/// all, and the notice says *why* it is empty.
+/// With no Claude Code history for this directory the picker closes once the
+/// reading finds nothing, and the notice says *why* it is empty.
 ///
 /// "No sessions" on its own sends people looking for a bug in the import.
 /// Claude Code files history under a slug of the working directory, so the
@@ -1181,7 +1204,24 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
     // whose checkout it runs in is worse than no test.
     let empty = tempfile::tempdir().expect("workspace");
     app.project_root = empty.path().to_path_buf();
-    app.open_resume_claude_picker();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    app.open_resume_picker(tx, true);
+    assert!(app.picker.is_some(), "it paints before anything is read");
+    loop {
+        let Some(crate::event::Event::PickerRows {
+            feed,
+            rows,
+            done,
+            notice,
+        }) = rx.blocking_recv()
+        else {
+            panic!("the reader ends with a last batch");
+        };
+        app.take_rows(feed, rows, done, notice);
+        if done {
+            break;
+        }
+    }
     assert!(app.picker.is_none(), "nothing to pick from");
     let notice = app
         .transcript
@@ -1196,6 +1236,51 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
         notice.contains("slug of the working directory"),
         "got: {notice}"
     );
+}
+
+/// Rows that arrive after the picker painted go at the end, so the row the
+/// user is on stays the row Enter picks; and once the picker closes, late
+/// rows are dropped and the reading behind them is told to stop.
+#[test]
+fn late_rows_never_move_the_selection_and_a_closed_picker_stops_its_feed() {
+    let row = |value: &str| PickerItem {
+        value: value.to_string(),
+        detail: String::new(),
+        current: false,
+    };
+    let mut app = app();
+    let id = app.start_feed(PickerKind::Resume);
+    let stop = app.feed.as_ref().expect("started").cancelled();
+    app.picker = Some(Picker {
+        kind: PickerKind::Resume,
+        title: format!(" resume session{} ", crate::app::feed::LOADING),
+        items: Vec::new(),
+        selected: 0,
+        filter: String::new(),
+    });
+    app.take_rows(id, vec![row("b"), row("a")], false, None);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .expect("key");
+    app.take_rows(id, vec![row("z")], true, None);
+    let picker = app.picker.as_ref().expect("open");
+    let (_, chosen) = picker.visible_items().nth(picker.selected).expect("a row");
+    assert_eq!(chosen.value, "a");
+    assert!(!picker.title.contains("loading"), "{}", picker.title);
+
+    let id = app.start_feed(PickerKind::Resume);
+    let stop_again = app.feed.as_ref().expect("started").cancelled();
+    assert!(
+        stop.load(std::sync::atomic::Ordering::Relaxed),
+        "the old feed was ended"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .expect("key");
+    assert!(
+        stop_again.load(std::sync::atomic::Ordering::Relaxed),
+        "Esc stops the reading"
+    );
+    app.take_rows(id, vec![row("late")], true, None);
+    assert!(app.picker.is_none(), "a late row does not reopen anything");
 }
 
 #[test]
@@ -2959,6 +3044,40 @@ fn editor_text_trims_at_most_one_line_ending() {
     assert_eq!(app.input, "crlf");
 }
 
+/// While a turn holds the agent, Enter hands it the message instead of
+/// holding it for the end: the agent reads it at its next step, and the screen
+/// says so both times. A pending approval never sees it: Enter goes to the
+/// dialog then, as before.
+#[test]
+fn a_message_typed_during_a_turn_goes_to_the_turn_and_is_marked_read() {
+    let mut app = app();
+    app.status.busy = true;
+    let inbox = Arc::new(crate::tools::subagent_tasks::Inbox::default());
+    app.steer = Some(Arc::clone(&inbox));
+    type_str(&mut app, "also update the docs");
+    assert!(press(&mut app, KeyCode::Enter).is_none());
+    assert!(app.message_queue.is_empty(), "not held for the turn's end");
+    assert!(
+        matches!(
+            app.transcript.last(),
+            Some(TranscriptItem::Notice(n)) if n.contains("queued") && n.contains("next step")
+        ),
+        "the screen says it waits, and until when"
+    );
+    assert_eq!(inbox.take_user(), ["also update the docs"]);
+
+    app.handle_agent_event(AgentEvent::UserMessageRead(
+        "also update the docs\nand the changelog".to_string(),
+    ));
+    assert!(
+        matches!(
+            app.transcript.last(),
+            Some(TranscriptItem::Notice(n)) if n == "read: also update the docs"
+        ),
+        "and says when the agent has read it"
+    );
+}
+
 #[test]
 fn busy_submit_queues_the_message() {
     let mut app = app();
@@ -3938,6 +4057,39 @@ fn wheel_and_page_keys_drive_stick_to_bottom() {
 }
 
 #[test]
+fn page_keys_move_a_page_and_home_end_jump_while_nothing_is_typed() {
+    let mut app = app();
+    // 3000 rows past a 40-row viewport, following the tail.
+    app.transcript.measured(3000, 40);
+
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(app.transcript.scroll, 3000 - 38, "a page, less two rows");
+    press(&mut app, KeyCode::PageDown);
+    assert!(app.transcript.follow);
+
+    press(&mut app, KeyCode::Home);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    press(&mut app, KeyCode::End);
+    assert!(app.transcript.follow);
+    press_mod(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    press_mod(&mut app, KeyCode::End, KeyModifiers::CONTROL);
+    assert!(app.transcript.follow);
+
+    // With a draft, Home and End move along the line and leave the view.
+    type_str(&mut app, "hello");
+    press(&mut app, KeyCode::Home);
+    assert_eq!(app.cursor, 0);
+    assert!(app.transcript.follow);
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.cursor, 5);
+    // The Ctrl versions still scroll, and the draft stays.
+    press_mod(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    assert_eq!(app.input, "hello");
+}
+
+#[test]
 fn esc_from_a_pane_lands_in_the_composer_in_one_press() {
     let mut app = app_with_panes(2);
     app.attach_pane(1);
@@ -4137,6 +4289,78 @@ fn the_composer_stays_live_while_attached() {
     assert_eq!(app.attached, Some(0));
 }
 
+/// The compact line of a turn, as drawn.
+fn summary(app: &App) -> String {
+    app.transcript
+        .shown()
+        .into_iter()
+        .find_map(|(_, item)| match item.as_ref() {
+            TranscriptItem::Notice(text) if text.starts_with('▸') => Some(text.clone()),
+            _ => None,
+        })
+        .expect("a turn summary")
+}
+
+fn edit(app: &mut App, name: &str, args: serde_json::Value) {
+    app.handle_agent_event(AgentEvent::ToolStarted {
+        name: name.to_string(),
+        args,
+    });
+    app.handle_agent_event(AgentEvent::ToolFinished {
+        name: name.to_string(),
+        output: crate::tools::ToolOutput::ok("ok"),
+    });
+}
+
+/// One edited file is named, however many calls touched it. More than one is
+/// a count of files, not of calls.
+#[test]
+fn the_summary_names_the_one_file_a_turn_edited() {
+    let mut app = app();
+    app.transcript.set_compact(true);
+    app.transcript.user("fix it".to_string(), Vec::new());
+    let args = serde_json::json!({ "path": "src/main.rs", "old_string": "a", "new_string": "b" });
+    edit(&mut app, "edit_file", args.clone());
+    assert_eq!(summary(&app), "▸ edited main.rs");
+    edit(&mut app, "edit_file", args);
+    assert_eq!(summary(&app), "▸ edited main.rs");
+    edit(
+        &mut app,
+        "write_file",
+        serde_json::json!({ "path": "notes.md", "content": "x" }),
+    );
+    assert_eq!(summary(&app), "▸ edited 2 files");
+}
+
+/// Esc on a running command is the user's doing, so the summary does not
+/// call it a failure. A command that failed by itself still is one.
+#[test]
+fn a_command_the_user_stopped_is_not_counted_as_failed() {
+    let mut app = app();
+    app.transcript.set_compact(true);
+    app.transcript.user("build".to_string(), Vec::new());
+    let run = |app: &mut App, stop: bool| {
+        app.status.busy = true;
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "execute".to_string(),
+            args: serde_json::json!({ "command": "sleep 600" }),
+        });
+        if stop {
+            let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            let action = app.handle_event(Event::Key(key)).expect("key handled");
+            assert!(matches!(action, Some(AppAction::Interrupt)));
+        }
+        app.handle_agent_event(AgentEvent::ToolFinished {
+            name: "execute".to_string(),
+            output: crate::tools::ToolOutput::error("killed"),
+        });
+    };
+    run(&mut app, true);
+    assert_eq!(summary(&app), "▸ ran 1 command · 1 stopped");
+    run(&mut app, false);
+    assert_eq!(summary(&app), "▸ ran 2 commands · 1 failed · 1 stopped");
+}
+
 #[test]
 fn activity_reports_the_tool_in_flight_then_the_last_message() {
     let mut app = app_with_panes(1);
@@ -4258,6 +4482,7 @@ fn themed_fixture() -> App {
             timestamp: chrono::Utc::now(),
             message: ChatMessage::user("show me the theme"),
             system_note: false,
+            keeps: None,
         }),
     ]);
 
@@ -5374,6 +5599,7 @@ fn open_permission(
         }),
         gate,
     });
+    app.permission_prompts.last_mut().unwrap().arm();
     rx
 }
 
@@ -5417,6 +5643,10 @@ fn escape_refuses_the_prompt_and_two_prompts_queue() {
         1,
         "the second is on screen now"
     );
+    // It came up under keys that were meant for the first one.
+    press(&mut app, KeyCode::Enter);
+    assert!(second.try_recv().is_err(), "a fresh prompt waits for quiet");
+    app.permission_prompts[0].arm();
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         second.try_recv(),

@@ -12,6 +12,8 @@ use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
+mod long_runs;
+
 /// Temp project dir removed on drop.
 struct TempDir(PathBuf);
 
@@ -844,8 +846,10 @@ async fn empty_completions_are_retried_three_times() {
     assert_eq!(provider.requests.lock().unwrap().len(), 4);
 }
 
+/// A reply with nothing in it is not a finished task. It used to end the turn
+/// as `Completed`, and a headless run exited 0 on no answer at all.
 #[tokio::test]
-async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
+async fn an_empty_completion_that_stays_empty_fails_the_turn() {
     let (mut agent, provider, _tmp) = test_agent(vec![
         vec![final_chunk("")],
         vec![final_chunk("")],
@@ -854,14 +858,21 @@ async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
     ]);
 
     let (tx, mut rx) = mpsc::channel(64);
-    let reason = agent.run_turn("hi", tx).await.expect("turn ok");
-    assert_eq!(reason, DoneReason::Completed);
+    let err = agent
+        .run_turn("hi", tx)
+        .await
+        .expect_err("no answer is not an answer");
+    assert!(format!("{err:#}").contains("empty response"), "{err:#}");
 
     let (text, errors, _notices) = drain_events(&mut rx);
     assert!(text.is_empty());
-    assert!(
-        errors.iter().any(|e| e.contains("empty response")),
-        "visible notice emitted: {errors:?}"
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("empty response"))
+            .count(),
+        1,
+        "said once: {errors:?}"
     );
 
     assert_eq!(
@@ -2533,9 +2544,10 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
     for i in 0..13 {
         agent.history.push(ChatMessage::user(format!("filler {i}")));
     }
-    // Threshold just above the current size: crossed only once the 5k
-    // tool result lands, so the compaction must happen mid-turn.
-    let base: usize = agent.history.iter().map(|m| m.text().len()).sum();
+    // Threshold just above the current size (the system prompt is not part
+    // of the measure): crossed only once the 5k tool result lands, so the
+    // compaction must happen mid-turn.
+    let base: usize = agent.history[1..].iter().map(|m| m.text().len()).sum();
     agent.config.compact_threshold_bytes = base + 1_000;
 
     let (tx, _rx) = mpsc::channel(256);
@@ -3207,6 +3219,160 @@ async fn drain_finished_notifications_reports_and_persists_once() {
     );
 }
 
+/// Runs do not nest. A subagent's tools are scoped from the registry the spawn
+/// tool was built over, which never holds the spawn tool itself, so a subagent
+/// that calls it anyway gets an error and starts nothing. A surface therefore
+/// never has a run inside a run to draw.
+#[tokio::test]
+async fn a_subagent_cannot_start_a_subagent() {
+    let tmp = TempDir::new();
+    let sub_provider = ScriptedProvider::new(vec![
+        vec![tool_call_chunk(
+            "spawn_subagent",
+            json!({"subagent": "worker", "task": "go deeper"}),
+        )],
+        vec![final_chunk("did it myself")],
+    ]);
+    let sub_hooks = Arc::new(HookEngine::new(
+        Vec::new(),
+        tmp.0.clone(),
+        "sub-session".to_string(),
+    ));
+    let spawn_tool = subagent::SpawnSubagentTool::new(
+        subagent::builtin_configs(),
+        Arc::clone(&sub_provider) as _,
+        Arc::new(ToolRegistry::new()),
+        sub_hooks,
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(spawn_tool));
+    let (mut agent, _provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk(
+                "spawn_subagent",
+                json!({"subagent": "worker", "task": "dig"}),
+            )],
+            vec![final_chunk("done")],
+        ],
+        Vec::new(),
+        registry,
+    );
+
+    let (tx, mut rx) = mpsc::channel(256);
+    agent.run_turn("delegate this", tx).await.expect("turn ok");
+    let (mut started, mut reports) = (0, Vec::new());
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::SubagentRunStarted { .. } => started += 1,
+            AgentEvent::SubagentRunDone { output, .. } => reports.push(output),
+            _ => {}
+        }
+    }
+    assert_eq!(started, 1, "the nested call started no run of its own");
+    assert_eq!(reports, ["did it myself"]);
+    assert_eq!(
+        sub_provider.requests.lock().unwrap().len(),
+        2,
+        "the subagent was told the call failed and went on"
+    );
+}
+
+/// A tool call during which the user types a message.
+struct TypedMeanwhile;
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for TypedMeanwhile {
+    fn name(&self) -> &str {
+        "slow_work"
+    }
+
+    fn description(&self) -> &str {
+        "Work the user types during (test tool)."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(
+        &self,
+        _args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        ctx.inbox.push(
+            crate::tools::subagent_tasks::FROM_USER,
+            "also update the docs",
+        );
+        Ok(ToolOutput::ok("the work's result"))
+    }
+}
+
+#[tokio::test]
+async fn a_message_typed_mid_turn_is_read_at_the_next_step_after_the_tool_result() {
+    let tmp = TempDir::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(TypedMeanwhile));
+    let (mut agent, provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk("slow_work", json!({}))],
+            vec![final_chunk("docs too, then")],
+        ],
+        Vec::new(),
+        registry,
+    );
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("fix the bug", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    let mut read = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UserMessageRead(text) = event {
+            read.push(text);
+        }
+    }
+    assert_eq!(
+        read,
+        ["also update the docs"],
+        "said once, when it was read"
+    );
+
+    // The second request carries the tool's result and then the message, as
+    // the user's own words rather than a note about them.
+    let requests = provider.requests.lock().unwrap();
+    let last: Vec<(Role, String)> = requests[1]
+        .messages
+        .iter()
+        .rev()
+        .take(2)
+        .map(|m| (m.role, m.text()))
+        .collect();
+    assert_eq!(last[0], (Role::User, "also update the docs".to_string()));
+    assert_eq!(last[1].0, Role::Tool);
+    assert!(last[1].1.contains("the work's result"), "{last:?}");
+    assert!(agent.inbox().take_user().is_empty(), "read exactly once");
+}
+
+#[tokio::test]
+async fn a_message_the_turn_ended_too_soon_to_read_waits_for_the_surface() {
+    let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("done")]]);
+    let (tx, _rx) = mpsc::channel(64);
+    agent.run_turn("hello", tx).await.expect("turn ok");
+    // Typed while the last reply streamed: no step is left to read it.
+    agent
+        .inbox()
+        .push(crate::tools::subagent_tasks::FROM_USER, "one more thing");
+    let before = agent.history().len();
+    assert!(agent.drain_finished_notifications().is_empty());
+    assert_eq!(
+        agent.history().len(),
+        before,
+        "the idle drain must not file it as a note with no turn to answer it"
+    );
+    assert_eq!(agent.inbox().take_user(), ["one more thing"]);
+}
+
 #[tokio::test]
 async fn monitor_lines_and_agent_mail_reach_history_once() {
     let (mut agent, _provider, _tmp) = test_agent(vec![]);
@@ -3478,7 +3644,8 @@ async fn a_transient_stream_failure_emits_stream_retrying_then_recovers() {
 #[tokio::test]
 async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     // The summarization call streams an empty reply, which counts as a
-    // summary failure — the middle span is dropped instead.
+    // summary failure — the middle span is dropped instead, and a note in its
+    // place says so.
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("")]]);
     let extra = KEEP_RECENT + 5;
     for i in 0..extra {
@@ -3496,13 +3663,16 @@ async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     }
     assert!(outcome.describe().contains("truncation"));
 
-    assert_eq!(agent.history.len(), 1 + KEEP_RECENT);
+    assert_eq!(agent.history.len(), 2 + KEEP_RECENT);
+    let note = agent.history[1].text();
     assert!(
-        agent
-            .history
-            .iter()
-            .all(|m| !m.text().contains("[Compacted progress summary]")),
-        "no summary note on the fallback path"
+        note.starts_with(
+            "[Compacted progress summary]\n[No summary could be written (empty summary)"
+        ) && note.contains(&format!(
+            "{} earlier messages were dropped",
+            before - 1 - KEEP_RECENT
+        )),
+        "the fallback path marks what it dropped: {note}"
     );
     assert_eq!(agent.history[0].role, Role::System);
     assert_eq!(
@@ -3523,9 +3693,10 @@ async fn rolling_summarization_chains_oversized_spans_through_chunk_summaries() 
         vec![final_chunk("summary of part one")],
         vec![final_chunk("summary of everything")],
     ]);
-    // One middle message larger than a single summarization chunk, made of
-    // multibyte characters so the split must respect char boundaries.
-    agent.history.push(ChatMessage::user("é".repeat(15_000)));
+    // One middle message larger than a single summarization chunk (the byte
+    // ceiling, with no window known), made of multibyte characters so the
+    // split must respect char boundaries.
+    agent.history.push(ChatMessage::user("é".repeat(30_000)));
     for i in 0..KEEP_RECENT {
         agent.history.push(ChatMessage::user(format!("tail {i}")));
     }
@@ -4878,3 +5049,5 @@ async fn genie_routes_skills_only_and_chat_is_never_routed() {
             .starts_with(prompts::GENIE_SYSTEM_PROMPT)
     );
 }
+
+mod context_limits;
