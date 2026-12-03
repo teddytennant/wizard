@@ -6,6 +6,7 @@
 
 pub mod commands;
 pub mod export;
+pub mod flags;
 pub mod mock;
 pub mod procs;
 pub mod quiet;

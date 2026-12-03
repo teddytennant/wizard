@@ -1,134 +1,69 @@
 //! `jcodew`: jcode's terminal UI on the wizard backend.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Look};
 use agent_core::Request;
 use anyhow::{Context, Result};
-use jcodew::app::{self, App, AppOpts, Msg, VERSION};
+use jcodew::app::{self, App, AppOpts, Msg};
 use tokio::sync::mpsc::unbounded_channel;
 use tuikit::term::{TermGuard, TermOptions};
 
-const HELP: &str = "Wizard (jcode look)
-
-Usage: wizard-ui-jcode [OPTIONS] [PROMPT]
-       jcodew [OPTIONS] [PROMPT]
-
-Arguments:
-  [PROMPT]                       Initial prompt for the interactive session
-
-Options:
-  -c, --continue                 Continue the most recent session for the current directory
-  -C, --cwd <CWD>                Working directory
-  -m, --model <MODEL>            Model id or name, as `/model` lists them
-      --reasoning-effort <LEVEL> Reasoning effort (alias: --effort)
-      --resume [<SESSION_ID>]    Resume a session by id, or pick one if omitted
-  -h, --help                     Print help
-  -v, --version                  Print version
-
-Not supported because wizard cannot back them: --provider, --provider-profile, --ssh,
---socket, --tools, --tool-profile and the subcommands.
-
-Environment:
-  JCODEW_BACKEND=mock            Scripted backend, no model calls
-  JCODEW_STATE_DIR               Where prompt history is kept
-  JCODEW_WIZARD_BIN              Path to the wizard binary
-";
+const LOOK: Look = Look {
+    name: "jcode",
+    takes: &[
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--effort",
+        "--cwd",
+    ],
+    extras: &[],
+    aliases: &[],
+    ignored: &["--no-update", "--no-selfdev", "--quiet"],
+    ignored_value: &[],
+    // jcode has these and a look on wizard cannot honour them
+    refused: &[
+        "--provider",
+        "--provider-profile",
+        "--ssh",
+        "--socket",
+        "--tools",
+        "--tool-profile",
+        "--disabled-tools",
+        "--mcp-tools",
+        "--remote-working-dir",
+    ],
+    env: "  JCODEW_BACKEND=mock   Scripted backend, no model calls
+  JCODEW_STATE_DIR      Where prompt history is kept
+  JCODEW_WIZARD_BIN     Path to the wizard binary
+",
+};
 
 enum Parsed {
     Run(Box<AppOpts>),
     Exit(String),
 }
 
-/// Flags jcode has that a look on wizard cannot honour: refused rather than ignored.
-const UNSUPPORTED: &[&str] = &[
-    "-p",
-    "--provider",
-    "--provider-profile",
-    "--ssh",
-    "--socket",
-    "--tools",
-    "--tool-profile",
-    "--disabled-tools",
-    "--mcp-tools",
-    "--remote-working-dir",
-];
-
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut cwd: Option<PathBuf> = None;
-    let mut it = args.into_iter().peekable();
-    let mut prompt: Vec<String> = Vec::new();
-    let mut rest = false;
-    while let Some(a) = it.next() {
-        if rest || !a.starts_with('-') || a == "-" {
-            prompt.push(a);
-            continue;
-        }
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
-            _ => (a.clone(), None),
-        };
-        let mut value = |name: &str| -> Result<String, String> {
-            match inline.clone() {
-                Some(v) => Ok(v),
-                None => it.next().ok_or_else(|| format!("{name} needs a value")),
-            }
-        };
-        match flag.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-v" | "-V" | "--version" => {
-                return Ok(Parsed::Exit(format!("wizard-ui-jcode {VERSION}")))
-            }
-            "-c" | "--continue" => o.continue_latest = true,
-            "-r" | "--resume" => match inline {
-                Some(v) => o.resume = Some(v),
-                None => match it.peek() {
-                    Some(n) if !n.starts_with('-') && n.len() >= 8 && !n.contains(' ') => {
-                        o.resume = it.next();
-                    }
-                    _ => o.pick_session = true,
-                },
-            },
-            "-C" | "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
-            "-m" | "--model" => o.model = Some(value("--model")?),
-            "--reasoning-effort" | "--effort" => o.effort = Some(value("--reasoning-effort")?),
-            "--no-update" | "--no-selfdev" | "--quiet" => {}
-            "--" => rest = true,
-            f if UNSUPPORTED.contains(&f) => {
-                return Err(format!(
-                    "{f} is not supported by wizard, so jcodew has no way to honour it"
-                ))
-            }
-            f => return Err(format!("unknown option {f}\n\n{HELP}")),
-        }
-    }
-    o.prompts = if prompt.is_empty() {
-        Vec::new()
-    } else {
-        vec![prompt.join(" ")]
+    let f = match flags::parse(&LOOK, args)? {
+        flags::Parsed::Run(f) => f,
+        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
     };
-    let cwd = match cwd {
-        Some(c) => std::path::absolute(&c).map_err(|e| format!("bad directory: {e}"))?,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    if !cwd.is_dir() {
-        return Err(format!("not a directory: {}", cwd.display()));
-    }
-    o.cwd = cwd;
-    o.mock = std::env::var("JCODEW_BACKEND").is_ok_and(|v| v == "mock");
-    o.state_dir = match std::env::var_os("JCODEW_STATE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(s).join("jcodew"))
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/jcodew"))
-            }),
-    };
-    Ok(Parsed::Run(Box::new(o)))
+    let mock = std::env::var("JCODEW_BACKEND").is_ok_and(|v| v == "mock");
+    Ok(Parsed::Run(Box::new(AppOpts {
+        cwd: f.cwd()?,
+        continue_latest: f.continue_latest,
+        pick_session: f.resume_bare,
+        resume: f.resume.clone(),
+        model: f.model.clone(),
+        effort: f.effort.clone(),
+        prompts: f.task().into_iter().collect(),
+        mock,
+        state_dir: flags::state_dir("JCODEW_STATE_DIR", "jcodew", mock),
+    })))
 }
 
 async fn real_main(opts: AppOpts) -> Result<()> {
@@ -169,7 +104,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("jcodew: {e}");
+            eprintln!("wizard-ui-jcode: {e}");
             return ExitCode::from(2);
         }
     };
@@ -180,14 +115,14 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("jcodew: {e}");
+            eprintln!("wizard-ui-jcode: {e}");
             return ExitCode::FAILURE;
         }
     };
     match rt.block_on(real_main(opts)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("jcodew: {e:#}");
+            eprintln!("wizard-ui-jcode: {e:#}");
             ExitCode::FAILURE
         }
     }

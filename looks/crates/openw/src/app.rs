@@ -2262,7 +2262,7 @@ impl App {
                 // there is no viewer; say what happens instead of leaving a bare `/diff` bubble
                 self.toast(
                     Variant::Info,
-                    "openw has no diff viewer; this runs wizard's /diff",
+                    "this look has no diff viewer; this runs wizard's /diff",
                 );
                 self.send_prompt("/diff".into())
             }
@@ -2300,9 +2300,10 @@ impl App {
                 self.dialogs.push(dialogs::plugins::open(&ctx));
             }
             Action::InstallPlugin => self.dialogs.push(dialogs::plugins::install()),
-            Action::LockThemeMode => {
-                self.toast(Variant::Info, "openw has no automatic theme mode to lock")
-            }
+            Action::LockThemeMode => self.toast(
+                Variant::Info,
+                "this look has no automatic theme mode to lock",
+            ),
             Action::OpenDocs => self.toast(
                 Variant::Info,
                 "Docs: github.com/teddytennant/wizard/tree/main/docs",

@@ -1,178 +1,127 @@
 // OWNER: shared (arguments, runtime, terminal guard)
 //! `grokw`: Grok Build's terminal UI on the wizard backend.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Extra, Look};
 use agent_core::Request;
 use anyhow::{Context, Result};
-use grokw::app::{self, App, AppOpts, Msg, GROK_VERSION, VERSION};
+use grokw::app::{self, App, AppOpts, Msg};
 use grokw::term::TermGuard;
 use tokio::sync::mpsc::unbounded_channel;
 
-const HELP: &str = "Wizard (grok look)
-
-Usage: wizard-ui-grok [OPTIONS] [PROMPT]
-       grokw [OPTIONS] [PROMPT]
-
-Arguments:
-  [PROMPT]                       Initial prompt for the interactive session
-
-Options:
-  -c, --continue                 Continue the most recent session for the current directory
-      --cwd <CWD>                Working directory
-  -m, --model <MODEL>            Model id or name, as `/model` lists them
-      --reasoning-effort <LEVEL> Reasoning effort (alias: --effort)
-  -r, --resume [<SESSION_ID>]    Resume a session by id, or the most recent if omitted
-  -p, --single <PROMPT>          Single turn: print the response to stdout and exit
-      --permission-mode <MODE>   `plan` starts in plan mode; wizard has no other permission modes
-      --always-approve           Accepted; wizard already runs every tool without asking
-      --fullscreen               Accepted; grokw always uses the alternate screen
-  -h, --help                     Print help
-  -v, --version                  Print version
-
-      --no-alt-screen            Draw in the normal screen, full height, and leave the last
-                                 frame in the scrollback
-      --minimal                  A few live rows at the bottom; finished blocks go to the
-                                 terminal's own scrollback
-
-Not supported because wizard cannot back them: --worktree, --session-id, --agent, --agents,
---allow, --deny, --tools, --sandbox and the subcommands.
-
-Environment:
-  GROKW_BACKEND=mock             Scripted backend, no model calls
-  GROKW_STATE_DIR                Where prompt history and the tip cursor are kept
-  GROKW_WIZARD_BIN               Path to the wizard binary
-";
+const LOOK: Look = Look {
+    name: "grok",
+    takes: &[
+        "--print",
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--effort",
+        "--cwd",
+        "--permission-mode",
+        "--plan",
+    ],
+    extras: &[
+        Extra {
+            flag: "--no-alt-screen",
+            value: None,
+            help: "Draw in the normal screen, and leave the last frame in the scrollback",
+        },
+        Extra {
+            flag: "--minimal",
+            value: None,
+            help: "A few live rows at the bottom; finished blocks go to the terminal's scrollback",
+        },
+    ],
+    aliases: &[],
+    // Grok's own flags for what wizard already does
+    ignored: &[
+        "--always-approve",
+        "--fullscreen",
+        "--oauth",
+        "--debug",
+        "--verbatim",
+        "--no-plan",
+        "--no-subagents",
+        "--disable-web-search",
+    ],
+    ignored_value: &[],
+    // Grok has these and a clone on wizard cannot honour them
+    refused: &[
+        "-w",
+        "--worktree",
+        "--worktree-ref",
+        "--ref",
+        "-s",
+        "--session-id",
+        "--agent",
+        "--agents",
+        "--allow",
+        "--deny",
+        "--tools",
+        "--disallowed-tools",
+        "--sandbox",
+        "--fork-session",
+        "--restore-code",
+        "--json-schema",
+        "--output-format",
+        "--prompt-file",
+        "--prompt-json",
+        "--system-prompt-override",
+        "--rules",
+    ],
+    env: "  GROKW_BACKEND=mock   Scripted backend, no model calls
+  GROKW_STATE_DIR      Where prompt history and the tip cursor are kept
+  GROKW_WIZARD_BIN     Path to the wizard binary
+",
+};
 
 enum Parsed {
     Run(Box<AppOpts>, Option<String>),
     Exit(String),
 }
 
-/// Flags Grok has that a clone on wizard cannot honour: refused rather than ignored.
-const UNSUPPORTED: &[&str] = &[
-    "-w",
-    "--worktree",
-    "--worktree-ref",
-    "--ref",
-    "-s",
-    "--session-id",
-    "--agent",
-    "--agents",
-    "--allow",
-    "--deny",
-    "--tools",
-    "--disallowed-tools",
-    "--sandbox",
-    "--fork-session",
-    "--restore-code",
-    "--json-schema",
-    "--output-format",
-    "--prompt-file",
-    "--prompt-json",
-    "--system-prompt-override",
-    "--rules",
-];
-
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut single: Option<String> = None;
-    let mut cwd: Option<PathBuf> = None;
-    let mut it = args.into_iter().peekable();
-    let mut prompt: Vec<String> = Vec::new();
-    let mut rest = false;
-    while let Some(a) = it.next() {
-        if rest || !a.starts_with('-') || a == "-" {
-            prompt.push(a);
-            continue;
-        }
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
-            _ => (a.clone(), None),
-        };
-        let mut value = |name: &str| -> Result<String, String> {
-            match inline.clone() {
-                Some(v) => Ok(v),
-                None => it.next().ok_or_else(|| format!("{name} needs a value")),
-            }
-        };
-        match flag.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-v" | "--version" => {
-                return Ok(Parsed::Exit(format!(
-                    "wizard-ui-grok {VERSION} (grok look {GROK_VERSION})"
-                )))
-            }
-            "-c" | "--continue" => o.continue_latest = true,
-            "-r" | "--resume" => match inline {
-                Some(v) => o.resume = Some(v),
-                None => match it.peek() {
-                    Some(n) if !n.starts_with('-') && n.len() >= 8 && !n.contains(' ') => {
-                        o.resume = it.next();
-                    }
-                    _ => o.continue_latest = true,
-                },
-            },
-            "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
-            "-m" | "--model" => o.model = Some(value("--model")?),
-            "--reasoning-effort" | "--effort" => o.effort = Some(value("--reasoning-effort")?),
-            "-p" | "--single" => single = Some(value("--single")?),
-            "--permission-mode" => match value("--permission-mode")?.as_str() {
-                "plan" => o.plan = true,
-                "default" | "acceptEdits" | "dontAsk" | "bypassPermissions" | "auto" => {}
-                other => return Err(format!("unknown permission mode {other}")),
-            },
-            "--no-alt-screen" => o.screen = grokw::term::ScreenMode::Inline,
-            "--minimal" => o.screen = grokw::term::ScreenMode::Minimal,
-            "--always-approve"
-            | "--fullscreen"
-            | "--oauth"
-            | "--debug"
-            | "--verbatim"
-            | "--no-plan"
-            | "--no-subagents"
-            | "--disable-web-search" => {}
-            "--" => rest = true,
-            f if UNSUPPORTED.contains(&f) => {
-                return Err(format!(
-                    "{f} is not supported by wizard, so grokw has no way to honour it"
-                ))
-            }
-            f => return Err(format!("unknown option {f}\n\n{HELP}")),
-        }
-    }
-    if matches!(prompt.first().map(String::as_str), Some("version" | "v")) && prompt.len() == 1 {
-        return Ok(Parsed::Exit(format!(
-            "wizard-ui-grok {VERSION} (grok look {GROK_VERSION})"
-        )));
-    }
-    o.prompts = if prompt.is_empty() {
-        Vec::new()
-    } else {
-        vec![prompt.join(" ")]
+    let f = match flags::parse(&LOOK, args)? {
+        flags::Parsed::Run(f) => f,
+        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
     };
-    let cwd = match cwd {
-        Some(c) => std::path::absolute(&c).map_err(|e| format!("bad directory: {e}"))?,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    if !cwd.is_dir() {
-        return Err(format!("not a directory: {}", cwd.display()));
+    let task = f.task();
+    if f.print && task.is_none() {
+        return Err("--print needs a prompt".into());
     }
-    o.cwd = cwd;
-    o.mock = std::env::var("GROKW_BACKEND").is_ok_and(|v| v == "mock");
-    o.state_dir = match std::env::var_os("GROKW_STATE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(s).join("grokw"))
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/grokw"))
-            }),
+    let mock = std::env::var("GROKW_BACKEND").is_ok_and(|v| v == "mock");
+    let o = AppOpts {
+        cwd: f.cwd()?,
+        // a bare --resume is the latest session; this look has no picker
+        continue_latest: f.continue_latest || f.resume_bare,
+        resume: f.resume.clone(),
+        model: f.model.clone(),
+        effort: f.effort.clone(),
+        plan: f.plan,
+        prompts: if f.print {
+            Vec::new()
+        } else {
+            task.clone().into_iter().collect()
+        },
+        mock,
+        state_dir: flags::state_dir("GROKW_STATE_DIR", "grokw", mock),
+        screen: if f.has("--minimal") {
+            grokw::term::ScreenMode::Minimal
+        } else if f.has("--no-alt-screen") {
+            grokw::term::ScreenMode::Inline
+        } else {
+            grokw::term::ScreenMode::Fullscreen
+        },
+        ..AppOpts::default()
     };
-    Ok(Parsed::Run(Box::new(o), single))
+    Ok(Parsed::Run(
+        Box::new(o),
+        f.print.then(|| task.unwrap_or_default()),
+    ))
 }
 
 /// `-p`: send the prompt, print what the model said, exit. Tool calls run inside wizard.
@@ -259,7 +208,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("grokw: {e}");
+            eprintln!("wizard-ui-grok: {e}");
             return ExitCode::from(2);
         }
     };
@@ -270,7 +219,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("grokw: {e}");
+            eprintln!("wizard-ui-grok: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -281,7 +230,7 @@ fn main() -> ExitCode {
     match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("grokw: {e:#}");
+            eprintln!("wizard-ui-grok: {e:#}");
             ExitCode::FAILURE
         }
     }

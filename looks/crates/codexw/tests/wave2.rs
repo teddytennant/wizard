@@ -986,7 +986,7 @@ fn confirming_the_title_changes_what_the_terminal_shows() {
     );
     h.draw();
     let _ = std::fs::remove_dir_all(&home);
-    assert_eq!(h.screen.title, "proj | codexw");
+    assert_eq!(h.screen.title, "proj | wizard");
 }
 
 // ---- /keymap and the key table ------------------------------------------------------------------
@@ -1054,7 +1054,7 @@ fn keymap_tabs_search_and_the_remap_refusal() {
     assert!(
         h.screen
             .text()
-            .contains("■ Shortcuts cannot be remapped in codexw"),
+            .contains("■ Shortcuts cannot be remapped in this look"),
         "{}",
         h.screen.text()
     );

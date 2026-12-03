@@ -4,30 +4,39 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Extra, Look};
 use agent_core::{Backend, BackendHandle, Request};
 use runew::app::App;
 use runew::run::{self, Msg};
 use runew::termcap::Caps;
 use tokio::sync::mpsc::unbounded_channel;
 
-const HELP: &str = "wizard-ui-rune: Wizard in the terminal's own scrollback
-
-Usage: wizard-ui-rune [OPTIONS] [PROMPT]
-
-Options:
-      --cwd <DIR>        Working directory
-      --inline           Draw inline above the shell instead of on the whole screen
-  -r, --resume <ID>      Resume a session
-  -m, --model <MODEL>    Model id, as /model lists them
-  -h, --help             Print help
-  -V, --version          Print version
-
-Environment:
-  RUNEW_BACKEND=mock        Scripted backend, no model calls
+const LOOK: Look = Look {
+    name: "rune",
+    takes: &["--prompt", "--resume", "--model", "--cwd"],
+    extras: &[
+        Extra {
+            flag: "--inline",
+            value: None,
+            help: "Draw inline above the shell instead of on the whole screen",
+        },
+        // rune runs this in a Rex split
+        Extra {
+            flag: "--follow",
+            value: Some("SOCKET"),
+            help: "",
+        },
+    ],
+    aliases: &[],
+    ignored: &[],
+    ignored_value: &[],
+    refused: &[],
+    env: "  RUNEW_BACKEND=mock        Scripted backend, no model calls
   RUNEW_WIZARD_BIN          The wizard binary to run as `wizard acp`
   WIZARD_REDUCED_MOTION=1   Nothing moves
   NO_COLOR=1                No color, the glyphs still say everything
-";
+",
+};
 
 /// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "rune"`),
 /// `wizard --resume` comes back here with the newest session of the project; started on its
@@ -68,60 +77,22 @@ struct Opts {
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>, String> {
-    let mut cwd = None;
-    let mut follow = None;
-    let mut resume = None;
-    let mut model = None;
-    let mut inline_mode =
-        std::env::var_os("RUNEW_INLINE").is_some_and(|v| !v.is_empty() && v != "0");
-    let mut words = Vec::new();
-    let mut it = args.into_iter();
-    let mut rest = false;
-    while let Some(a) = it.next() {
-        if rest || !a.starts_with('-') || a == "-" {
-            words.push(a);
-            continue;
-        }
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
-            _ => (a.clone(), None),
-        };
-        let mut value = |name: &str| {
-            inline
-                .clone()
-                .or_else(|| it.next())
-                .ok_or(format!("{name} needs a value"))
-        };
-        match flag.as_str() {
-            "-h" | "--help" => return Ok(Err(HELP.to_string())),
-            "-V" | "--version" => {
-                return Ok(Err(format!("wizard-ui-rune {}", env!("CARGO_PKG_VERSION"))))
-            }
-            "--cwd" => cwd = Some(PathBuf::from(value("--cwd")?)),
-            "--inline" => inline_mode = true,
-            // not in the help: rune runs this in a Rex split
-            "--follow" => follow = Some(PathBuf::from(value("--follow")?)),
-            "-r" | "--resume" => resume = Some(value("--resume")?),
-            "-m" | "--model" => model = Some(value("--model")?),
-            "--" => rest = true,
-            f => return Err(format!("unknown option {f}\n\n{HELP}")),
-        }
-    }
-    let cwd = match cwd {
-        Some(c) => std::path::absolute(&c).map_err(|e| format!("bad directory: {e}"))?,
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    let f = match flags::parse(&LOOK, args)? {
+        flags::Parsed::Run(f) => f,
+        flags::Parsed::Exit(text) => return Ok(Err(text)),
     };
-    if !cwd.is_dir() {
-        return Err(format!("not a directory: {}", cwd.display()));
+    if f.resume_bare {
+        return Err("--resume needs a session id".into());
     }
     Ok(Ok(Opts {
-        cwd,
-        follow,
-        resume,
-        model,
-        prompt: (!words.is_empty()).then(|| words.join(" ")),
+        cwd: f.cwd()?,
+        follow: f.extra("--follow").map(PathBuf::from),
+        resume: f.resume.clone(),
+        model: f.model.clone(),
+        prompt: f.task(),
         mock: std::env::var("RUNEW_BACKEND").as_deref() == Ok("mock"),
-        inline: inline_mode,
+        inline: f.has("--inline")
+            || std::env::var_os("RUNEW_INLINE").is_some_and(|v| !v.is_empty() && v != "0"),
         // wizard sets every look's variable when it starts one; a person sets only this one
         by_wizard: ["RUNEW_WIZARD_BIN", "CLAUDEW_WIZARD_BIN"]
             .iter()
