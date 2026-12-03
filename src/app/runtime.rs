@@ -355,7 +355,7 @@ pub async fn run_tui(
         let notify = events.sender();
         tokio::spawn(async move {
             while let Some(message) = messages.recv().await {
-                if notify.send(Event::PiMessage(message)).await.is_err() {
+                if notify.send(Event::Pi(message)).await.is_err() {
                     break;
                 }
             }
@@ -799,8 +799,13 @@ pub async fn run_tui(
             app.provider_health_error = Some(err);
             continue;
         }
-        if let Event::PiMessage(message) = event {
-            app.queue_prompt_turn(message);
+        if let Event::Pi(item) = event {
+            match item {
+                crate::pi_plugins::ext::ToUser::Message(message) => app.queue_prompt_turn(message),
+                crate::pi_plugins::ext::ToUser::Ask(questions, gate) => {
+                    app.handle_agent_event(AgentEvent::Interview { questions, gate });
+                }
+            }
             continue;
         }
 

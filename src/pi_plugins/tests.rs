@@ -760,16 +760,64 @@ async fn a_crashed_pi_extension_errors_and_its_tool_call_hook_fails_closed() {
     assert!(reason.unwrap().contains("exited"));
 }
 
+/// One test owns the process-wide inbox, so no other test sees it.
 #[tokio::test]
-async fn send_user_message_reaches_the_inbox() {
-    let Some(entry) = pi_example("send-user-message.ts") else {
+async fn messages_and_dialogs_reach_the_tui_inbox() {
+    let (Some(send), Some(gate)) = (
+        pi_example("send-user-message.ts"),
+        pi_example("permission-gate.ts"),
+    ) else {
         return;
     };
-    let (inbox, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let (inbox, mut asked) = tokio::sync::mpsc::unbounded_channel();
     ext::set_inbox(inbox);
-    let ext = ext::start_for_test("send-test", &entry).await.unwrap();
-    ext.request(serde_json::json!({"method": "command", "name": "ask", "args": "hi there"}))
+
+    let sender = ext::start_for_test("send-test", &send).await.unwrap();
+    sender
+        .request(serde_json::json!({"method": "command", "name": "ask", "args": "hi there"}))
         .await
         .unwrap();
-    assert_eq!(messages.recv().await.unwrap(), "hi there");
+    assert!(matches!(asked.recv().await, Some(ext::ToUser::Message(m)) if m == "hi there"));
+
+    // permission-gate asks with ctx.ui.select before a dangerous command.
+    let gate = ext::start_for_test("gate-test", &gate).await.unwrap();
+    ext::scope_for_test(vec![gate]);
+    let call = serde_json::json!({"tool_name": "execute", "args": {"command": "sudo ls"}});
+    for (answer, blocked) in [("Yes", false), ("No", true)] {
+        let fired = ext::fire("tool_call", &call);
+        let reply = async {
+            let Some(ext::ToUser::Ask(questions, gate)) = asked.recv().await else {
+                panic!("no dialog");
+            };
+            assert!(questions[0].question.contains("sudo ls"));
+            assert_eq!(questions[0].options, ["Yes", "No"]);
+            gate.claim()
+                .unwrap()
+                .send(Some(vec![answer.to_string()]))
+                .unwrap();
+        };
+        let (fired, ()) = tokio::join!(fired, reply);
+        assert_eq!(
+            matches!(fired, Ok(ext::Fired::Block(_))),
+            blocked,
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn append_entry_state_is_kept_per_session() {
+    let Some(entry) = pi_example("counter.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("counter-test", &entry).await.unwrap();
+    let count = |session: &str| {
+        ext.request(serde_json::json!(
+            {"method": "command", "name": "count", "args": "", "session": session}
+        ))
+    };
+    assert_eq!(count("a").await.unwrap()["notes"][0], "ran 1 times");
+    assert_eq!(count("a").await.unwrap()["notes"][0], "ran 2 times");
+    assert_eq!(count("b").await.unwrap()["notes"][0], "ran 1 times");
+    assert_eq!(count("a").await.unwrap()["notes"][0], "ran 3 times");
 }

@@ -324,7 +324,7 @@ impl HookEngine {
         self.policy.write().unwrap().mode = mode;
     }
 
-    fn session_id(&self) -> String {
+    pub(crate) fn session_id(&self) -> String {
         self.session_id.lock().unwrap().clone()
     }
 

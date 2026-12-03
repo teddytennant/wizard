@@ -2789,7 +2789,7 @@ impl App {
             | Event::McpConnected { .. }
             | Event::ProviderHealthFailed(_)
             | Event::StarterPrompts(_)
-            | Event::PiMessage(_)
+            | Event::Pi(_)
             | Event::BtwFinished
             | Event::PluginsChanged(_)
             | Event::GoalCritiqued { .. }

@@ -3,13 +3,18 @@
 // The extension's default export gets a shim of pi's ExtensionAPI. Wizard and
 // this process talk in JSON lines: one `{ready, tools, commands, events}` line
 // after the factory returns, then `{id, method, ...}` requests answered by
-// `{id, result}` or `{id, error}`. Anything Wizard does not support throws a
-// message naming the call. Stdout is the protocol, so console output goes to
-// stderr, which Wizard logs.
+// `{id, result}` or `{id, error}`. The extension's side can also send
+// `{message}` (pi.sendUserMessage) and `{dialog, question, options}`, which
+// Wizard answers with `{dialog, answer}`. Anything Wizard does not support
+// throws a message naming the call. Stdout is the protocol, so console output
+// goes to stderr, which Wizard logs.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { register } from "node:module";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -106,17 +111,44 @@ register(`data:text/javascript,${encodeURIComponent(RESOLVE)}`);
 
 // Lines from ctx.ui.notify, per request, so concurrent calls keep their own.
 const notes = new AsyncLocalStorage();
+// Dialogs go to the TUI's question modal; a dismissed one answers null.
+const hasUI = process.env.WIZARD_PI_UI === "1";
+const waiting = new Map();
+let nextDialog = 1;
+function ask(question, options) {
+	if (!hasUI) throw new Error("ctx.ui dialogs need Wizard's TUI; check ctx.hasUI first");
+	const dialog = nextDialog++;
+	send({ dialog, question: String(question), options: options.map(String) });
+	return new Promise((resolve) => waiting.set(dialog, resolve));
+}
+
 const ui = strict("ctx.ui", {
 	notify: (text) => (notes.getStore() ?? { push: console.error }).push(String(text)),
-	// No-ops in pi's own JSON mode, which is how Wizard runs extensions.
+	select: async (title, options) => (await ask(title, options)) ?? undefined,
+	confirm: async (title, message) => (await ask(message ? `${title}\n${message}` : title, ["Yes", "No"])) === "Yes",
+	input: async (title) => (await ask(title, [])) ?? undefined,
+	// Wizard has nowhere to show these, as pi has none in its JSON mode.
 	setStatus() {},
 	setWidget() {},
 	setTitle() {},
 	setWorkingMessage() {},
 });
+// pi.appendEntry entries, one JSON line each, in a file per Wizard session.
+let session = process.env.WIZARD_PI_SESSION ?? "";
+const entriesFile = () =>
+	session && process.env.WIZARD_PI_ENTRIES ? join(process.env.WIZARD_PI_ENTRIES, `${session.replace(/[^\w.-]/g, "_")}.jsonl`) : null;
+function entries() {
+	try {
+		return readFileSync(entriesFile(), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	} catch {
+		return [];
+	}
+}
+const sessionManager = strict("ctx.sessionManager", { getEntries: entries, getBranch: entries, getSessionId: () => session });
+
 // A message sent mid-turn queues behind it, so the agent is "idle" for this.
 const context = () =>
-	strict("ctx", { cwd: process.cwd(), mode: "json", hasUI: false, ui, signal: undefined, isIdle: () => true });
+	strict("ctx", { cwd: process.cwd(), mode: hasUI ? "rpc" : "json", hasUI, ui, sessionManager, signal: undefined, isIdle: () => true });
 
 const handlers = new Map();
 const tools = new Map();
@@ -140,6 +172,13 @@ const pi = strict("pi", {
 	registerMessageRenderer: () => ignored.add("registerMessageRenderer"),
 	registerEntryRenderer: () => ignored.add("registerEntryRenderer"),
 	registerToolRenderer: () => ignored.add("registerToolRenderer"),
+	appendEntry(customType, data) {
+		const file = entriesFile();
+		if (!file) throw new Error("pi.appendEntry() needs a Wizard session");
+		mkdirSync(process.env.WIZARD_PI_ENTRIES, { recursive: true });
+		const entry = { type: "custom", customType, data, id: randomUUID(), timestamp: new Date().toISOString() };
+		appendFileSync(file, `${JSON.stringify(entry)}\n`);
+	},
 	// Wizard queues it as the user's next message.
 	sendUserMessage: (content) => send({ message: typeof content === "string" ? content : text(content) }),
 	exec: (command, args = [], options = {}) =>
@@ -255,8 +294,18 @@ async function lifecycle(name, fields) {
 await lifecycle("session_start", { reason: "startup" });
 
 createInterface({ input: process.stdin })
-	.on("line", (line) => {
+	.on("line", async (line) => {
 		const request = JSON.parse(line);
+		if (request.dialog) {
+			waiting.get(request.dialog)?.(request.answer ?? undefined);
+			waiting.delete(request.dialog);
+			return;
+		}
+		// A new Wizard session (/clear, /resume) is a new pi session too.
+		if (request.session && request.session !== session) {
+			session = request.session;
+			await lifecycle("session_start", { reason: "resume" });
+		}
 		const lines = [];
 		notes
 			.run(lines, () => handle(request))

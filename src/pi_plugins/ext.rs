@@ -20,6 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::oneshot;
 
+use crate::agent::{InterviewGate, InterviewQuestion};
 use crate::commands::PluginCommand;
 use crate::hooks::{Handler, HookEvent, HookSpec, Origin};
 use crate::kernel::{Ctx, Kernel, Plugin, PluginId, PluginManifest, PluginSource};
@@ -75,19 +76,29 @@ pub struct Extension {
     /// `<package>/<entry>`, for messages.
     name: String,
     ready: Ready,
-    stdin: tokio::sync::Mutex<ChildStdin>,
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     calls: Arc<Mutex<Calls>>,
     next: AtomicU64,
 }
 
 impl Extension {
     /// Start `node host.mjs <entry>` in `cwd` and wait for its `ready` line.
-    pub async fn start(name: &str, entry: &Path, host: &Path, cwd: &Path) -> Result<Arc<Self>> {
+    /// `entries` is where `pi.appendEntry` writes.
+    pub async fn start(
+        name: &str,
+        entry: &Path,
+        host: &Path,
+        cwd: &Path,
+        entries: &Path,
+    ) -> Result<Arc<Self>> {
         let mut child = Command::new("node")
             .arg(host)
             .arg(entry)
             .current_dir(cwd)
             .env("NODE_NO_WARNINGS", "1")
+            .env("WIZARD_PI_UI", if has_inbox() { "1" } else { "0" })
+            .env("WIZARD_PI_SESSION", session().unwrap_or_default())
+            .env("WIZARD_PI_ENTRIES", entries)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -133,6 +144,8 @@ impl Extension {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let shared = calls.clone();
         let label = name.to_string();
+        let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
+        let answers = stdin.clone();
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(reply) = serde_json::from_str::<Value>(&line) else {
@@ -140,7 +153,26 @@ impl Extension {
                     continue;
                 };
                 if let Some(message) = reply.get("message").and_then(Value::as_str) {
-                    deliver(&label, message);
+                    if !to_user(ToUser::Message(message.to_string())) {
+                        tracing::warn!(
+                            "pi extension {label} called pi.sendUserMessage, which only the \
+                             TUI delivers; dropped: {message}"
+                        );
+                    }
+                    continue;
+                }
+                if let Some(dialog) = reply.get("dialog").and_then(Value::as_u64) {
+                    let question = InterviewQuestion {
+                        question: reply["question"].as_str().unwrap_or_default().to_string(),
+                        options: serde_json::from_value(reply["options"].clone())
+                            .unwrap_or_default(),
+                    };
+                    let answers = answers.clone();
+                    tokio::spawn(async move {
+                        let answer = ask(question).await;
+                        let line = format!("{}\n", json!({ "dialog": dialog, "answer": answer }));
+                        let _ = answers.lock().await.write_all(line.as_bytes()).await;
+                    });
                     continue;
                 }
                 let Some(id) = reply.get("id").and_then(Value::as_u64) else {
@@ -184,7 +216,7 @@ impl Extension {
         Ok(Arc::new(Self {
             name: name.to_string(),
             ready,
-            stdin: tokio::sync::Mutex::new(stdin),
+            stdin,
             calls,
             next: AtomicU64::new(1),
         }))
@@ -194,6 +226,11 @@ impl Extension {
     async fn call(&self, mut request: Value) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         request["id"] = json!(id);
+        if request.get("session").is_none()
+            && let Some(session) = session()
+        {
+            request["session"] = json!(session);
+        }
         let (tx, rx) = oneshot::channel();
         {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -223,23 +260,53 @@ impl Extension {
 
 static RUNNING: Mutex<Vec<Arc<Extension>>> = Mutex::new(Vec::new());
 
-/// Where `pi.sendUserMessage` goes: the TUI's message queue, once it has
-/// [`set_inbox`]ed one.
-static INBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> = Mutex::new(None);
+/// What an extension asks of the person at the TUI.
+#[derive(Debug)]
+pub enum ToUser {
+    /// `pi.sendUserMessage`: queue it as their next message.
+    Message(String),
+    /// A `ctx.ui` dialog, answered through the question modal.
+    Ask(Vec<InterviewQuestion>, InterviewGate),
+}
 
-/// Send every extension's `pi.sendUserMessage` to `inbox`.
-pub fn set_inbox(inbox: tokio::sync::mpsc::UnboundedSender<String>) {
+/// The TUI's end of [`ToUser`], once it has [`set_inbox`]ed one.
+static INBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<ToUser>>> = Mutex::new(None);
+
+/// Send extensions' messages and dialogs to `inbox`. Extensions started
+/// afterwards are told they have a UI (`ctx.hasUI`).
+pub fn set_inbox(inbox: tokio::sync::mpsc::UnboundedSender<ToUser>) {
     *INBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(inbox);
 }
 
-fn deliver(extension: &str, message: &str) {
+fn has_inbox() -> bool {
+    INBOX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
+/// False when there is no TUI to take it.
+fn to_user(item: ToUser) -> bool {
     let inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if inbox.is_none_or(|inbox| inbox.send(message.to_string()).is_err()) {
-        tracing::warn!(
-            "pi extension {extension} called pi.sendUserMessage, which only the TUI \
-             delivers; dropped: {message}"
-        );
+    inbox.is_some_and(|inbox| inbox.send(item).is_ok())
+}
+
+/// Put one question to the user. `None` when it was dismissed or skipped.
+async fn ask(question: InterviewQuestion) -> Option<String> {
+    let (gate, wait) = InterviewGate::open();
+    if !to_user(ToUser::Ask(vec![question], gate)) {
+        return None;
     }
+    let answers = wait.await.ok().flatten()?;
+    answers
+        .into_iter()
+        .next()
+        .filter(|answer| !answer.is_empty())
+}
+
+/// The session the extensions' `pi.appendEntry` entries belong to.
+fn session() -> Option<String> {
+    crate::hooks::ambient().map(|engine| engine.session_id())
 }
 
 fn running() -> Vec<Arc<Extension>> {
@@ -314,9 +381,10 @@ pub async fn ensure() -> Vec<String> {
         return vec![format!("couldn't write {}: {err}", host.display())];
     }
     let root = kernel.project_root().to_path_buf();
+    let entries = home.join("pi-entries");
     let started = futures_util::future::join_all(
         new.iter()
-            .map(|(name, entry)| Extension::start(name, entry, &host, &root)),
+            .map(|(name, entry)| Extension::start(name, entry, &host, &root, &entries)),
     )
     .await;
     let mut failed = Vec::new();
@@ -479,7 +547,8 @@ pub fn hook_specs() -> Vec<HookSpec> {
             handler: Handler::Pi {
                 event: name.to_string(),
             },
-            timeout_secs: None,
+            // A handler may be waiting on the user's answer to a dialog.
+            timeout_secs: Some(600),
             origin: Origin::Native,
             json: false,
             condition: None,
@@ -567,10 +636,10 @@ pub(crate) fn scope_for_test(extensions: Vec<Arc<Extension>>) {
 /// Start `entry` as extension `name`.
 #[cfg(test)]
 pub(crate) async fn start_for_test(name: &str, entry: &Path) -> Result<Arc<Extension>> {
-    let dir = tempfile::tempdir()?;
-    let host = dir.path().join("host.mjs");
+    let dir = tempfile::tempdir()?.keep();
+    let host = dir.join("host.mjs");
     std::fs::write(&host, HOST)?;
-    Extension::start(name, entry, &host, dir.path()).await
+    Extension::start(name, entry, &host, &dir, &dir.join("entries")).await
 }
 
 #[cfg(test)]
