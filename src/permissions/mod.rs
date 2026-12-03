@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use persist::{persist_allow, settings_local_path};
-pub use prompt::{Offer, Scope, offer, rejection};
+pub use prompt::{Offer, Scope, denial, offer, rejection};
 pub use rule::{Rule, absolutize};
 
 use crate::hooks::toolmap::{self, ToolClass};

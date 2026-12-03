@@ -1544,11 +1544,15 @@ fn tool_card_lines(
     // it works (see [`crate::transcript::ToolItem::progress`]). The spinner
     // keeps turning either way: a ✓ over a half-written prompt would be a lie.
     let running = result.is_none();
-    let is_error = result.is_some_and(|result| result.is_error);
-    let output = match result {
-        Some(result) => Some(result.content.as_str()),
-        None if !tool.progress.is_empty() => Some(tool.progress.as_str()),
-        None => None,
+    // A refused call never ran. It reads `denied`, not as a failure, and an
+    // edit that was refused is not drawn as a change.
+    let denial = result.and_then(|result| result.denial());
+    let is_error = result.is_some_and(|result| result.is_error) || denial.is_some();
+    let output = match (result, &denial) {
+        (_, Some(denial)) => Some(denial.as_str()),
+        (Some(result), None) => Some(result.content.as_str()),
+        (None, None) if !tool.progress.is_empty() => Some(tool.progress.as_str()),
+        (None, None) => None,
     };
     // `execute` folds a non-zero exit into its last output line; the header
     // is where the reader looks for it, so it moves up there and the body
@@ -1575,6 +1579,7 @@ fn tool_card_lines(
 
     let chrome = skin::chrome();
     let glyph = match (running, is_error) {
+        _ if denial.is_some() => Span::styled(skin::glyphs::adapt(chrome.tool_failed), muted()),
         (true, _) => {
             let mark = if house_skin() {
                 motion::glyph(motion::Kind::Tool, tick)

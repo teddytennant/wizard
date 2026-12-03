@@ -806,6 +806,8 @@ struct Activity {
     reads: usize,
     other: usize,
     failed: usize,
+    /// Calls refused permission, which never ran.
+    denied: usize,
     /// A call that has not answered yet, by the thing it is doing.
     running: Option<String>,
 }
@@ -814,6 +816,15 @@ impl Activity {
     fn add(&mut self, tool: &ToolItem) {
         if tool.output.is_none() {
             self.running = Some(subject(tool));
+            return;
+        }
+        if tool
+            .output
+            .as_ref()
+            .and_then(ToolItemOutput::denial)
+            .is_some()
+        {
+            self.denied += 1;
             return;
         }
         match kind(&tool.name) {
@@ -846,6 +857,13 @@ impl Activity {
         }
         if self.other > 0 {
             parts.push(format!("used {} tool{}", self.other, plural(self.other)));
+        }
+        if self.denied > 0 {
+            parts.push(format!(
+                "denied {} call{}",
+                self.denied,
+                plural(self.denied)
+            ));
         }
         if self.failed > 0 {
             parts.push(format!("{} failed", self.failed));
