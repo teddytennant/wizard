@@ -5,7 +5,8 @@
 //! commands, so `wizard plugins install` fetches a package the way `pi
 //! install` does (npm tarball, git clone, or a local directory), copies the
 //! skills into `~/.wizard/skills/`, turns the prompts into commands under
-//! `~/.wizard/commands/`, and reports every extension and theme as not
+//! `~/.wizard/commands/`, copies packages with extensions to
+//! `~/.wizard/extensions/` for [`ext`] to run, and reports themes as not
 //! supported yet rather than pretending. See [`layout`] for the mapping.
 //!
 //! What was written is recorded in `~/.wizard/pi-plugins.json`, so `remove`
@@ -16,6 +17,7 @@
 //! `--for pi` hands the spec to `pi install`/`pi remove`, and `--for both`
 //! does both. Pi keeps its own state; nothing here writes under `~/.pi`.
 
+pub mod ext;
 pub mod layout;
 pub mod source;
 
@@ -38,8 +40,9 @@ pub use source::Source;
 pub const SCHEMA: u32 = 1;
 
 /// Said wherever a Pi package is installed for Wizard.
-pub const BETA_NOTE: &str = "Pi plugins in Wizard are in beta: skills and prompts work, \
-                             extensions and themes don't yet.";
+pub const BETA_NOTE: &str = "Pi plugins in Wizard are in beta: skills, prompts and \
+                             extensions work (extensions run as your user in every session), \
+                             themes don't yet.";
 
 /// Where Pi looks, for a package in which nothing was found.
 const NOTHING_FOUND: &str = "Pi reads a package's resources from the `pi` key in its \
@@ -202,13 +205,13 @@ fn plan_package(source: &Source, root: &Path) -> (Plugin, Vec<layout::Planned>) 
     let info = layout::read_package_info(root);
     let planned = layout::plan(root, &info);
     let mut notes = Vec::new();
-    let skills = planned
-        .iter()
-        .any(|p| p.item.kind == ItemKind::Skill && p.action.is_some());
-    if info.has_dependencies && skills {
+    let code = planned.iter().any(|p| {
+        matches!(p.item.kind, ItemKind::Skill | ItemKind::Extension) && p.action.is_some()
+    });
+    if info.has_dependencies && code {
         notes.push(
             "the package declares npm dependencies, which Pi installs and Wizard doesn't; \
-             a skill script that imports one needs `npm install` in its directory"
+             a skill script or extension that imports one needs `npm install` in its directory"
                 .to_string(),
         );
     }
@@ -281,17 +284,26 @@ pub(crate) fn install_from(source: &Source, root: &Path, home: &Path) -> Result<
     if let Some(previous) = &previous {
         store.plugins.push(previous.clone());
     }
+    // Every extension of a package shares one copy of the package.
+    let mut written = BTreeSet::new();
     for (item, planned) in plugin.items.iter_mut().zip(&planned) {
         let Some(action) = &planned.action else {
             continue;
         };
+        if item.path.as_ref().is_some_and(|p| written.contains(p)) {
+            item.status = ItemStatus::Installed;
+            continue;
+        }
         check_conflict(item, home, &store, &plugin.name);
         if item.status != ItemStatus::Ready {
             continue;
         }
         let path = item.path.clone().unwrap_or_default();
         match write_item(home, &path, action) {
-            Ok(()) => item.status = ItemStatus::Installed,
+            Ok(()) => {
+                item.status = ItemStatus::Installed;
+                written.insert(path);
+            }
             Err(err) => {
                 item.status = ItemStatus::Skipped;
                 item.reason = Some(format!("couldn't write it: {err:#}"));
@@ -331,7 +343,10 @@ fn resolve(home: &Path, path: &str) -> Option<PathBuf> {
     let safe = rel
         .components()
         .all(|c| matches!(c, std::path::Component::Normal(_)))
-        && matches!(top.as_os_str().to_str(), Some("skills" | "commands"));
+        && matches!(
+            top.as_os_str().to_str(),
+            Some("skills" | "commands" | "extensions")
+        );
     safe.then(|| home.join(rel))
 }
 
@@ -431,6 +446,33 @@ pub(crate) fn remove_from(query: &str, home: &Path) -> Result<Plugin> {
     Ok(plugin)
 }
 
+/// How an extension is named in logs and hook listings.
+fn extension_name(package: &str, from: &str) -> String {
+    format!("{package}/{from}")
+}
+
+/// Every installed extension: its name and entry file.
+fn installed_extensions(home: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(store) = Store::load(home) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for plugin in &store.plugins {
+        for item in &plugin.items {
+            if item.kind == ItemKind::Extension
+                && item.status == ItemStatus::Installed
+                && let Some(dir) = item.path.as_deref().and_then(|p| resolve(home, p))
+            {
+                out.push((
+                    extension_name(&plugin.name, &item.from),
+                    dir.join(&item.from),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Wizard's installs, each item checked against what the loaders see now.
 pub fn list_wizard() -> Result<Vec<Plugin>> {
     let home = wizard_home()?;
@@ -470,7 +512,8 @@ pub(crate) fn mark_loaded(
                     .iter()
                     .find(|c| c.name == item.name)
                     .is_some_and(|c| same(&c.path, &full)),
-                _ => false,
+                ItemKind::Extension => full.join(&item.from).is_file(),
+                ItemKind::Theme => false,
             });
         }
     }
@@ -816,6 +859,8 @@ pub fn describe_report(report: &Report, verb: &str) -> String {
                     let (works, _) = plugin.summary();
                     if works.is_empty() {
                         out.push_str("nothing in this package runs in Wizard yet\n");
+                    } else if plugin.items.iter().any(|i| i.kind == ItemKind::Extension) {
+                        out.push_str("extensions start with the next Wizard process\n");
                     } else {
                         out.push_str(
                             "new sessions load them; /reload picks them up in a running one\n",

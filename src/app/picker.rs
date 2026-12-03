@@ -219,11 +219,8 @@ pub(super) fn plugin_target_picker(spec: &str, pi_available: bool) -> Option<Pic
         kind: PickerKind::PiTarget,
         title: format!(" install {name} for "),
         items: vec![
-            row(Target::Both, "Wizard is beta: skills and prompts work"),
-            row(
-                Target::Wizard,
-                "beta: skills and prompts work, extensions don't yet",
-            ),
+            row(Target::Both, "Wizard is beta: themes don't work yet"),
+            row(Target::Wizard, "beta: themes don't work yet"),
             row(Target::Pi, "runs pi install"),
         ],
         selected: 0,

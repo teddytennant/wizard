@@ -12,8 +12,9 @@
 //! `SKILL.md` format, so they copy over whole (scripts and references come
 //! with them). Prompt templates become Wizard custom commands, marked
 //! `syntax: pi` so Pi's placeholders (`$@`, `${1:-default}`, `${@:2}`) keep
-//! their meaning. Extensions are TypeScript written against Pi's runtime and
-//! themes are Pi's TUI colors: Wizard runs neither, and says so per item.
+//! their meaning. An extension's whole package is copied to
+//! `extensions/<package>/`, where [`super::ext`] runs it. Themes are Pi's TUI
+//! colors, which Wizard doesn't use, and says so per item.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -647,13 +648,52 @@ pub fn to_command(raw: &str) -> String {
     out
 }
 
+/// An extension: the package is copied whole, since an entry imports its
+/// neighbours.
+pub fn plan_extension(root: &Path, file: &Path, info: &PackageInfo) -> Planned {
+    let from = posix(file.strip_prefix(root).unwrap_or(file));
+    let package = info.name.clone().unwrap_or_else(|| {
+        root.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let dir: String = package
+        .trim_start_matches('@')
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let mut item = Item {
+        kind: ItemKind::Extension,
+        name: from.clone(),
+        status: ItemStatus::Ready,
+        reason: None,
+        notes: Vec::new(),
+        from,
+        path: Some(format!("extensions/{dir}")),
+        loaded: None,
+    };
+    if dir.is_empty() || dir.starts_with('.') {
+        item.status = ItemStatus::Skipped;
+        item.reason = Some(format!("`{package}` isn't a usable directory name"));
+        item.path = None;
+        return Planned { item, action: None };
+    }
+    Planned {
+        item,
+        action: Some(Action::CopyDir(root.to_path_buf())),
+    }
+}
+
 /// An item Wizard can't run.
 pub fn plan_unsupported(root: &Path, file: &Path, kind: ItemKind) -> Planned {
     let from = posix(file.strip_prefix(root).unwrap_or(file));
     let reason = match kind {
-        ItemKind::Extension => "not supported by Wizard yet: Pi extensions are TypeScript \
-                                written against Pi's own runtime"
-            .to_string(),
         ItemKind::Theme => {
             "not supported by Wizard yet: Pi themes color Pi's TUI, and Wizard's skins \
              use a different format"
@@ -686,7 +726,8 @@ pub fn plan(root: &Path, info: &PackageInfo) -> Vec<Planned> {
             let mut planned = match kind {
                 ItemKind::Skill => plan_skill(root, &file),
                 ItemKind::Prompt => plan_prompt(root, &file),
-                _ => plan_unsupported(root, &file, kind),
+                ItemKind::Extension => plan_extension(root, &file, info),
+                ItemKind::Theme => plan_unsupported(root, &file, kind),
             };
             if planned.item.status == ItemStatus::Ready
                 && !taken.insert((kind, planned.item.name.clone()))

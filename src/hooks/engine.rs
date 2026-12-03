@@ -1285,6 +1285,21 @@ impl HookEngine {
                     tool,
                     input,
                 } => self.run_mcp(server, tool, input, payload).await,
+                Handler::Pi { extension, event } => {
+                    match crate::pi_plugins::ext::fire(extension, event, payload).await {
+                        Ok(crate::pi_plugins::ext::Fired::Block(reason)) => RunResult::Exited {
+                            code: 2,
+                            stdout: String::new(),
+                            stderr: reason,
+                        },
+                        Ok(crate::pi_plugins::ext::Fired::Stdout(stdout)) => RunResult::Exited {
+                            code: 0,
+                            stdout,
+                            stderr: String::new(),
+                        },
+                        Err(why) => RunResult::Failed(why),
+                    }
+                }
             }
         };
         match tokio::time::timeout(timeout, work).await {

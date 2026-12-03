@@ -185,6 +185,7 @@ fn load_specs_with(
     if !settings.disable_all_hooks {
         specs.extend(crate::claude_dir::plugins::hook_specs(project_root));
     }
+    specs.extend(crate::pi_plugins::ext::hook_specs());
     (settings.limit_hooks(specs), settings)
 }
 

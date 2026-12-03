@@ -54,6 +54,9 @@ pub enum Handler {
         tool: String,
         input: Value,
     },
+    /// Run a pi extension's handlers for one pi event
+    /// ([`crate::pi_plugins::ext`]).
+    Pi { extension: String, event: String },
 }
 
 impl Handler {
@@ -65,6 +68,7 @@ impl Handler {
             Handler::Prompt { prompt, .. } => format!("prompt {}", clip(prompt)),
             Handler::Agent { prompt, .. } => format!("agent {}", clip(prompt)),
             Handler::McpTool { server, tool, .. } => format!("mcp {server}/{tool}"),
+            Handler::Pi { extension, event } => format!("pi {extension} {event}"),
         }
     }
 

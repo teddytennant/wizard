@@ -96,14 +96,8 @@ fn conventional_layout_maps_skills_and_prompts_and_refuses_the_rest() {
     // An extensions root with index.ts is one extension, as in Pi.
     let extensions = kinds(&items, ItemKind::Extension);
     assert_eq!(extensions.len(), 1);
-    assert_eq!(extensions[0].status, ItemStatus::Unsupported);
-    assert!(
-        extensions[0]
-            .reason
-            .as_deref()
-            .unwrap()
-            .starts_with("not supported by Wizard yet")
-    );
+    assert_eq!(extensions[0].status, ItemStatus::Ready);
+    assert_eq!(extensions[0].path.as_deref(), Some("extensions/pi-fixture"));
     let themes = kinds(&items, ItemKind::Theme);
     assert_eq!(themes.len(), 1);
     assert_eq!(themes[0].status, ItemStatus::Unsupported);
@@ -302,7 +296,8 @@ fn install_records_what_it_wrote_and_remove_deletes_only_that() {
             "skills/deep",
             "skills/pdf-tools",
             "commands/explain.md",
-            "commands/review.md"
+            "commands/review.md",
+            "extensions/pi-fixture"
         ]
     );
 
@@ -405,8 +400,8 @@ fn summary_counts_what_works_and_what_does_not() {
     assert_eq!(
         plugin.summary(),
         (
-            "3 skills, 2 prompts".to_string(),
-            "1 prompt, 1 extension, 1 theme".to_string()
+            "3 skills, 2 prompts, 1 extension".to_string(),
+            "1 prompt, 1 theme".to_string()
         )
     );
 }
@@ -588,19 +583,174 @@ fn a_package_with_nothing_pi_can_load_is_refused() {
 #[test]
 fn a_package_wizard_cannot_run_any_of_is_refused_for_wizard() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "package.json", r#"{"name":"ext-only"}"#);
-    write(
-        dir.path(),
-        "extensions/index.ts",
-        "export default () => {}\n",
-    );
+    write(dir.path(), "package.json", r#"{"name":"theme-only"}"#);
+    write(dir.path(), "themes/dark.json", "{}\n");
     let home = tempfile::tempdir().unwrap();
     let err = install_from(&Source::Local(dir.path().into()), dir.path(), home.path())
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("nothing in ext-only runs in Wizard yet (1 extension)"),
+        err.contains("nothing in theme-only runs in Wizard yet (1 theme)"),
         "{err}"
     );
     assert!(Store::load(home.path()).unwrap().plugins.is_empty());
+}
+
+#[test]
+fn extensions_install_as_one_copy_of_their_package() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "package.json", r#"{"name":"@me/tools"}"#);
+    write(dir.path(), "extensions/a.ts", "export default () => {}\n");
+    write(dir.path(), "extensions/b.ts", "import './lib.ts';\n");
+    write(dir.path(), "extensions/lib.ts", "\n");
+    write(dir.path(), "node_modules/x/index.js", "\n");
+    let home = tempfile::tempdir().unwrap();
+    let plugin = install_from(&Source::Local(dir.path().into()), dir.path(), home.path()).unwrap();
+    let copy = home.path().join("extensions/me-tools");
+    assert!(copy.join("extensions/lib.ts").is_file());
+    assert!(!copy.join("node_modules").exists());
+    let installed: Vec<_> = plugin
+        .items
+        .iter()
+        .filter(|i| i.status == ItemStatus::Installed)
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(
+        installed,
+        ["extensions/a.ts", "extensions/b.ts", "extensions/lib.ts"]
+    );
+    assert_eq!(
+        installed_extensions(home.path())[0],
+        (
+            "@me/tools/extensions/a.ts".to_string(),
+            copy.join("extensions/a.ts")
+        )
+    );
+    remove_from("@me/tools", home.path()).unwrap();
+    assert!(!copy.exists());
+}
+
+/// The pi examples in tests/fixtures/pi-extensions, when this machine's Node
+/// can run TypeScript.
+fn pi_example(file: &str) -> Option<std::path::PathBuf> {
+    let modern = std::process::Command::new("node")
+        .args(["-e", "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a==22&&b>=18)?0:1)"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !modern {
+        eprintln!("skipping: needs Node 22.18 or newer");
+        return None;
+    }
+    Some(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pi-extensions")
+            .join(file),
+    )
+}
+
+#[tokio::test]
+async fn a_pi_extension_tool_runs() {
+    let Some(entry) = pi_example("hello.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("hello-test", &entry).await.unwrap();
+    assert_eq!(ext.tool_names(), ["hello"]);
+    let reply = ext
+        .request(serde_json::json!({"method": "tool", "name": "hello", "args": {"name": "Ann"}}))
+        .await
+        .unwrap();
+    assert_eq!(reply["text"], "Hello, Ann!");
+    assert_eq!(reply["isError"], false);
+}
+
+#[tokio::test]
+async fn a_pi_extension_command_answers_with_its_notifications() {
+    let Some(entry) = pi_example("pirate.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("pirate-test", &entry).await.unwrap();
+    assert_eq!(ext.command_names(), ["pirate"]);
+    let reply = ext
+        .request(serde_json::json!({"method": "command", "name": "pirate", "args": ""}))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["notes"],
+        serde_json::json!(["Arrr! Pirate mode enabled!"])
+    );
+    // Pirate mode now rewrites the system prompt, which Wizard refuses by name.
+    let err = ext::fire(
+        "pirate-test",
+        "before_agent_start",
+        &serde_json::json!({"prompt": "hi"}),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        err.contains("replacing the system prompt is not supported"),
+        "{err}"
+    );
+}
+
+fn pi_hooks(ext: &std::sync::Arc<ext::Extension>) -> crate::hooks::HookEngine {
+    let specs = ext::specs_for(std::slice::from_ref(ext));
+    crate::hooks::HookEngine::from_specs(specs, std::env::temp_dir(), "s".to_string())
+}
+
+async fn blocked(engine: &crate::hooks::HookEngine, args: serde_json::Value) -> Option<String> {
+    match engine
+        .pre_tool_use("write_file", &args, crate::config::Mode::Genie, None)
+        .await
+    {
+        crate::hooks::PreToolUse::Block(reason) => Some(reason),
+        crate::hooks::PreToolUse::Continue(_) => None,
+    }
+}
+
+#[tokio::test]
+async fn a_pi_tool_call_handler_blocks_through_the_hook_engine() {
+    let Some(entry) = pi_example("protected-paths.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("protected-test", &entry).await.unwrap();
+    let engine = pi_hooks(&ext);
+    let reason = blocked(&engine, serde_json::json!({"path": ".env", "content": "x"})).await;
+    assert!(reason.unwrap().contains(r#"Path ".env" is protected"#));
+    assert_eq!(
+        blocked(
+            &engine,
+            serde_json::json!({"path": "a.txt", "content": "x"})
+        )
+        .await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_unsupported_pi_call_fails_naming_the_call() {
+    let Some(entry) = pi_example("commands.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("commands-test", &entry).await.unwrap();
+    let err = ext
+        .request(serde_json::json!({"method": "command", "name": "commands", "args": ""}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "pi.getCommands() is not supported in Wizard");
+}
+
+#[tokio::test]
+async fn a_crashed_pi_extension_errors_and_its_tool_call_hook_fails_closed() {
+    let Some(entry) = pi_example("crash.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("crash-test", &entry).await.unwrap();
+    let err = ext
+        .request(serde_json::json!({"method": "tool", "name": "crash", "args": {}}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("pi extension crash-test exited"), "{err}");
+    let reason = blocked(&pi_hooks(&ext), serde_json::json!({"path": "a.txt"})).await;
+    assert!(reason.unwrap().contains("exited"));
 }

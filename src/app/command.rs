@@ -1747,8 +1747,7 @@ impl CommandContext<'_> {
                     .collect();
                 self.app.picker = Some(Picker {
                     kind: PickerKind::PiGallery,
-                    title: " Pi plugins \u{b7} beta: skills and prompts work in Wizard "
-                        .to_string(),
+                    title: " Pi plugins \u{b7} beta ".to_string(),
                     items,
                     selected: 0,
                     filter: String::new(),
