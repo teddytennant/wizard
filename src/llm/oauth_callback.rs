@@ -108,6 +108,110 @@ pub enum Callback {
     Ignored,
 }
 
+/// Classify a request target against the redirect `path` both providers
+/// register: anything else is [`Callback::Ignored`], an OAuth `error` becomes
+/// `provider_error(detail)` (the `error_description` when there is one), and a
+/// code counts only with a `state` that matches.
+pub fn parse_callback(
+    target: &str,
+    path: &str,
+    expected_state: &str,
+    provider_error: impl FnOnce(String) -> String,
+) -> Callback {
+    let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
+        return Callback::Ignored;
+    };
+    if url.path() != path {
+        return Callback::Ignored;
+    }
+    let (mut code, mut state, mut error, mut description) = (None, None, None, None);
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            "error" => error = Some(value.into_owned()),
+            "error_description" => description = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(error) = error {
+        return Callback::Failed(provider_error(description.unwrap_or(error)));
+    }
+    if state.as_deref() != Some(expected_state) {
+        return Callback::Failed("the sign-in state did not match; aborting".to_string());
+    }
+    match code {
+        Some(code) => Callback::Code(code),
+        None => Callback::Failed("the callback carried no authorization code".to_string()),
+    }
+}
+
+/// Bind the first free port of `ports` on 127.0.0.1, in order. Each one gets
+/// [`REBIND_GRACE`] first: closing a listener does not hand its port back
+/// synchronously, so the sign-in that *replaces* a cancelled one (the GUI's
+/// retry) can find the port it just released still in the kernel's bind table.
+/// The error is the last port's.
+pub fn bind_loopback(ports: &[u16]) -> std::io::Result<(StdTcpListener, u16)> {
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    for &port in ports {
+        let deadline = std::time::Instant::now() + REBIND_GRACE;
+        loop {
+            match StdTcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => return Ok((listener, port)),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AddrInUse
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(err) => {
+                    last = err;
+                    break;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+/// `bytes` bytes of OS randomness as lowercase hex, for `state` and `nonce`.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).map_err(|err| anyhow::anyhow!("gathering randomness: {err}"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Read a token file; `Ok(None)` when nobody has signed in yet.
+pub fn load_tokens<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(
+            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?,
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Write a token file atomically and owner-only, through
+/// [`crate::platform::secrets::write_private_atomic`]. Both providers once had
+/// a hand-written copy of that sequence with a *fixed* scratch name, and two
+/// Wizards refreshing at the same moment interleaved their writes into one
+/// inode: the first rename published a JSON blob spliced from two token sets.
+pub fn save_tokens(path: &std::path::Path, tokens: &impl serde::Serialize) -> Result<()> {
+    let raw = serde_json::to_string_pretty(tokens).context("serializing OAuth tokens")?;
+    crate::platform::secrets::write_private_atomic(path, raw.as_bytes())
+}
+
+/// Delete a token file (a revoked or expired session). A missing file is fine.
+pub fn clear_tokens(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Serve the loopback redirect on `listener` until the browser brings the
 /// authorization code back, the flow is cancelled, or [`CALLBACK_TIMEOUT`]
 /// passes. The listener is dropped — and the port freed — the moment this

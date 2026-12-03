@@ -15,7 +15,6 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -79,41 +78,11 @@ pub fn token_path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("chatgpt_oauth.json"))
 }
 
-/// Write tokens atomically, owner-only, through
-/// [`crate::platform::secrets::write_private_atomic`].
-///
-/// This used to be a hand-written copy of that sequence with a *fixed* scratch
-/// name, `.chatgpt_oauth.json.tmp`, opened `truncate(true)` — the same bug
-/// `xai_oauth::save_tokens` documents and fixed the same way. Two Wizards
-/// refreshing an expired access token at the same moment, ordinary on a
-/// machine running two sessions, both truncated that one name and interleaved
-/// their writes into a single inode: the first rename published a JSON blob
-/// spliced from two token sets and the second failed with ENOENT. The platform
-/// primitive owns the scratch name, the modes, and the fsync-before-rename for
-/// every secret Wizard stores.
-pub fn save_tokens(path: &Path, tokens: &StoredTokens) -> Result<()> {
-    let json = serde_json::to_string_pretty(tokens).context("serializing ChatGPT tokens")?;
-    crate::platform::secrets::write_private_atomic(path, json.as_bytes())
-}
+pub use oauth_callback::{clear_tokens, save_tokens};
 
 /// Read the stored tokens; `Ok(None)` when the file is absent.
 pub fn load_tokens(path: &Path) -> Result<Option<StoredTokens>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?,
-        )),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
-    }
-}
-
-/// Forget the stored tokens (a missing file is not an error).
-pub fn clear_tokens(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err).with_context(|| format!("removing {}", path.display())),
-    }
+    oauth_callback::load_tokens(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -177,7 +146,7 @@ pub fn begin_login() -> Result<PendingLogin> {
     let redirect_uri = format!("http://localhost:{port}{CALLBACK_PATH}");
 
     let pkce = generate_pkce()?;
-    let state = random_state()?;
+    let state = oauth_callback::random_hex(32)?;
 
     let mut url = reqwest::Url::parse(AUTHORIZE_URL).context("parsing the authorize URL")?;
     url.query_pairs_mut()
@@ -428,12 +397,6 @@ pub fn expires_soon(access_token: &str) -> bool {
 // Localhost callback listener
 // ---------------------------------------------------------------------------
 
-fn random_state() -> Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("gathering randomness: {err}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// The ports the callback listener may bind, in order of preference: the two
 /// OpenAI has on file, always. Neither is a preference of ours, so there is
 /// nothing to configure and nothing to get wrong.
@@ -473,68 +436,25 @@ fn callback_ports() -> [u16; 2] {
 /// redirect_uri the authorize endpoint will accept.
 fn bind_callback_listener() -> Result<(TcpListener, u16)> {
     let ports = callback_ports();
-    for port in ports {
-        // Wait out a teardown before giving up on this port. Closing a listener
-        // does not hand its port back synchronously, so the sign-in that
-        // *replaces* a cancelled one — the GUI's retry — can find the port it
-        // just released still in the kernel's bind table. Without the grace the
-        // preferred port reads as taken and the flow quietly drifts onto the
-        // fallback, which is a worse address to be on for no reason at all.
-        let deadline = Instant::now() + oauth_callback::REBIND_GRACE;
-        loop {
-            match TcpListener::bind(("127.0.0.1", port)) {
-                Ok(listener) => return Ok((listener, port)),
-                Err(err)
-                    if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(_) => break,
-            }
-        }
-    }
-    let [preferred, fallback] = ports;
-    bail!(
-        "could not bind the sign-in callback port ({preferred} or {fallback}); \
-         is another Codex/wizard sign-in already running?"
-    )
+    oauth_callback::bind_loopback(&ports).map_err(|_| {
+        let [preferred, fallback] = ports;
+        anyhow::anyhow!(
+            "could not bind the sign-in callback port ({preferred} or {fallback}); \
+             is another Codex/wizard sign-in already running?"
+        )
+    })
 }
 
 /// Classify a request target (`/auth/callback?code=…&state=…`).
 fn parse_callback(target: &str, expected_state: &str) -> Callback {
-    let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
-        return Callback::Ignored;
-    };
-    if url.path() != CALLBACK_PATH {
-        return Callback::Ignored;
-    }
-    let (mut code, mut state, mut error, mut error_desc) = (None, None, None, None);
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => state = Some(value.into_owned()),
-            "error" => error = Some(value.into_owned()),
-            "error_description" => error_desc = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    if let Some(error) = error {
-        let detail = error_desc.unwrap_or(error);
+    oauth_callback::parse_callback(target, CALLBACK_PATH, expected_state, |detail| {
         // OpenAI surfaces a missing Codex entitlement here rather than at the API.
         if detail.contains("missing_codex_entitlement") {
-            return Callback::Failed(
-                "this ChatGPT plan does not include Codex/API access".to_string(),
-            );
+            "this ChatGPT plan does not include Codex/API access".to_string()
+        } else {
+            format!("OpenAI returned an error: {detail}")
         }
-        return Callback::Failed(format!("OpenAI returned an error: {detail}"));
-    }
-    if state.as_deref() != Some(expected_state) {
-        return Callback::Failed("the sign-in state did not match; aborting".to_string());
-    }
-    match code {
-        Some(code) => Callback::Code(code),
-        None => Callback::Failed("the callback carried no authorization code".to_string()),
-    }
+    })
 }
 
 /// How `kind = "chatgptoauth"` is registered.
