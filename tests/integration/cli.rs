@@ -81,6 +81,23 @@ fn help_prints_usage_and_documented_flags() {
     );
 }
 
+/// The same output from the old spelling of a command and the new one.
+fn assert_same_output(home: &Path, new: &[&str], old: &[&str]) {
+    let (new, old) = (run_wizard(home, new, &[]), run_wizard(home, old, &[]));
+    assert!(new.status.success() && old.status.success());
+    assert_eq!(new.stdout, old.stdout, "{old:?}");
+}
+
+#[test]
+fn the_old_plugin_names_answer_like_the_new_ones() {
+    let home = TempDir::new();
+    for verb in ["missing", "profiles"] {
+        assert_same_output(&home.0, &["plugin", "builtins", verb], &["builtins", verb]);
+    }
+    let output = run_wizard(&home.0, &["plugin", "pi", "--help"], &[]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inspect"));
+}
+
 #[test]
 fn short_help_is_a_screen_and_points_to_the_long_one() {
     let home = TempDir::new();

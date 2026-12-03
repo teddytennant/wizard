@@ -266,6 +266,9 @@ pub fn run(cmd: PluginCmd) -> Result<i32> {
             println!("Wizard installs no plugin dependencies, so there is nothing to prune.");
             0
         }
+        PluginCmd::Pi { .. } | PluginCmd::Builtins { .. } => {
+            unreachable!("`plugin pi` and `plugin builtins` are rewritten before this")
+        }
         PluginCmd::Details { name } => match plugins::details(&name, &root) {
             Ok(text) => {
                 println!("{text}");

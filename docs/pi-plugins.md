@@ -10,12 +10,12 @@ tagged `pi-package`.
 ## From the terminal
 
 ```sh
-wizard plugins search pdf
-wizard plugins inspect npm:@scope/pi-tools     # what would work, installs nothing
-wizard plugins install npm:@scope/pi-tools     # for Wizard
-wizard plugins install pi-tools --for both     # for Wizard, and `pi install` too
-wizard plugins list
-wizard plugins remove pi-tools [--for wizard|pi|both]
+wizard plugin pi search pdf
+wizard plugin pi inspect npm:@scope/pi-tools     # what would work, installs nothing
+wizard plugin pi install npm:@scope/pi-tools     # for Wizard
+wizard plugin pi install pi-tools --for both     # for Wizard, and `pi install` too
+wizard plugin pi list
+wizard plugin pi remove pi-tools [--for wizard|pi|both]
 ```
 
 A spec is anything `pi install` takes: an npm name, `npm:<name>@<version>`,

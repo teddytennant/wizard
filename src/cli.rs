@@ -507,7 +507,7 @@ pub enum Command {
         cmd: SkillsCmd,
     },
 
-    /// Install Pi packages as Wizard plugins (beta), for Pi, or for both.
+    /// Same as `wizard plugin pi`: install Pi packages as Wizard plugins (beta).
     ///
     /// A Pi package bundles skills, prompt templates, extensions and themes.
     /// For Wizard, skills are copied to ~/.wizard/skills and prompts become
@@ -588,9 +588,8 @@ pub enum Command {
         args: Vec<String>,
     },
 
-    /// Report the plugin set this binary was built with: what is compiled in,
-    /// which backend each plugin runs on, what it registered, what it was
-    /// granted, and what a rebuild would add.
+    /// Same as `wizard plugin builtins`: the plugin set this binary was built
+    /// with.
     ///
     /// Read-only and self-contained: no config, no LLM, no network. See
     /// docs/plugins.md.
@@ -604,9 +603,9 @@ pub enum Command {
     // a plugin-owned `wizard builtins` would itself be missing. It reads the same
     // registry the lookups read (`crate::entrypoint::description`) rather than
     // holding a second one.
-    // Spelled `builtins` so it can't be mistaken for `wizard plugins`, which
-    // installs Pi packages. `plugin` stays as a hidden alias for old scripts.
-    #[command(name = "builtins")]
+    // Spelled `builtins` so it can't be mistaken for the Claude-format `plugin`
+    // verbs; the visible spelling is `wizard plugin builtins`.
+    #[command(name = "builtins", hide = true)]
     Plugin {
         #[command(subcommand)]
         cmd: Option<PluginCmd>,
@@ -645,9 +644,8 @@ pub enum Command {
         cmd: crate::cli_compat::McpCmd,
     },
 
-    /// Manage Claude-format plugins and marketplaces, as `claude plugin` does.
-    /// (`wizard plugins` installs Pi packages; `wizard builtins` reports the
-    /// plugins compiled into this binary.)
+    /// Manage plugins: Claude-format ones as `claude plugin` does, Pi packages
+    /// (`pi`), and the plugins compiled into this binary (`builtins`).
     #[command(name = "plugin")]
     ClaudePlugin {
         #[command(subcommand)]
@@ -1763,6 +1761,62 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Command::Update {
+    /// What `wizard --help` lists: every name in `shown`, none in `hidden`.
+    fn assert_listed(shown: &[&str], hidden: &[&str]) {
+        let listed: Vec<String> = command()
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| sub.get_name().to_string())
+            .collect();
+        for name in shown {
+            assert!(listed.iter().any(|l| l == name), "{name} is not listed");
+        }
+        for name in hidden {
+            assert!(!listed.iter().any(|l| l == name), "{name} is still listed");
+        }
+    }
+
+    /// `plugin` carries Pi packages and the built-in report, and the old
+    /// names still parse, hidden, for scripts and docs written against them.
+    #[test]
+    fn plugin_holds_what_plugins_and_builtins_did() {
+        use crate::cli_compat::PluginCmd as Claude;
+
+        assert!(matches!(
+            parse(&["plugin", "pi", "list"]).unwrap().command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Pi {
+                    cmd: PluginsCmd::List { .. }
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugin", "builtins"]).unwrap().command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Builtins { cmd: None }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugin", "builtins", "show", "mesh"])
+                .unwrap()
+                .command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Builtins {
+                    cmd: Some(PluginCmd::Show { .. })
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugins", "list"]).unwrap().command,
+            Some(Command::Plugins { .. })
+        ));
+        assert!(matches!(
+            parse(&["builtins", "list"]).unwrap().command,
+            Some(Command::Plugin { .. })
+        ));
+        assert_listed(&["plugin"], &["plugins", "builtins"]);
+    }
+
                 check: false,
                 to: None,
                 force: false,

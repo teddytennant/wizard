@@ -268,6 +268,20 @@ pub enum PluginCmd {
         #[command(subcommand)]
         cmd: MarketplaceCmd,
     },
+
+    /// Pi packages: search, inspect, install, list and remove them. See
+    /// docs/pi-plugins.md.
+    Pi {
+        #[command(subcommand)]
+        cmd: crate::cli::PluginsCmd,
+    },
+
+    /// The plugins compiled into this binary: `list` (the default), `show`,
+    /// `missing` and `profiles`. See docs/plugins.md.
+    Builtins {
+        #[command(subcommand)]
+        cmd: Option<crate::cli::PluginCmd>,
+    },
 }
 
 /// `wizard plugin marketplace ...`.
@@ -381,6 +395,20 @@ pub async fn dispatch(cli: &mut crate::cli::Cli) -> Result<Option<i32>> {
         Command::Mcp { cmd } => {
             chdir(cli)?;
             mcp_cmd::run(cmd).await?
+        }
+        // `pi` and `builtins` are the spellings of `wizard plugins` and
+        // `wizard builtins`, which are kept, hidden, for old scripts.
+        Command::ClaudePlugin {
+            cmd: PluginCmd::Pi { cmd },
+        } => {
+            cli.command = Some(Command::Plugins { cmd });
+            return Ok(None);
+        }
+        Command::ClaudePlugin {
+            cmd: PluginCmd::Builtins { cmd },
+        } => {
+            cli.command = Some(Command::Plugin { cmd });
+            return Ok(None);
         }
         Command::ClaudePlugin { cmd } => {
             chdir(cli)?;

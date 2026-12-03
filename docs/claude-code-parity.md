@@ -83,7 +83,7 @@ The hidden ones (`attach`, `auto-mode`, `logs`, `respawn`, `ultrareview`) parse 
 | `install` | `wizard install [target]` | alias | Is `wizard update`: `stable` and `latest` mean the newest release, a version means that tag, `--force` reinstalls. |
 | `logs` | `wizard logs <id>` | ignored | Points at `wizard agents` and `~/.wizard/sessions`: Wizard keeps no terminal log for a background run. |
 | `mcp` | `wizard mcp` | present | See below. |
-| `plugin`, `plugins` | `wizard plugin` | present | See below. `wizard plugins` stays the Pi package installer, so the `plugins` spelling does not reach the Claude-format store. |
+| `plugin`, `plugins` | `wizard plugin` | present | See below. `wizard plugin pi` is the Pi package installer (`wizard plugins` is its old spelling), so `plugins` does not reach the Claude-format store. |
 | `purge` | `wizard purge [path] [--all] [--dry-run] [-i] [-y]` | present | Deletes the conversations (and their sidecar files) recorded for a project. Wizard keeps no per-project tasks or file history to clear. |
 | `respawn` | `wizard respawn` | ignored | A background run is an ordinary process, so a new binary is picked up the next time it starts. |
 | `rm` | `wizard rm <id>` | alias | Forgets a finished background session's record. There is no worktree to delete. |

@@ -108,7 +108,7 @@ fn list_text() {
         println!(
             "No plugins. This binary was built with `--no-default-features`, so it has no\n\
              provider transport, no tools beyond core's, and no plugin-owned subcommands.\n\
-             `wizard builtins missing` lists what a flag would bring back."
+             `wizard plugin builtins missing` lists what a flag would bring back."
         );
         return;
     }
@@ -164,11 +164,11 @@ fn tail() -> String {
     match missing {
         0 => lines.push("Every plugin feature in the tree is in this build.".to_string()),
         1 => lines.push(
-            "One plugin feature is not in this build; `wizard builtins missing` names it."
+            "One plugin feature is not in this build; `wizard plugin builtins missing` names it."
                 .to_string(),
         ),
         n => lines.push(format!(
-            "{n} plugin features are not in this build; `wizard builtins missing` names them."
+            "{n} plugin features are not in this build; `wizard plugin builtins missing` names them."
         )),
     }
     lines.push(format!(
@@ -176,7 +176,7 @@ fn tail() -> String {
         super::kernel().plugin_root().display()
     ));
     lines.push(
-        "`wizard builtins show <name>` for one plugin's capabilities and registrations."
+        "`wizard plugin builtins show <name>` for one plugin's capabilities and registrations."
             .to_string(),
     );
     lines.join("\n")
@@ -308,8 +308,8 @@ fn show(name: &str, as_json: bool) -> Result<i32> {
     }
 
     eprintln!(
-        "no plugin called `{name}`. `wizard builtins list` shows what this build has, and \
-         `wizard builtins missing` what it does not."
+        "no plugin called `{name}`. `wizard plugin builtins list` shows what this build has, and \
+         `wizard plugin builtins missing` what it does not."
     );
     Ok(1)
 }
@@ -466,7 +466,9 @@ fn missing_text() {
         println!("{}", wrapped(&how_to_get(entry), 2, 78));
         println!();
     }
-    println!("A profile is the shorter way to ask for a set of these: `wizard builtins profiles`.");
+    println!(
+        "A profile is the shorter way to ask for a set of these: `wizard plugin builtins profiles`."
+    );
 }
 
 /// The two routes back, and which one is offered depends on whether a stock
@@ -538,7 +540,7 @@ fn profiles_text() {
     if active.is_none() {
         println!(
             "This binary matches no profile: it was built with a hand-picked feature list.\n\
-             `wizard builtins list` shows what it has."
+             `wizard plugin builtins list` shows what it has."
         );
     }
 }
