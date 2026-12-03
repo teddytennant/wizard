@@ -2153,7 +2153,9 @@ impl CustomCommand {
 /// (`plugin:name`), then `~/.claude/commands`, `~/.wizard/commands`,
 /// `<project>/.claude/commands` and `<project>/.wizard/commands`. A later
 /// source shadows an earlier one, so a project file beats a user file and a
-/// `.wizard` file beats a `.claude` one at the same level.
+/// `.wizard` file beats a `.claude` one at the same level. The exception is
+/// the user level, where the more recently edited file wins (see
+/// [`user_commands`]).
 pub fn load(project_root: &Path) -> Vec<CustomCommand> {
     // `--disable-slash-commands`: no custom commands, bundled ones included.
     if crate::claude_dir::slash_commands_disabled() {
@@ -2170,22 +2172,52 @@ pub fn load(project_root: &Path) -> Vec<CustomCommand> {
             by_name.insert(name, command);
         }
     }
-    let mut dirs = Vec::new();
-    if claude && let Some(user) = crate::claude_dir::user_dir() {
-        dirs.push(user.join("commands"));
-    }
-    match Config::wizard_dir() {
-        Ok(dir) => dirs.push(dir.join("commands")),
-        Err(err) => tracing::warn!("could not resolve ~/.wizard for commands: {err}"),
-    }
+    let claude_user = claude.then(crate::claude_dir::user_dir).flatten();
+    let wizard_user = match Config::wizard_dir() {
+        Ok(dir) => Some(dir.join("commands")),
+        Err(err) => {
+            tracing::warn!("could not resolve ~/.wizard for commands: {err}");
+            None
+        }
+    };
+    let mut project_dirs = Vec::new();
     if claude {
-        dirs.push(crate::claude_dir::project_dir(project_root).join("commands"));
+        project_dirs.push(crate::claude_dir::project_dir(project_root).join("commands"));
     }
-    dirs.push(project_root.join(".wizard").join("commands"));
-    for command in load_from_dirs(&dirs) {
+    project_dirs.push(project_root.join(".wizard").join("commands"));
+    let user = user_commands(
+        claude_user.map(|dir| dir.join("commands")).as_deref(),
+        wizard_user.as_deref(),
+    );
+    for command in user.into_iter().chain(load_from_dirs(&project_dirs)) {
         by_name.insert(command.name.clone(), command);
     }
     by_name.into_values().collect()
+}
+
+/// The user-level commands: `~/.claude/commands` and `~/.wizard/commands`.
+/// On a name collision the file edited last wins, and `~/.wizard` wins a tie.
+/// Importing from Claude Code copies its commands into `~/.wizard`, and a copy
+/// that always won would hide every later edit to the original.
+fn user_commands(claude: Option<&Path>, wizard: Option<&Path>) -> Vec<CustomCommand> {
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut by_name: std::collections::BTreeMap<String, (CustomCommand, _)> =
+        std::collections::BTreeMap::new();
+    for dir in [claude, wizard].into_iter().flatten() {
+        for (name, path) in crate::claude_dir::namespaced_markdown(dir) {
+            let when = modified(&path);
+            if let Some((_, earlier)) = by_name.get(&name)
+                && when.is_some()
+                && when < *earlier
+            {
+                continue;
+            }
+            if let Some(command) = read_command(&name, path) {
+                by_name.insert(name, (command, when));
+            }
+        }
+    }
+    by_name.into_values().map(|(command, _)| command).collect()
 }
 
 /// One command file. `None` (logged) when it cannot be read.
@@ -3127,6 +3159,58 @@ mod tests {
         assert_eq!(commands[0].name, "ship");
         assert_eq!(commands[0].description, None);
         assert!(!commands[0].expects_args());
+    }
+
+    #[test]
+    fn an_edited_claude_command_beats_its_older_imported_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = tmp.path().join("claude");
+        let wizard = tmp.path().join("wizard");
+        write(&wizard, "ship.md", "old imported copy");
+        write(&wizard, "mine.md", "wizard only");
+        write(&claude, "ship.md", "edited since the import");
+        write(&claude, "tidy.md", "claude only");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(wizard.join("ship.md"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let commands = user_commands(Some(&claude), Some(&wizard));
+        let template = |name: &str| {
+            commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.template.clone())
+        };
+        assert_eq!(template("ship").as_deref(), Some("edited since the import"));
+        assert_eq!(template("mine").as_deref(), Some("wizard only"));
+        assert_eq!(template("tidy").as_deref(), Some("claude only"));
+        // Nothing was removed or rewritten.
+        assert_eq!(
+            std::fs::read_to_string(wizard.join("ship.md")).unwrap(),
+            "old imported copy"
+        );
+    }
+
+    #[test]
+    fn a_wizard_command_edited_after_the_claude_one_keeps_winning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = tmp.path().join("claude");
+        let wizard = tmp.path().join("wizard");
+        write(&claude, "ship.md", "claude version");
+        write(&wizard, "ship.md", "my own edit");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(claude.join("ship.md"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let commands = user_commands(Some(&claude), Some(&wizard));
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].template, "my own edit");
     }
 
     #[test]
