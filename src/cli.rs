@@ -281,9 +281,9 @@ impl Cli {
 /// Top-level subcommands. Absent for the classic flag-driven modes.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Command {
-    /// Diagnose the environment: config, providers, MCP servers, tools,
-    /// hooks, writable state dirs, checkpoints. Exits 0 when no check
-    /// failed.
+    /// Check the setup: config, providers, MCP servers, tools, hooks, state.
+    ///
+    /// Exits 0 when no check failed.
     Doctor {
         /// Also write a redacted bug-report bundle under
         /// ~/.wizard/bundles/doctor-<timestamp>/: the check report, the
@@ -305,17 +305,18 @@ pub enum Command {
         cmd: ScheduleCmd,
     },
 
-    /// Local artifacts: list the pages the `Artifact` tool published, or serve
-    /// them on localhost. Self-contained: no config, no model. See
-    /// docs/cloud-equivalents.md.
+    /// List or serve the pages the `Artifact` tool published.
+    ///
+    /// Self-contained: no config, no model. See docs/cloud-equivalents.md.
     Artifact {
         #[command(subcommand)]
         cmd: crate::artifact::serve::ArtifactCmd,
     },
 
-    /// Continue a session on another of your machines: `pack` one into a
-    /// file, or `pull` one from a file, URL or ssh host. Self-contained: no
-    /// model. See docs/cloud-equivalents.md.
+    /// Move a session to another machine: `pack` it, or `pull` one in.
+    ///
+    /// `pull` takes a file, URL or ssh host. Self-contained: no model. See
+    /// docs/cloud-equivalents.md.
     Teleport {
         #[command(subcommand)]
         cmd: crate::teleport::TeleportCmd,
@@ -332,16 +333,18 @@ pub enum Command {
     /// Same as `wizard schedule daemon`, and `wizard schedule service` with a
     /// subcommand: the scheduler daemon and its background service. See
     /// docs/services.md.
+    #[command(hide = true)]
     Scheduler {
         #[command(subcommand)]
         cmd: Option<crate::platform::service::ServiceCmd>,
     },
 
-    /// Set the messaging gateway up (`setup`), or manage it as a background
-    /// service (`install`, `start`, `stop`, `restart`, `status`, `logs`,
-    /// `uninstall`). The gateway itself still runs in the foreground as
-    /// `wizard --gateway`; the service verbs are how you keep it running
-    /// without a terminal.
+    /// Set up the messaging gateway, or run it as a background service.
+    ///
+    /// The service verbs are `install`, `start`, `stop`, `restart`, `status`,
+    /// `logs` and `uninstall`. The gateway itself still runs in the foreground
+    /// as `wizard --gateway`; the verbs are how you keep it running without a
+    /// terminal.
     ///
     /// `install` captures the current directory as the gateway's project root
     /// and the absolute path of this binary as ExecStart, and moves a bot
@@ -368,7 +371,8 @@ pub enum Command {
         cmd: FleetCmd,
     },
 
-    /// Open the agent dashboard: every running Wizard session on the machine.
+    /// Open the dashboard of every running Wizard session on this machine.
+    ///
     /// Dispatch background sessions, watch their state, peek their output, and
     /// stop them. Same view as `/dashboard` inside a session.
     ///
@@ -386,9 +390,10 @@ pub enum Command {
         under: Option<PathBuf>,
     },
 
-    /// Harness bundle tooling: export the compiled harness defaults
-    /// (system prompt, tool descriptions, skills, subagents) as an editable
-    /// bundle for external harness-evolution loops. Load one with
+    /// Export the compiled harness defaults as an editable bundle.
+    ///
+    /// The bundle holds the system prompt, tool descriptions, skills and
+    /// subagents, for external harness-evolution loops. Load one with
     /// `--harness-dir` / `$WIZARD_HARNESS_DIR`.
     Harness {
         #[command(subcommand)]
@@ -428,8 +433,9 @@ pub enum Command {
         native: bool,
     },
 
-    /// Roll up ~/.wizard/usage.jsonl: turns, tokens, and estimated cost per
-    /// project and per provider. Self-contained; never loads config.
+    /// Turns, tokens and estimated cost per project and provider.
+    ///
+    /// Rolls up ~/.wizard/usage.jsonl. Self-contained; never loads config.
     ///
     /// With `--subscriptions`, show the plan limits of each signed-in
     /// subscription instead (xAI, ChatGPT), the same as `/usage`.
@@ -460,12 +466,13 @@ pub enum Command {
         cmd: EvolveCmd,
     },
 
-    /// Update Wizard in place: download the latest release binary from GitHub,
-    /// verify its checksum against `checksums.txt`, and swap it in atomically
-    /// (the previous binary is kept as `<name>.bak`). A binary that Homebrew,
-    /// pacman or Nix installed is left alone; this prints that manager's
-    /// upgrade command instead. Self-contained: never loads config or
-    /// triggers onboarding.
+    /// Update Wizard in place from the latest GitHub release.
+    ///
+    /// Downloads the release binary, verifies its checksum against
+    /// `checksums.txt`, and swaps it in atomically (the previous binary is
+    /// kept as `<name>.bak`). A binary that Homebrew, pacman or Nix installed
+    /// is left alone; this prints that manager's upgrade command instead.
+    /// Self-contained: never loads config or triggers onboarding.
     #[command(alias = "upgrade")]
     Update {
         /// Report whether a newer release exists without installing anything.
@@ -486,18 +493,20 @@ pub enum Command {
         rollback: bool,
     },
 
-    /// Sync config and skills across machines: pack the portable parts of
-    /// ~/.wizard into a signed bundle, pull and verify one from a file or
-    /// URL. Self-contained: never loads config or triggers onboarding.
+    /// Sync config and skills across machines with a signed bundle.
+    ///
+    /// `pack` the portable parts of ~/.wizard, `pull` and verify one from a
+    /// file or URL. Self-contained: never loads config or triggers onboarding.
     Sync {
         #[command(subcommand)]
         cmd: SyncCmd,
     },
 
-    /// Install skills and Lua tools from the Wizard registry: search the
-    /// published index, install an entry once its checksum verifies, and
-    /// bring installed entries up to the published version. Self-contained:
-    /// no config load, no onboarding, no LLM.
+    /// Search and install skills and Lua tools from the Wizard registry.
+    ///
+    /// An entry installs once its checksum verifies, and installed entries
+    /// can be brought up to the published version. Self-contained: no config
+    /// load, no onboarding, no LLM.
     ///
     /// Installs land beside the skills that ship inside the binary
     /// (~/.wizard/skills/<name>/SKILL.md, ~/.wizard/tools/<name>.lua), each
@@ -516,16 +525,18 @@ pub enum Command {
     /// ~/.wizard/extensions, and themes are listed as not supported yet. `--for
     /// pi` runs `pi install`. Self-contained: no config load, no onboarding, no
     /// LLM. See docs/pi-plugins.md.
+    #[command(hide = true)]
     Plugins {
         #[command(subcommand)]
         cmd: PluginsCmd,
     },
 
-    /// Resume a conversation. Bare, this is the subcommand spelling of
-    /// `wizard --resume`: reopen the most recent Wizard session recorded
-    /// against this project. With `--claude` it takes the conversation from
-    /// Claude Code instead, converting the chosen history into a Wizard
-    /// session and continuing it here.
+    /// Reopen a conversation; with `--claude`, continue one from Claude Code.
+    ///
+    /// Bare, this is the subcommand spelling of `wizard --resume`: reopen the
+    /// most recent Wizard session recorded against this project. With
+    /// `--claude` it converts the chosen Claude Code history into a Wizard
+    /// session and continues it here.
     ///
     /// The Claude Code side is strictly read-only: ~/.claude is another
     /// program's live state and nothing here writes a byte of it.
@@ -624,22 +635,27 @@ pub enum Command {
     #[command(hide = true)]
     DesktopSetup,
 
-    /// Computer use: set it up, check it, and run its VM. Off until
-    /// `wizard computer setup` has checked a backend works. See
+    /// Computer use: set it up, check it, and run its VM.
+    ///
+    /// Off until `wizard computer setup` has checked a backend works. See
     /// docs/computer-use.md.
     Computer {
         #[command(subcommand)]
         cmd: Option<ComputerCmd>,
     },
 
-    /// Run the full setup wizard (provider, gateway, mode, interface, web
-    /// search, Claude import), then start Wizard. The same as `--onboard`;
-    /// the first run asks one question and `/setup` in the TUI has the rest.
+    /// Run the full setup wizard, then start Wizard.
+    ///
+    /// It covers provider, gateway, mode, interface, web search and Claude
+    /// import. The same as `--onboard`; the first run asks one question and
+    /// `/setup` in the TUI has the rest.
     Setup,
 
-    /// Configure and manage MCP servers: `add`, `add-json`, `get`, `list`,
-    /// `remove`, `serve`, as in Claude Code. Servers go in `~/.wizard/mcp.toml`
-    /// (user), `.mcp.json` (project) or a per-project private file (local).
+    /// Add and manage MCP servers, as in Claude Code.
+    ///
+    /// The verbs are `add`, `add-json`, `get`, `list`, `remove` and `serve`.
+    /// Servers go in `~/.wizard/mcp.toml` (user), `.mcp.json` (project) or a
+    /// per-project private file (local).
     Mcp {
         #[command(subcommand)]
         cmd: crate::cli_compat::McpCmd,
@@ -1197,22 +1213,6 @@ pub enum ScheduleCmd {
         /// Entry name as shown by `wizard schedule list`.
         name: String,
     },
-}
-
-/* ---------------------------------------------------------------------- */
-/* Help, built from what this build actually has                          */
-/* ---------------------------------------------------------------------- */
-
-/// One row per CLI subcommand whose body ships in a plugin: what it answers
-/// to, and what the plugin says it is on this build. A row nothing answers
-/// is hidden; the `clap` variant still parses, so `wizard acp` still
-/// answers, with [`crate::entrypoint::absent`], which names the flag.
-///
-/// Core enumerating its four plugin-owned subcommands, which it already does
-/// twice — once as `clap` variants above, once as dispatch arms in
-/// [`crate::run`] — and for the same reason: parsing `wizard fleet run -n 3`
-/// is core's job whether or not a fleet is compiled in, so the variants stay,
-/// and something has to join each one to the lookup that finds its body. The
 
     /// Run the scheduler daemon in the foreground.
     ///
@@ -1233,6 +1233,22 @@ pub enum ScheduleCmd {
         #[command(subcommand)]
         cmd: crate::trigger::serve::TriggerCmd,
     },
+}
+
+/* ---------------------------------------------------------------------- */
+/* Help, built from what this build actually has                          */
+/* ---------------------------------------------------------------------- */
+
+/// One row per CLI subcommand whose body ships in a plugin: what it answers
+/// to, and what the plugin says it is on this build. A row nothing answers
+/// is hidden; the `clap` variant still parses, so `wizard acp` still
+/// answers, with [`crate::entrypoint::absent`], which names the flag.
+///
+/// Core enumerating its four plugin-owned subcommands, which it already does
+/// twice — once as `clap` variants above, once as dispatch arms in
+/// [`crate::run`] — and for the same reason: parsing `wizard fleet run -n 3`
+/// is core's job whether or not a fleet is compiled in, so the variants stay,
+/// and something has to join each one to the lookup that finds its body. The
 /// argument type is part of that join ([`crate::entrypoint::installed`] is a
 /// `TypeId` downcast), which is why this is four written-out lookups and not
 /// a loop over a table of names.
@@ -1494,6 +1510,24 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    /// `--help` wraps to the terminal; with none it wraps at 100. Subcommands too.
+    #[test]
+    fn help_lines_fit_the_terminal() {
+        let top = command().render_long_help().to_string();
+        let mut shown = vec![("wizard".to_string(), top)];
+        for name in ["schedule", "plugin", "doctor", "gateway"] {
+            let err = command()
+                .try_get_matches_from(["wizard", name, "--help"])
+                .expect_err("help is an error to clap");
+            shown.push((name.to_string(), err.to_string()));
+        }
+        for (name, text) in shown {
+            for line in text.lines() {
+                assert!(line.chars().count() <= 100, "{name}: {line}");
+            }
+        }
+    }
+
     #[test]
     fn defaults_when_no_args() {
         let cli = parse(&[]).expect("bare invocation parses");
@@ -1727,61 +1761,6 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Plugins { .. })));
     }
 
-    #[test]
-    fn plugin_subcommands_parse_and_the_bare_form_is_allowed() {
-        let cli = parse(&["builtins"]).expect("bare `builtins` parses");
-        assert!(matches!(cli.command, Some(Command::Plugin { cmd: None })));
-
-        let cli = parse(&["builtins", "list"]).expect("`builtins list` parses");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::List { json: false })
-            })
-        ));
-
-        let cli = parse(&["builtins", "list", "--json"]).expect("`--json` parses");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::List { json: true })
-            })
-        ));
-
-        let cli = parse(&["builtins", "show", "mesh"]).expect("`builtins show` parses");
-        let Some(Command::Plugin {
-            cmd: Some(PluginCmd::Show { name, json }),
-        }) = cli.command
-        else {
-            panic!("expected `builtins show`");
-        };
-        assert_eq!(name, "mesh");
-        assert!(!json);
-
-        assert!(matches!(
-            parse(&["builtins", "missing"]).expect("parses").command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::Missing { json: false })
-            })
-        ));
-        assert!(matches!(
-            parse(&["builtins", "profiles"]).expect("parses").command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::Profiles { json: false })
-            })
-        ));
-
-        // `show` needs a name. A missing one is a usage error rather than a
-        // report on nothing.
-        assert!(parse(&["builtins", "show"]).is_err());
-    }
-
-    #[test]
-    fn update_parses_as_a_subcommand() {
-        let cli = parse(&["update"]).expect("update parses");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Update {
     /// What `wizard --help` lists: every name in `shown`, none in `hidden`.
     fn assert_listed(shown: &[&str], hidden: &[&str]) {
         let listed: Vec<String> = command()
@@ -1838,6 +1817,61 @@ mod tests {
         assert_listed(&["plugin"], &["plugins", "builtins"]);
     }
 
+    #[test]
+    fn plugin_subcommands_parse_and_the_bare_form_is_allowed() {
+        let cli = parse(&["builtins"]).expect("bare `builtins` parses");
+        assert!(matches!(cli.command, Some(Command::Plugin { cmd: None })));
+
+        let cli = parse(&["builtins", "list"]).expect("`builtins list` parses");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plugin {
+                cmd: Some(PluginCmd::List { json: false })
+            })
+        ));
+
+        let cli = parse(&["builtins", "list", "--json"]).expect("`--json` parses");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plugin {
+                cmd: Some(PluginCmd::List { json: true })
+            })
+        ));
+
+        let cli = parse(&["builtins", "show", "mesh"]).expect("`builtins show` parses");
+        let Some(Command::Plugin {
+            cmd: Some(PluginCmd::Show { name, json }),
+        }) = cli.command
+        else {
+            panic!("expected `builtins show`");
+        };
+        assert_eq!(name, "mesh");
+        assert!(!json);
+
+        assert!(matches!(
+            parse(&["builtins", "missing"]).expect("parses").command,
+            Some(Command::Plugin {
+                cmd: Some(PluginCmd::Missing { json: false })
+            })
+        ));
+        assert!(matches!(
+            parse(&["builtins", "profiles"]).expect("parses").command,
+            Some(Command::Plugin {
+                cmd: Some(PluginCmd::Profiles { json: false })
+            })
+        ));
+
+        // `show` needs a name. A missing one is a usage error rather than a
+        // report on nothing.
+        assert!(parse(&["builtins", "show"]).is_err());
+    }
+
+    #[test]
+    fn update_parses_as_a_subcommand() {
+        let cli = parse(&["update"]).expect("update parses");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Update {
                 check: false,
                 to: None,
                 force: false,
@@ -1948,40 +1982,6 @@ mod tests {
         ));
     }
 
-    /// A surface that can be managed as a service answers the same seven
-    /// verbs, because `ServiceCmd` is defined once in `platform::service`
-    /// rather than per surface. This pins that, and pins the one shape that
-    /// differs: `scheduler` still runs in the foreground with no subcommand,
-    /// where `gateway` alone is a usage error rather than a silent no-op.
-    ///
-    /// `gateway` reaches them through `GatewayCmd::Service`, flattened, so the
-    /// spellings below are the ones every existing doc and unit already uses:
-    /// adding `setup` beside them must not have turned `install` into
-    /// `service install`.
-    #[test]
-    fn a_managed_surface_answers_the_service_verbs() {
-        use crate::platform::service::ServiceCmd;
-
-        assert!(matches!(
-            parse(&["gateway", "install"]).expect("install").command,
-            Some(Command::Gateway {
-                cmd: GatewayCmd::Service(ServiceCmd::Install)
-            })
-        ));
-        assert!(matches!(
-            parse(&["gateway", "logs", "-f", "-n", "200"])
-                .expect("logs")
-                .command,
-            Some(Command::Gateway {
-                cmd: GatewayCmd::Service(ServiceCmd::Logs {
-                    follow: true,
-                    lines: 200
-                })
-            })
-        ));
-        assert!(matches!(
-            parse(&["scheduler", "status"]).expect("status").command,
-            Some(Command::Scheduler {
     /// `schedule` carries the daemon, its service and triggers; `scheduler`
     /// and `trigger` still parse, hidden.
     #[test]
@@ -2023,6 +2023,40 @@ mod tests {
         assert_listed(&["schedule"], &["scheduler", "trigger"]);
     }
 
+    /// A surface that can be managed as a service answers the same seven
+    /// verbs, because `ServiceCmd` is defined once in `platform::service`
+    /// rather than per surface. This pins that, and pins the one shape that
+    /// differs: `scheduler` still runs in the foreground with no subcommand,
+    /// where `gateway` alone is a usage error rather than a silent no-op.
+    ///
+    /// `gateway` reaches them through `GatewayCmd::Service`, flattened, so the
+    /// spellings below are the ones every existing doc and unit already uses:
+    /// adding `setup` beside them must not have turned `install` into
+    /// `service install`.
+    #[test]
+    fn a_managed_surface_answers_the_service_verbs() {
+        use crate::platform::service::ServiceCmd;
+
+        assert!(matches!(
+            parse(&["gateway", "install"]).expect("install").command,
+            Some(Command::Gateway {
+                cmd: GatewayCmd::Service(ServiceCmd::Install)
+            })
+        ));
+        assert!(matches!(
+            parse(&["gateway", "logs", "-f", "-n", "200"])
+                .expect("logs")
+                .command,
+            Some(Command::Gateway {
+                cmd: GatewayCmd::Service(ServiceCmd::Logs {
+                    follow: true,
+                    lines: 200
+                })
+            })
+        ));
+        assert!(matches!(
+            parse(&["scheduler", "status"]).expect("status").command,
+            Some(Command::Scheduler {
                 cmd: Some(ServiceCmd::Status)
             })
         ));

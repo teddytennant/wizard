@@ -154,6 +154,22 @@ fn version_prints_name_and_version() {
 
 #[cfg(feature = "provider-ollama")]
 #[test]
+fn help_wraps_where_there_is_no_terminal_to_ask() {
+    let home = TempDir::new();
+    for args in [
+        &["--help"][..],
+        &["schedule", "--help"],
+        &["doctor", "--help"],
+    ] {
+        let output = run_wizard(&home.0, args, &[]);
+        assert!(output.status.success(), "{args:?} must exit 0");
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            assert!(line.chars().count() <= 100, "{args:?}: {line}");
+        }
+    }
+}
+
+#[test]
 fn unreachable_ollama_provider_fails_with_actionable_error() {
     let home = TempDir::new();
     // Port 1 on localhost: connection refused immediately, no server needed.
