@@ -84,7 +84,8 @@ fn calls_are_paired(history: &[ChatMessage]) -> bool {
 #[tokio::test]
 async fn a_tripped_tool_breaker_does_not_carry_into_the_next_turn() {
     let tmp = TempDir::new();
-    let trip = crate::dispatch::TOOL_FAILURE_TRIP as usize;
+    // The trip warns first, so the turn ends one failure after it.
+    let trip = crate::dispatch::TOOL_FAILURE_TRIP as usize + 1;
     let mut script: Vec<Vec<ChatChunk>> = (0..trip)
         .map(|_| vec![tool_call_chunk("suite", json!({}))])
         .collect();

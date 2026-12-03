@@ -121,7 +121,7 @@ The process exit code encodes why the run ended:
 | 6 | the completion review said `FAIL` and no later review passed (one-shot runs) |
 | 130 / 143 | a one-shot run stopped by SIGINT / SIGTERM (`128 + signal`; SIGHUP is 129) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault — a tool that could not be run at all — reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
+Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row by repeating a command or an error, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault — a tool that could not be run at all — reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. A failure with a new command and a new error is an attempt, not a repeat, so a compile-and-fix or proof loop is not cut off. The first trip in a turn only warns the model and asks it to save its notes; the next one ends the run. Exit 0 also covers a signal that stops a `--continuous` run, not only `.wizard/loop-control`.
 
 A model that returns nothing at all, four times in a row, is a hard error (exit 1), not a finished run.
 

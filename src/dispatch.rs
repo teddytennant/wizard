@@ -57,8 +57,10 @@ pub(crate) const IDENTICAL_FAULT_TRIP: u32 = 6;
 /// Consecutive failures of one tool (any args, any grade) before the model is
 /// nudged to change approach.
 const TOOL_FAILURE_NUDGE: u32 = 5;
-/// Consecutive failures of one tool (any args, any grade) before the turn ends
-/// with [`DoneReason::CircuitBreaker`].
+/// Repeated failures of one tool before the model is warned that the turn is
+/// about to end, and one more after the warning ends it with
+/// [`DoneReason::CircuitBreaker`]. Only repeats count: see
+/// [`ToolFailureCounter::record`].
 ///
 /// "Consecutive" now means *nothing at all succeeded in between* rather than
 /// "this tool did not succeed in between" — see [`ToolFailureCounter`]. Under
@@ -195,6 +197,10 @@ pub struct Dispatcher {
     failure_streak: Option<(String, u32)>,
     /// Per-tool consecutive-failure counts (args ignored).
     tool_failures: ToolFailureCounter,
+    /// A breaker has tripped this turn and the model was told the next trip
+    /// ends it. The first trip is only a warning, so a run that is about to
+    /// stop gets one chance to write down what it learned.
+    warned: bool,
     /// Tools whose failure this model step has already been counted. Eight
     /// edits sent in one response that miss the same way are one mistake.
     failed_this_step: HashSet<String>,
@@ -259,6 +265,7 @@ impl Dispatcher {
             plan_mode,
             failure_streak: None,
             tool_failures: ToolFailureCounter::default(),
+            warned: false,
             failed_this_step: HashSet::new(),
             repeats: std::collections::HashMap::new(),
             effects: 0,
@@ -283,6 +290,7 @@ impl Dispatcher {
             plan_mode: Arc::new(AtomicBool::new(false)),
             failure_streak: None,
             tool_failures: ToolFailureCounter::default(),
+            warned: false,
             failed_this_step: HashSet::new(),
             repeats: std::collections::HashMap::new(),
             effects: 0,
@@ -315,6 +323,7 @@ impl Dispatcher {
         self.failure_streak = None;
         self.tool_failures.reset();
         self.repeats.clear();
+        self.warned = false;
     }
 
     /// How many calls have written a file or run a command since this
@@ -657,7 +666,12 @@ impl Dispatcher {
         let per_tool = if grade != Grade::Fine && !self.failed_this_step.insert(name.to_string()) {
             FailureAction::Continue
         } else {
-            self.tool_failures.record(name, grade)
+            self.tool_failures.record(
+                name,
+                grade,
+                digest(args.to_string()),
+                digest(&output.content),
+            )
         };
 
         // A trip from either breaker ends the turn. The identical-call one is
@@ -670,12 +684,31 @@ impl Dispatcher {
             ))
         } else if per_tool == FailureAction::Trip {
             Some(format!(
-                "circuit breaker: '{name}' failed {TOOL_FAILURE_TRIP} times in a row with \
-                 nothing succeeding in between"
+                "circuit breaker: '{name}' failed {TOOL_FAILURE_TRIP} times in a row, \
+                 repeating a command or an error, with nothing succeeding in between"
             ))
         } else {
             None
         };
+        // The first trip is a warning. Ending a run here throws away whatever
+        // the model knows and has not written down, and the next session
+        // starts from nothing, so it gets one step to save its notes first.
+        if let Some(message) = &trip
+            && !self.warned
+        {
+            self.warned = true;
+            return DispatchOutcome {
+                grade,
+                output: Some(output),
+                nudge: Some(format!(
+                    "{message}. This run is about to be stopped. First write down what you \
+                     have tried, what failed and what you would try next in your notes file \
+                     (NOTES.md if there is none), so the next session can pick it up. Then \
+                     make a genuinely different attempt: the next repeat ends the run."
+                )),
+                done: None,
+            };
+        }
         if let Some(message) = trip {
             sink.error(message).await;
             return DispatchOutcome {
@@ -819,23 +852,47 @@ enum FailureAction {
 /// stopped being able to make anything at all work?" Eight results in a row,
 /// not one of them a success of anything, is a good answer to that, and it is
 /// not something a working session produces.
+///
+/// Only a repeat counts. A failure whose arguments and result both differ from
+/// every other failure in the streak is a new attempt: a compile-and-fix loop
+/// that edits through the shell, or a proof checker answering each new proof
+/// with a new error, fails every time while getting somewhere. Eight of those
+/// used to end the run. The same command again, or the same error again from a
+/// different command, is what a model going round in circles produces, and
+/// that still counts (including arguments jittered to dodge
+/// [`Dispatcher::track_identical`], which come back with the same error).
 #[derive(Debug, Default)]
 struct ToolFailureCounter {
-    counts: std::collections::HashMap<String, u32>,
+    streaks: std::collections::HashMap<String, FailureStreak>,
+}
+
+/// One tool's failures since the last success of anything.
+#[derive(Debug, Default)]
+struct FailureStreak {
+    count: u32,
+    attempts: HashSet<u64>,
+    results: HashSet<u64>,
 }
 
 impl ToolFailureCounter {
     /// Record one graded tool result and return the action it warrants.
-    fn record(&mut self, name: &str, grade: Grade) -> FailureAction {
+    /// `attempt` and `result` are digests of the call's arguments and of what
+    /// it returned.
+    fn record(&mut self, name: &str, grade: Grade, attempt: u64, result: u64) -> FailureAction {
         if grade == Grade::Fine {
             // Progress anywhere is progress: the run is not wedged, so no
             // tool's streak is evidence that it is.
-            self.counts.clear();
+            self.streaks.clear();
             return FailureAction::Continue;
         }
-        let count = self.counts.entry(name.to_string()).or_insert(0);
-        *count += 1;
-        match *count {
+        let streak = self.streaks.entry(name.to_string()).or_default();
+        let new_attempt = streak.attempts.insert(attempt);
+        let new_result = streak.results.insert(result);
+        if streak.count > 0 && new_attempt && new_result {
+            return FailureAction::Continue;
+        }
+        streak.count += 1;
+        match streak.count {
             count if count >= TOOL_FAILURE_TRIP => FailureAction::Trip,
             TOOL_FAILURE_NUDGE => FailureAction::Nudge,
             _ => FailureAction::Continue,
@@ -843,8 +900,16 @@ impl ToolFailureCounter {
     }
 
     fn reset(&mut self) {
-        self.counts.clear();
+        self.streaks.clear();
     }
+}
+
+/// A digest of `value`, for telling one attempt or result from another.
+fn digest(value: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -1200,45 +1265,48 @@ mod tests {
         let mut counter = ToolFailureCounter::default();
         for i in 1..TOOL_FAILURE_NUDGE {
             assert_eq!(
-                counter.record("execute", Grade::Fault),
+                counter.record("execute", Grade::Fault, 0, 0),
                 FailureAction::Continue,
                 "failure {i}"
             );
         }
         assert_eq!(
-            counter.record("execute", Grade::Fault),
+            counter.record("execute", Grade::Fault, 0, 0),
             FailureAction::Nudge
         );
         for i in TOOL_FAILURE_NUDGE + 1..TOOL_FAILURE_TRIP {
             assert_eq!(
-                counter.record("execute", Grade::Fault),
+                counter.record("execute", Grade::Fault, 0, 0),
                 FailureAction::Continue,
                 "failure {i}"
             );
         }
-        assert_eq!(counter.record("execute", Grade::Fault), FailureAction::Trip);
+        assert_eq!(
+            counter.record("execute", Grade::Fault, 0, 0),
+            FailureAction::Trip
+        );
     }
 
     #[test]
     fn tool_failures_reset_on_success_of_that_tool() {
         let mut counter = ToolFailureCounter::default();
         for _ in 0..TOOL_FAILURE_NUDGE - 1 {
-            counter.record("execute", Grade::Fault);
+            counter.record("execute", Grade::Fault, 0, 0);
         }
         assert_eq!(
-            counter.record("execute", Grade::Fine),
+            counter.record("execute", Grade::Fine, 0, 0),
             FailureAction::Continue
         );
         // The streak starts over after the success.
         for i in 1..TOOL_FAILURE_NUDGE {
             assert_eq!(
-                counter.record("execute", Grade::Fault),
+                counter.record("execute", Grade::Fault, 0, 0),
                 FailureAction::Continue,
                 "failure {i}"
             );
         }
         assert_eq!(
-            counter.record("execute", Grade::Fault),
+            counter.record("execute", Grade::Fault, 0, 0),
             FailureAction::Nudge
         );
     }
@@ -1254,24 +1322,24 @@ mod tests {
     fn tool_failures_count_per_tool_but_any_success_clears_them_all() {
         let mut counter = ToolFailureCounter::default();
         for _ in 0..TOOL_FAILURE_NUDGE - 1 {
-            counter.record("execute", Grade::Fault);
-            counter.record("write_file", Grade::Fault);
+            counter.record("execute", Grade::Fault, 0, 0);
+            counter.record("write_file", Grade::Fault, 0, 0);
         }
         // Each tool climbs on its own: `write_file`'s four failures have not
         // pushed `execute` past its own fourth.
         assert_eq!(
-            counter.record("execute", Grade::Fault),
+            counter.record("execute", Grade::Fault, 0, 0),
             FailureAction::Nudge
         );
 
         // Now a success — of a *different* tool — and everything resets.
         assert_eq!(
-            counter.record("read_file", Grade::Fine),
+            counter.record("read_file", Grade::Fine, 0, 0),
             FailureAction::Continue
         );
         for i in 1..TOOL_FAILURE_TRIP {
             assert_eq!(
-                counter.record("execute", Grade::Reported),
+                counter.record("execute", Grade::Reported, 0, 0),
                 if i == TOOL_FAILURE_NUDGE {
                     FailureAction::Nudge
                 } else {
@@ -1290,27 +1358,177 @@ mod tests {
         let mut counter = ToolFailureCounter::default();
         for round in 0..40 {
             assert_eq!(
-                counter.record("execute", Grade::Reported),
+                counter.record("execute", Grade::Reported, 0, 0),
                 FailureAction::Continue,
                 "round {round}: the build still fails"
             );
             assert_eq!(
-                counter.record("edit_file", Grade::Fine),
+                counter.record("edit_file", Grade::Fine, 0, 0),
                 FailureAction::Continue,
                 "round {round}: and the model fixes something"
             );
         }
     }
 
+    /// A proof checker or compiler answering each new attempt with a new error
+    /// is a model working, not a loop, even with nothing succeeding in between.
+    /// Forty of them in a row never nudge or trip.
+    #[test]
+    fn new_attempts_with_new_errors_are_not_a_loop() {
+        let mut counter = ToolFailureCounter::default();
+        for attempt in 0..40 {
+            assert_eq!(
+                counter.record("execute", Grade::Reported, attempt, 1000 + attempt),
+                FailureAction::Continue,
+                "attempt {attempt}"
+            );
+        }
+    }
+
+    /// The same command again, or the same error from a different command, is
+    /// a repeat and counts toward the trip.
+    #[test]
+    fn a_repeated_command_or_error_still_counts() {
+        let mut counter = ToolFailureCounter::default();
+        // Attempts 0..4 are new, so the streak is still at one.
+        for attempt in 0..4 {
+            counter.record("execute", Grade::Reported, attempt, attempt);
+        }
+        // Then: the same command twice, and new commands with an old error.
+        let mut actions = vec![
+            counter.record("execute", Grade::Reported, 0, 99),
+            counter.record("execute", Grade::Reported, 0, 98),
+        ];
+        for attempt in 10..20 {
+            actions.push(counter.record("execute", Grade::Reported, attempt, 1));
+        }
+        assert_eq!(
+            actions[TOOL_FAILURE_NUDGE as usize - 2],
+            FailureAction::Nudge
+        );
+        assert_eq!(
+            actions[TOOL_FAILURE_TRIP as usize - 2],
+            FailureAction::Trip,
+            "{actions:?}"
+        );
+    }
+
+    /// A Lean-style loop through the dispatcher: every attempt fails with its
+    /// own error, nothing succeeds in between, and the run goes on.
+    #[tokio::test]
+    async fn a_proof_loop_with_new_errors_is_not_ended() {
+        struct Prover;
+
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for Prover {
+            fn name(&self) -> &str {
+                "execute"
+            }
+            fn description(&self) -> &str {
+                "Check a proof (test tool; every proof fails its own way)."
+            }
+            fn parameters(&self) -> Value {
+                json!({ "type": "object", "properties": {} })
+            }
+            fn access(&self) -> ToolAccess {
+                ToolAccess::Execute
+            }
+            async fn execute(
+                &self,
+                args: Value,
+                _ctx: &ToolContext,
+            ) -> Result<ToolOutput, crate::tools::ToolError> {
+                Ok(ToolOutput::error(format!(
+                    "error: unsolved goals after {}\nexit code: 1",
+                    args["command"]
+                )))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("wizard-breaker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let hooks = Arc::new(HookEngine::new(Vec::new(), dir.clone(), "test".to_string()));
+        let ctx = ToolContext::new(&dir);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(Prover));
+        let mut dispatcher = Dispatcher::new(
+            registry,
+            Mode::Sovereign,
+            hooks,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tx, _rx) = mpsc::channel(256);
+        let sink = Sink::Turn(tx);
+        for attempt in 0..3 * TOOL_FAILURE_TRIP {
+            dispatcher.begin_step();
+            let call = ToolCall::new(
+                "execute",
+                json!({ "command": format!("lake env lean Proof{attempt}.lean") }),
+            );
+            let outcome = dispatcher.dispatch(&call, &ctx, &sink).await;
+            assert_eq!(outcome.done, None, "attempt {attempt} ended the run");
+            assert_eq!(outcome.nudge, None, "attempt {attempt} was called a loop");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After the warning the model may save its notes. That success does not
+    /// buy a second warning: the next trip in the same turn ends it.
+    #[tokio::test]
+    async fn the_warning_comes_once_a_turn() {
+        let dir = std::env::temp_dir().join(format!("wizard-breaker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let hooks = Arc::new(HookEngine::new(Vec::new(), dir.clone(), "test".to_string()));
+        let ctx = ToolContext::new(&dir);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(Shell("execute", ToolAccess::Execute)));
+        let mut dispatcher = Dispatcher::new(
+            registry,
+            Mode::Sovereign,
+            hooks,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tx, _rx) = mpsc::channel(256);
+        let sink = Sink::Turn(tx);
+        let failing = ToolCall::new("execute", json!({ "command": "make test" }));
+        let notes = ToolCall::new("execute", json!({ "command": "cat >> NOTES.md" }));
+
+        let mut seen = Vec::new();
+        for round in 0..2 * TOOL_FAILURE_TRIP {
+            if round == TOOL_FAILURE_TRIP {
+                // Warned: the model saves its notes, which succeeds.
+                dispatcher.begin_step();
+                let saved = dispatcher.dispatch(&notes, &ctx, &sink).await;
+                assert_eq!(saved.done, None);
+            }
+            dispatcher.begin_step();
+            let outcome = dispatcher.dispatch(&failing, &ctx, &sink).await;
+            seen.push((outcome.nudge, outcome.done));
+        }
+        let (first, second) = seen.split_at(TOOL_FAILURE_TRIP as usize);
+        assert!(first.iter().all(|(_, done)| done.is_none()), "{first:#?}");
+        let warning = first.last().and_then(|(nudge, _)| nudge.as_deref());
+        assert!(
+            warning.is_some_and(|text| text.contains("notes")),
+            "{first:#?}"
+        );
+        assert_eq!(
+            second.last().expect("rounds").1,
+            Some(DoneReason::CircuitBreaker),
+            "no second warning: {second:#?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn tool_failures_reset_clears_all_counts() {
         let mut counter = ToolFailureCounter::default();
         for _ in 0..TOOL_FAILURE_TRIP {
-            counter.record("execute", Grade::Fault);
+            counter.record("execute", Grade::Fault, 0, 0);
         }
         counter.reset();
         assert_eq!(
-            counter.record("execute", Grade::Fault),
+            counter.record("execute", Grade::Fault, 0, 0),
             FailureAction::Continue
         );
     }
@@ -1407,14 +1625,20 @@ mod tests {
 
     /// It is still bounded, just at the bar that means something: eight results
     /// in a row without one success anywhere. Nothing a working session does.
+    /// The eighth is a warning that asks for notes; the ninth ends the run.
     #[tokio::test]
     async fn a_diagnostic_repeated_forever_still_ends_at_the_backstop() {
         let seen = repeat(true, TOOL_FAILURE_TRIP + 4).await;
         assert_eq!(
             seen.len(),
-            TOOL_FAILURE_TRIP as usize,
-            "the per-tool backstop is what ends it, five repeats later than before"
+            TOOL_FAILURE_TRIP as usize + 1,
+            "the per-tool backstop is what ends it, one warning after it trips"
         );
+        let (warning, done) = &seen[TOOL_FAILURE_TRIP as usize - 1];
+        assert_eq!(*done, None, "the first trip only warns: {seen:#?}");
+        let warning = warning.as_deref().expect("the trip says something");
+        assert!(warning.contains("about to be stopped"), "{warning}");
+        assert!(warning.contains("notes"), "{warning}");
         assert_eq!(
             seen.last().expect("rounds").1,
             Some(DoneReason::CircuitBreaker)
@@ -1679,7 +1903,7 @@ mod tests {
         let sink = Sink::Turn(tx);
 
         let mut ended_at = None;
-        'steps: for step in 1..=TOOL_FAILURE_TRIP {
+        'steps: for step in 1..=TOOL_FAILURE_TRIP + 1 {
             dispatcher.begin_step();
             for hunk in 0..TOOL_FAILURE_TRIP {
                 let call = ToolCall::new("execute", json!({ "command": format!("{step} {hunk}") }));
@@ -1690,7 +1914,11 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(ended_at, Some(TOOL_FAILURE_TRIP));
+        assert_eq!(
+            ended_at,
+            Some(TOOL_FAILURE_TRIP + 1),
+            "warned at the trip, ended after"
+        );
     }
 
     /// A call that could not be *made* is the other animal. Repeating one
@@ -1700,16 +1928,21 @@ mod tests {
     #[tokio::test]
     async fn an_identical_fault_trips_once_the_nudge_has_been_ignored() {
         let seen = repeat(false, IDENTICAL_FAULT_TRIP + 4).await;
-        assert_eq!(seen.len(), IDENTICAL_FAULT_TRIP as usize);
+        assert_eq!(seen.len(), IDENTICAL_FAULT_TRIP as usize + 1);
         assert!(
             seen[IDENTICAL_FAILURE_NUDGE as usize - 1].0.is_some(),
             "nudged first: {seen:#?}"
         );
         assert!(
-            seen[..IDENTICAL_FAULT_TRIP as usize - 1]
+            seen[..IDENTICAL_FAULT_TRIP as usize]
                 .iter()
                 .all(|(_, done)| done.is_none()),
             "and not ended before the nudge had a chance: {seen:#?}"
+        );
+        let warning = seen[IDENTICAL_FAULT_TRIP as usize - 1].0.as_deref();
+        assert!(
+            warning.is_some_and(|text| text.contains("notes")),
+            "the trip warns first: {seen:#?}"
         );
         assert_eq!(
             seen.last().expect("rounds").1,
@@ -1792,7 +2025,7 @@ mod tests {
                 )
             };
             let mut ended = None;
-            for _ in 0..TOOL_FAILURE_TRIP {
+            for _ in 0..=TOOL_FAILURE_TRIP {
                 dispatcher.begin_step();
                 let outcome = dispatcher.dispatch(&call, &ctx, &sink).await;
                 assert!(outcome.output.expect("a result either way").is_error);
@@ -1823,7 +2056,7 @@ mod tests {
         );
         assert_eq!(
             sub_seen.len(),
-            TOOL_FAILURE_TRIP as usize,
+            TOOL_FAILURE_TRIP as usize + 1,
             "all of them ran"
         );
         assert!(
