@@ -6,10 +6,9 @@
 //! One plugin, one feature, both directions: this file shares [`super`]'s
 //! [`PROTOCOL_VERSION`] and [`McpToolInfo`] rather than restating them, which
 //! is the argument [`super`]'s own header makes for not splitting `mcp` in
-//! two. Core reaches it through [`crate::cli::entrypoint::MCP_SERVE`]; the `clap`
-//! variant behind that name stays in [`crate::cli`] and keeps parsing on a
-//! build with no plugin, so `wizard mcp-serve` answers with a sentence rather
-//! than an unknown verb.
+//! two. `wizard mcp-serve` calls [`run`]; its `clap` variant stays in
+//! [`crate::cli`] and keeps parsing on a build with no plugin, so it answers
+//! with a sentence rather than an unknown verb.
 //!
 //! One synchronous request loop over newline-delimited JSON-RPC on
 //! stdin/stdout, answering `initialize`, `tools/list`, `tools/call`, and

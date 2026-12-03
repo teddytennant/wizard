@@ -465,12 +465,8 @@ fn gateway_project_root() -> Result<std::path::PathBuf> {
 
 /// `wizard gateway <verb>`: set a bot up, or manage the background service.
 ///
-/// The whole of what moved out of `crate::run`'s dispatch arm, which now
-/// injects [`entrypoint::GATEWAY_SERVICE`](crate::cli::entrypoint::GATEWAY_SERVICE)
-/// and calls this. Core still parses the tree — [`GatewayCmd`] is a
-/// `clap::Subcommand` in [`crate::cli`] and stays there, so `--help` keeps
-/// listing the verbs on a build with no gateway in it — and what crosses the
-/// boundary is the parsed value. Same split as `wizard fleet`.
+/// [`GatewayCmd`] is parsed in [`crate::cli`], so `--help` keeps listing the
+/// verbs on a build with no gateway in it. Same split as `wizard fleet`.
 ///
 /// `setup` deliberately does *not* go through [`service`]. It writes no unit
 /// and asks the supervisor nothing, so it has to keep working on the hosts

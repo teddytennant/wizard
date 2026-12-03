@@ -96,27 +96,7 @@ A mesh address is pasted in, not discovered: there is no directory to look a nod
 up in, because a node's name is its public key. Run `wizard peers address` on the
 other machine and paste what it prints into `wizard peers add <address>` here.";
 
-/// What `wizard peers` is, in the one line `wizard --help` gives a
-/// subcommand.
-///
-/// Core used to hold this sentence as a doc comment on its `clap` variant and
-/// print it on every build, mesh or no mesh. It is registered now — see
-/// [`super::MeshPlugin::apply`] — so a build without this plugin has no line
-/// to print and `--help` drops the row instead of describing a surface that
-/// is not there.
-///
-/// It is also the first paragraph of [`long_about`], because the two were
-/// separate strings saying nearly the same thing and had already drifted:
-/// core's ran to "watch its live session" and this file's stopped three
-/// clauses earlier. No trailing full stop — the subcommand table does not
-/// want one, and `long_about` adds it back for the paragraph it opens.
-pub const SUMMARY: &str = "Mesh peers: other machines running Wizard, what each one advertises, \
-                           and what this machine has decided about it. List the store, add a \
-                           peer by pasted address, record a trust decision, forget one — and \
-                           reach a peer over the network: ping it, refresh what it advertises, \
-                           watch its live session";
-
-/// The caveat under [`SUMMARY`]: what `list` does not do, and what reaching a
+/// The caveat under [`crate::cli::PEERS_ABOUT`]: what `list` does not do, and what reaching a
 /// peer at all needs switched on.
 const CAVEAT: &str = "`list` contacts nobody, so its presence column is what this machine last \
                       observed rather than a live probe; `ping` is the command that makes an \
@@ -129,7 +109,7 @@ const CAVEAT: &str = "`list` contacts nobody, so its presence column is what thi
 /// A function rather than a `const` because a `const` cannot concatenate
 /// without pulling in a macro crate for it, and this runs once per `--help`.
 fn long_about() -> String {
-    format!("{SUMMARY}.\n\n{CAVEAT}")
+    format!("{}.\n\n{CAVEAT}", crate::cli::PEERS_ABOUT)
 }
 
 /// The `wizard peers` argument list, parsed here rather than in core.
@@ -274,9 +254,7 @@ pub enum PeersCmd {
     },
 }
 
-/// Parse `wizard peers`'s argument list and run it. What
-/// [`MeshPlugin`](super::MeshPlugin) registers under
-/// [`entrypoint::PEERS`](crate::cli::entrypoint::PEERS).
+/// Parse `wizard peers`'s argument list and run it.
 ///
 /// A parse failure — a misspelled subcommand, a trust state the store cannot
 /// hold, `--help` — is clap's to render, and it renders it against *this*
@@ -747,12 +725,8 @@ async fn watch(
 /// real socket without a terminal — which is what makes "one node watches
 /// another and sees its turns render" a test rather than a screenshot.
 ///
-/// `+ Send` on the sink is not decoration: this runs inside the future
-/// `MeshPlugin` hands the kernel as a [`Subcommand`](crate::cli::entrypoint::Subcommand),
-/// and a `&mut dyn FnMut` held across the `recv().await` below is what would
-/// make that whole future non-`Send`. Every caller's sink is a `println!` or a
-/// `Vec` push, so the bound costs nothing and the alternative is a plugin
-/// entrypoint that cannot be spawned.
+/// `+ Send` on the sink keeps the future `Send`: a `&mut dyn FnMut` held
+/// across the `recv().await` below would make it otherwise.
 ///
 /// Two kinds of line come out of here and they are never confusable. A line
 /// derived from a peer's *content* goes through [`PeerStream::apply`], which

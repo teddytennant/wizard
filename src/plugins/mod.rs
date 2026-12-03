@@ -95,23 +95,12 @@ use crate::tools::registry::ToolRegistry;
 
 /// Every Rust plugin this build ships, in load order.
 ///
-/// The only file in the tree that names them. Each line is one cargo feature,
-/// and deleting the feature deletes the plugin: the vector is shorter, nothing
-/// else in the tree changes, and the `kind`/tool/command/entrypoint it
-/// registered is simply absent. That is the "delete any one plugin" rule from
-/// `docs/plugins.md`, and it is what the `--no-default-features` leg of
-/// `contrib/check-plugin-work.sh` proves.
-///
-/// Seven of them are providers. The rest are not, and each one is a different
-/// shape of seam: `native`, `acp`, `fleet` and `gateway` register CLI
-/// entrypoints (the gateway two of them), `tool-web` three tools, `mesh` both a `wizard peers` subcommand tree and the
-/// factory `App` opens a session's tee from, and `mcp` one of each — a
-/// `wizard mcp-serve` entrypoint and the connector every surface's
-/// `McpManager` dials through. They are the reason
-/// `docs/plugins.md`'s first rule is a rule rather than an observation —
-/// `src/lib.rs` used to call `native::run`, `crate::services::acp::run`, `crate::services::fleet::run`,
-/// `crate::services::gateway::run` and `crate::services::mesh::cli::run` by name, and `src/tui/app/` held a
-/// `MeshTee` in a field.
+/// Each line is one cargo feature. Providers register their `kind`, `tool-web`
+/// three tools, `mesh` the session tee factory, `mcp` the connector every
+/// surface's `McpManager` dials through, and `llamacpp` the local server. The
+/// command-line surfaces (`wizard acp`, `fleet`, `gateway`, `mcp-serve`,
+/// `peers`) are called directly from [`crate::run`]; their plugins only carry a
+/// manifest for `wizard builtins`.
 //
 // Built by pushing rather than as a `vec![]` literal because every line is
 // `#[cfg]`-gated, and an attribute on an element of a vec literal is not
@@ -380,8 +369,7 @@ pub fn install_tools_into(registry: &mut ToolRegistry) -> usize {
 /// about a `publish` that cannot run, and `/publish` must not silently do
 /// nothing.
 ///
-/// So this is [`crate::cli::entrypoint::installed`] for a tool. `feature` is
-/// carried the way [`crate::cli::entrypoint::absent`] carries it: at the call site,
+/// `feature` is carried the way [`crate::cli::not_built`] carries it: at the call site,
 /// because the caller is the one place that knows which flag would bring the
 /// thing back and core must not hold a table mapping tool names to features.
 ///
@@ -430,10 +418,7 @@ pub(crate) fn host_bridge() -> Option<Arc<host::WizardHost>> {
 /// The one thing anybody outside this module needs to know about [`LOADING`],
 /// and it is needed for the same reason [`ensure_providers`] checks it:
 /// [`kernel`] is a `OnceLock::get_or_init`, so a call that re-enters it from
-/// inside its own closure deadlocks. [`crate::cli::entrypoint::installed`] is the
-/// second such caller — a plugin that asked, during `apply`, whether some
-/// surface was registered would otherwise hang the process rather than get an
-/// answer.
+/// inside its own closure deadlocks.
 pub(crate) fn loading() -> bool {
     LOADING.get()
 }
@@ -692,78 +677,6 @@ mod tests {
         }
     }
 
-    /// The surface half of "delete any one plugin": `wizard <name>` finds a
-    /// body exactly on the builds that compiled one in.
-    ///
-    /// A third degrade path, different again from the other two. An absent
-    /// provider still has a `kind` a user can type, so it degrades to a named
-    /// error. An absent tool must vanish from the roster, because the roster
-    /// is what the model is told it can call. An absent *surface* can do
-    /// neither: the `clap` variant is in core and stays parseable whatever the
-    /// feature set, so `wizard acp --help` still lists it and somebody will
-    /// still type it. So it degrades to a sentence naming the flag that brings
-    /// it back — [`crate::cli::entrypoint::absent`] — and the thing this test pins
-    /// is that the lookup behind that sentence is honest in both directions.
-    ///
-    /// The `true` direction is not decoration. A surface registering under the
-    /// right name but the wrong *argument type* fails the `TypeId` downcast
-    /// and is indistinguishable at the call site from a surface that was never
-    /// compiled in, so a build with the feature on would tell the user to
-    /// rebuild with the feature on.
-    #[test]
-    fn an_entrypoint_is_registered_exactly_when_its_plugin_is_compiled_in() {
-        use crate::cli::entrypoint::{self, Entrypoint};
-
-        let kernel = kernel();
-        let services = kernel.services();
-
-        // Two argument types, so this is two lookups rather than one loop; a
-        // table would have to erase the type that is the whole point of the
-        // assertion. Written out for the same reason the provider and tool
-        // tables are: derived from `compiled_in`, it could only agree with
-        // itself.
-        assert_eq!(
-            services
-                .inject_as::<Entrypoint>(entrypoint::ACP)
-                .map(|entry| entry.name()),
-            cfg!(feature = "acp").then_some(entrypoint::ACP),
-            "the ACP server's entrypoint"
-        );
-        assert_eq!(
-            services
-                .inject_as::<Entrypoint<crate::cli::FleetCmd>>(entrypoint::FLEET)
-                .map(|entry| entry.name()),
-            cfg!(feature = "fleet").then_some(entrypoint::FLEET),
-            "the fleet's entrypoint"
-        );
-        assert_eq!(
-            services
-                .inject_as::<Entrypoint<crate::cli::McpServeCmd>>(entrypoint::MCP_SERVE)
-                .map(|entry| entry.name()),
-            cfg!(feature = "mcp").then_some(entrypoint::MCP_SERVE),
-            "`wizard mcp-serve`"
-        );
-        // Two rows for one plugin, which is the gateway's whole novelty: it
-        // owns two surfaces, the registry keys on the name alone, and so the
-        // two are two names. A build in which only one of these answered would
-        // be a `wizard --gateway` that reported no gateway while the Telegram
-        // transport sat in the binary.
-        assert_eq!(
-            services
-                .inject_as::<Entrypoint>(entrypoint::GATEWAY)
-                .map(|entry| entry.name()),
-            cfg!(feature = "gateway").then_some(entrypoint::GATEWAY),
-            "`wizard --gateway`"
-        );
-        assert_eq!(
-            services
-                .inject_as::<Entrypoint<crate::cli::GatewayCmd>>(entrypoint::GATEWAY_SERVICE)
-                .map(|entry| entry.name()),
-            cfg!(feature = "gateway").then_some(entrypoint::GATEWAY_SERVICE),
-            "`wizard gateway <verb>`"
-        );
-    }
-
     /// The half that matters to the model: a plugin tool reaches the registry
     /// every agent-bearing surface composes from, and an absent one leaves no
     /// trace in it.
@@ -793,32 +706,18 @@ mod tests {
         }
     }
 
-    /// The mesh's two seams are present exactly when its feature is, and both
-    /// directions matter.
-    ///
-    /// This is the "delete any one plugin" rule for the plugin that has the
-    /// most to delete. Core reaches the mesh through exactly two names — a
-    /// `wizard peers` subcommand and a session-tee factory — and this asserts
-    /// that on a `mesh` build both answer and on a build without it neither
-    /// does. The silent failure it catches is a `mesh` build where `apply`
-    /// stopped registering one of the two: `wizard peers` would still work
-    /// while every session quietly stopped teeing, or the reverse.
+    /// The mesh's session tee is present exactly when its feature is.
     ///
     /// It reads the *process* kernel rather than a fresh one, because what is
     /// under test is what this binary actually booted.
     #[test]
-    fn the_meshs_two_seams_are_present_exactly_when_its_plugin_is() {
+    fn the_mesh_tee_is_present_exactly_when_its_plugin_is() {
         let kernel = kernel();
         let has_mesh = cfg!(feature = "mesh");
         assert_eq!(
             kernel.loaded().iter().any(|id| id.as_str() == "mesh"),
             has_mesh,
             "the plugin itself"
-        );
-        assert_eq!(
-            crate::cli::entrypoint::installed_subcommand(crate::cli::entrypoint::PEERS).is_some(),
-            has_mesh,
-            "`wizard peers`"
         );
         assert_eq!(
             kernel
@@ -843,18 +742,9 @@ mod tests {
         }
     }
 
-    /// The MCP plugin's two registrations are present exactly when its
-    /// feature is, and they are two different kinds of thing.
-    ///
-    /// The failure this catches is the one the gateway's pair catches, with a
-    /// sharper edge: the connector and the `mcp-serve` entrypoint are looked
-    /// up from different modules by different callers, so a build where only
-    /// one of them registered would have `wizard mcp-serve` working while
-    /// every server in `mcp.toml` silently failed to connect, or the reverse.
-    /// Both read to a user like a broken install rather than like a missing
-    /// feature.
+    /// The MCP client is present exactly when its feature is.
     #[test]
-    fn the_mcps_two_registrations_are_present_exactly_when_its_plugin_is() {
+    fn the_mcp_client_is_present_exactly_when_its_plugin_is() {
         let kernel = kernel();
         let has_mcp = cfg!(feature = "mcp");
         assert_eq!(
@@ -866,14 +756,6 @@ mod tests {
             crate::ext::mcp::installed().is_some(),
             has_mcp,
             "the client `mcp.toml` is dialed through"
-        );
-        assert_eq!(
-            crate::cli::entrypoint::installed::<crate::cli::McpServeCmd>(
-                crate::cli::entrypoint::MCP_SERVE
-            )
-            .is_some(),
-            has_mcp,
-            "`wizard mcp-serve`"
         );
 
         // And nothing else. An MCP tool reaches the model through the

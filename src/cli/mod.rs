@@ -2,8 +2,6 @@
 //!
 //! Flags per `docs/architecture.md` (CLI section) and `docs/modes.md`.
 
-pub mod entrypoint;
-
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -354,16 +352,9 @@ pub enum Command {
         cmd: GatewayCmd,
     },
 
-    /// Not in this build: `wizard fleet` needs the `fleet` feature, which is
-    /// on by default. Rebuild with `--features fleet`, or install a stock
-    /// release binary.
-    //
-    // The doc comment above is what this row says when *nothing has
-    // registered a fleet*, and it is the only time it is printed: `command`
-    // below replaces it with `Entrypoint::about` on a build that has the
-    // plugin, and hides the row entirely on one that does not. The present
-    // tense belongs to whoever implements the surface — see
-    // `crate::cli::entrypoint::Subcommand::about`.
+    /// Fleet mode: decompose a mission into independent tasks and run them as
+    /// parallel headless workers, each in its own git worktree, then merge the
+    /// fleet branches back. See docs/fleet.md
     Fleet {
         #[command(subcommand)]
         cmd: FleetCmd,
@@ -396,21 +387,13 @@ pub enum Command {
         cmd: HarnessCmd,
     },
 
-    /// Not in this build: `wizard mcp-serve` needs the `mcp` feature, which
-    /// is on by default. Rebuild with `--features mcp`, or install a stock
-    /// release binary.
-    //
-    // The absent text only. See the `Fleet` variant above for why: `command`
-    // below replaces this with `Entrypoint::about` on a build that has the
-    // plugin and hides the row on one that does not, because the present tense
-    // belongs to whoever implements the surface.
+    /// Serve Wizard's own tools over stdio as an MCP server, so any MCP client
+    /// (Claude Code, Cursor, another Wizard) can call them
     McpServe(McpServeCmd),
 
-    /// Not in this build: `wizard acp` needs the `acp` feature, which is on by
-    /// default. Rebuild with `--features acp`, or install a stock release
-    /// binary.
-    //
-    // The absent text only. See the `Fleet` variant above for why.
+    /// Run Wizard as an Agent Client Protocol (ACP) agent over stdio, so ACP
+    /// editors (Zed, Neovim, Emacs) can embed it. Loads config but never
+    /// onboards or opens a TUI — stdin/stdout carry the JSON-RPC protocol
     Acp,
 
     /// Open Wizard GUI, the desktop app (built into release binaries)
@@ -558,29 +541,11 @@ pub enum Command {
         list: bool,
     },
 
-    /// Not in this build: `wizard peers` needs the `mesh` feature, which is on
-    /// by default. Rebuild with `--features mesh`, or install a stock release
-    /// binary.
-    //
-    // The absent text only — see the `Fleet` variant above. What `wizard
-    // peers` *is* lives in `plugins::mesh::cli::SUMMARY`, which is also the
-    // first paragraph of `wizard peers --help`; the two used to be separate
-    // strings in separate crates' worth of code and had already drifted.
-    //
-    // Everything after `peers` crosses unparsed, because the tree behind it is
-    // the mesh plugin's and one of its arguments is a type core must not name:
-    // `trust` takes the peer store's own three-state `clap::ValueEnum`, derived
-    // on the store's type precisely so a second spelling here cannot drift into
-    // a fourth state. See `crate::cli::entrypoint::Subcommand`.
-    //
-    // `disable_help_flag` is load-bearing rather than tidy. Without it clap
-    // answers `wizard peers --help` *here*, with a usage line reading
-    // `wizard peers [ARGS]...` and no mention of the eight subcommands that
-    // actually exist. Help for this tree is the plugin's to print, and these
-    // three lines of rationale are `//` rather than `///` for the same reason:
-    // an argument about where a boundary goes is not what somebody typing
-    // `--help` came for.
-    #[command(disable_help_flag = true)]
+    // Everything after `peers` crosses unparsed: the mesh parses its own tree,
+    // because `trust` takes the peer store's own three-state `ValueEnum`.
+    // `disable_help_flag` hands `--help` to the mesh too; without it clap would
+    // print a usage line naming none of the eight subcommands.
+    #[command(about = PEERS_ABOUT, disable_help_flag = true)]
     Peers {
         #[arg(
             trailing_var_arg = true,
@@ -596,16 +561,6 @@ pub enum Command {
     ///
     /// Read-only and self-contained: no config, no LLM, no network. See
     /// docs/plugins.md.
-    //
-    // A core subcommand rather than a plugin-owned one, and the distinction is
-    // not a technicality. Every other row in this enum whose body ships in a
-    // plugin is owned by *one* plugin, which registers an `Entrypoint` under a
-    // name core looks up. This one is about all of them at once and about the
-    // ones that are absent, so there is no plugin that could own it: on the
-    // build where it matters most — `--no-default-features`, nothing loaded —
-    // a plugin-owned `wizard builtins` would itself be missing. It reads the same
-    // registry the lookups read (`crate::cli::entrypoint::description`) rather than
-    // holding a second one.
     // Spelled `builtins` so it can't be mistaken for `wizard plugins`, which
     // installs Pi packages. `plugin` stays as a hidden alias for old scripts.
     #[command(name = "builtins")]
@@ -1077,21 +1032,6 @@ pub enum GatewayCmd {
 }
 
 /// `wizard mcp-serve`'s arguments.
-///
-/// A `clap::Args` struct rather than a bare `bool` on the variant, and rather
-/// than the `clap::Subcommand` enum [`FleetCmd`] and [`GatewayCmd`] are,
-/// because `mcp-serve` is one verb with flags and has no tree. What it shares
-/// with those two is why it exists at all: it is the argument type
-/// [`crate::cli::entrypoint::Entrypoint`] is parameterised on, and that lookup is a
-/// `TypeId` downcast. `Entrypoint<bool>` would have worked today and would
-/// have made the second flag a silent breakage — a plugin registering at one
-/// type while core asks at another reads exactly like a plugin that was never
-/// compiled in.
-///
-/// Core parses it whatever this build contains, for the reason core parses
-/// `FleetCmd`: `--help` has to keep listing the flag, and
-/// `wizard --plan mcp-serve` has to keep being rejected for naming `--plan`
-/// beside a subcommand rather than for an unknown verb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Args)]
 pub struct McpServeCmd {
     /// Also advertise agent-authored scripted tools from ~/.wizard/tools/.
@@ -1206,63 +1146,49 @@ pub enum ScheduleCmd {
 /* Help, built from what this build actually has                          */
 /* ---------------------------------------------------------------------- */
 
-/// One row per CLI subcommand whose body ships in a plugin: what it answers
-/// to, and what the plugin says it is on this build. A row nothing answers
-/// is hidden; the `clap` variant still parses, so `wizard acp` still
-/// answers, with [`crate::cli::entrypoint::absent`], which names the flag.
-///
-/// Core enumerating its four plugin-owned subcommands, which it already does
-/// twice — once as `clap` variants above, once as dispatch arms in
-/// [`crate::run`] — and for the same reason: parsing `wizard fleet run -n 3`
-/// is core's job whether or not a fleet is compiled in, so the variants stay,
-/// and something has to join each one to the lookup that finds its body. The
-/// argument type is part of that join ([`crate::cli::entrypoint::installed`] is a
-/// `TypeId` downcast), which is why this is four written-out lookups and not
-/// a loop over a table of names.
-fn plugin_subcommands() -> [(&'static str, Option<&'static str>); 4] {
-    use crate::cli::entrypoint::{self, installed, installed_subcommand};
+/// What `wizard --help` and `wizard peers --help` say the mesh's subcommand is.
+pub const PEERS_ABOUT: &str = "Mesh peers: other machines running Wizard, what each one \
+                               advertises, and what this machine has decided about it. List \
+                               the store, add a peer by pasted address, record a trust \
+                               decision, forget one — and reach a peer over the network: ping \
+                               it, refresh what it advertises, watch its live session";
 
-    [
-        (
-            entrypoint::ACP,
-            installed::<crate::config::Config>(entrypoint::ACP).map(|entry| entry.about()),
-        ),
-        (
-            entrypoint::FLEET,
-            installed::<FleetCmd>(entrypoint::FLEET).map(|entry| entry.about()),
-        ),
-        (
-            entrypoint::MCP_SERVE,
-            installed::<McpServeCmd>(entrypoint::MCP_SERVE).map(|entry| entry.about()),
-        ),
-        (
-            entrypoint::PEERS,
-            installed_subcommand(entrypoint::PEERS).map(|entry| entry.about()),
-        ),
-    ]
+/// The subcommands a cargo feature can leave out, and whether this build has
+/// each. One that is missing is hidden from `--help` but still parses, so
+/// typing it gets [`not_built`] rather than a usage error.
+const OPTIONAL_SUBCOMMANDS: [(&str, bool); 4] = [
+    ("acp", cfg!(feature = "acp")),
+    ("fleet", cfg!(feature = "fleet")),
+    ("mcp-serve", cfg!(feature = "mcp")),
+    ("peers", cfg!(feature = "mesh")),
+];
+
+/// The error a subcommand or flag gives on a build that left its feature out.
+/// `detail` says what it would have done.
+#[allow(dead_code)]
+pub fn not_built(name: &str, feature: &str, detail: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "`wizard {name}` is not in this build — it was compiled without the `{feature}` \
+         feature.\n\
+         \n\
+         {detail}\n\
+         \n\
+         To get it: `cargo build --release --features {feature}` from a checkout, or install \
+         a stock release binary, which has it — `{feature}` is on by default and every \
+         published `wizard` carries it."
+    )
 }
 
-/// The `clap` command this binary actually has, as opposed to the one the
-/// derive describes.
-///
-/// The derive cannot know: whether `wizard acp` does anything is a property of
-/// the plugin set, which is a runtime lookup. So the four rows above are
-/// folded in here — the description a registered surface gave itself replaces
-/// core's, and a row with nothing behind it is dropped.
-///
-/// Everything else in the tree keeps using `Cli::parse` / `Cli::try_parse_from`
-/// on the derived command, because everything else is *parsing*, and parsing
-/// does not change: `wizard acp` is accepted on every build and answers with a
-/// sentence rather than a usage error. This is only the listing.
+/// The `clap` command this binary actually has: the derived one, with the
+/// subcommands this build left out hidden from `--help`.
 pub fn command() -> clap::Command {
     use clap::CommandFactory;
 
     let mut cmd = Cli::command();
-    for (name, about) in plugin_subcommands() {
-        cmd = cmd.mut_subcommand(name, |sub| match about {
-            Some(about) => sub.about(about),
-            None => sub.hide(true),
-        });
+    for (name, built) in OPTIONAL_SUBCOMMANDS {
+        if !built {
+            cmd = cmd.mut_subcommand(name, |sub| sub.hide(true));
+        }
     }
     cmd
 }
@@ -1322,49 +1248,12 @@ fn short_command() -> clap::Command {
         .after_help("Run `wizard --help` for every command and flag.")
 }
 
-/// Parse this process's arguments, with help that reflects the plugin set.
+/// Parse this process's arguments.
 ///
-/// # Why this is not just `Cli::parse()`
-///
-/// Two things the derived command cannot do, and one thing it must not be
-/// made to do.
-///
-/// **The listing.** [`command`] needs the plugin set, and reaching the plugin
-/// set means building the process kernel. Doing that on every invocation
-/// would be wrong rather than merely wasteful: [`crate::plugins::boot`] sets
-/// the project root *before* the kernel is built, so that a sandboxed
-/// plugin's file helpers are confined to `--cwd` and not to wherever the
-/// process happened to start. A kernel forced into existence at parse time
-/// would be confined to the wrong directory, which is worse than not being
-/// confined at all because it looks like it is working. So the first parse is
-/// the plain derived one and the plugin-aware command is built only on the
-/// path that prints help and exits — a path with no `--cwd` left to honour.
-/// `clap` decides which path that is, not a scan of the argument list for
-/// `-h`: `wizard -p help` is a prompt, not a help request, and the cost of
-/// guessing wrong is the confinement above.
-///
-/// **`wizard help <plugin-subcommand>`.** `wizard peers --help` already
-/// reaches the plugin — core's variant is `trailing_var_arg` with
-/// `disable_help_flag`, so the flag crosses unparsed with everything else and
-/// the plugin's own `clap::Parser` prints its own tree. `wizard help peers`
-/// is `clap`'s help *subcommand*, which `disable_help_flag` does not reach, so
-/// it printed core's `wizard peers [ARGS]...` usage line instead — a real
-/// answer to the wrong question.
-///
-/// It is rewritten here, into the spelling that already works. The
-/// alternative was to teach `clap` to route it, which means core holding a
-/// `clap::Command` for the plugin's tree: either mirrored, which is what
-/// [`crate::cli::entrypoint::Subcommand`] exists to refuse (`trust` takes the peer
-/// store's own `ValueEnum` and a second spelling of it can drift into a
-/// fourth trust state), or handed over by the plugin, which puts `clap` in a
-/// kernel service signature and still ends with `clap` rendering a *second*
-/// copy of the help the plugin renders itself. Two spellings of one request
-/// should not print two documents, and the way to guarantee that is for one
-/// spelling to become the other.
-///
-/// The rewrite fires only when the word after `help` is a name some plugin
-/// registered a [`crate::cli::entrypoint::Subcommand`] under. `wizard help doctor`,
-/// `wizard help` and `wizard help nonsense` are `clap`'s, exactly as before.
+/// Help goes through [`command`], so a subcommand this build left out is not
+/// listed, and `-h` gets the short listing. `wizard help peers` is rewritten
+/// to `wizard peers --help`, because the mesh prints the help for its own
+/// tree and `clap`'s help subcommand would print `wizard peers [ARGS]...`.
 pub fn parse() -> Cli {
     use clap::CommandFactory;
 
@@ -1435,8 +1324,7 @@ fn displays_help(err: &clap::Error) -> bool {
 }
 
 /// `["wizard", "help", "peers", ..]` becomes `["wizard", "peers", "--help", ..]`
-/// when a plugin has registered a subcommand tree under that name, and
-/// [`None`] otherwise.
+/// on a build with the mesh, and [`None`] otherwise.
 fn forward_help_to_plugin(argv: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
     let mut rest = argv.iter();
     let binary = rest.next()?;
@@ -1444,7 +1332,9 @@ fn forward_help_to_plugin(argv: &[std::ffi::OsString]) -> Option<Vec<std::ffi::O
         return None;
     }
     let name = rest.next()?;
-    crate::cli::entrypoint::installed_subcommand(name.to_str()?)?;
+    if !(name == "peers" && cfg!(feature = "mesh")) {
+        return None;
+    }
 
     let mut rewritten = vec![binary.clone(), name.clone(), "--help".into()];
     rewritten.extend(rest.cloned());
@@ -1711,6 +1601,27 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Plugin { cmd: None })));
         let cli = parse(&["plugins", "list"]).expect("`plugins list` is the Pi installer");
         assert!(matches!(cli.command, Some(Command::Plugins { .. })));
+    }
+
+    /// A subcommand whose feature this build left out is hidden from `--help`
+    /// and nothing else: it still parses, so typing it reaches [`not_built`].
+    #[test]
+    fn an_optional_subcommand_is_listed_exactly_when_built() {
+        let command = command();
+        for (name, built) in OPTIONAL_SUBCOMMANDS {
+            let sub = command.find_subcommand(name).expect(name);
+            assert_eq!(!sub.is_hide_set(), built, "{name}");
+        }
+        assert!(parse(&["acp"]).is_ok());
+        assert!(parse(&["peers", "list"]).is_ok());
+    }
+
+    #[test]
+    fn the_not_built_message_names_the_subcommand_the_feature_and_the_reason() {
+        let message = not_built("acp", "acp", "It serves editors over stdio.").to_string();
+        assert!(message.contains("wizard acp"), "{message}");
+        assert!(message.contains("--features acp"), "{message}");
+        assert!(message.contains("serves editors"), "{message}");
     }
 
     #[test]

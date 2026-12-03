@@ -182,6 +182,35 @@ fn tail() -> String {
     lines.join("\n")
 }
 
+/// The command-line surfaces a compiled-in plugin's code answers, as typed
+/// after `wizard`.
+fn surfaces(plugin: &str) -> &'static [&'static str] {
+    match plugin {
+        "acp" => &["acp"],
+        "fleet" => &["fleet"],
+        "gateway" => &["--gateway", "gateway"],
+        "mcp" => &["mcp-serve"],
+        "mesh" => &["peers"],
+        _ => &[],
+    }
+}
+
+/// What `wizard --help` says about a surface.
+fn surface_about(surface: &str) -> Option<String> {
+    let command = crate::cli::command();
+    match surface.strip_prefix("--") {
+        Some(flag) => command
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some(flag))
+            .and_then(|arg| arg.get_help())
+            .map(|help| help.to_string()),
+        None => command
+            .find_subcommand(surface)
+            .and_then(|sub| sub.get_about())
+            .map(|about| about.to_string()),
+    }
+}
+
 /// `1 provider`, `3 tools`, `2 entrypoints, 1 service`, or `nothing`.
 ///
 /// Counts rather than names, because the names are what `show` is for and a
@@ -201,18 +230,12 @@ fn registers_summary(report: &PluginReport) -> String {
     add(report.providers.len(), "provider", "providers");
     add(report.tools.len(), "tool", "tools");
     add(report.commands.len(), "command", "commands");
-    // A service is a CLI surface only if something answers to its name at one
-    // of the entrypoint shapes, and a plugin can register both: the mesh
-    // publishes `wizard peers` and a tee factory, and calling the second one an
-    // entrypoint would tell the reader there is a `wizard mesh-tee`. The two
-    // are counted apart for the same reason `entrypoint::description` exists.
-    let entrypoints = report
-        .services
-        .iter()
-        .filter(|name| crate::cli::entrypoint::description(name).is_some())
-        .count();
-    add(entrypoints, "entrypoint", "entrypoints");
-    add(report.services.len() - entrypoints, "service", "services");
+    add(
+        surfaces(report.id.as_str()).len(),
+        "entrypoint",
+        "entrypoints",
+    );
+    add(report.services.len(), "service", "services");
     add(report.handlers, "subscription", "subscriptions");
     if parts.is_empty() {
         "nothing".to_string()
@@ -262,11 +285,11 @@ fn report_json(report: &PluginReport) -> Value {
         "tools": report.tools,
         "commands": report.commands,
         "providers": report.providers,
-        "entrypoints": report
-            .services
+        "entrypoints": surfaces(report.id.as_str())
             .iter()
-            .map(|name| json!({ "name": name, "about": crate::cli::entrypoint::description(name) }))
+            .map(|name| json!({ "name": name, "about": surface_about(name) }))
             .collect::<Vec<_>>(),
+        "services": report.services,
         "subscriptions": report.handlers,
         "children": report.children,
         "parent": report.parent.as_ref().map(|id| id.to_string()),
@@ -411,18 +434,15 @@ fn show_text(report: &PluginReport) {
         println!("  command     /{command}");
         any = true;
     }
-    for service in &report.services {
-        // A service name is where a CLI surface shows up, and
-        // `entrypoint::description` is the only thing that can tell one from a
-        // service that is merely a value another plugin injects. `None` prints
-        // the bare name rather than guessing.
-        match crate::cli::entrypoint::description(service) {
-            Some(about) => {
-                println!("  entrypoint  wizard {service}");
-                println!("{}", wrapped(about, 14, 78));
-            }
-            None => println!("  service     {service}"),
+    for surface in surfaces(report.id.as_str()) {
+        println!("  entrypoint  wizard {surface}");
+        if let Some(about) = surface_about(surface) {
+            println!("{}", wrapped(&about, 14, 78));
         }
+        any = true;
+    }
+    for service in &report.services {
+        println!("  service     {service}");
         any = true;
     }
     if report.handlers > 0 {
@@ -472,7 +492,7 @@ fn missing_text() {
 /// The two routes back, and which one is offered depends on whether a stock
 /// binary already has it.
 ///
-/// This is [`crate::cli::entrypoint::absent`]'s rule generalised: a feature that is
+/// This is [`crate::cli::not_built`]'s rule generalised: a feature that is
 /// on by default is missing because somebody built it out, so the useful
 /// sentence is "a stock release has it".
 fn how_to_get(entry: &catalogue::Entry) -> String {
@@ -592,7 +612,7 @@ mod tests {
             assert!(!summary.is_empty(), "{}", report.id);
             assert_eq!(
                 summary == "nothing",
-                report.registration_count() == 0,
+                report.registration_count() == 0 && surfaces(report.id.as_str()).is_empty(),
                 "{} says '{summary}' with {} registrations",
                 report.id,
                 report.registration_count()

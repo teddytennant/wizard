@@ -25,7 +25,7 @@
 //! subprocess this drives prints one sentence about the missing feature and
 //! exits, so every assertion below would be about the wrong program. That
 //! degrade has its own assertion in
-//! `plugins::an_entrypoint_is_registered_exactly_when_its_plugin_is_compiled_in`.
+//! `cli::tests::an_optional_subcommand_is_listed_exactly_when_built`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};

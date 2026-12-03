@@ -14,7 +14,7 @@
 //! `docs/plugins.md`'s first rule is that no core module may
 //! `use crate::<plugin>`, and this file does not: every row is four string
 //! literals and a `cfg!`. That is exactly the split
-//! [`crate::cli::entrypoint::absent`] and [`crate::llm::registry::unknown`] already
+//! [`crate::cli::not_built`] and [`crate::llm::registry::unknown`] already
 //! make — core may hold the *name* a user types and the prose explaining how
 //! to get the thing behind it, as long as it never names the type or
 //! constructs one. The difference here is only that the sentences are in one

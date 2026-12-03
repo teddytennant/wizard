@@ -138,26 +138,24 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // MCP server: expose Wizard's tools over stdio to another MCP client.
     // Self-contained — no config, no onboarding, no LLM — so it dispatches
     // before the config load like the other tooling subcommands.
-    //
-    // A plugin, and looked up the way the window, the ACP server, the fleet
-    // and the gateway are: `plugins::boot` above has already loaded whatever
-    // this build compiled in, and there is no `#[cfg]` in this arm. The `None`
-    // arm is `cli::entrypoint::absent` rather than a longer message, for the reason
-    // `acp`'s is: `mcp` is on by default and in every published binary, so the
-    // only way to be reading it is to have built the tree without the flag.
     if let Some(cli::Command::McpServe(cmd)) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(server) = cli::entrypoint::installed(cli::entrypoint::MCP_SERVE) else {
-            return Err(cli::entrypoint::absent(
-                cli::entrypoint::MCP_SERVE,
+        #[cfg(feature = "mcp")]
+        return ext::mcp::protocol::serve::run(cmd.scripted)
+            .await
+            .map(|()| 0);
+        #[cfg(not(feature = "mcp"))]
+        {
+            let _ = cmd;
+            return Err(cli::not_built(
+                "mcp-serve",
                 "mcp",
                 "It serves this Wizard's own tools over stdio to another MCP client — Claude \
                  Code, Cursor, another Wizard.",
             ));
-        };
-        return server.run(*cmd).await;
+        }
     }
 
     // Usage rollup: reads ~/.wizard/usage.jsonl only. `--subscriptions` asks
@@ -195,33 +193,31 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // ACP server: an editor drives Wizard over stdin/stdout, so it must not
     // onboard or open a TUI. Loads config directly (defaults on a fresh
     // install) like the window, then serves until the client closes the pipe.
-    //
-    // A plugin too, and looked up the same way — the difference from the
-    // window above is only in the `None` arm, because `acp` is on by default
-    // and needs no install advice beyond the flag.
     if let Some(cli::Command::Acp) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(server) = cli::entrypoint::installed(cli::entrypoint::ACP) else {
-            return Err(cli::entrypoint::absent(
-                cli::entrypoint::ACP,
-                "acp",
-                "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) \
-                 drives Wizard over stdio and gets the same agent the TUI does.",
-            ));
-        };
-        let mut config = config::Config::load()?;
-        if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
-            .ok()
-            .filter(|name| !name.is_empty())
+        #[cfg(not(feature = "acp"))]
+        return Err(cli::not_built(
+            "acp",
+            "acp",
+            "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) \
+             drives Wizard over stdio and gets the same agent the TUI does.",
+        ));
+        #[cfg(feature = "acp")]
         {
-            config = apply_provider_name(config, name, false).await?;
+            let mut config = config::Config::load()?;
+            if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
+                .ok()
+                .filter(|name| !name.is_empty())
+            {
+                config = apply_provider_name(config, name, false).await?;
+            }
+            // Same resolution as the TUI path below: an editor session should
+            // not keep running a stamped Grok the account has moved past.
+            llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+            return services::acp::run(config).await.map(|()| 0);
         }
-        // Same resolution as the TUI path below: an editor session should not
-        // keep running a stamped Grok the account has moved past.
-        llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
-        return server.run(config).await;
     }
 
     // Evolution history: reads ~/.wizard/evolution.jsonl and touches the
@@ -315,55 +311,47 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Gateway service management writes a unit under ~/.config/systemd/user
     // (or ~/Library/LaunchAgents) and talks to the supervisor. The chdir here
     // is load-bearing: `install` captures the current directory as the
-    // gateway's project root, and a gateway turn runs in a project. It happens
-    // on this side of the lookup because the plugin is handed a parsed verb
-    // and nothing else — the working directory it should capture is the one
-    // the user typed the command in, not the one the plugin can reconstruct.
-    //
-    // The second of the gateway's two names; see `cli::entrypoint::GATEWAY_SERVICE`
-    // for why one name could not carry both. This is `wizard fleet`'s shape —
-    // core parses the tree because `--help` has to keep listing the verbs on a
-    // build with no gateway in it, and the parsed `GatewayCmd` is what crosses.
+    // gateway's project root, and a gateway turn runs in a project.
     if let Some(cli::Command::Gateway { cmd }) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(admin) = cli::entrypoint::installed(cli::entrypoint::GATEWAY_SERVICE) else {
-            return Err(cli::entrypoint::absent(
+        #[cfg(feature = "gateway")]
+        return services::gateway::run_service(*cmd).await;
+        #[cfg(not(feature = "gateway"))]
+        {
+            let _ = cmd;
+            return Err(cli::not_built(
                 "gateway",
                 "gateway",
                 "It sets a chat bot up and installs the long-running `wizard --gateway` \
                  process as a systemd user unit or a launchd agent.",
             ));
-        };
-        return admin.run(*cmd).await;
+        }
     }
 
     // Fleet dispatches before the normal flow too, but it loads no config
     // here: `fleet run` loads its own (its planning and synthesis turns drive
     // a real in-process agent), and `fleet status` / `fleet stop` only touch
-    // the project's `.wizard/fleet/` directory. So this is the one entrypoint
-    // whose argument is the parsed subcommand rather than a `Config` — the
-    // lookup below is `Entrypoint<FleetCmd>` and reads identically only
-    // because inference takes the type from the `.run(cmd)` two lines down.
-    // See `cli::entrypoint::Entrypoint` for why the argument is a type parameter.
-    //
-    // It also keeps its own exit code: `fleet stop` with nothing running says
-    // so in one line and exits 1, which is neither an error nor a success.
+    // the project's `.wizard/fleet/` directory. It keeps its own exit code:
+    // `fleet stop` with nothing running says so and exits 1.
     if let Some(cli::Command::Fleet { cmd }) = &cli.command {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        let Some(fleet) = cli::entrypoint::installed(cli::entrypoint::FLEET) else {
-            return Err(cli::entrypoint::absent(
-                cli::entrypoint::FLEET,
+        #[cfg(feature = "fleet")]
+        return services::fleet::run(cmd.clone()).await;
+        #[cfg(not(feature = "fleet"))]
+        {
+            let _ = cmd;
+            return Err(cli::not_built(
+                "fleet",
                 "fleet",
                 "It decomposes a mission into independent tasks and runs them as parallel \
                  headless workers, each on its own branch in its own git worktree, then \
                  merges the branches back.",
             ));
-        };
-        return fleet.run(cmd.clone()).await;
+        }
     }
 
     // The registry client, Pi plugins and the mesh peer store are self-contained in the
@@ -376,30 +364,30 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     if let Some(cli::Command::Plugins { cmd }) = &cli.command {
         return ext::pi::run_cli(cmd.clone()).await;
     }
-    // `wizard peers` is the second CLI subcommand whose body ships in a
-    // plugin, and the first that carries arguments. Core parsed `peers` and
-    // nothing after it; the vector goes to whoever registered the tree. Same
-    // shape as `wizard gui` above: a string, a lookup, and a sentence when
-    // nothing answers.
+    // `wizard peers` hands everything after `peers` to the mesh, which parses
+    // its own tree.
     if let Some(cli::Command::Peers { args }) = &cli.command {
-        if let Some(peers) = cli::entrypoint::installed_subcommand(cli::entrypoint::PEERS) {
-            return peers.run(args.clone()).await;
+        #[cfg(feature = "mesh")]
+        return services::mesh::cli::run_args(args.clone()).await;
+        #[cfg(not(feature = "mesh"))]
+        {
+            let _ = args;
+            anyhow::bail!(
+                "this build has no mesh — it was built without the `mesh` feature.\n\
+                 \n\
+                 The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
+                 transport under it, and the trust decisions that let another machine watch\n\
+                 a session here. Without it there are no peers to list, nothing to bind, and\n\
+                 `[mesh]` in config.toml does nothing.\n\
+                 \n\
+                 Rebuild with it:\n\
+                 \n\
+                     cargo install --path . --features mesh\n\
+                 \n\
+                 It is on by default, so a stock `cargo install --path .` has it. See\n\
+                 docs/mesh.md."
+            );
         }
-        anyhow::bail!(
-            "this build has no mesh — it was built without the `mesh` feature.\n\
-             \n\
-             The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
-             transport under it, and the trust decisions that let another machine watch\n\
-             a session here. Without it there are no peers to list, nothing to bind, and\n\
-             `[mesh]` in config.toml does nothing.\n\
-             \n\
-             Rebuild with it:\n\
-             \n\
-                 cargo install --path . --features mesh\n\
-             \n\
-             It is on by default, so a stock `cargo install --path .` has it. See\n\
-             docs/mesh.md."
-        );
     }
 
     // `wizard resume` is the subcommand spelling of `--resume`, so unlike
@@ -542,21 +530,17 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical
-    // reasons, and it reaches the same door everything else does. The absent
-    // message names `gateway` (the flag the user typed is `--gateway`, and the
-    // feature is spelled without the dashes) and says what the surface would
-    // have done, because a build that dropped it is one somebody assembled on
-    // purpose and the only useful thing to say is which flag puts it back.
+    // reasons. The absent message names `--gateway`, the flag the user typed.
     if cli.gateway {
-        let Some(serve) = cli::entrypoint::installed(cli::entrypoint::GATEWAY) else {
-            return Err(cli::entrypoint::absent(
-                "--gateway",
-                "gateway",
-                "It runs a long-lived headless process that turns each inbound chat message \
-                 into one autonomous agent turn and sends the reply back.",
-            ));
-        };
-        return serve.run(config).await;
+        #[cfg(feature = "gateway")]
+        return services::gateway::run(config).await.map(|()| 0);
+        #[cfg(not(feature = "gateway"))]
+        return Err(cli::not_built(
+            "--gateway",
+            "gateway",
+            "It runs a long-lived headless process that turns each inbound chat message \
+             into one autonomous agent turn and sends the reply back.",
+        ));
     }
 
     // `wizard agents` always opens the TUI dashboard, regardless of the

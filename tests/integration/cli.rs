@@ -817,14 +817,6 @@ fn harness_export_writes_a_complete_bundle() {
 /// `wizard gateway <verb>` reaches the gateway plugin, or says which build it is
 /// not in.
 ///
-/// The gateway is the first plugin to own two entrypoints, and they are two
-/// *names* rather than one name at two argument types, because the service
-/// registry keys on the name alone — see `entrypoint::GATEWAY_SERVICE`. A unit
-/// test asserts both registrations and both argument types; only a process can
-/// prove that `crate::run`'s dispatch arm looks one of them up successfully,
-/// since a lookup at the wrong name or the wrong type reads exactly like a
-/// plugin that was never compiled in.
-///
 /// `gateway status` rather than `gateway setup`, which is interactive, and
 /// rather than `--gateway`, which dispatches after config load and then does
 /// not return until Ctrl-C. The present-build assertion is deliberately weak:
@@ -850,17 +842,15 @@ fn the_gateway_admin_surface_reaches_the_plugin_or_says_it_is_absent() {
 
     assert!(
         !said.contains("not in this build"),
-        "`wizard gateway status` did not reach the plugin: {said}"
+        "`wizard gateway status` did not reach the gateway: {said}"
     );
 }
 
 /// `wizard mcp-serve` speaks the protocol, or says which build it is not in.
 ///
 /// The one thing a unit test cannot check about this surface: whether a whole
-/// process, started from the `clap` variant in core and dispatched through a
-/// lookup, actually answers JSON-RPC on its stdout. `serve::handle` is unit
-/// tested against a registry built in-process; only a subprocess proves the
-/// entrypoint in between finds a body and that the body reaches stdin.
+/// process, started from the `clap` variant, actually answers JSON-RPC on its
+/// stdout.
 ///
 /// `initialize` rather than `tools/list`, because the roster depends on which
 /// tool plugins this leg compiled in and the handshake does not. Stdin is

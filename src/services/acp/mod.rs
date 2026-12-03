@@ -39,10 +39,7 @@
 //!
 //! Behind `--features acp`, on by default, which is also what gates the
 //! `agent-client-protocol` dependency: a build without this feature does not
-//! link the protocol crate at all. Core parses `wizard acp` and looks the
-//! *body* up by name; see [`AcpPlugin`] at the bottom of this file and
-//! [`crate::cli::entrypoint`] for why a subcommand's body is a service rather than
-//! a slash command.
+//! link the protocol crate at all. `wizard acp` calls [`run`].
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -73,10 +70,9 @@ use crate::agent::{
     self, Agent, AgentEvent, CancelHandle, DoneReason, PermissionAnswer, PermissionGate, PlanGate,
     PlanVerdict,
 };
-use crate::cli::entrypoint::{self, Entrypoint};
 use crate::config::Config;
 use crate::config::defaults::DefaultPick;
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
 use crate::tools::CommandDispatch;
@@ -1802,17 +1798,6 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 // Registration
 // ---------------------------------------------------------------------------
 
-/// The line `wizard --help` gives `acp`.
-///
-/// It used to be a doc comment on core's `clap` variant, which printed on
-/// every build whether or not one had this plugin in it. Moved here verbatim,
-/// minus the trailing stop `clap` strips off a doc comment on its way into
-/// the same slot. What core kept is the shorter sentence for the build that
-/// does not have this file at all.
-const ABOUT: &str = "Run Wizard as an Agent Client Protocol (ACP) agent over stdio, so ACP \
-                     editors (Zed, Neovim, Emacs) can embed it. Loads config but never \
-                     onboards or opens a TUI — stdin/stdout carry the JSON-RPC protocol";
-
 /// The ACP server, as a plugin.
 ///
 /// The registration sits at the bottom of this file rather than in a
@@ -1868,15 +1853,8 @@ impl Plugin for AcpPlugin {
         &self.manifest
     }
 
-    /// One entrypoint and nothing else. There is no tool and no slash command
-    /// to add: everything an ACP session runs is a built-in applied to that
-    /// session's own agent, and the protocol is the surface rather than an
-    /// extension of the ones that stay in.
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provide(
-            entrypoint::ACP,
-            Service::native(Entrypoint::new(entrypoint::ACP, ABOUT, run)),
-        );
+    /// Registers nothing: `wizard acp` calls [`run`] directly.
+    fn apply(&self, _ctx: &mut Ctx) -> anyhow::Result<()> {
         Ok(())
     }
 }
@@ -2344,40 +2322,5 @@ mod tests {
         let cut = truncate(&long, TOOL_OUTPUT_CAP);
         assert!(cut.ends_with("… (truncated)"));
         assert!(cut.len() < long.len());
-    }
-
-    /// `apply` registers the one thing it claims to, under the name and the
-    /// argument type core looks it up with. A kernel of its own rather than
-    /// the process one, so this still means something in a binary where some
-    /// other test already booted plugins.
-    #[test]
-    fn applying_the_plugin_registers_the_acp_entrypoint() {
-        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
-        kernel
-            .load(std::sync::Arc::new(AcpPlugin::new()))
-            .expect("the acp plugin loads");
-        let found = kernel
-            .services()
-            .inject_as::<Entrypoint<Config>>(entrypoint::ACP)
-            .expect("the server registered its entrypoint");
-        assert_eq!(found.name(), entrypoint::ACP);
-    }
-
-    /// Unloading takes it back, so a reload does not leave two servers
-    /// answering to one name.
-    #[tokio::test]
-    async fn unloading_the_plugin_withdraws_the_entrypoint() {
-        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
-        let id = kernel
-            .load(std::sync::Arc::new(AcpPlugin::new()))
-            .expect("the acp plugin loads");
-        kernel.unload(&id).await.expect("it unloads");
-        assert!(
-            kernel
-                .services()
-                .inject_as::<Entrypoint<Config>>(entrypoint::ACP)
-                .is_none(),
-            "the entrypoint outlived the plugin that registered it"
-        );
     }
 }

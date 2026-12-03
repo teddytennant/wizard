@@ -1,41 +1,13 @@
-//! `mcp`, as a plugin: two registrations and a manifest.
+//! `mcp`, as a plugin: the connector and a manifest.
 //!
-//! The Model Context Protocol is the seventh surface through the door
-//! [`crate::cli::entrypoint`] opened for `wizard gui`, and the second plugin that
-//! registers *two* things core looks up by name. The gateway was the first,
-//! and it found the rule this file follows: the service registry is a
-//! `HashMap<String, _>` and `provide` replaces a name already taken, so two
-//! registrations means two names whatever their types.
+//! [`crate::ext::mcp::MCP_CONNECTOR`] is the client that
+//! [`McpManager`](crate::ext::mcp::McpManager) injects to dial the servers in
+//! `mcp.toml`, and that `wizard doctor` injects to probe one. `wizard mcp-serve`
+//! calls [`super::serve::run`] directly.
 //!
-//! # The two are not two surfaces, and that is the difference from the gateway
-//!
-//! - [`crate::ext::mcp::MCP_CONNECTOR`] is the **client**: an
-//!   [`McpConnector`](crate::ext::mcp::McpConnector) that
-//!   [`McpManager`](crate::ext::mcp::McpManager) injects to dial the servers in
-//!   `mcp.toml`, and that `wizard doctor` injects to probe one. Nobody types a
-//!   command to reach it; it is how a model gets tools it was not compiled
-//!   with.
-//! - [`entrypoint::MCP_SERVE`] is the **server**: `wizard mcp-serve`, a CLI
-//!   subcommand whose `clap` variant stays in core and whose body is here.
-//!
-//! So one is a capability and one is a surface, and they degrade differently
-//! for that reason. An absent client is zero tools plus, if `mcp.toml` names a
-//! server, the sentence [`crate::ext::mcp`] writes; an absent surface is
-//! [`entrypoint::absent`], because the `clap` variant keeps parsing whatever
-//! this build contains and somebody will still type the verb.
-//!
-//! # `apply` spawns nothing and dials nothing
-//!
-//! Same constraint as every other plugin: [`crate::plugins::kernel`] is a
-//! `OnceLock` initializer that runs synchronously, sometimes with no tokio
-//! runtime, from unit tests and from `wizard doctor`. Both lines below are map
-//! inserts. The first `initialize` handshake is issued by whoever holds an
-//! [`McpManager`](crate::ext::mcp::McpManager) and asked it to connect — the TUI on
-//! a background task, off the draw path, because `npx -y @playwright/mcp` is a
-//! couple of seconds of npm resolution before it says a word.
+//! `apply` spawns nothing and dials nothing: the first `initialize` handshake is
+//! issued by whoever asks an `McpManager` to connect.
 
-use crate::cli::McpServeCmd;
-use crate::cli::entrypoint::{self, Entrypoint};
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::ext::mcp::{self, McpConnectorHandle};
 
@@ -43,8 +15,7 @@ use crate::ext::mcp::{self, McpConnectorHandle};
 ///
 /// Behind `--features mcp`, on by default. Leaving it out removes the client
 /// (so `mcp.toml` reaches nothing and the model is offered no MCP tools) and
-/// `wizard mcp-serve` (so an editor pointed at this binary is told which flag
-/// it needs). `mcp.toml` itself still parses, still round-trips, and is still
+/// `wizard mcp-serve` (which then says which feature it needs). `mcp.toml` itself still parses, still round-trips, and is still
 /// written by `wizard import-claude` and by `/evolve` — the same promise
 /// `[web]`, `[mesh]`, `[fleet]` and `[gateway]` make about a config section,
 /// applied to a config *file*.
@@ -98,15 +69,6 @@ impl Plugin for McpPlugin {
             mcp::MCP_CONNECTOR,
             Service::native(McpConnectorHandle::new(super::Connector)),
         );
-        ctx.provide(
-            entrypoint::MCP_SERVE,
-            Service::native(Entrypoint::new(
-                entrypoint::MCP_SERVE,
-                "Serve Wizard's own tools over stdio as an MCP server, so any MCP client \
-                 (Claude Code, Cursor, another Wizard) can call them",
-                |cmd: McpServeCmd| super::serve::run(cmd.scripted),
-            )),
-        );
         Ok(())
     }
 
@@ -120,12 +82,12 @@ mod tests {
     use super::*;
     use crate::ext::mcp::McpConnector;
 
-    /// Both registrations land, under the names and at the types core looks
-    /// them up with. A kernel of its own rather than the process one, so this
+    /// The connector lands under the name and at the type core looks it up
+    /// with. A kernel of its own rather than the process one, so this
     /// still means something in a binary where another test booted plugins
     /// first.
     #[test]
-    fn applying_the_plugin_registers_the_client_and_the_server() {
+    fn applying_the_plugin_registers_the_client() {
         let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(McpPlugin::new()))
@@ -137,19 +99,12 @@ mod tests {
                 .is_some(),
             "the client did not register"
         );
-        let serve = services
-            .inject_as::<Entrypoint<McpServeCmd>>(entrypoint::MCP_SERVE)
-            .expect("`wizard mcp-serve` did not register");
-        assert_eq!(serve.name(), entrypoint::MCP_SERVE);
     }
 
-    /// Unload withdraws both. A `wizard mcp-serve` that still answered after
-    /// the plugin went away would be a registration the ledger lost track of,
-    /// which is the one thing a kernel exists to prevent — and a connector
-    /// that outlived it would keep spawning child processes on behalf of a
-    /// plugin that is gone.
+    /// Unload withdraws it: a connector that outlived the plugin would keep
+    /// spawning child processes on behalf of a plugin that is gone.
     #[tokio::test]
-    async fn unloading_the_plugin_withdraws_both() {
+    async fn unloading_the_plugin_withdraws_the_client() {
         let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(McpPlugin::new()))
@@ -161,12 +116,6 @@ mod tests {
                 .inject_as::<McpConnectorHandle>(mcp::MCP_CONNECTOR)
                 .is_none(),
             "the client outlived the plugin that registered it"
-        );
-        assert!(
-            services
-                .inject_as::<Entrypoint<McpServeCmd>>(entrypoint::MCP_SERVE)
-                .is_none(),
-            "`wizard mcp-serve` outlived the plugin that registered it"
         );
     }
 

@@ -19,15 +19,12 @@
 //! [`TeeFactory`](TeeFactory) injected by name, so a build without the mesh has
 //! a `None` there and one fewer socket, and core changed nothing to get it.
 //!
-//! # Why a trait here and a struct in [`crate::cli::entrypoint`]
+//! # Why a trait
 //!
-//! [`Entrypoint`](crate::cli::entrypoint::Entrypoint) is one closure, so a struct
-//! holding it is the same expressiveness with none of the `Arc<dyn Any>`
-//! downcast trouble. A tee is not: it is a live object with four questions to
-//! answer over a session's lifetime, one of which consumes it. The
-//! `Arc::downcast` problem does not arise because what is *injected* is the
-//! factory — a struct, like `Entrypoint` — and the trait object is what the
-//! factory returns.
+//! A tee is a live object with four questions to answer over a session's
+//! lifetime, one of which consumes it. What is *injected* is the factory, a
+//! struct, so the `Arc::downcast` of the service registry works; the trait
+//! object is what the factory returns.
 //!
 //! # What core still holds
 //!
@@ -49,9 +46,9 @@ use crate::config::Config;
 /// The name a plugin registers its tee factory under, and the one [`join`]
 /// looks up.
 ///
-/// A `const` for the reason [`crate::cli::entrypoint::GUI`] is one: the two ends are
-/// core's session startup and a feature-gated plugin, and a typo in either
-/// compiles into a build that silently never tees.
+/// A `const` because the two ends are core's session startup and a
+/// feature-gated plugin, and a typo in either compiles into a build that
+/// silently never tees.
 pub const SESSION_TEE: &str = "session-tee";
 
 /// One session's events on their way off this machine.
