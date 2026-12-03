@@ -66,8 +66,8 @@
 #   WIZARD_USE_OLLAMA            1 = local flavor on Ollama instead of llama.cpp
 #                                    (implies WIZARD_LOCAL)    (default 0)
 #   WIZARD_SKIP_OLLAMA_INSTALL   1 = Ollama managed elsewhere (default 0)
-#   WIZARD_PROFILE               which plugins to build in: minimal, pi, server,
-#                                default or full. Unset (the default) installs
+#   WIZARD_PROFILE               which plugins to build in: minimal, pi, server
+#                                or default. Unset (the default) installs
 #                                the published binary, which is the `default`
 #                                profile. Anything else is a different cargo
 #                                feature set, so it is built from source here.
@@ -77,10 +77,10 @@
 #                                           no JS backend — Raspberry Pi, small ARM
 #                                  server   the stock build without the P2P mesh
 #                                           — headless boxes
-#                                  default  every backend and every tool, no
-#                                           window (what a release binary is)
-#                                  full     default plus the GUI, in one binary
-#                                `wizard plugin profiles` prints this list off
+#                                  default  every backend and every tool,
+#                                           which is what a release
+#                                           binary is
+#                                `wizard builtins profiles` prints this list off
 #                                an installed binary. See docs/plugins.md.
 #                                NOTE: unrelated to WIZARD_MINIMAL, which is
 #                                about what the installer sets up, not about

@@ -1121,11 +1121,11 @@ Tips:
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
 - A command that prompts on stdin is answered by the **user**, not by you, and only in an interactive session; elsewhere stdin is /dev/null and the prompt reads EOF. Prefer non-interactive flags (`-y`, `--yes`, `--non-interactive`) when the run may be unattended.
 - The foreground wait is short (30s by default). Past it the command keeps running as a background task and you get its id — carry on with something else and read the notification, or `task_output(id, wait_secs=N)` when you need the result before your next move. Pass `timeout_secs` up front when you would rather wait inline.
-- Durable services (HTTP, QEMU, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent. A background task is also killed after 30 minutes, so start a job that needs longer the same way.
+- Durable services (a web server, a VM, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent. A background task is also killed after 30 minutes, so start a job that needs longer the same way.
 - Use `run_in_background=true` only for agent-scoped jobs you will poll or cancel (long builds).
 - Never signal the process running you or its parents: a `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused and not run. Stop what you started by its own pid (`$!`, a pidfile) or `task_kill`.
 - After system-installing a package with native extensions, verify from `cd /tmp` so a local checkout cannot mask a bad install; reinstall after later source edits.
-- Before finishing: `ls` required deliverable paths; for JSON/JSONL, parse and assert task-listed tokens/IDs."#
+- Before finishing: `ls` required deliverable paths; parse structured files (JSON, JSONL) and check the fields and IDs the task names."#
     }
 
     fn parameters(&self) -> Value {

@@ -16,7 +16,8 @@ Wizard's prompts were tuned in July 2026 on `terminal-bench-sample@2.0`, 10 of t
 tasks: `build-cython-ext`, `chess-best-move`, `configure-git-webserver`,
 `fix-code-vulnerability`, `log-summary-date-ranges`, `polyglot-c-py`, `qemu-alpine-ssh`,
 `qemu-startup`, `regex-log` and `sqlite-with-gcov`. So neither Wizard score is a
-held-out result.
+held-out result. Both were measured before the hints for those tasks were cut from
+the prompts and tool descriptions, and have not been measured since.
 
 Public reference for the same model: Terminus 2 at 88.4% (Artificial Analysis,
 e2b sandbox). The same-box Terminus 2 run is 10 points under it, so this
