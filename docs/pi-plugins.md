@@ -1,7 +1,7 @@
 # Pi plugins
 
-Wizard installs [Pi](https://pi.dev) packages. This is in beta: skills and prompt
-templates work, extensions and themes don't yet.
+Wizard installs [Pi](https://pi.dev) packages. This is in beta: skills, prompt
+templates and extensions work, themes don't yet.
 
 A Pi package bundles skills, prompt templates, TypeScript extensions and themes.
 The gallery at [pi.dev/packages](https://pi.dev/packages) lists every npm package
@@ -39,7 +39,7 @@ targets.
 | --- | --- |
 | Skills (`SKILL.md` directories, or a loose `.md` in a skills root) | Copied whole to `~/.wizard/skills/<name>/` |
 | Prompt templates (`.md`) | Commands in `~/.wizard/commands/<name>.md` |
-| Extensions (`.ts`, `.js`) | Not supported yet |
+| Extensions (`.ts`, `.js`) | The package is copied to `~/.wizard/extensions/<package>/` and each extension runs in Node |
 | Themes (`.json`) | Not supported yet |
 
 Discovery follows Pi's: the `pi` key in `package.json` when there is one (paths,
@@ -60,6 +60,59 @@ from the frontmatter, or from the first line, as in Pi. A template named after a
 built-in command (`/model`, `/plan`) is skipped, since the built-in would always
 win.
 
+## Extensions
+
+Each installed extension runs in its own Node process (22.18 or newer, which strips
+TypeScript types itself), started when Wizard starts, so a new install takes a
+restart. Pi's host packages (`@earendil-works/pi-coding-agent`,
+`@earendil-works/pi-ai`, `typebox` and their old names) resolve to small built-in
+stand-ins, so write type imports as `import type`.
+
+What works:
+
+- `pi.registerTool`: the model gets the tool. Its calls go through Wizard's
+  permissions like any tool that runs code.
+- `pi.registerCommand`: a slash command. Whatever the handler passes to
+  `ctx.ui.notify` is its output.
+- `pi.on` for `tool_call` (block, or change `event.input`), `tool_result` (read
+  only), `session_start`, `session_shutdown`, `before_agent_start` (a returned
+  `message` is added to the prompt) and `agent_end`. They run as hooks, in the same
+  chain as `hooks.toml`. In `tool_call` and `tool_result`, Wizard's tools carry pi's
+  names (`bash`, `read`, `write`, `edit`, `grep`, `find`) and Wizard's arguments.
+  A `tool_call` handler that throws, or an extension that has exited, blocks the
+  call, as in pi.
+- `pi.exec`, `pi.events`, and `ctx.cwd`. `ctx.hasUI` is false and `ctx.mode` is
+  `"json"`, so `setStatus`, `setWidget` and `setTitle` do nothing, as in pi's JSON
+  mode. Message and tool renderers are ignored.
+
+Anything else (`ctx.ui.confirm`, `pi.sendUserMessage`, `pi.registerProvider`,
+`pi.appendEntry`, custom TUI components, events Wizard doesn't fire) throws
+`... is not supported in Wizard` when called, or is named in a warning in the log
+when the extension loads. Returning `systemPrompt` from `before_agent_start`, or a
+new result from `tool_result`, is an error rather than being dropped.
+
+To write one, make a directory with `extensions/index.ts`:
+
+```ts
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "greet",
+    description: "Greet someone by name",
+    parameters: Type.Object({ name: Type.String() }),
+    async execute(_id, params) {
+      return { content: [{ type: "text", text: `Hello, ${params.name}!` }], details: {} };
+    },
+  });
+}
+```
+
+then `wizard plugins install ./that-directory` and restart Wizard. Wizard
+doesn't load `~/.pi/agent/extensions` or a project's `.pi/extensions`; only what was
+installed for Wizard runs.
+
 ## Bookkeeping
 
 What an install wrote is recorded in `~/.wizard/pi-plugins.json`. `remove` deletes
@@ -68,13 +121,14 @@ install never overwrites a skill or command you wrote, or one another package
 installed; that item is skipped and the output says why. A package with nothing
 Wizard can run is refused for Wizard.
 
-Wizard doesn't run `npm install` for a package's dependencies. A skill script that
-imports one needs `npm install` in its own directory, and the output notes when a
-package declares dependencies.
+Wizard doesn't run `npm install` for a package's dependencies. A skill script or
+extension that imports one needs `npm install` in its own directory, and the output
+notes when a package declares dependencies.
 
 ## Trust
 
-A package's skills steer the agent, and its scripts run with your permissions.
-Only install packages you trust. For Wizard, an npm download is checked against the
+A package's skills steer the agent, its scripts run with your permissions, and its
+extensions run as your user in every session from then on. Installing is the
+approval. Only install packages you trust. For Wizard, an npm download is checked against the
 registry's sha512 before it is unpacked, and nothing from the package runs during the
 install. `--for pi` hands the package to `pi install`, which runs npm.

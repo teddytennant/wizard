@@ -409,8 +409,30 @@ pub fn manual_pages() -> Vec<ManualPage> {
             crate::tools::computer::driver::DRIVER_CONTRACT
         ),
     });
+    pages.push(ManualPage {
+        id: unique_id(&pages, "pi"),
+        title: "Pi extensions".to_string(),
+        body: PI_RULES.to_string(),
+    });
     pages
 }
+
+/// The `pi` manual page.
+const PI_RULES: &str = "\
+Wizard installs pi (pi.dev) packages: `wizard plugins search|inspect|install|list|remove \
+<spec>`, where a spec is an npm name, `git:github.com/owner/repo`, or a local directory. \
+Skills and prompt templates map to Wizard skills and commands. Extensions run in Node \
+22.18+, one process each, started with Wizard: their tools are your tools, their \
+commands are slash commands, and their `tool_call` handlers can block or rewrite your \
+calls. A tool error naming a pi extension came from that extension.
+
+To write one: a directory with `extensions/index.ts` exporting \
+`default function (pi: ExtensionAPI)`, then `wizard plugins install ./dir` and a \
+restart. Supported: `pi.registerTool`, `pi.registerCommand`, `pi.on` for `tool_call`, \
+`tool_result`, `session_start`, `session_shutdown`, `before_agent_start` (return \
+`message`), `agent_end`, plus `pi.exec`, `pi.events` and `ctx.ui.notify`. Import types \
+with `import type`. Anything else throws \"... is not supported in Wizard\"; npm \
+dependencies need `npm install` in `~/.wizard/extensions/<package>/`.";
 
 /// The `computer` manual page, less the driver contract appended to it.
 const COMPUTER_USE_RULES: &str = "\
