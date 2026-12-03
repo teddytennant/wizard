@@ -556,7 +556,7 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let rendered = transcript_lines(app, &mut cache, super::image_box(area), width);
     let total = rendered.lines.len();
     let max_scroll = total.saturating_sub(height);
-    app.transcript.max_scroll.set(max_scroll as u16);
+    app.transcript.measured(max_scroll, height);
     let start = if app.transcript.follow || max_scroll == 0 {
         max_scroll
     } else {

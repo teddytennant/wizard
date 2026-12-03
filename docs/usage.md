@@ -624,7 +624,8 @@ keep talking to the main agent while you watch one work.
 | Esc (in a pane) | Back to the main chat, focus in the composer |
 | ↑ / ↓ (in a pane) | Open the previous / next run, wrapping around; with only one run, scroll it |
 | Shift+↑ / Shift+↓ (in a pane) | Scroll the pane |
-| PageUp / PageDown (in a pane) | Scroll the pane by ten lines |
+| PageUp / PageDown (in a pane) | Scroll the pane by a page |
+| Home / End (in a pane) | The top / the bottom of the pane |
 | Ctrl-X | Kill the selected run (background runs only) |
 | Any other key | Focus returns to the composer and the key is typed there |
 

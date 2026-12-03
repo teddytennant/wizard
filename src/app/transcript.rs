@@ -262,6 +262,9 @@ pub struct TranscriptView {
     /// renderer, which takes `&App`, so a key handler can convert a follow-tail
     /// view into a stable top-anchored offset without re-wrapping everything.
     pub max_scroll: Cell<u16>,
+    /// Last-drawn height of the viewport in rows, so PageUp moves a page.
+    /// Zero until the first frame.
+    pub page: Cell<u16>,
 }
 
 impl Default for TranscriptView {
@@ -280,6 +283,7 @@ impl Default for TranscriptView {
             scroll: 0,
             follow: true,
             max_scroll: Cell::new(0),
+            page: Cell::new(0),
         }
     }
 }
@@ -695,6 +699,32 @@ impl TranscriptView {
     pub fn scroll_to_bottom(&mut self) {
         self.scroll = 0;
         self.follow = true;
+    }
+
+    /// Jump to the first line. A view that fits on screen stays following.
+    pub fn scroll_to_top(&mut self) {
+        if self.max_scroll.get() > 0 {
+            (self.scroll, self.follow) = (0, false);
+        }
+    }
+
+    /// Scroll one page, keeping two rows of the last page in view. `pages`
+    /// is positive toward older content, like [`Self::scroll_by`]. Before the
+    /// first frame the page is ten rows.
+    pub fn scroll_pages(&mut self, pages: i16) {
+        let rows = match self.page.get() {
+            0 => 10,
+            page => page.saturating_sub(2).max(1),
+        };
+        self.scroll_by(pages.saturating_mul(rows.min(i16::MAX as u16) as i16));
+    }
+
+    /// Record what the renderer just laid out: rows past the viewport, and
+    /// the viewport's height.
+    pub fn measured(&self, max_scroll: usize, height: usize) {
+        self.max_scroll
+            .set(max_scroll.min(u16::MAX as usize) as u16);
+        self.page.set(height.min(u16::MAX as usize) as u16);
     }
 
     // -- Keeping the fold flags in step -----------------------------------

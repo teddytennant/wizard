@@ -1743,6 +1743,15 @@ impl App {
         }
     }
 
+    /// Jump a pane (or the main transcript when no pane is attached) to its
+    /// first line.
+    fn scroll_to_top(&mut self) {
+        match self.attached.and_then(|index| self.panes.get_mut(index)) {
+            Some(pane) => pane.transcript.scroll_to_top(),
+            None => self.transcript.scroll_to_top(),
+        }
+    }
+
     /// Scroll the main transcript by `delta` lines, per [`scroll_step`].
     fn scroll_transcript(&mut self, delta: i16) {
         self.transcript.scroll_by(delta);
@@ -2412,6 +2421,10 @@ impl App {
             "history:search" => self.open_overlay(OverlayKind::History),
             "history:previous" => self.history_prev(),
             "history:next" => self.history_next(),
+            "scroll:pageUp" => self.transcript.scroll_pages(1),
+            "scroll:pageDown" => self.transcript.scroll_pages(-1),
+            "scroll:top" => self.scroll_to_top(),
+            "scroll:bottom" => self.scroll_to_bottom(),
             "chat:cancel" if self.status.busy => return Some(AppAction::Interrupt),
             "chat:clearInput" => self.clear_input(),
             "chat:cycleMode" if self.mode() == crate::config::Mode::Genie => {
@@ -2868,6 +2881,10 @@ impl App {
                     self.scroll_to_bottom();
                     return Ok(None);
                 }
+                KeyCode::Home => {
+                    self.scroll_to_top();
+                    return Ok(None);
+                }
                 KeyCode::Char('u') => {
                     // Readline-style: kill from the line start to the cursor.
                     // The *line*, which is what this comment always claimed and
@@ -3046,12 +3063,19 @@ impl App {
                     self.scroll_pane(index, -1);
                     return Ok(None);
                 }
-                KeyCode::PageUp => {
-                    self.scroll_pane(index, 10);
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    let pages = if key.code == KeyCode::PageUp { 1 } else { -1 };
+                    if let Some(pane) = self.panes.get_mut(index) {
+                        pane.transcript.scroll_pages(pages);
+                    }
                     return Ok(None);
                 }
-                KeyCode::PageDown => {
-                    self.scroll_pane(index, -10);
+                KeyCode::Home => {
+                    self.scroll_to_top();
+                    return Ok(None);
+                }
+                KeyCode::End => {
+                    self.scroll_to_bottom();
                     return Ok(None);
                 }
                 KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -3627,6 +3651,16 @@ impl App {
             }
             // Line-scoped, like Ctrl-A/Ctrl-E and like every other editor. On
             // a single line — wrapped or not — this is identical to what it was.
+            // With nothing typed there is no line to move along, so Home and
+            // End go to the top and the bottom of the conversation.
+            KeyCode::Home if self.input.is_empty() => {
+                self.transcript.scroll_to_top();
+                None
+            }
+            KeyCode::End if self.input.is_empty() => {
+                self.transcript.scroll_to_bottom();
+                None
+            }
             KeyCode::Home => {
                 self.cursor = self.line_bounds().0;
                 None
@@ -3713,11 +3747,11 @@ impl App {
                 None
             }
             KeyCode::PageUp => {
-                self.scroll_transcript(10);
+                self.transcript.scroll_pages(1);
                 None
             }
             KeyCode::PageDown => {
-                self.scroll_transcript(-10);
+                self.transcript.scroll_pages(-1);
                 None
             }
             KeyCode::Up => {
