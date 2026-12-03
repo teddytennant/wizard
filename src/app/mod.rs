@@ -2850,7 +2850,8 @@ impl App {
             | Event::BtwFinished
             | Event::PluginsChanged(_)
             | Event::GoalCritiqued { .. }
-            | Event::CompletionReviewed(_) => Ok(None),
+            | Event::CompletionReviewed(_)
+            | Event::Signal(_) => Ok(None),
         }
     }
 

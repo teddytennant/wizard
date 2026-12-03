@@ -118,6 +118,8 @@ pub enum Event {
     /// another terminal, which is as close to "it randomly stopped" as this
     /// program gets.
     InputClosed(String),
+    /// SIGTERM or SIGHUP: quit as `/quit` does, and exit with 128 plus this.
+    Signal(i32),
     /// Rows for the picker `feed` opened (see [`crate::app::feed`]); `done`
     /// on the last batch, with a notice to show when there is one.
     PickerRows {

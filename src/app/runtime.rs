@@ -321,6 +321,7 @@ pub async fn run_tui(
     // EventLoop takes stdin, so the frame is never held for a terminal that
     // does not answer: `app.images` starts as half-blocks, which every
     // terminal can draw.
+    super::term::catch_signals();
     crossterm::terminal::enable_raw_mode().context("enabling raw mode")?;
     let asked = match ImageCache::detect() {
         Detection::Done(images) => {
@@ -350,6 +351,7 @@ pub async fn run_tui(
     tracing::debug!("terminal images: {:?}", app.images.borrow());
 
     let mut events = EventLoop::new(Duration::from_millis(100));
+    super::term::send_signals_to(events.sender());
     // A pi extension's `pi.sendUserMessage` becomes the next queued message.
     {
         let (inbox, mut messages) = tokio::sync::mpsc::unbounded_channel();
@@ -504,6 +506,8 @@ pub async fn run_tui(
     // Consecutive background rebuilds that came back empty-handed. Reset on
     // the first one that produces an agent.
     let mut failed_rebuilds: u32 = 0;
+    // SIGTERM or SIGHUP, which ends the session and sets the exit code.
+    let mut signalled: Option<i32> = None;
 
     loop {
         // A panic on a spawned task runs the process-wide hook in `main`,
@@ -550,6 +554,10 @@ pub async fn run_tui(
         let Some(event) = events.next().await else {
             break;
         };
+        if let Event::Signal(signo) = event {
+            signalled = Some(signo);
+            break;
+        }
 
         // Resize before anything else, and paint the new size in the same
         // update that clears the old one. Waiting for the next tick left a
@@ -1367,6 +1375,10 @@ pub async fn run_tui(
 
     drop(_guard);
     restore_terminal_best_effort();
+    if let Some(signo) = signalled {
+        // After SIGHUP there is no terminal to print the hint on.
+        return Ok(TuiExit::Quit(128 + signo));
+    }
     // The alternate screen took the conversation with it. Leave the one line
     // that says how to get it back, unless a look is about to take over.
     let talked = app

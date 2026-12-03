@@ -1,5 +1,6 @@
 //! The terminal UI as a real process on a pseudo-terminal: what it draws when
-//! it reopens a session.
+//! it reopens a session, and what it leaves the terminal in when a signal
+//! ends it.
 
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -138,12 +139,63 @@ impl Tty {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    fn signal(&self, signo: i32) {
+        // SAFETY: a plain kill(2) of our own child.
+        let rc = unsafe { libc::kill(self.child.id() as i32, signo) };
+        assert_eq!(rc, 0);
+    }
+
+    /// The exit code, or `None` when a signal killed it.
+    fn exit_code(&mut self) -> Option<i32> {
+        let began = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("wait") {
+                return status.code();
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "wizard did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Tty {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The modes `setup_terminal` turns on, as the sequences that turn them off.
+const RESTORED: [&str; 3] = [
+    "\x1b[?1049l", // alternate screen
+    "\x1b[?1000l", // mouse reporting
+    "\x1b[?2004l", // bracketed paste
+];
+
+#[test]
+fn term_and_hup_give_the_terminal_back_and_exit_like_the_signal() {
+    for (signo, code) in [(libc::SIGTERM, 143), (libc::SIGHUP, 129)] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let mut tty = Tty::spawn(home.command(&[]));
+        tty.wait_for("\x1b[?1000h");
+        tty.wait_for("fake-model");
+        let before = tty.written().len();
+        tty.signal(signo);
+        assert_eq!(tty.exit_code(), Some(code), "signal {signo}");
+        // The reader drains what was written before the exit.
+        std::thread::sleep(Duration::from_millis(200));
+        let after = tty.written()[before..].to_string();
+        for sequence in RESTORED {
+            assert!(
+                after.contains(sequence),
+                "signal {signo}: {sequence:?} not written on exit: {after:?}"
+            );
+        }
     }
 }
 
