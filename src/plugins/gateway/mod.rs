@@ -74,6 +74,7 @@ pub struct Inbound {
 
 impl Inbound {
     /// Build a text-only inbound (no attachments). Used by transports and tests.
+    #[cfg(test)]
     pub fn text(chat_id: i64, text: impl Into<String>) -> Self {
         Self {
             chat_id,

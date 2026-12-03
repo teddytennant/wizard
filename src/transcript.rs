@@ -323,6 +323,7 @@ impl TranscriptModel {
 
     /// Replay a stored session: header, turn markers and message records in
     /// file order.
+    #[cfg(test)]
     pub fn seed(entries: &[SessionEntry]) -> Self {
         let mut model = Self::new();
         for entry in entries {
@@ -350,6 +351,7 @@ impl TranscriptModel {
     /// A whole conversation arriving at once is not an incremental change: the
     /// per-item bookkeeping `feed` left behind describes how the list was
     /// built, which is of no use to a consumer that has never seen any of it.
+    #[cfg(test)]
     fn seeded(mut self) -> Self {
         self.group();
         self.record(Change::Reset);
@@ -362,6 +364,7 @@ impl TranscriptModel {
     }
 
     /// The conversation so far, by value.
+    #[cfg(test)]
     pub fn into_items(self) -> Vec<TranscriptItem> {
         self.items
     }

@@ -246,6 +246,7 @@ pub const CATALOGUE: &[Entry] = &[
 ];
 
 /// The row for one cargo feature.
+#[cfg(test)]
 pub fn feature(name: &str) -> Option<&'static Entry> {
     CATALOGUE.iter().find(|entry| entry.feature == name)
 }
