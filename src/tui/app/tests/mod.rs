@@ -1853,10 +1853,14 @@ fn usage_events_drive_session_totals_and_the_context_meter() {
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 100,
         completion_tokens: 20,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 50,
         completion_tokens: 5,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     // Session lifetime still accumulates for /cost.
     assert_eq!(app.status.prompt_tokens, 150);

@@ -27,6 +27,8 @@ fn echo_run() -> Vec<AgentEvent> {
         AgentEvent::Usage {
             prompt_tokens: 120,
             completion_tokens: 20,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         },
         AgentEvent::ToolStarted {
             name: "execute".into(),
@@ -42,6 +44,8 @@ fn echo_run() -> Vec<AgentEvent> {
         AgentEvent::Usage {
             prompt_tokens: 120,
             completion_tokens: 20,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         },
         AgentEvent::StepCompleted { step: 2 },
         AgentEvent::Done {
@@ -172,6 +176,60 @@ fn the_result_has_claudes_keys_and_wizards() {
     assert!(result["modelUsage"]["grok-test"]["costUSD"].is_number());
 }
 
+/// `claude -p` reports the uncached prompt as `input_tokens` and each cache
+/// count beside it. Wizard's prompt count includes the cache, and stream-json
+/// used to put all of it in `input_tokens` with both cache counts at 0, so
+/// anything pricing the output billed every cache read at the full rate.
+#[test]
+fn cache_tokens_are_reported_beside_input_like_claude() {
+    let mut run = ClaudeRun::new(info(false));
+    let call = AgentEvent::Usage {
+        prompt_tokens: 5_400,
+        completion_tokens: 20,
+        cache_read_tokens: 5_000,
+        cache_write_tokens: 300,
+    };
+    let out = frames(
+        &mut run,
+        &[
+            AgentEvent::TextDelta("done".into()),
+            call.clone(),
+            AgentEvent::StepCompleted { step: 1 },
+        ],
+    );
+    let message = out
+        .iter()
+        .find(|frame| frame["type"] == "assistant")
+        .expect("an assistant message");
+    let usage = &message["message"]["usage"];
+    assert_eq!(usage["input_tokens"], 100);
+    assert_eq!(usage["cache_read_input_tokens"], 5_000);
+    assert_eq!(usage["cache_creation_input_tokens"], 300);
+
+    run.on_event(&call);
+    let result = run.result("completed", Map::new());
+    assert_eq!(result["usage"]["input_tokens"], 200);
+    assert_eq!(result["usage"]["cache_read_input_tokens"], 10_000);
+    assert_eq!(result["usage"]["cache_creation_input_tokens"], 600);
+    assert_eq!(
+        result["usage"]["prompt_tokens"], 10_800,
+        "Wizard's own total"
+    );
+    let model = &result["modelUsage"]["grok-test"];
+    assert_eq!(model["inputTokens"], 200);
+    assert_eq!(model["cacheReadInputTokens"], 10_000);
+
+    // And the cached tokens are priced as cached.
+    let mut uncached = ClaudeRun::new(info(false));
+    uncached.on_event(&AgentEvent::Usage {
+        prompt_tokens: 10_800,
+        completion_tokens: 40,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    });
+    assert!(run.cost_usd() < uncached.cost_usd());
+}
+
 #[test]
 fn run_outcomes_map_to_claudes_subtypes() {
     let run = ClaudeRun::new(info(false));
@@ -275,6 +333,8 @@ fn a_retried_stream_drops_the_partial_text() {
             AgentEvent::Usage {
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             },
             AgentEvent::StepCompleted { step: 1 },
         ],
@@ -294,6 +354,8 @@ fn thinking_becomes_a_thinking_block_before_the_text() {
             AgentEvent::Usage {
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             },
         ],
     );
@@ -313,11 +375,15 @@ fn the_budget_cancels_the_turn_once_the_estimate_passes_it() {
     run.on_event(&AgentEvent::Usage {
         prompt_tokens: 10,
         completion_tokens: 10,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     assert!(!cancel.is_cancelled(), "$0.00003 is under the limit");
     run.on_event(&AgentEvent::Usage {
         prompt_tokens: 100_000,
         completion_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     assert!(cancel.is_cancelled());
     let result = run.result("stopped", Map::new());

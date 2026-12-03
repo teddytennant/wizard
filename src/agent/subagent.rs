@@ -879,7 +879,7 @@ impl Host for SubRun<'_> {
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(prompt, completion).await;
+        sink.usage(usage.tokens()).await;
     }
 
     /// The same cut a turn makes, under [`context::Anchor::SubLoop`] — a
@@ -936,8 +936,14 @@ impl Host for SubRun<'_> {
                     tracker.record_billed(ticks);
                 }
             }
-            sink.usage(compacted.usage.prompt, compacted.usage.completion)
-                .await;
+            sink.usage(crate::llm::usage::TurnTokens {
+                prompt: compacted.usage.prompt,
+                completion: compacted.usage.completion,
+                cache_read: compacted.usage.cache_read,
+                cache_write: compacted.usage.cache_write,
+                reasoning: compacted.usage.reasoning,
+            })
+            .await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;
@@ -2171,6 +2177,7 @@ mod tests {
             if let crate::agent::AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } = event
             {
                 reported.push((prompt_tokens, completion_tokens));

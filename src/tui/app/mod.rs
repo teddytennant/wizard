@@ -4793,6 +4793,7 @@ impl App {
             AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } => {
                 // Session lifetime totals (for /cost).
                 self.status.prompt_tokens += prompt_tokens;

@@ -220,7 +220,7 @@ impl Sink {
     /// Tokens this call was billed for. A run reports them on the same event a
     /// turn does — they bill the same parent, and the status bar has to add
     /// them up — rather than on a run-scoped one.
-    pub(super) async fn usage(&self, prompt_tokens: u64, completion_tokens: u64) -> bool {
+    pub(super) async fn usage(&self, tokens: crate::llm::usage::TurnTokens) -> bool {
         self.emit(AgentEvent::Usage {
             prompt_tokens: tokens.prompt,
             completion_tokens: tokens.completion,
@@ -549,6 +549,16 @@ impl StepUsage {
     /// Whether the backend reported anything at all.
     pub(super) fn reported(&self) -> bool {
         self.prompt.is_some() || self.completion.is_some()
+    }
+
+    pub(super) fn tokens(&self) -> crate::llm::usage::TurnTokens {
+        crate::llm::usage::TurnTokens {
+            prompt: self.prompt.unwrap_or(0),
+            completion: self.completion.unwrap_or(0),
+            cache_read: self.cache.read,
+            cache_write: self.cache.write,
+            reasoning: self.reasoning.unwrap_or(0),
+        }
     }
 }
 
@@ -2104,8 +2114,7 @@ impl Host for TurnHost<'_> {
         if let Some(ticks) = usage.billed_ticks {
             self.agent.usage.record_billed(ticks);
         }
-        sink.usage(usage.prompt.unwrap_or(0), usage.completion.unwrap_or(0))
-            .await;
+        sink.usage(usage.tokens()).await;
     }
 
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {

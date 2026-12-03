@@ -65,8 +65,10 @@ One JSON object per line (JSONL) as events arrive, in Claude Code's shapes, endi
 {"type":"assistant","message":{"id":"msg_...","role":"assistant","content":[{"type":"tool_use","id":"toolu_...","name":"Bash","input":{"command":"cargo test"}}],"usage":{...}},"session_id":"..."}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_...","content":"...","is_error":false}]},"session_id":"..."}
 {"type":"assistant","message":{"content":[{"type":"text","text":"All tests pass."}],...}}
-{"type":"result","subtype":"success","is_error":false,"result":"All tests pass.","reason":"completed","num_turns":2,"total_cost_usd":0.0003,"usage":{"input_tokens":2400,"output_tokens":240,"prompt_tokens":2400,"completion_tokens":240},...}
+{"type":"result","subtype":"success","is_error":false,"result":"All tests pass.","reason":"completed","num_turns":2,"total_cost_usd":0.0003,"usage":{"input_tokens":400,"cache_read_input_tokens":1800,"cache_creation_input_tokens":200,"output_tokens":240,"prompt_tokens":2400,"completion_tokens":240},...}
 ```
+
+As in Claude Code, `input_tokens` is the part of the prompt read fresh, and the cache reads and writes are counted beside it; `prompt_tokens` is the whole prompt.
 
 The `init` line's `tools` names every tool the model can call: the ones each request carries and the ones that are only named in the prompt and load on demand (as Claude Code's does for its deferred tools). `mcp_servers` has one entry per server the run configured, with `status` `connected` or `failed`, plus a project's `.mcp.json` servers that are waiting for approval as `pending`; those are not started. `claude_code_version` is the Claude Code release whose message shapes these follow (2.1.314), not Wizard's version, which is `wizard_version`.
 

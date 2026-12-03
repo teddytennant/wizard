@@ -1766,6 +1766,7 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
         if let AgentEvent::Usage {
             prompt_tokens,
             completion_tokens,
+            ..
         } = event
         {
             usage_events.push((prompt_tokens, completion_tokens));
