@@ -70,6 +70,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, UpdateConfig};
 use crate::platform::exe_swap;
 use crate::platform::paths;
+use crate::platform::toolchain;
 use crate::text::hex_lower;
 use crate::usage::unix_now;
 
@@ -1159,7 +1160,7 @@ fn install_companions(files: &[PathBuf], dest_exe: &Path, writable: bool) {
             continue;
         };
         let dest = dir.join(name);
-        if !binary_runs(src) {
+        if !toolchain::runs(src) {
             eprintln!(
                 "wizard update: {} did not run, leaving it out",
                 name.to_string_lossy()
@@ -1277,38 +1278,6 @@ fn install_over(staged: &Path, dest_exe: &Path, writable: bool) -> Result<()> {
     }
 }
 
-/// Run `binary --version` as a sanity check: does it actually execute on this
-/// system? Catches a libc/dynamic-loader mismatch — e.g. a prebuilt glibc or
-/// musl release binary on NixOS, or an old glibc host — before it replaces a
-/// working install with a dud. Mirrors the same guard in `install.sh`.
-fn binary_runs(binary: &Path) -> bool {
-    std::process::Command::new(binary)
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-/// Locate `name` on `PATH`.
-fn find_command(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
-/// A working `cargo`: `PATH` first, then `~/.cargo/bin` for a rustup install
-/// that is not yet on this process's `PATH`.
-fn find_cargo() -> Option<PathBuf> {
-    if let Some(cargo) = find_command("cargo") {
-        return Some(cargo);
-    }
-    let candidate = dirs::home_dir()?.join(".cargo").join("bin").join("cargo");
-    candidate.is_file().then_some(candidate)
-}
-
 /// Why a failed download may be rebuilt from source rather than refused.
 ///
 /// Signature and digest failures are never eligible: those are "stop", not
@@ -1338,9 +1307,10 @@ fn source_build_reason(err: &anyhow::Error) -> Option<&'static str> {
 /// Clone `tag` and `cargo build --release --locked` it, then swap the result
 /// in. Trust is the git tag, the same as `WIZARD_BUILD_FROM_SOURCE=1`.
 fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>) -> Result<()> {
-    let git = find_command("git")
-        .context("git is required to build from source but was not found on PATH")?;
-    let cargo = find_cargo().context(
+    if !toolchain::command_exists("git") {
+        bail!("git is required to build from source but was not found on PATH");
+    }
+    let cargo = toolchain::find_cargo().context(
         "cargo is required to build from source but was not found; install a Rust toolchain \
          (https://rustup.rs) and retry, or use the Nix flake",
     )?;
@@ -1355,7 +1325,7 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
 
     let url = format!("https://github.com/{repo}");
     report(&format!("cloning {url}@{tag}"));
-    let clone = std::process::Command::new(&git)
+    let clone = std::process::Command::new("git")
         .args(["clone", "--depth", "1", "--branch", tag])
         .arg(&url)
         .arg(&src_dir)
@@ -1373,7 +1343,8 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
     report("running cargo build --release --locked (this can take a few minutes)");
     let mut cmd = std::process::Command::new(&cargo);
     cmd.args(["build", "--release", "--locked"])
-        .current_dir(&src_dir);
+        .current_dir(&src_dir)
+        .env("PATH", toolchain::augmented_path());
     let status = cmd
         .status()
         .context("running cargo build --release --locked")?;
@@ -1387,7 +1358,7 @@ fn build_from_source(repo: &str, tag: &str, dest_exe: &Path, report: Report<'_>)
         let _ = std::fs::remove_dir_all(&src_dir);
         bail!("build succeeded but {} is missing", built.display());
     }
-    if !binary_runs(&built) {
+    if !toolchain::runs(&built) {
         let _ = std::fs::remove_dir_all(&src_dir);
         bail!("the binary built from {tag} does not run on this system");
     }
@@ -1611,7 +1582,7 @@ async fn install_from_source(
 
         // 4. Sanity check — the binary must run here before we replace a working
         //    one with it.
-        if !binary_runs(&staged) {
+        if !toolchain::runs(&staged) {
             let _ = std::fs::remove_file(&staged);
             unrunnable.push(asset.clone());
             last_err = anyhow!("the binary from {asset} does not run on this system");
