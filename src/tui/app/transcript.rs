@@ -266,6 +266,18 @@ pub struct TranscriptView {
     /// Last-drawn height of the viewport in rows, so PageUp moves a page.
     /// Zero until the first frame.
     pub page: Cell<u16>,
+    /// The match the last frame's search scrolled to. Written by the
+    /// renderer, which is the one that knows the wrapped lines.
+    pub found: Cell<Option<Found>>,
+}
+
+/// A transcript search's place: match `nth` (0 is the newest) of `total`,
+/// shown with `scroll` as the first visible line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub nth: usize,
+    pub total: usize,
+    pub scroll: u16,
 }
 
 impl Default for TranscriptView {
@@ -285,6 +297,7 @@ impl Default for TranscriptView {
             follow: true,
             max_scroll: Cell::new(0),
             page: Cell::new(0),
+            found: Cell::new(None),
         }
     }
 }
@@ -738,6 +751,18 @@ impl TranscriptView {
             page => page.saturating_sub(2).max(1),
         };
         self.scroll_by(pages.saturating_mul(rows.min(i16::MAX as u16) as i16));
+    }
+
+    /// Stay at the match the search scrolled to, once the search closes.
+    pub fn keep_found(&mut self) {
+        let Some(found) = self.found.get() else {
+            return;
+        };
+        if found.scroll >= self.max_scroll.get() {
+            self.scroll_to_bottom();
+        } else {
+            (self.scroll, self.follow) = (found.scroll, false);
+        }
     }
 
     /// Record what the renderer just laid out: rows past the viewport, and

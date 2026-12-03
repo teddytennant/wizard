@@ -28,8 +28,8 @@ pub use runtime::{TuiExit, run_tui};
 pub use tee::{SessionTee, TeeFactory};
 pub use term::restore_terminal_best_effort;
 pub use transcript::{
-    LOCAL_MARKER, PaneStatus, PeerAddress, PeerOrigin, PeerStream, SubagentPane, TranscriptOrigin,
-    TranscriptView,
+    Found, LOCAL_MARKER, PaneStatus, PeerAddress, PeerOrigin, PeerStream, SubagentPane,
+    TranscriptOrigin, TranscriptView,
 };
 
 use std::collections::VecDeque;
@@ -2867,7 +2867,8 @@ impl App {
             | Event::BtwFinished
             | Event::PluginsChanged(_)
             | Event::GoalCritiqued { .. }
-            | Event::CompletionReviewed(_) => Ok(None),
+            | Event::CompletionReviewed(_)
+            | Event::Signal(_) => Ok(None),
         }
     }
 
@@ -3963,17 +3964,29 @@ impl App {
             return Ok(None);
         }
         if self.find.is_some() {
+            // The view follows the match as it is typed (`ui::draw_transcript`).
+            // ↑ and ↓ step to older and newer matches, Enter stays there, Esc
+            // goes back to where the search started.
+            let total = self.transcript.found.get().map_or(0, |found| found.total);
             match key.code {
                 KeyCode::Esc => self.find = None,
+                KeyCode::Enter => {
+                    self.transcript.keep_found();
+                    self.find = None;
+                }
+                KeyCode::Up if self.overlay_index + 1 < total => self.overlay_index += 1,
+                KeyCode::Down => self.overlay_index = self.overlay_index.saturating_sub(1),
                 KeyCode::Backspace => {
                     if let Some(query) = self.find.as_mut() {
                         query.pop();
                     }
+                    self.overlay_index = 0;
                 }
                 KeyCode::Char(c) if plain => {
                     if let Some(query) = self.find.as_mut() {
                         query.push(c);
                     }
+                    self.overlay_index = 0;
                 }
                 _ => {}
             }

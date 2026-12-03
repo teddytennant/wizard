@@ -1094,6 +1094,62 @@ pub(super) fn is_terminal_armed() -> bool {
     crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
 }
 
+/// The running TUI's event loop, while there is one to take a signal
+/// ([`catch_signals`]).
+static SIGNALS: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<crate::tui::event::Event>>> =
+    std::sync::Mutex::new(None);
+
+/// Catch SIGTERM and SIGHUP from here on. Their default action killed the
+/// process in the alternate screen with mouse reporting on.
+///
+/// The first one goes to the loop [`send_signals_to`] named, which quits the
+/// way `/quit` does. With no loop to take it, or on a second one, the terminal
+/// is restored here and the process exits with 128 plus the signal, what a
+/// shell reports for a process the signal killed.
+pub(super) fn catch_signals() {
+    #[cfg(unix)]
+    {
+        // tokio's handler stays for the life of the process once installed,
+        // so there is one listener, shared by every TUI a look hands back to.
+        static LISTENING: std::sync::Once = std::sync::Once::new();
+        LISTENING.call_once(|| {
+            tokio::spawn(async {
+                use tokio::signal::unix::{SignalKind, signal};
+                let (Ok(mut term), Ok(mut hup)) = (
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::hangup()),
+                ) else {
+                    tracing::warn!("could not listen for SIGTERM and SIGHUP");
+                    return;
+                };
+                loop {
+                    let signo = tokio::select! {
+                        _ = term.recv() => libc::SIGTERM,
+                        _ = hup.recv() => libc::SIGHUP,
+                    };
+                    let events = SIGNALS.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let handed = events.is_some_and(|events| {
+                        events
+                            .try_send(crate::tui::event::Event::Signal(signo))
+                            .is_ok()
+                    });
+                    if !handed {
+                        restore_terminal_best_effort();
+                        std::process::exit(128 + signo);
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// Where [`catch_signals`] sends the next signal, as [`Event::Signal`].
+///
+/// [`Event::Signal`]: crate::tui::event::Event::Signal
+pub(super) fn send_signals_to(events: tokio::sync::mpsc::Sender<crate::tui::event::Event>) {
+    *SIGNALS.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
+}
+
 /// Restores the terminal when the main loop unwinds or errors out.
 pub(super) struct TerminalGuard;
 

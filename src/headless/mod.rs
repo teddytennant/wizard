@@ -1616,6 +1616,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             break;
         }
 
+        // The pause below comes before another cycle. After the last one it
+        // only held the exit, a minute for a run that hit `--max-turns`.
+        if !config.continuous
+            && iteration
+                >= max_iterations
+                    .saturating_add(gate_iterations)
+                    .saturating_add(review_iterations)
+        {
+            break;
+        }
+
         let after_stamp = tree_stamp(&project_root);
         let (wait_secs, new_idle) = cycle_wait_secs(
             cycle_stamp.as_ref(),

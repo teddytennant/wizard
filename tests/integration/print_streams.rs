@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
-enum Reply {
+pub(crate) enum Reply {
     /// A plain answer.
     Text(&'static str),
     /// Reasoning, then text, then a call to `execute`.
@@ -36,8 +36,8 @@ enum Reply {
     Hang,
 }
 
-struct Mock {
-    port: u16,
+pub(crate) struct Mock {
+    pub(crate) port: u16,
     requests: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -161,7 +161,7 @@ fn respond(mut stream: TcpStream, script: &[Reply], next: &AtomicUsize, log: &Mu
 }
 
 impl Mock {
-    fn start(script: Vec<Reply>) -> Self {
+    pub(crate) fn start(script: Vec<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -719,4 +719,37 @@ fn a_hung_request_shows_in_the_report_while_it_waits() {
     assert!(report.contains("did not finish"), "{report}");
     let running = report.split("\nrunning\n").nth(1).unwrap_or_default();
     assert!(running.contains("model.first_byte"), "{report}");
+}
+
+#[test]
+fn max_turns_ends_the_run_at_once_as_an_error() {
+    let step = Reply::ToolCall {
+        thinking: "",
+        text: "",
+        command: "echo step",
+    };
+    let mock = Mock::start(vec![step.clone(), step.clone(), step]);
+    let home = Home::new(&mock);
+    // A git tree the turn leaves unchanged, which is what used to buy the run
+    // a minute's idle pause before it could report.
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&home.0)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("git runs");
+    assert!(git.success());
+    let began = std::time::Instant::now();
+    let out = home.run(&["-p", "go", "--max-turns", "2", "--output-format", "json"]);
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "took {:?}",
+        began.elapsed()
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let result: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+    assert_eq!(result["subtype"], "error_max_turns");
+    assert_eq!(result["is_error"], true);
+    assert_eq!(mock.calls(), 2);
 }

@@ -635,9 +635,12 @@ fn write_private_temp(tag: &str, extension: &str, text: &str) -> Option<PathBuf>
 /// Rewrite the two spellings Claude Code accepts that Wizard's derive cannot
 /// express:
 ///
-/// - `-p` with no value (end of line, or another flag next) is `--print`. In
-///   Wizard `-p` takes the task, and `-p --output-format json "q"` used to
-///   read `--output-format` as the task.
+/// - `-p` is `--print`, on a terminal too. With a value, the value is still
+///   the task (`--print -p "q"`), so a task that starts with `-` keeps
+///   working. With none (end of line, or another flag next) it is just
+///   `--print`; `-p --output-format json "q"` used to read `--output-format`
+///   as the task. A subcommand's own `-p` (`fleet run -p`) is left alone, and
+///   so is the long `--prompt`, which on a terminal fills in the first message.
 /// - `--resume <id>` / `-r <id>` becomes `--resume --resume-id <id>`.
 ///
 /// `known_flag` says whether a `-x`/`--long[=v]` token is a flag Wizard has.
@@ -649,6 +652,8 @@ pub fn normalize_args(
     let mut out: Vec<OsString> = Vec::with_capacity(argv.len() + 2);
     let mut i = 0;
     let mut after_dashes = false;
+    let mut in_subcommand = false;
+    let mut printing = argv.iter().any(|arg| arg == "--print");
     while i < argv.len() {
         let token = argv[i].clone();
         let text = token.to_str().unwrap_or("");
@@ -667,12 +672,18 @@ pub fn normalize_args(
         match text {
             // Claude Code's short form of `--version`.
             "-v" => out.push("--version".into()),
-            "-p" | "--prompt" => {
+            "-p" | "--prompt" if !in_subcommand => {
                 let valueless = match next {
                     None => true,
                     Some(next) => next.starts_with('-') && next != "-" && known_flag(next),
                 };
-                out.push(if valueless { "--print".into() } else { token });
+                if (valueless || text == "-p") && !printing {
+                    out.push("--print".into());
+                    printing = true;
+                }
+                if !valueless {
+                    out.push(token);
+                }
             }
             "-r" | "--resume" => match next {
                 Some(id) if !id.starts_with('-') && !subcommands.iter().any(|s| s == id) => {
@@ -683,7 +694,10 @@ pub fn normalize_args(
                 }
                 _ => out.push(token),
             },
-            _ => out.push(token),
+            _ => {
+                in_subcommand |= subcommands.iter().any(|sub| sub == text);
+                out.push(token);
+            }
         }
         i += 1;
     }
@@ -1148,15 +1162,35 @@ mod tests {
     }
 
     #[test]
-    fn dash_p_with_a_task_keeps_the_task_even_when_it_starts_with_a_dash() {
-        assert_eq!(norm(&["wizard", "-p", "do it"]), ["wizard", "-p", "do it"]);
+    fn dash_p_with_a_task_prints_and_keeps_the_task_even_when_it_starts_with_a_dash() {
+        assert_eq!(
+            norm(&["wizard", "-p", "do it"]),
+            ["wizard", "--print", "-p", "do it"]
+        );
         assert_eq!(
             norm(&["wizard", "-p", "- a list item"]),
-            ["wizard", "-p", "- a list item"]
+            ["wizard", "--print", "-p", "- a list item"]
         );
         assert_eq!(
             norm(&["wizard", "-p", "--not-a-flag"]),
-            ["wizard", "-p", "--not-a-flag"]
+            ["wizard", "--print", "-p", "--not-a-flag"]
+        );
+        assert_eq!(
+            norm(&["wizard", "-p", "do it", "--print"]),
+            ["wizard", "-p", "do it", "--print"],
+            "--print once, or clap refuses it"
+        );
+    }
+
+    #[test]
+    fn long_prompt_and_a_subcommands_dash_p_are_left_alone() {
+        assert_eq!(
+            norm(&["wizard", "--prompt", "do it"]),
+            ["wizard", "--prompt", "do it"]
+        );
+        assert_eq!(
+            norm(&["wizard", "doctor", "-p", "x"]),
+            ["wizard", "doctor", "-p", "x"]
         );
     }
 
@@ -1312,6 +1346,9 @@ mod tests {
     #[test]
     fn existing_invocations_keep_their_meaning() {
         let cli = parse(&["wizard", "-p", "do it"]);
+        assert_eq!(cli.prompt.as_deref(), Some("do it"));
+        assert!(cli.claude.print, "-p prints, as `claude -p` does");
+        let cli = parse(&["wizard", "--prompt", "do it"]);
         assert_eq!(cli.prompt.as_deref(), Some("do it"));
         assert!(!cli.claude.print);
         let cli = parse(&["wizard", "doctor"]);

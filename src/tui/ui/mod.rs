@@ -58,7 +58,7 @@ use crate::agent::session_registry::SessionState;
 use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::config::Mode;
 use crate::llm::usage::unix_now;
-use crate::tui::app::{App, InputMode, PaneStatus, Selection, SubagentPane, TranscriptView};
+use crate::tui::app::{App, Found, InputMode, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
 use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
@@ -452,6 +452,51 @@ fn todo_height(app: &App, total_height: u16, input_rows: u16, rail_rows: u16) ->
     desired.min(available).min(12)
 }
 
+/// The indexes of the lines that contain `query`, ignoring case. None for an
+/// empty query.
+fn find_lines(lines: &[Line], query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let query = query.to_lowercase();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            text.to_lowercase().contains(&query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Mark each `query` in the one-row `row`, the way a drag selection is marked.
+fn paint_found(buf: &mut Buffer, row: Rect, query: &str) {
+    let query = query.to_lowercase();
+    let symbols: Vec<String> = (row.x..row.right())
+        .map(|x| {
+            buf.cell(Position::new(x, row.y))
+                .map_or(String::new(), |cell| cell.symbol().to_lowercase())
+        })
+        .collect();
+    let text = symbols.concat();
+    for (at, _) in text.match_indices(&query) {
+        let mut offset = 0;
+        for (x, symbol) in (row.x..).zip(&symbols) {
+            if (at..at + query.len()).contains(&offset)
+                && let Some(cell) = buf.cell_mut(Position::new(x, row.y))
+            {
+                highlight_cell(cell);
+            }
+            offset += symbol.len();
+        }
+    }
+}
+
 /// Paint the drag-selection overlay onto a finished frame.
 ///
 /// House cells are `Reset` on `Reset`: reverse video is the highlight, same
@@ -739,6 +784,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     app.card_hits.borrow_mut().clear();
     app.group_hits.borrow_mut().clear();
     app.jump_hit.set(None);
+    app.transcript.found.set(None);
 
     // Stay on the welcome screen until the conversation actually begins (see
     // `App::welcome_visible`: early system notices alone don't dismiss it,
@@ -777,10 +823,36 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     // Cache for key handlers so they can convert a follow-tail view into a
     // stable top-anchored offset without re-wrapping the transcript.
     app.transcript.measured(max_scroll, inner_height);
+    // An open search shows its match a third of the way down. The view goes
+    // back to its own place when the search closes, unless Enter kept it.
+    let query = app.find.as_deref().unwrap_or_default();
+    // Searching reads every row; only an open search pays for it.
+    let hits = if query.is_empty() {
+        Vec::new()
+    } else {
+        find_lines(&stack.window(0, total).lines, query)
+    };
+    let found = hits.len().checked_sub(1).map(|last| {
+        let nth = app.overlay_index.min(last);
+        let line = hits[last - nth];
+        let scroll = line.saturating_sub(inner_height / 3).min(max_scroll);
+        let total = hits.len();
+        (
+            line,
+            Found {
+                nth,
+                total,
+                scroll: scroll.min(u16::MAX as usize) as u16,
+            },
+        )
+    });
+    app.transcript.found.set(found.map(|(_, found)| found));
     // Stick-to-bottom: when following (or the content still fits), pin to the
     // live tail. Otherwise hold the absolute top-of-viewport offset so new
     // streaming lines do not yank the user away from what they were reading.
-    let start = if app.transcript.follow || max_scroll == 0 {
+    let start = if let Some((_, found)) = found {
+        found.scroll as usize
+    } else if app.transcript.follow || max_scroll == 0 {
         max_scroll
     } else {
         (app.transcript.scroll as usize).min(max_scroll)
@@ -815,6 +887,18 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let first_row_width = visible.first().map(|line| line.width() as u16).unwrap_or(0);
 
     frame.render_widget(Paragraph::new(Text::from(visible)), inner);
+    if let Some((line, _)) = found {
+        let y = inner.y + (line - start) as u16;
+        paint_found(
+            frame.buffer_mut(),
+            Rect {
+                y,
+                height: 1,
+                ..inner
+            },
+            query,
+        );
+    }
 
     // Then the pixels, into the rows the text left blank for them. Skipped
     // under an overlay: the modal owns the screen, and an image drawn with a

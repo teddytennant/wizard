@@ -30,4 +30,6 @@ mod long_runs;
 mod mesh_quic;
 mod print_streams;
 mod recorded_provider;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod workflow;
