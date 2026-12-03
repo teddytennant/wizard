@@ -523,21 +523,25 @@ pub async fn run_tui(
             }
         }
 
-        if let Err(err) = present(&mut terminal, |frame| crate::ui::draw(frame, &app)) {
-            if draw_faults.failed() {
-                return Err(
-                    anyhow::Error::new(err).context("the terminal stopped accepting frames")
-                );
+        // Draw only when the screen would change. An idle tick draws nothing.
+        if std::mem::take(&mut app.stale) || app.animating() {
+            if let Err(err) = present(&mut terminal, |frame| crate::ui::draw(frame, &app)) {
+                if draw_faults.failed() {
+                    return Err(
+                        anyhow::Error::new(err).context("the terminal stopped accepting frames")
+                    );
+                }
+                // One failed write is routinely an `EINTR` or a full pty
+                // buffer, not a dead terminal. Say so once, then keep drawing.
+                if draw_faults.consecutive() == 1 {
+                    tracing::warn!("frame not drawn: {err}");
+                }
+                app.stale = true;
+            } else {
+                draw_faults.succeeded();
             }
-            // One failed write is routinely an `EINTR` or a full pty buffer,
-            // not a dead terminal. Say so once, then keep drawing.
-            if draw_faults.consecutive() == 1 {
-                tracing::warn!("frame not drawn: {err}");
-            }
-        } else {
-            draw_faults.succeeded();
+            program_status.sync(&app, &mut std::io::stdout());
         }
-        program_status.sync(&app, &mut std::io::stdout());
 
         // Refresh this session's heartbeat so other dashboards see it live.
         if last_heartbeat.elapsed() >= Duration::from_secs(3) {
@@ -548,6 +552,7 @@ pub async fn run_tui(
         let Some(event) = events.next().await else {
             break;
         };
+        app.stale |= !matches!(event, Event::Tick);
 
         // Resize before anything else, and paint the new size in the same
         // update that clears the old one. Waiting for the next tick left a

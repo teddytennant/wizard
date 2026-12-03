@@ -329,6 +329,10 @@ pub struct App {
     /// Transcript rows laid out by earlier frames, so a frame lays out only
     /// what changed. See [`crate::ui::rows`].
     pub rows: std::cell::RefCell<crate::ui::rows::RowCache>,
+    /// The last frame no longer shows the state. Input always draws; this is
+    /// for what changes while nobody types: an agent event, a notice, a tick
+    /// that moved something. Cleared when a frame is drawn.
+    pub stale: bool,
     pub should_quit: bool,
     /// The full look `/ui` asked for. Started after the TUI has quit and given
     /// the terminal back.
@@ -681,6 +685,7 @@ impl App {
             text_origins: std::cell::RefCell::new(Vec::new()),
             images: std::cell::RefCell::new(ImageCache::fallback()),
             rows: std::cell::RefCell::default(),
+            stale: true,
             should_quit: false,
             look: None,
             handed_over: None,
@@ -834,6 +839,7 @@ impl App {
 
     /// Append a system notice to the transcript.
     pub fn notice(&mut self, message: impl Into<String>) {
+        self.stale = true;
         // A notice raised after the user has touched the keyboard is an answer
         // to something they did, so it has to be visible — which means getting
         // out from behind the welcome screen.
@@ -2804,7 +2810,7 @@ impl App {
             }
             Event::Tick => {
                 self.tick = self.tick.wrapping_add(1);
-                self.statusline_tick();
+                let mut changed = self.statusline_tick();
                 if let Some(panel) = self.workflow_panel.as_mut() {
                     panel.refresh();
                 }
@@ -2813,6 +2819,7 @@ impl App {
                     .is_some_and(|(_, at)| at.elapsed() >= COPIED_FOR)
                 {
                     self.copied = None;
+                    changed = true;
                 }
                 // Keep the dashboard's session list current while it's open.
                 if self.show_dashboard {
@@ -2827,7 +2834,10 @@ impl App {
                 }
                 // Age finished runs off the rail (the tick is ~100ms, so this
                 // is a cheap retain over a handful of panes).
+                let panes = self.panes.len();
                 self.retire_finished_panes();
+                changed |= self.panes.len() != panes;
+                self.stale |= changed;
                 Ok(None)
             }
             Event::Agent(agent_event) => {
@@ -2856,6 +2866,24 @@ impl App {
             | Event::GoalCritiqued { .. }
             | Event::CompletionReviewed(_) => Ok(None),
         }
+    }
+
+    /// Whether something on screen moves with the clock: a spinner, an
+    /// elapsed time, a row that ages off, a panel that polls. While it is
+    /// false a tick draws nothing, so an idle session costs no CPU however
+    /// long its transcript is.
+    pub fn animating(&self) -> bool {
+        self.status.busy
+            || self.compacting
+            || self.rebuilding.is_some()
+            || self.mcp_connecting
+            || self.active_goal.is_some()
+            || self.status.background_tasks > 0
+            || self.status.background_subagents > 0
+            || !self.panes.is_empty()
+            || self.copied.is_some()
+            || self.show_dashboard
+            || self.workflow_panel.is_some()
     }
 
     /// Keyboard handling for the current [`InputMode`]. Priority: global
@@ -4647,6 +4675,7 @@ impl App {
     /// none of it touches the transcript, which is what keeps the two surfaces
     /// from drifting again.
     pub fn handle_agent_event(&mut self, event: AgentEvent) {
+        self.stale = true;
         self.transcript.apply(&event);
         // The tee: the same value, on its way to the peers watching this node.
         //
