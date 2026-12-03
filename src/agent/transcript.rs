@@ -791,6 +791,18 @@ impl TranscriptModel {
         // A real prompt ends the previous turn's batch: nothing after it is
         // going to answer a call made before it.
         self.open.clear();
+        // A `!` command comes back as it was shown: the command, and its card.
+        if let Some((command, output)) = crate::agent::parse_bash_record(&text) {
+            self.push_user(format!("!{command}"), images);
+            let args = serde_json::json!({ "command": command });
+            self.start_tool("execute".to_string(), args, String::new());
+            let output = ToolItemOutput {
+                is_error: looks_like_failure(output),
+                content: output.to_string(),
+            };
+            self.answer_tool("", "execute", output);
+            return;
+        }
         self.push_user(text, images);
     }
 

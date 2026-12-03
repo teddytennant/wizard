@@ -93,7 +93,7 @@ pub(super) fn setup_terminal() -> Result<Tui> {
     // so wizard draws its own selection instead — drag to highlight, and the
     // covered text is copied on release by every route the terminal stack
     // offers (see `copy_to_clipboard`, the Down/Drag/Up handlers in
-    // `handle_event`, and the highlight overlay in `crate::tui::ui`). Ctrl-Y is the
+    // `handle_event`, and the highlight overlay in `crate::tui::ui`). `/copy` is the
     // keyboard path to the same copy, for the last reply. Holding
     // Shift still forces the terminal's own selection as a fallback. Bracketed
     // paste stays on so pasted text lands in the composer as one chunk.

@@ -66,6 +66,7 @@ pub use event::{
     PermissionAnswer, PermissionGate, PlanGate,
 };
 use session::Session;
+pub use turn::parse_bash_record;
 
 /// Everything a `/btw` side question needs, owned so it can run without
 /// borrowing the live [`Agent`]. Surfaces snapshot this before parking the

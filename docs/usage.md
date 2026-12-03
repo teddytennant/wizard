@@ -205,7 +205,7 @@ Where the terminal is known to support it:
   triple-click a line. Wizard takes the mouse so the wheel scrolls, which replaces your terminal's
   own drag selection; hold Shift while you drag to get the terminal's back. A click without a drag
   opens a `▸` line or a tool card instead.
-- **Ctrl-Y** copies the last reply, whole. Use it for an answer: a drag copies only what is on
+- **`/copy`** (Ctrl-Y in rune) copies the last reply, whole. Use it for an answer: a drag copies only what is on
   screen, and there is nothing to drag with on a serial console or a terminal that eats mouse
   events.
 
