@@ -45,7 +45,7 @@ pub fn configured() -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .or_else(|| crate::usersettings::get_str(SETTING))
+        .or_else(|| crate::claude::usersettings::get_str(SETTING))
 }
 
 /// Where a spec points: the provider to call and the model to ask it for.
@@ -201,7 +201,7 @@ pub fn command(args: &str) -> Result<String, String> {
             },
         }),
         "off" | "none" | "unset" | "clear" => {
-            let path = crate::usersettings::set(SETTING, None)?;
+            let path = crate::claude::usersettings::set(SETTING, None)?;
             Ok(format!(
                 "Advisor disabled. ({SETTING} removed from {}.){}",
                 path.display(),
@@ -214,7 +214,8 @@ pub fn command(args: &str) -> Result<String, String> {
         }
         spec => {
             let t = target(spec)?;
-            let path = crate::usersettings::set(SETTING, Some(Value::String(spec.to_string())))?;
+            let path =
+                crate::claude::usersettings::set(SETTING, Some(Value::String(spec.to_string())))?;
             Ok(format!(
                 "Advisor set to {spec}: {} ({}). Saved as {SETTING} in {}; the agent can call the \
                  `advisor` tool from now on.",

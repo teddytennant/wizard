@@ -611,7 +611,7 @@ impl HookEngine {
         args: &Value,
         tool_use_id: &str,
     ) -> Option<Result<Option<Value>, String>> {
-        let name = std::env::var(crate::cli_claude::env::PERMISSION_PROMPT_TOOL).ok()?;
+        let name = std::env::var(crate::claude::flags::env::PERMISSION_PROMPT_TOOL).ok()?;
         let Some((server, mcp_tool)) = name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))

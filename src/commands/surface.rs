@@ -39,8 +39,8 @@ use super::{
     SlashCommand, UltraAction, commands_for,
 };
 use crate::agent::RewindCandidate;
+use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
-use crate::import_claude::ImportSelection;
 use crate::tools::tasks::Task;
 
 /* ---------------------------------------------------------------------- */
@@ -424,7 +424,7 @@ pub trait CommandSurface {
     ///
     /// Not a variant of [`Surface::resume`]: this one reads
     /// `~/.claude/projects/` (never writing there), converts the conversation
-    /// with [`crate::claude_resume::import`], and resumes the **new** Wizard
+    /// with [`crate::claude::resume::import`], and resumes the **new** Wizard
     /// session that produces.
     async fn resume_claude(&mut self, id: String) {
         let _ = id;

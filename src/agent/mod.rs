@@ -2667,7 +2667,7 @@ pub async fn connect_mcp() -> McpManager {
     };
     // `.mcp.json` and plugin servers, after the ones the user configured here.
     if let Ok(project) = std::env::current_dir() {
-        config = crate::claude_dir::mcp::overlay(config, &project);
+        config = crate::claude::dir::mcp::overlay(config, &project);
     }
     match McpManager::connect_all(&config).await {
         Ok(manager) => manager,

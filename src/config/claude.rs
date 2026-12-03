@@ -202,7 +202,7 @@ pub fn claude_dir() -> Option<PathBuf> {
 /// read. Every source is when the flag is absent.
 fn source_enabled(source: &str) -> bool {
     in_sources(
-        std::env::var(crate::cli_claude::env::SETTING_SOURCES)
+        std::env::var(crate::claude::flags::env::SETTING_SOURCES)
             .ok()
             .as_deref(),
         source,
@@ -244,7 +244,7 @@ fn layers(project_root: &Path, user_dirs: &[(PathBuf, bool)], managed: &[PathBuf
     }
     // `--settings <file or json>`: the command line outranks every file but
     // the managed ones, and it is the user's own, so it is not behind trust.
-    if let Some(path) = std::env::var_os(crate::cli_claude::env::SETTINGS_FILE) {
+    if let Some(path) = std::env::var_os(crate::claude::flags::env::SETTINGS_FILE) {
         out.push(Layer {
             path: PathBuf::from(&path),
             label: format!("--settings ({})", PathBuf::from(&path).display()),
@@ -953,9 +953,9 @@ mod tests {
         write(extra.clone(), r#"{"fallbackModel":"flag-model"}"#);
         // SAFETY: this test is the only one that sets the variable, and the
         // value is removed again before it returns.
-        unsafe { std::env::set_var(crate::cli_claude::env::SETTINGS_FILE, &extra) };
+        unsafe { std::env::set_var(crate::claude::flags::env::SETTINGS_FILE, &extra) };
         let s = run(&d, Trust::Approved(&Surface::default()));
-        unsafe { std::env::remove_var(crate::cli_claude::env::SETTINGS_FILE) };
+        unsafe { std::env::remove_var(crate::claude::flags::env::SETTINGS_FILE) };
         assert_eq!(s.fallback_model.as_deref(), Some("flag-model"));
     }
 

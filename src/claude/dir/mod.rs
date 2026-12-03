@@ -26,7 +26,7 @@ fn env_on(name: &str) -> bool {
 /// automatic discovery of `.claude` files, instruction files, plugins or
 /// `.mcp.json`. Only what the command line names is loaded.
 pub fn bare() -> bool {
-    env_on(crate::cli_claude::env::BARE) || env_on("CLAUDE_CODE_SIMPLE")
+    env_on(crate::claude::flags::env::BARE) || env_on("CLAUDE_CODE_SIMPLE")
 }
 
 /// `CLAUDE_CODE_DISABLE_CLAUDE_MDS`: ignore every `CLAUDE.md` (and
@@ -38,7 +38,7 @@ pub fn claude_mds_disabled() -> bool {
 
 /// `--disable-slash-commands`: no custom commands, no skills.
 pub fn slash_commands_disabled() -> bool {
-    env_on(crate::cli_claude::env::NO_SLASH_COMMANDS)
+    env_on(crate::claude::flags::env::NO_SLASH_COMMANDS)
 }
 
 /// `~/.claude`, or `$CLAUDE_CONFIG_DIR` when set (Claude Code honors it too).

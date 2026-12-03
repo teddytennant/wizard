@@ -20,7 +20,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use super::{McpCmd, Scope, Transport};
-use crate::claude_dir::mcp::Approvals;
+use crate::claude::dir::mcp::Approvals;
 use crate::ext::mcp::{McpConfig, McpServerConfig, McpTransport};
 
 /// `KEY=value` pairs from `-e`.
@@ -158,7 +158,7 @@ impl Store {
         }
         let mut node = doc;
         if scope == Scope::Local {
-            let key = crate::claude_dir::mcp::project_key(&self.project);
+            let key = crate::claude::dir::mcp::project_key(&self.project);
             node = &mut node["projects"];
             if !node.is_object() {
                 *node = json!({});
@@ -228,7 +228,7 @@ impl Store {
         map.iter()
             .map(|(name, spec)| {
                 let wrapped = json!({"mcpServers": {name: spec}});
-                let server = crate::import_claude::parse_mcp_servers(&wrapped).0.pop();
+                let server = crate::claude::import::parse_mcp_servers(&wrapped).0.pop();
                 Entry {
                     origin,
                     name: name.clone(),
@@ -262,10 +262,10 @@ impl Store {
                 server: Some(server),
             }));
         }
-        if let Some(path) = crate::import_claude::claude_json_path()
+        if let Some(path) = crate::claude::import::claude_json_path()
             && let Ok(mut doc) = Self::read_doc(&path)
         {
-            let local_key = crate::claude_dir::mcp::project_key(&self.project);
+            let local_key = crate::claude::dir::mcp::project_key(&self.project);
             let local = doc
                 .get("projects")
                 .and_then(|projects| projects.get(&local_key))
@@ -368,7 +368,7 @@ pub(crate) fn server_from_json(name: &str, raw: &str) -> Result<McpServerConfig>
         bail!("Wizard's MCP client has no SSE transport; use type \"http\" or \"stdio\"");
     }
     let wrapped = json!({"mcpServers": {name: spec}});
-    crate::import_claude::parse_mcp_servers(&wrapped)
+    crate::claude::import::parse_mcp_servers(&wrapped)
         .0
         .pop()
         .ok_or_else(|| anyhow!("{name} needs a \"command\" (stdio) or a \"url\" (http)"))
@@ -499,7 +499,7 @@ async fn list(store: &Store) -> Result<i32> {
         return Ok(0);
     }
     println!("Checking MCP server health\u{2026}\n");
-    let trusted = crate::claude_dir::mcp::project_trusted(&store.project);
+    let trusted = crate::claude::dir::mcp::project_trusted(&store.project);
     let refused =
         crate::platform::trust::status(&store.project) == crate::platform::trust::Status::Denied;
     let approvals = std::sync::Arc::new(Approvals::read(&store.project));
@@ -542,7 +542,7 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
     let state = health(
         entry,
         &approvals,
-        crate::claude_dir::mcp::project_trusted(&store.project),
+        crate::claude::dir::mcp::project_trusted(&store.project),
     )
     .await;
     println!("{name}:");
@@ -611,7 +611,7 @@ fn add_from_desktop(store: &Store, scope: Scope) -> Result<i32> {
         return Ok(1);
     };
     let doc = Store::read_doc(&path)?;
-    let (servers, skipped) = crate::import_claude::parse_mcp_servers(&doc);
+    let (servers, skipped) = crate::claude::import::parse_mcp_servers(&doc);
     let mut added = 0;
     for server in servers {
         if store.contains(scope, &server.name)? {
@@ -764,7 +764,7 @@ mod tests {
         let doc: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(doc["mcpServers"]["srv-project"]["command"], "echo");
         // The local file is keyed by project, like ~/.claude.json.
-        let key = crate::claude_dir::mcp::project_key(&tmp.path().join("proj"));
+        let key = crate::claude::dir::mcp::project_key(&tmp.path().join("proj"));
         let raw = std::fs::read_to_string(tmp.path().join("home/local-mcp.json")).unwrap();
         let doc: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(

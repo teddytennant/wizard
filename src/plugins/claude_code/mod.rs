@@ -118,7 +118,7 @@ impl Cli {
     /// route as signed in (`authMethod: third_party`) only when it sees them.
     fn command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
-        crate::cloudroute::apply_std(&mut command);
+        crate::claude::cloudroute::apply_std(&mut command);
         command
     }
 
@@ -400,9 +400,9 @@ fn offered(models: &Value) -> Option<Vec<String>> {
 ///
 /// The Bedrock, Vertex and Foundry variables the shell exported pass through
 /// untouched, and the ones `/setup-bedrock` and `/setup-vertex` saved to
-/// `~/.wizard/settings.json` are added (see [`crate::cloudroute`]).
+/// `~/.wizard/settings.json` are added (see [`crate::claude::cloudroute`]).
 fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio::process::Command {
-    crate::cloudroute::apply(command);
+    crate::claude::cloudroute::apply(command);
     if keyless {
         for var in KEY_VARS {
             command.env_remove(var);

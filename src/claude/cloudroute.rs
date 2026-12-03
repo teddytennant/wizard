@@ -69,7 +69,7 @@ pub fn from_settings(
 
 /// The settings file's cloud variables, less what the process already sets.
 fn pending() -> Vec<(String, String)> {
-    let block = crate::usersettings::env_block();
+    let block = crate::claude::usersettings::env_block();
     let process = |name: &str| std::env::var(name).ok();
     from_settings(&block, &process)
 }
@@ -204,7 +204,7 @@ pub fn route(get: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> Optio
 
 /// The route of this process: environment first, then the settings file.
 pub fn current_route() -> Option<Route> {
-    route_with(&crate::usersettings::env_block())
+    route_with(&crate::claude::usersettings::env_block())
 }
 
 /// [`current_route`] with the settings `env` block given.

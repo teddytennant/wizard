@@ -17,7 +17,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::surface::CommandSurface;
-use crate::artifact::Artifacts;
+use crate::claude::artifact::Artifacts;
 use crate::services::trigger::Triggers;
 
 pub const NAMES: &[&str] = &[
@@ -48,8 +48,10 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "remote-env" => Triggers::standard().and_then(|s| remote_env(&s)),
         "desktop" => desktop(args, &surface.project_root()),
         "mobile" => Ok(mobile()),
-        "setup-bedrock" => crate::usersettings::path().and_then(|p| setup_bedrock(&p, args)),
-        "setup-vertex" => crate::usersettings::path().and_then(|p| setup_vertex(&p, args)),
+        "setup-bedrock" => {
+            crate::claude::usersettings::path().and_then(|p| setup_bedrock(&p, args))
+        }
+        "setup-vertex" => crate::claude::usersettings::path().and_then(|p| setup_vertex(&p, args)),
         other => Err(format!("'/{other}' is not a cloud-equivalent command")),
     };
     match outcome {
@@ -78,7 +80,7 @@ fn artifacts(args: &str) -> Result<String, String> {
             "Run `wizard artifact serve` in another terminal to serve {} on http://127.0.0.1:{}/ (read-only, loopback). \
              The file:// links work without it.",
             store.root().display(),
-            crate::artifact::DEFAULT_PORT
+            crate::claude::artifact::DEFAULT_PORT
         )),
         _ => Err("usage: /artifacts [list | open <slug> | delete <slug> | pin <slug> | unpin <slug> | serve]. \
                   These are local pages the Artifact tool wrote, not claude.ai artifacts."
@@ -445,11 +447,11 @@ const VERTEX_NAMES: &[&str] = &[
 ];
 
 fn route_verdict(file: &Path) -> String {
-    let block = crate::usersettings::load_at(file.to_path_buf())
+    let block = crate::claude::usersettings::load_at(file.to_path_buf())
         .ok()
-        .and_then(|(_, v)| crate::usersettings::env_of(&v))
+        .and_then(|(_, v)| crate::claude::usersettings::env_of(&v))
         .unwrap_or_default();
-    match crate::cloudroute::route_with(&block) {
+    match crate::claude::cloudroute::route_with(&block) {
         None => "no cloud route is on".into(),
         Some(r) if r.missing.is_empty() => {
             format!(
@@ -472,7 +474,8 @@ const HOW_TO_USE: &str = "It applies to the Claude Code provider: `wizard --prov
 
 fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
-        let path = crate::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
+        let path =
+            crate::claude::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
         return Ok(format!(
             "Bedrock route removed from {}. {}",
             path.display(),
@@ -524,7 +527,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::claude::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Bedrock route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),
@@ -539,7 +542,8 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
 
 fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
-        let path = crate::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
+        let path =
+            crate::claude::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
         return Ok(format!(
             "Vertex route removed from {}. {}",
             path.display(),
@@ -592,7 +596,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::claude::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Vertex route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),

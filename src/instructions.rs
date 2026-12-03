@@ -36,12 +36,12 @@ const TOTAL_CAP: usize = 40_000;
 /// concatenated outermost-first. `None` when nothing exists.
 pub fn load(project_root: &Path) -> Option<String> {
     let mut globals: Vec<PathBuf> = Vec::new();
-    if let Some(user) = crate::claude_dir::user_dir()
-        && !crate::claude_dir::claude_mds_disabled()
+    if let Some(user) = crate::claude::dir::user_dir()
+        && !crate::claude::dir::claude_mds_disabled()
     {
         globals.push(user.join("CLAUDE.md"));
         globals.extend(
-            crate::claude_dir::unconditional_rules(&user.join("rules"))
+            crate::claude::dir::unconditional_rules(&user.join("rules"))
                 .into_iter()
                 .map(|(path, _)| path),
         );
@@ -57,17 +57,17 @@ pub fn load(project_root: &Path) -> Option<String> {
 pub fn load_with_style(project_root: &Path) -> Option<String> {
     // `--bare` skips the automatic discovery and keeps only what the command
     // line named (`--append-system-prompt`, `--add-dir`).
-    let instructions = if crate::claude_dir::bare() {
+    let instructions = if crate::claude::dir::bare() {
         None
     } else {
         load(project_root)
     };
-    let style = if crate::claude_dir::bare() {
+    let style = if crate::claude::dir::bare() {
         None
     } else {
-        crate::claude_dir::styles::active_prompt(project_root)
+        crate::claude::dir::styles::active_prompt(project_root)
     };
-    let appended = std::env::var(crate::cli_claude::env::APPEND_SYSTEM_PROMPT)
+    let appended = std::env::var(crate::claude::flags::env::APPEND_SYSTEM_PROMPT)
         .ok()
         .filter(|text| !text.trim().is_empty());
     // `language` and `attribution` from the Claude-format settings files.
@@ -110,14 +110,14 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
     chain.retain(|path| !files.iter().any(|(have, _)| have == path));
     // Beside the project's own file: Claude Code's personal `CLAUDE.local.md`
     // and the rules folder.
-    if !crate::claude_dir::claude_mds_disabled() {
+    if !crate::claude::dir::claude_mds_disabled() {
         let local = project_root.join("CLAUDE.local.md");
         if local.is_file() {
             chain.push(local);
         }
         chain.extend(
-            crate::claude_dir::unconditional_rules(
-                &crate::claude_dir::project_dir(project_root).join("rules"),
+            crate::claude::dir::unconditional_rules(
+                &crate::claude::dir::project_dir(project_root).join("rules"),
             )
             .into_iter()
             .map(|(path, _)| path),
@@ -204,7 +204,7 @@ fn header_for(path: &Path) -> String {
 
 /// The highest-priority instruction file present in `dir`, if any.
 fn first_instruction_file(dir: &Path) -> Option<PathBuf> {
-    let skip_claude = crate::claude_dir::claude_mds_disabled();
+    let skip_claude = crate::claude::dir::claude_mds_disabled();
     FILE_NAMES
         .iter()
         .filter(|name| !(skip_claude && **name == "CLAUDE.md"))

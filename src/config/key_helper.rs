@@ -50,7 +50,7 @@ pub fn run_helper(command: &str, timeout: Duration) -> Option<String> {
 /// # Safety
 ///
 /// Writes the process environment, so it must run before any other thread
-/// exists, as [`crate::cli_claude::ClaudeFlags::publish`] does.
+/// exists, as [`crate::claude::flags::ClaudeFlags::publish`] does.
 pub unsafe fn export() {
     let Ok(root) = std::env::current_dir() else {
         return;

@@ -187,7 +187,7 @@ fn load_specs_with(
     // the plugin, so they are theirs the way `~/.claude/settings.json` is;
     // `disableAllHooks` turns them off with the rest.
     if !settings.disable_all_hooks {
-        specs.extend(crate::claude_dir::plugins::hook_specs(project_root));
+        specs.extend(crate::claude::dir::plugins::hook_specs(project_root));
     }
     (settings.limit_hooks(specs), settings)
 }

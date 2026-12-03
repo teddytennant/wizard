@@ -267,7 +267,7 @@ fn mcp_servers(contents: &[u8]) -> Vec<String> {
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(contents) else {
         return Vec::new();
     };
-    let (servers, _) = crate::import_claude::parse_mcp_servers(&json);
+    let (servers, _) = crate::claude::import::parse_mcp_servers(&json);
     servers
         .iter()
         .map(|server| {

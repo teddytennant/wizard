@@ -110,7 +110,7 @@ impl Batcher<'_> {
 /// `feed`: Wizard's own sessions newest first (unless `sessions` is `None`,
 /// for `/resume-claude`), then the ones Claude Code recorded for `cwd`. Each row reads only what it shows (see
 /// [`crate::agent::session::summarize`] and
-/// [`crate::claude_session::preview_file`]). Stops when `cancel` is set.
+/// [`crate::claude::session::preview_file`]). Stops when `cancel` is set.
 pub(crate) fn read_resume_rows(
     feed: u64,
     sessions: Option<&Path>,
@@ -151,15 +151,15 @@ pub(crate) fn read_resume_rows(
             return;
         }
     }
-    if let Some(projects) = crate::import_claude::claude_projects_dir() {
+    if let Some(projects) = crate::claude::import::claude_projects_dir() {
         let (paths, verify_cwd): (Vec<PathBuf>, bool) =
-            crate::claude_session::session_paths(&projects, cwd);
+            crate::claude::session::session_paths(&projects, cwd);
         for path in paths {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let Some(preview) = crate::claude_session::preview_file(&path)
-                .filter(|preview| crate::claude_session::belongs(preview, cwd, verify_cwd))
+            let Some(preview) = crate::claude::session::preview_file(&path)
+                .filter(|preview| crate::claude::session::belongs(preview, cwd, verify_cwd))
             else {
                 continue;
             };

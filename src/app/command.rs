@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
 use crate::agent::{Agent, RewindCandidate};
+use crate::claude::import::{self, ImportSelection};
 use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface, dispatch,
 };
@@ -26,7 +27,6 @@ use crate::config::{
 use crate::event::{Event, EventLoop};
 use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
 use crate::ext::mcp::{McpConfig, McpManager};
-use crate::import_claude::{self, ImportSelection};
 use crate::llm::provider::LlmProvider;
 use crate::server;
 use crate::skills::Skill;
@@ -727,7 +727,7 @@ impl CommandContext<'_> {
     /// did not.
     ///
     /// `~/.claude` is read and never written — the guard that keeps that true
-    /// is a source-level one in [`crate::claude_session`].
+    /// is a source-level one in [`crate::claude::session`].
     pub(crate) async fn resume_claude(&mut self, id: String) {
         // Refused before the import rather than after, because importing
         // writes a session file: failing afterwards would leave one behind for
@@ -754,7 +754,7 @@ impl CommandContext<'_> {
         // exactly the moment the user is waiting to see a conversation.
         let root = self.app.project_root.clone();
         let imported =
-            tokio::task::spawn_blocking(move || crate::claude_resume::import(&path, None, &root))
+            tokio::task::spawn_blocking(move || crate::claude::resume::import(&path, None, &root))
                 .await;
         let imported = match imported {
             Ok(Ok(imported)) => imported,
@@ -932,7 +932,7 @@ impl CommandContext<'_> {
         let mut manager = self.manager.lock().await;
         match McpConfig::load(self.mcp_path) {
             Ok(mcp_config) => {
-                let mcp_config = crate::claude_dir::mcp::overlay(mcp_config, self.project_root);
+                let mcp_config = crate::claude::dir::mcp::overlay(mcp_config, self.project_root);
                 if let Err(err) = manager.reload(&mcp_config).await {
                     self.app.notice(format!("MCP reload warning: {err:#}"));
                 }
@@ -1009,7 +1009,7 @@ impl CommandContext<'_> {
         if self.agent_unavailable("import from Claude Code") {
             return;
         }
-        let outcome = match import_claude::run_import(&selection) {
+        let outcome = match import::run_import(&selection) {
             Ok(outcome) => outcome,
             Err(err) => {
                 self.app

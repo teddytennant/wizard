@@ -190,7 +190,7 @@ pub struct Cli {
     /// `--add-dir`, `--worktree`, `--bare` and the rest.
     /// See docs/claude-code-parity.md.
     #[command(flatten)]
-    pub claude: crate::cli_claude::ClaudeFlags,
+    pub claude: crate::claude::flags::ClaudeFlags,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -307,7 +307,7 @@ pub enum Command {
     /// docs/cloud-equivalents.md.
     Artifact {
         #[command(subcommand)]
-        cmd: crate::artifact::serve::ArtifactCmd,
+        cmd: crate::claude::artifact::serve::ArtifactCmd,
     },
 
     /// Continue a session on another of your machines: `pack` one into a
@@ -642,7 +642,7 @@ pub enum Command {
     /// (user), `.mcp.json` (project) or a per-project private file (local).
     Mcp {
         #[command(subcommand)]
-        cmd: crate::cli_compat::McpCmd,
+        cmd: crate::claude::subcommands::McpCmd,
     },
 
     /// Manage Claude-format plugins and marketplaces, as `claude plugin` does.
@@ -651,13 +651,13 @@ pub enum Command {
     #[command(name = "plugin")]
     ClaudePlugin {
         #[command(subcommand)]
-        cmd: crate::cli_compat::PluginCmd,
+        cmd: crate::claude::subcommands::PluginCmd,
     },
 
     /// Sign in to, out of, or report on provider accounts.
     Auth {
         #[command(subcommand)]
-        cmd: crate::cli_compat::AuthCmd,
+        cmd: crate::claude::subcommands::AuthCmd,
     },
 
     /// Set up a long-lived token. Wizard has none of its own; with Claude
@@ -1386,7 +1386,7 @@ pub fn parse() -> Cli {
 }
 
 /// Claude Code's spellings that the derive cannot express, rewritten into ones
-/// it can (see [`crate::cli_claude::normalize_args`]).
+/// it can (see [`crate::claude::flags::normalize_args`]).
 pub(crate) fn normalize(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     use clap::CommandFactory;
     let command = Cli::command();
@@ -1410,11 +1410,11 @@ pub(crate) fn normalize(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString
         .get_subcommands()
         .map(|sub| sub.get_name().to_string())
         .collect();
-    let (argv, warnings) = crate::cli_claude::strip_unsupported(argv, known_flag);
+    let (argv, warnings) = crate::claude::flags::strip_unsupported(argv, known_flag);
     for warning in warnings {
         eprintln!("{warning}");
     }
-    crate::cli_claude::normalize_args(argv, known_flag, &subcommands)
+    crate::claude::flags::normalize_args(argv, known_flag, &subcommands)
 }
 
 /// Whether this `clap` error is "print help and exit 0" rather than "the

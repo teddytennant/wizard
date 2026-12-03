@@ -79,7 +79,7 @@ pub fn available(project_root: &Path) -> Vec<SubagentConfig> {
     let mut dirs = super::plugins::component_dirs(project_root, "agents");
     dirs.extend(super::dirs_for(project_root, "agents"));
     let mut agents: Vec<SubagentConfig> = dirs.iter().flat_map(|dir| load_dir(dir)).collect();
-    if let Some(json) = std::env::var_os(crate::cli_claude::env::EXTRA_AGENTS) {
+    if let Some(json) = std::env::var_os(crate::claude::flags::env::EXTRA_AGENTS) {
         agents.extend(from_json(&json.to_string_lossy()));
     }
     agents

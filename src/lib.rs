@@ -8,16 +8,9 @@
 pub mod advisor;
 pub mod agent;
 pub mod app;
-pub mod artifact;
 pub mod checkpoint;
-pub mod claude_dir;
-pub mod claude_resume;
-pub mod claude_session;
-pub mod claude_stream;
+pub mod claude;
 pub mod cli;
-pub mod cli_claude;
-pub mod cli_compat;
-pub mod cloudroute;
 pub mod commands;
 pub mod config;
 pub mod decisions;
@@ -30,7 +23,6 @@ pub mod gates;
 pub mod headless;
 pub mod image_view;
 pub mod images;
-pub mod import_claude;
 pub mod instructions;
 pub mod llm;
 pub mod memory;
@@ -40,14 +32,11 @@ pub mod permissions;
 pub mod platform;
 pub mod services;
 pub mod starter;
-pub mod statusline_run;
 pub mod turing;
 // Compiled-in plugins and the process kernel they load into. The one module
 // core is allowed to name, because it is the table rather than a plugin.
-pub mod keybindings;
 pub mod plugins;
 pub mod server;
-pub mod session_flags;
 pub mod session_registry;
 pub mod skills;
 pub mod skin;
@@ -58,7 +47,6 @@ pub mod tools;
 pub mod transcript;
 pub mod ui;
 pub mod usage;
-pub mod usersettings;
 pub mod vim;
 pub mod voice;
 pub mod workflow;
@@ -79,7 +67,7 @@ use crate::config::{Config, Mode};
 pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Claude Code's flags settle first: the words after the flags become the
     // prompt, `--print` reads stdin, `--worktree` picks the project root.
-    cli_claude::prepare(&mut cli)?;
+    claude::flags::prepare(&mut cli)?;
     prune_old_sessions(cli.claude.resume_id.as_deref());
 
     // Bring the plugin kernel up before anything can dispatch. It is here,
@@ -126,7 +114,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Claude Code's subcommands (`mcp`, `plugin`, `auth`, `install`, `purge`,
     // ...). The ones that are a spelling of something below rewrite `cli` and
     // fall through; the rest finish here, before any config load.
-    if let Some(code) = cli_compat::dispatch(&mut cli).await? {
+    if let Some(code) = claude::subcommands::dispatch(&mut cli).await? {
         return Ok(code);
     }
 
@@ -325,7 +313,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return artifact::serve::run(cmd.clone()).await;
+        return claude::artifact::serve::run(cmd.clone()).await;
     }
     // Teleport copies a session file between machines; no model.
     if let Some(cli::Command::Teleport { cmd }) = &cli.command {
@@ -448,18 +436,18 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // every arm above it does not return: it rewrites this invocation into the
     // equivalent `--resume` one and falls through into the normal flow below.
     // With `--claude` the rewrite converts a Claude Code conversation into a
-    // Wizard session first (see [`claude_resume`]), which is why it runs ahead
+    // Wizard session first (see [`claude::resume`]), which is why it runs ahead
     // of the config load rather than inside the resume path proper: it decides
     // *which* session the `--resume` below will then find. It also applies
     // `--cwd` itself, before the chdir further down, because Claude Code files
     // its sessions under a slug of the working directory and a listing taken
     // from the wrong directory is a different project's.
-    if let Some(request) = claude_resume::Request::from_cli(&cli) {
+    if let Some(request) = claude::resume::Request::from_cli(&cli) {
         // Detached before the rewrite: what comes back is a plain `--resume`
         // invocation, and leaving the subcommand attached would send it
         // straight back into this arm.
         cli.command = None;
-        match claude_resume::prepare(cli, request)? {
+        match claude::resume::prepare(cli, request)? {
             Some(rewritten) => cli = rewritten,
             // `--list` printed what it was asked for, or the picker was
             // cancelled. Either way there is nothing left to resume, and
@@ -893,7 +881,7 @@ fn prune_old_sessions(keep: Option<&str>) {
     };
     let settings = config::claude::load(&root, config::claude::Trust::Refused);
     if let (Some(days), Ok(dir)) = (settings.cleanup_period_days, config::Config::sessions_dir()) {
-        let removed = session_flags::prune(&dir, days, keep);
+        let removed = claude::session_flags::prune(&dir, days, keep);
         if removed > 0 {
             tracing::info!("cleanupPeriodDays: removed {removed} old sessions");
         }

@@ -42,8 +42,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
-use crate::import_claude::ImportSelection;
 
 pub mod claude;
 mod cloud;
@@ -103,7 +103,7 @@ pub enum SlashCommand {
     /// because opening one of these rows is a different act: a `/resume` row
     /// reopens a file Wizard owns, and this one reads another program's live
     /// state and writes a **new** Wizard session from it. Two gestures, two
-    /// commands. `~/.claude` is only ever read — see [`crate::claude_session`].
+    /// commands. `~/.claude` is only ever read — see [`crate::claude::session`].
     ResumeClaude(Option<String>),
     /// `/compact` — summarize older history into a progress note now, instead
     /// of waiting for the automatic threshold.
@@ -2161,7 +2161,7 @@ impl CustomCommand {
 /// [`user_commands`]).
 pub fn load(project_root: &Path) -> Vec<CustomCommand> {
     // `--disable-slash-commands`: no custom commands, bundled ones included.
-    if crate::claude_dir::slash_commands_disabled() {
+    if crate::claude::dir::slash_commands_disabled() {
         return Vec::new();
     }
     let mut by_name: std::collections::BTreeMap<String, CustomCommand> = claude::bundled()
@@ -2169,13 +2169,13 @@ pub fn load(project_root: &Path) -> Vec<CustomCommand> {
         .map(|command| (command.name.clone(), command))
         .collect();
     // `--bare` leaves Claude's directories and plugins out; Wizard's own stay.
-    let claude = !crate::claude_dir::bare();
-    for (name, path) in crate::claude_dir::plugins::commands(project_root) {
+    let claude = !crate::claude::dir::bare();
+    for (name, path) in crate::claude::dir::plugins::commands(project_root) {
         if let Some(command) = read_command(&name, path) {
             by_name.insert(name, command);
         }
     }
-    let claude_user = claude.then(crate::claude_dir::user_dir).flatten();
+    let claude_user = claude.then(crate::claude::dir::user_dir).flatten();
     let wizard_user = match Config::wizard_dir() {
         Ok(dir) => Some(dir.join("commands")),
         Err(err) => {
@@ -2185,7 +2185,7 @@ pub fn load(project_root: &Path) -> Vec<CustomCommand> {
     };
     let mut project_dirs = Vec::new();
     if claude {
-        project_dirs.push(crate::claude_dir::project_dir(project_root).join("commands"));
+        project_dirs.push(crate::claude::dir::project_dir(project_root).join("commands"));
     }
     project_dirs.push(project_root.join(".wizard").join("commands"));
     let user = user_commands(
@@ -2207,7 +2207,7 @@ fn user_commands(claude: Option<&Path>, wizard: Option<&Path>) -> Vec<CustomComm
     let mut by_name: std::collections::BTreeMap<String, (CustomCommand, _)> =
         std::collections::BTreeMap::new();
     for dir in [claude, wizard].into_iter().flatten() {
-        for (name, path) in crate::claude_dir::namespaced_markdown(dir) {
+        for (name, path) in crate::claude::dir::namespaced_markdown(dir) {
             let when = modified(&path);
             if let Some((_, earlier)) = by_name.get(&name)
                 && when.is_some()
@@ -2251,7 +2251,7 @@ pub fn load_from_dirs(dirs: &[PathBuf]) -> Vec<CustomCommand> {
     // Subdirectories namespace a command (`team/deploy.md` is `/team:deploy`),
     // as in Claude Code.
     for dir in dirs {
-        for (name, path) in crate::claude_dir::namespaced_markdown(dir) {
+        for (name, path) in crate::claude::dir::namespaced_markdown(dir) {
             if let Some(command) = read_command(&name, path) {
                 by_name.insert(name, command);
             }

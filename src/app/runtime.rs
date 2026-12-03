@@ -436,7 +436,7 @@ pub async fn run_tui(
                     }
                 };
                 let mcp_config = match std::env::current_dir() {
-                    Ok(project) => crate::claude_dir::mcp::overlay(mcp_config, &project),
+                    Ok(project) => crate::claude::dir::mcp::overlay(mcp_config, &project),
                     Err(_) => mcp_config,
                 };
                 // A server whose command is not on PATH is not dialed. That

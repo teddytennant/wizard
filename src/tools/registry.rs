@@ -32,13 +32,13 @@ use super::turing::TuringTool;
 /// tools (`server__tool`) are never filtered, and with no `--tools` every tool
 /// is.
 fn only_listed(name: &str) -> bool {
-    let Some(raw) = std::env::var_os(crate::cli_claude::env::TOOLS) else {
+    let Some(raw) = std::env::var_os(crate::claude::flags::env::TOOLS) else {
         return true;
     };
     name.contains("__")
         || raw
             .to_string_lossy()
-            .split(crate::cli_claude::SEP)
+            .split(crate::claude::flags::SEP)
             .filter(|listed| !listed.is_empty())
             .any(|listed| {
                 listed == name

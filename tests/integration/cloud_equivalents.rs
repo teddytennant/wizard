@@ -109,7 +109,7 @@ fn artifacts_published_through_the_library_are_listed_and_served_by_the_binary()
         text(&empty)
     );
 
-    let store = wizard::artifact::Artifacts::at(home.wizard_dir().join("artifacts"));
+    let store = wizard::claude::artifact::Artifacts::at(home.wizard_dir().join("artifacts"));
     let page = home.project().join("p.html");
     std::fs::write(
         &page,

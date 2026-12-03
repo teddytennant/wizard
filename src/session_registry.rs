@@ -216,12 +216,12 @@ pub enum Origin {
     /// A session under `~/.wizard/sessions/`. Opening it resumes it in place.
     Wizard,
     /// A Claude Code transcript under `~/.claude/projects/`, which Wizard only
-    /// ever reads (see [`crate::claude_session`]). Opening it *imports*: the
+    /// ever reads (see [`crate::claude::session`]). Opening it *imports*: the
     /// conversation is walked back from `leaf` and written as a new Wizard
     /// session, and the file below is left exactly as it was found.
     Claude {
         /// The transcript file — the only handle
-        /// [`crate::claude_resume::import`] needs. It resumes from the tip
+        /// [`crate::claude::resume::import`] needs. It resumes from the tip
         /// Claude Code itself would.
         path: PathBuf,
     },
@@ -270,17 +270,17 @@ pub fn relative_age(updated_unix: u64, now_unix: u64) -> String {
 /// first.
 ///
 /// Read-only, structurally: everything below is
-/// [`crate::claude_session`], whose own tests fail the build if a write API is
+/// [`crate::claude::session`], whose own tests fail the build if a write API is
 /// so much as named in it.
 pub fn claude_chats_in(projects_root: &Path, cwd: &str) -> Vec<ChatRow> {
-    crate::claude_session::list_sessions(projects_root, cwd)
+    crate::claude::session::list_sessions(projects_root, cwd)
         .into_iter()
         .map(|preview| claude_row(preview, cwd))
         .collect()
 }
 
 /// The picker row for one Claude Code transcript listed for `cwd`.
-pub fn claude_row(preview: crate::claude_session::SessionPreview, cwd: &str) -> ChatRow {
+pub fn claude_row(preview: crate::claude::session::SessionPreview, cwd: &str) -> ChatRow {
     ChatRow {
         updated_unix: preview
             .updated
@@ -305,15 +305,15 @@ pub fn claude_row(preview: crate::claude_session::SessionPreview, cwd: &str) -> 
 /// The Claude Code transcript for `cwd` whose session id starts with
 /// `prefix`, found by file name without reading any of them.
 pub fn claude_transcript(cwd: &str, prefix: &str) -> Result<PathBuf, String> {
-    let root = crate::import_claude::claude_projects_dir()
+    let root = crate::claude::import::claude_projects_dir()
         .ok_or_else(|| "Claude Code is not installed here".to_string())?;
-    let (paths, verify_cwd) = crate::claude_session::session_paths(&root, cwd);
+    let (paths, verify_cwd) = crate::claude::session::session_paths(&root, cwd);
     let mut hits = paths.into_iter().filter(|path| {
         path.file_stem()
             .is_some_and(|stem| stem.to_string_lossy().starts_with(prefix))
             && (!verify_cwd
-                || crate::claude_session::preview_file(path)
-                    .is_some_and(|row| crate::claude_session::belongs(&row, cwd, true)))
+                || crate::claude::session::preview_file(path)
+                    .is_some_and(|row| crate::claude::session::belongs(&row, cwd, true)))
     });
     match (hits.next(), hits.next()) {
         (Some(path), None) => Ok(path),
@@ -329,7 +329,7 @@ pub fn claude_transcript(cwd: &str, prefix: &str) -> Result<PathBuf, String> {
 /// [`claude_chats_in`] against this machine's `~/.claude/projects`. Empty when
 /// Claude Code is not installed.
 pub fn claude_chats(cwd: &str) -> Vec<ChatRow> {
-    match crate::import_claude::claude_projects_dir() {
+    match crate::claude::import::claude_projects_dir() {
         Some(root) => claude_chats_in(&root, cwd),
         None => Vec::new(),
     }
@@ -535,7 +535,7 @@ mod tests {
     fn claude_tree(cwd: &str) -> (TempDir, PathBuf) {
         let tmp = TempDir::new();
         let root = tmp.0.join("projects");
-        let dir = root.join(crate::claude_session::project_slug(cwd).name);
+        let dir = root.join(crate::claude::session::project_slug(cwd).name);
         std::fs::create_dir_all(&dir).expect("project dir");
         for name in ["linear.jsonl", "branched.jsonl"] {
             std::fs::copy(claude_fixture(name), dir.join(name)).expect("copy fixture");
@@ -587,18 +587,18 @@ mod tests {
     }
 
     /// Listing another program's live state must not touch a byte of it. The
-    /// source-level guard lives in `crate::claude_session`; this is the one
+    /// source-level guard lives in `crate::claude::session`; this is the one
     /// that covers *this* call site.
     #[test]
     fn listing_claude_sessions_leaves_the_tree_untouched() {
         let cwd = "/src/demo";
         let (_tmp, root) = claude_tree(cwd);
 
-        let before = crate::claude_session::tests_support::snapshot(&root);
+        let before = crate::claude::session::tests_support::snapshot(&root);
         assert_eq!(before.len(), 2);
         assert_eq!(claude_chats_in(&root, cwd).len(), 2);
         assert_eq!(
-            crate::claude_session::tests_support::snapshot(&root),
+            crate::claude::session::tests_support::snapshot(&root),
             before,
             "listing a Claude Code project directory must not change it"
         );

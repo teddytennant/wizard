@@ -19,7 +19,7 @@ pub struct StreamFlags {
 }
 
 impl StreamFlags {
-    pub fn from_flags(flags: &crate::cli_claude::ClaudeFlags) -> Self {
+    pub fn from_flags(flags: &crate::claude::flags::ClaudeFlags) -> Self {
         Self {
             partial: flags.include_partial_messages,
             hook_events: flags.include_hook_events,
@@ -60,12 +60,12 @@ pub fn describe(
     slash_commands.dedup();
     let mut agents: Vec<String> = crate::agent::subagent::builtin_configs()
         .into_iter()
-        .chain(crate::claude_dir::agents::available(project_root))
+        .chain(crate::claude::dir::agents::available(project_root))
         .map(|agent| agent.name)
         .collect();
     agents.sort();
     agents.dedup();
-    let plugins = crate::claude_dir::plugins::enabled(project_root)
+    let plugins = crate::claude::dir::plugins::enabled(project_root)
         .into_iter()
         .map(|plugin| {
             json!({
@@ -81,7 +81,7 @@ pub fn describe(
         .iter()
         .map(|(name, up)| json!({"name": name, "status": if *up { "connected" } else { "failed" }}))
         .chain(
-            crate::claude_dir::mcp::discover(project_root)
+            crate::claude::dir::mcp::discover(project_root)
                 .pending
                 .into_iter()
                 .map(|name| json!({"name": name, "status": "pending"})),
@@ -97,7 +97,7 @@ pub fn describe(
         cwd: project_root.display().to_string(),
         model: active.model.clone(),
         permission_mode: mode.as_str().to_string(),
-        output_style: crate::claude_dir::styles::active_name(project_root),
+        output_style: crate::claude::dir::styles::active_name(project_root),
         tools: {
             // A native tool and its Claude-named twin share a name here.
             let mut seen = std::collections::HashSet::new();

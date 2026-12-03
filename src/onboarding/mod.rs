@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::claude::import::ImportSelection;
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
 };
-use crate::import_claude::ImportSelection;
 use crate::platform::hardware::{self, GgufModel};
 use crate::skin::Skin;
 use crate::theme;

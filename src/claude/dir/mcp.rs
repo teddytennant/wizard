@@ -29,17 +29,20 @@ pub struct Found {
 
 /// Servers from `--mcp-config`: each value is a JSON file or a JSON string.
 fn cli_servers() -> (Vec<McpServerConfig>, Vec<String>) {
-    let Some(raw) = std::env::var_os(crate::cli_claude::env::MCP_CONFIG) else {
+    let Some(raw) = std::env::var_os(crate::claude::flags::env::MCP_CONFIG) else {
         return (Vec::new(), Vec::new());
     };
     let raw = raw.to_string_lossy().into_owned();
     let mut servers = Vec::new();
     let mut unsupported = Vec::new();
-    for value in raw.split(crate::cli_claude::SEP).filter(|v| !v.is_empty()) {
+    for value in raw
+        .split(crate::claude::flags::SEP)
+        .filter(|v| !v.is_empty())
+    {
         let json = read_json(Path::new(value)).or_else(|| serde_json::from_str(value).ok());
         match json {
             Some(json) => {
-                let (found, skipped) = crate::import_claude::parse_mcp_servers(&json);
+                let (found, skipped) = crate::claude::import::parse_mcp_servers(&json);
                 servers.extend(found);
                 unsupported.extend(skipped);
             }
@@ -68,7 +71,7 @@ fn approved_servers(project_root: &Path) -> Option<Vec<McpServerConfig>> {
         .contents_of(crate::platform::trust::PROJECT_MCP_FILE)
         .and_then(|bytes| serde_json::from_slice(bytes).ok());
     Some(json.map_or_else(Vec::new, |json| {
-        crate::import_claude::parse_mcp_servers(&json).0
+        crate::claude::import::parse_mcp_servers(&json).0
     }))
 }
 
@@ -87,7 +90,7 @@ pub fn discover(project_root: &Path) -> Found {
     if !found.strict && !super::bare() {
         for (label, path) in [
             ("local", local_store_path()),
-            ("claude.json", crate::import_claude::claude_json_path()),
+            ("claude.json", crate::claude::import::claude_json_path()),
         ] {
             let Some(json) = path.and_then(|path| read_json(&path)) else {
                 continue;
@@ -183,7 +186,7 @@ pub fn servers_for_project(
     if let Some(project) = json.get("projects").and_then(|p| p.get(&key)) {
         scoped.insert("projects".into(), serde_json::json!({ key: project }));
     }
-    crate::import_claude::parse_mcp_servers(&Value::Object(scoped))
+    crate::claude::import::parse_mcp_servers(&Value::Object(scoped))
 }
 
 // The user's own servers (Claude Code's `~/.claude.json`, user and local
@@ -259,12 +262,12 @@ fn discover_with(
     let (named, skipped) = cli_servers();
     found.servers.extend(named);
     found.unsupported.extend(skipped);
-    found.strict = std::env::var_os(crate::cli_claude::env::STRICT_MCP).is_some();
+    found.strict = std::env::var_os(crate::claude::flags::env::STRICT_MCP).is_some();
     if found.strict {
         return found;
     }
     for json in super::plugins::mcp_json(project_root) {
-        let (servers, unsupported) = crate::import_claude::parse_mcp_servers(&json);
+        let (servers, unsupported) = crate::claude::import::parse_mcp_servers(&json);
         for server in &servers {
             found.origins.insert(server.name.clone(), "plugin");
         }
@@ -275,7 +278,7 @@ fn discover_with(
         return found;
     }
     if let Some(json) = read_json(&project_root.join(".mcp.json")) {
-        let (servers, unsupported) = crate::import_claude::parse_mcp_servers(&json);
+        let (servers, unsupported) = crate::claude::import::parse_mcp_servers(&json);
         found.unsupported.extend(unsupported);
         for server in servers {
             if approvals.disabled.contains(&server.name) {
@@ -306,7 +309,7 @@ pub fn overlay(
     } else {
         config
     };
-    let merged = crate::import_claude::merge_mcp(&base, found.servers).0;
+    let merged = crate::claude::import::merge_mcp(&base, found.servers).0;
     let settings = crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
     let (allowed, removed) = settings.policy.filter_mcp(merged);
     for name in removed {
@@ -341,7 +344,7 @@ mod tests {
 
     /// What a yes to the file as it is now approves.
     fn approve(root: &Path) -> Vec<McpServerConfig> {
-        crate::import_claude::parse_mcp_servers(&read_json(&root.join(".mcp.json")).unwrap()).0
+        crate::claude::import::parse_mcp_servers(&read_json(&root.join(".mcp.json")).unwrap()).0
     }
 
     #[test]

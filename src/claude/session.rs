@@ -1,6 +1,6 @@
 //! Read Claude Code's on-disk session transcripts (`~/.claude/projects/`).
 //!
-//! [`crate::import_claude`] brings over Claude Code's *configuration* (MCP
+//! [`crate::claude::import`] brings over Claude Code's *configuration* (MCP
 //! servers, commands, spinner verbs). This module reads its *conversations*,
 //! so a user can pick up a Claude Code session inside Wizard.
 //!
@@ -1219,7 +1219,7 @@ pub fn list_sessions(projects_root: &Path, cwd: &str) -> Vec<SessionPreview> {
 /// Picker rows for the sessions Claude Code recorded against `cwd` on this
 /// machine. Empty when Claude Code is not installed.
 pub fn list_sessions_for_cwd(cwd: &str) -> Vec<SessionPreview> {
-    match crate::import_claude::claude_projects_dir() {
+    match crate::claude::import::claude_projects_dir() {
         Some(root) => list_sessions(&root, cwd),
         None => Vec::new(),
     }
@@ -1230,7 +1230,7 @@ pub fn list_sessions_for_cwd(cwd: &str) -> Vec<SessionPreview> {
 ///
 /// `~/.claude` is read from more than one place now — [`list_sessions`] here,
 /// [`crate::session_registry::claude_chats_in`] above it, and
-/// [`crate::claude_resume::import`] beside it — and every one of them owes the
+/// [`crate::claude::resume::import`] beside it — and every one of them owes the
 /// same proof: the tree it read is byte-for-byte the tree it found. One
 /// snapshot function, so the three guards cannot drift into checking different
 /// things.
@@ -1939,7 +1939,7 @@ mod tests {
         // process, so the property is enforced against the source: this file
         // may name read-only filesystem APIs and nothing else. The needles are
         // assembled from pieces so that this array is not its own match.
-        let source = include_str!("claude_session.rs");
+        let source = include_str!("session.rs");
         let forbidden = [
             concat!("File", "::create"),
             concat!("OpenOptions", "::"),
@@ -1988,7 +1988,7 @@ mod tests {
         // listing and the import that a picker click runs — so both are driven
         // here too. Otherwise the strongest guarantee in this file would stop
         // one function short of the code that a user actually clicks.
-        use crate::claude_session::tests_support::snapshot;
+        use crate::claude::session::tests_support::snapshot;
 
         let root = tempfile::tempdir().expect("tempdir");
         let cwd = "/home/user/projects/demo";
@@ -2024,7 +2024,7 @@ mod tests {
             let crate::session_registry::Origin::Claude { path } = &row.origin else {
                 panic!("a Claude row is a Claude row");
             };
-            crate::claude_resume::import(path, None, workspace.path()).expect("import the row");
+            crate::claude::resume::import(path, None, workspace.path()).expect("import the row");
         }
 
         assert_eq!(

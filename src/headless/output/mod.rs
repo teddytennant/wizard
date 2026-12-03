@@ -12,7 +12,7 @@
 //!   `result` keys plus Wizard's steps, usage, and tool calls.
 //! - `stream-json` — one JSON object per line as events arrive, in Claude
 //!   Code's message shapes, closed by the `result` object. See
-//!   [`crate::claude_stream`].
+//!   [`crate::claude::stream`].
 //!
 //! The run outcome also becomes the process exit code (see [`exit_code`]),
 //! so scripts can branch on *why* a run ended without parsing output.
@@ -174,11 +174,11 @@ pub trait EventSink: Send {
 /// `--max-budget-usd` still stops the run.
 pub struct BudgetSink {
     inner: Box<dyn EventSink>,
-    meter: crate::claude_stream::meter::Meter,
+    meter: crate::claude::stream::meter::Meter,
 }
 
 impl BudgetSink {
-    pub fn new(inner: Box<dyn EventSink>, meter: crate::claude_stream::meter::Meter) -> Self {
+    pub fn new(inner: Box<dyn EventSink>, meter: crate::claude::stream::meter::Meter) -> Self {
         Self { inner, meter }
     }
 }

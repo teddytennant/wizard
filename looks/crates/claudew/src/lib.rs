@@ -6,11 +6,11 @@
 pub mod app;
 #[path = "../../../../src/fuse.rs"]
 pub mod fuse;
-#[path = "../../../../src/keybindings.rs"]
+#[path = "../../../../src/claude/keybindings.rs"]
 pub mod keybindings;
 pub mod paste;
 pub mod replay;
-#[path = "../../../../src/statusline_run.rs"]
+#[path = "../../../../src/claude/statusline.rs"]
 pub mod statusline_run;
 pub mod term;
 pub mod text;

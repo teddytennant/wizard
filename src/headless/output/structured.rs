@@ -1,6 +1,6 @@
 //! The two structured sinks, `json` and `stream-json`.
 //!
-//! Both follow Claude Code's headless shapes (see [`crate::claude_stream`]):
+//! Both follow Claude Code's headless shapes (see [`crate::claude::stream`]):
 //! `json` is the closing `result` object alone, `stream-json` is the `system`
 //! init line, the `assistant` / `user` messages and then the `result`. Wizard's
 //! own fields ride along on the `result` object, and the events Claude Code
@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::{EventSink, image_json, reason_str};
 use crate::agent::{AgentEvent, CancelHandle, DoneReason, PlanVerdict};
-use crate::claude_stream::{ClaudeRun, RunInfo};
+use crate::claude::stream::{ClaudeRun, RunInfo};
 use crate::images::ImageRef;
 
 /// Per-tool aggregation for the final `json` summary.

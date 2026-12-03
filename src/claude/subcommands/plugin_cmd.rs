@@ -1,6 +1,6 @@
 //! `wizard plugin ...`: the verbs of `claude plugin`, over the Claude-format
 //! plugin store the `/plugin` slash command already manages
-//! ([`crate::claude_dir::plugins`]).
+//! ([`crate::claude::dir::plugins`]).
 //!
 //! `--scope` is accepted and ignored: Wizard keeps one store, in
 //! `~/.wizard/claude-plugins`. `--json` prints one result object.
@@ -11,7 +11,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::{MarketplaceCmd, PluginCmd};
-use crate::claude_dir::plugins;
+use crate::claude::dir::plugins;
 
 /// Print a result the way Claude Code does, or as one JSON line, and give the
 /// exit code.

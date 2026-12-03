@@ -324,7 +324,7 @@ pub fn available_configs(dir: &Path) -> Vec<SubagentConfig> {
 /// `dir`.
 pub fn available_configs_with_claude(dir: &Path) -> Vec<SubagentConfig> {
     let claude = std::env::current_dir()
-        .map(|project| crate::claude_dir::agents::available(&project))
+        .map(|project| crate::claude::dir::agents::available(&project))
         .unwrap_or_default();
     available_configs_with(dir, claude)
 }

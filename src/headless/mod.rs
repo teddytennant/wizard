@@ -542,7 +542,7 @@ fn stamp(mission: Option<&mut mission::Mission>, project_root: &Path, phase: imp
 ///
 /// The two ways in that exist are named: the environment opt-in, which covers
 /// one run, and `enabledMcpjsonServers` in the project's local Claude settings
-/// (`crate::claude_dir::mcp::Approvals`), which is per server and stays.
+/// (`crate::claude::dir::mcp::Approvals`), which is per server and stays.
 /// `wizard mcp list` says to run `wizard`, which only asks when the project
 /// also ships hooks, so that is not offered here.
 fn skipped_mcp_line(pending: &[String]) -> Option<String> {
@@ -738,7 +738,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
 
     // `--input-format stream-json` is a conversation, not a goal.
     if cli.claude.print
-        && cli.claude.input_format == Some(crate::cli_claude::InputFormat::StreamJson)
+        && cli.claude.input_format == Some(crate::claude::flags::InputFormat::StreamJson)
     {
         return stream_input::run(config, cli).await;
     }
@@ -786,7 +786,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     if let Some(why) = refusal {
         crate::headless::output::eprint_line(&format!("wizard: {why}"));
     }
-    if let Some(line) = skipped_mcp_line(&crate::claude_dir::mcp::discover(&project_root).pending) {
+    if let Some(line) = skipped_mcp_line(&crate::claude::dir::mcp::discover(&project_root).pending)
+    {
         crate::headless::output::eprint_line(&line);
     }
 
@@ -926,13 +927,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // The sink consumes every agent event off the run loop; it is returned
     // so `finish` can emit the run summary once the outcome is known.
     let run_info = || {
-        crate::claude_stream::info::describe(
+        crate::claude::stream::info::describe(
             &config,
             &project_root,
             &agent.session().id,
             &agent.tool_names(),
             agent.mcp_servers(),
-            crate::claude_stream::info::StreamFlags::from_flags(&cli.claude),
+            crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
         )
     };
     let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
@@ -941,7 +942,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             match cli.claude.max_budget_usd {
                 Some(limit) => {
                     let info = run_info();
-                    let mut meter = crate::claude_stream::meter::Meter::new(
+                    let mut meter = crate::claude::stream::meter::Meter::new(
                         &info.model,
                         info.price,
                         Some(limit),

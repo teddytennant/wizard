@@ -16,8 +16,8 @@ use std::path::Path;
 use ratatui::text::{Line, Span};
 
 use super::App;
-pub use crate::statusline_run::{Cfg, State, ansi_spans};
-use crate::statusline_run::{RunIn, Session};
+pub use crate::claude::statusline::{Cfg, State, ansi_spans};
+use crate::claude::statusline::{RunIn, Session};
 
 /// Rows a status line may take.
 pub const MAX_ROWS: usize = 4;
@@ -127,15 +127,15 @@ impl App {
                 self.notice(said);
             }
             "off" | "remove" | "clear" => {
-                crate::statusline_run::save(home, None);
+                crate::claude::statusline::save(home, None);
                 self.status_line.cfg = None;
                 self.status_line.lines.clear();
                 self.notice("status line removed");
             }
             command => {
-                crate::statusline_run::save(home, Some(command));
+                crate::claude::statusline::save(home, Some(command));
                 self.status_line.cfg =
-                    crate::statusline_run::parse(&serde_json::json!({ "command": command }));
+                    crate::claude::statusline::parse(&serde_json::json!({ "command": command }));
                 self.statusline_trigger();
                 self.notice(format!("status line set to: {command}"));
             }

@@ -47,13 +47,13 @@ pub fn run_import(source: Option<&str>, dry_run: bool, yes: bool) -> Result<i32>
         }
         other => bail!("unknown source '{other}' (Wizard imports from: claude)"),
     }
-    if crate::import_claude::claude_home().is_none()
-        && crate::import_claude::claude_json_path().is_none()
+    if crate::claude::import::claude_home().is_none()
+        && crate::claude::import::claude_json_path().is_none()
     {
         println!("No Claude Code configuration found; nothing to import.");
         return Ok(0);
     }
-    let (mcp, commands, _) = crate::import_claude::counts();
+    let (mcp, commands, _) = crate::claude::import::counts();
     println!("Claude Code: {mcp} MCP servers, {commands} custom commands");
     if dry_run {
         println!("Dry run: nothing written.");
@@ -75,7 +75,7 @@ pub fn run_import(source: Option<&str>, dry_run: bool, yes: bool) -> Result<i32>
             return Ok(1);
         }
     }
-    let outcome = crate::import_claude::run_import(&crate::import_claude::ImportSelection {
+    let outcome = crate::claude::import::run_import(&crate::claude::import::ImportSelection {
         mcp: true,
         commands: true,
         verbs: false,

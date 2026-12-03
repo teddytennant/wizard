@@ -15,7 +15,7 @@ use crate::agent::session::Session;
 use crate::agent::{
     Agent, AgentEvent, DoneReason, build_headless_agent, build_headless_agent_for_session, critic,
 };
-use crate::claude_stream::schema;
+use crate::claude::stream::schema;
 use crate::cli::Cli;
 use crate::config::Config;
 
@@ -57,7 +57,7 @@ pub(super) async fn open_agent(
                         "wizard: {} did not start ({err:#}); trying {model}",
                         config.active().model
                     );
-                    crate::cli_claude::set_model(config, &model);
+                    crate::claude::flags::set_model(config, &model);
                 }
                 None => return Err(err),
             },
@@ -220,10 +220,10 @@ pub(super) async fn enforce_schema(
 
 /// `--no-session-persistence`: drop the session's files once the run is over.
 pub(super) fn discard_session(agent: &Agent) {
-    if std::env::var_os(crate::cli_claude::env::EPHEMERAL_SESSION).is_none() {
+    if std::env::var_os(crate::claude::flags::env::EPHEMERAL_SESSION).is_none() {
         return;
     }
     let path = agent.session().path();
     let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(crate::session_flags::name_path(path));
+    let _ = std::fs::remove_file(crate::claude::session_flags::name_path(path));
 }

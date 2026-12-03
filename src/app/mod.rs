@@ -45,13 +45,13 @@ use serde_json::Value;
 
 use crate::agent::{Agent, AgentEvent, DoneReason, PlanVerdict, ultra};
 // The built-in command table and its parser live in [`crate::commands`].
+use crate::claude::import::{self, ImportSelection};
+use crate::claude::keybindings::{Keymap, Resolved, Stroke};
 use crate::commands::CustomCommand;
 use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
 use crate::event::Event;
 use crate::image_view::ImageCache;
-use crate::import_claude::{self, ImportSelection};
-use crate::keybindings::{Keymap, Resolved, Stroke};
 use crate::session_registry::{self, SessionRecord, SessionState};
 use crate::theme;
 use crate::tools::todo::TodoItem;
@@ -862,7 +862,7 @@ impl App {
     fn settings_rows(&self) -> Vec<(&'static str, String, String)> {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         let providers = self.config.providers.len();
-        let import_detail = if import_claude::claude_home().is_some() {
+        let import_detail = if import::claude_home().is_some() {
             "MCP servers, commands, spinner verbs".to_string()
         } else {
             "no ~/.claude found".to_string()
@@ -1053,11 +1053,11 @@ impl App {
     /// artifact (Space toggles, Enter runs); order is mcp / commands / verbs to
     /// match the [`ImportSelection`] built in the Enter handler.
     fn open_claude_import_picker(&mut self) {
-        if import_claude::claude_home().is_none() {
+        if import::claude_home().is_none() {
             self.notice("no Claude Code install found (~/.claude)");
             return;
         }
-        let (mcp, commands, verbs) = import_claude::counts();
+        let (mcp, commands, verbs) = import::counts();
         let items = vec![
             PickerItem {
                 value: format!("MCP servers ({mcp})"),

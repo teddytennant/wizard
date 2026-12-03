@@ -1,7 +1,7 @@
 //! `wizard resume`: reopen a conversation, optionally one that belongs to
 //! Claude Code.
 //!
-//! # Why this is not part of [`crate::claude_session`]
+//! # Why this is not part of [`crate::claude::session`]
 //!
 //! That module parses `~/.claude` and is forbidden to write. Its
 //! `no_write_api_reachable_from_this_module` test greps the module's own
@@ -13,7 +13,7 @@
 //! enforced against the source text rather than at runtime.
 //!
 //! The import needs Wizard's session writer, so putting it in
-//! [`crate::claude_session`] would mean either weakening that guard or
+//! [`crate::claude::session`] would mean either weakening that guard or
 //! laundering the write through an indirection until the grep stopped seeing
 //! it. Both defeat the point. It lives here instead: this module may write,
 //! and everything it writes lands under `~/.wizard/sessions/`. The only thing
@@ -36,7 +36,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use crate::agent::session::Session;
-use crate::claude_session::{
+use crate::claude::session::{
     Chain, ChainStop, ClaudeBlock, ClaudeSession, NodeKind, SessionPreview,
 };
 use crate::cli::{Cli, Command};
@@ -119,7 +119,7 @@ pub fn prepare(mut cli: Cli, request: Request) -> Result<Option<Cli>> {
         return Ok(Some(cli));
     }
 
-    let previews = crate::claude_session::list_sessions_for_cwd(&root.display().to_string());
+    let previews = crate::claude::session::list_sessions_for_cwd(&root.display().to_string());
     if previews.is_empty() {
         bail!(
             "Claude Code has no sessions recorded for {}. It files them under a slug of the \
@@ -282,7 +282,7 @@ impl Imported {
 /// `root` is the working directory the new session records, which is what makes
 /// it the one a resume in that directory finds.
 ///
-/// Nothing under `~/.claude` is touched: [`crate::claude_session`] cannot write
+/// Nothing under `~/.claude` is touched: [`crate::claude::session`] cannot write
 /// there (its own test scans that module's source for a write API, and drives
 /// this function against a fixture tree to prove the tree survives it), and the
 /// only file created here is the Wizard session being produced.
@@ -624,7 +624,7 @@ mod tests {
     use super::*;
 
     /// The redacted copies of real Claude Code sessions, the same ones
-    /// `crate::claude_session` is tested against.
+    /// `crate::claude::session` is tested against.
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/claude_sessions")

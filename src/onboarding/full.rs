@@ -5,8 +5,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::claude::import::{self, ImportSelection};
 use crate::config::{Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderKind};
-use crate::import_claude::{self, ImportSelection};
 use crate::platform::hardware;
 use crate::skin::Skin;
 use crate::theme;
@@ -68,7 +68,7 @@ pub fn run_full_blocking(print: bool) -> Result<Option<Config>> {
     // Perform the Claude Code import (MCP/commands file writes + spinner verbs)
     // before saving, so the verbs land in the same config write.
     let import_summary = match import {
-        Some(selection) => match import_claude::run_import(&selection) {
+        Some(selection) => match import::run_import(&selection) {
             Ok(outcome) => {
                 if !outcome.spinner_verbs.is_empty() {
                     config.ui.spinner_verbs = outcome.spinner_verbs.clone();
@@ -325,7 +325,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
     // Step 7 — optional: import artifacts from an existing Claude Code install.
     // Only shown when `~/.claude` exists. Esc here skips the import (the rest of
     // the config is already complete) rather than aborting onboarding.
-    let claude_import = if import_claude::claude_home().is_some() {
+    let claude_import = if import::claude_home().is_some() {
         collect_claude_import(terminal)?
     } else {
         None
@@ -537,7 +537,7 @@ fn collect_web_search(terminal: &mut Tui) -> Result<Option<(String, Option<Strin
 /// install (`~/.claude`). Returns the chosen selection, or `None` to skip (Esc,
 /// or nothing toggled).
 fn collect_claude_import(terminal: &mut Tui) -> Result<Option<ImportSelection>> {
-    let (mcp, commands, verbs) = import_claude::counts();
+    let (mcp, commands, verbs) = import::counts();
     let options = [
         Opt::new(
             format!("MCP servers ({mcp})"),

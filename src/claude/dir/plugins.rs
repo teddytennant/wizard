@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Plugin directories given with `--plugin-dir`, published by the flag as
 /// `WIZARD_PLUGIN_DIRS` so subagent processes see them too.
 fn session_dirs() -> Vec<PathBuf> {
-    std::env::var_os(crate::cli_claude::env::PLUGIN_DIRS)
+    std::env::var_os(crate::claude::flags::env::PLUGIN_DIRS)
         .map(|joined| std::env::split_paths(&joined).collect())
         .unwrap_or_default()
 }

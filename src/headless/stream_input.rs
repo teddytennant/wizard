@@ -70,7 +70,7 @@ async fn answer_control(
                     "name": c.name,
                     "description": c.description,
                 })).collect::<Vec<_>>(),
-                "output_style": crate::claude_dir::styles::active_name(
+                "output_style": crate::claude::dir::styles::active_name(
                     &std::env::current_dir().unwrap_or_default()
                 ),
                 "models": [],
@@ -100,13 +100,13 @@ pub(super) async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let custom = crate::commands::load(&project_root);
     let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
 
-    let info = crate::claude_stream::info::describe(
+    let info = crate::claude::stream::info::describe(
         &config,
         &project_root,
         &agent.session().id,
         &agent.tool_names(),
         agent.mcp_servers(),
-        crate::claude_stream::info::StreamFlags::from_flags(&cli.claude),
+        crate::claude::stream::info::StreamFlags::from_flags(&cli.claude),
     );
     let mut sink = Some(StreamJsonSink::stdout().with_info(info, Some(agent.cancel_handle())));
 

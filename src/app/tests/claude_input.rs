@@ -1,7 +1,7 @@
 //! `keybindings.json`, vim mode and the status line command in the house composer.
 
 use super::*;
-use crate::keybindings::Keymap;
+use crate::claude::keybindings::Keymap;
 
 fn with_bindings(json: &str) -> App {
     let mut app = app();

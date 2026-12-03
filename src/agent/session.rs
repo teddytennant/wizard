@@ -284,7 +284,7 @@ pub fn summarize(id: &str, path: &Path) -> Option<SessionSummary> {
     if !said {
         return None;
     }
-    let summary = crate::session_flags::name_for(path)
+    let summary = crate::claude::session_flags::name_for(path)
         .or(marker_prompt)
         .or(first_user)
         .unwrap_or_else(|| "(no prompt)".to_string());

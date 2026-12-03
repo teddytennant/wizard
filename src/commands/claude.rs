@@ -383,9 +383,9 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         },
         "output-style" => {
             if args.is_empty() {
-                surface.notice(crate::claude_dir::styles::report(&root));
+                surface.notice(crate::claude::dir::styles::report(&root));
             } else {
-                match crate::claude_dir::styles::set_active(&root, args) {
+                match crate::claude::dir::styles::set_active(&root, args) {
                     Ok(name) => {
                         surface.reload().await;
                         surface.notice(format!("output style: {name}"));
@@ -409,7 +409,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "import" => match args {
             "" | "claude" => {
                 surface
-                    .import_claude(crate::import_claude::ImportSelection {
+                    .import_claude(crate::claude::import::ImportSelection {
                         mcp: true,
                         commands: true,
                         verbs: true,
@@ -462,7 +462,7 @@ fn mcp_report(root: &Path) -> String {
         .and_then(|path| crate::ext::mcp::McpConfig::load(&path))
         .map(|config| config.servers)
         .unwrap_or_default();
-    let found = crate::claude_dir::mcp::discover(root);
+    let found = crate::claude::dir::mcp::discover(root);
     let line = |server: &crate::ext::mcp::McpServerConfig, source: &str| {
         let target = server
             .url
@@ -690,7 +690,7 @@ async fn plugin<S: CommandSurface + Send + ?Sized>(args: &str, root: &Path, surf
     let words: Vec<String> = args.split_whitespace().map(str::to_string).collect();
     let root = root.to_path_buf();
     let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        use crate::claude_dir::plugins as p;
+        use crate::claude::dir::plugins as p;
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match words.as_slice() {
             [] | ["list"] => Ok(p::report(&root)),
@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_project_file_shadows_a_bundled_command() {
-        let tmp = crate::claude_dir::testing::Tmp::new("shadow");
+        let tmp = crate::claude::dir::testing::Tmp::new("shadow");
         tmp.write(
             ".claude/commands/init.md",
             "---\ndescription: mine\n---\nmy init",
@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn claude_commands_load_with_folder_namespaces() {
-        let tmp = crate::claude_dir::testing::Tmp::new("ns");
+        let tmp = crate::claude::dir::testing::Tmp::new("ns");
         tmp.write(
             ".claude/commands/hi.md",
             "---\ndescription: say hi\n---\nSay hi to $ARGUMENTS",

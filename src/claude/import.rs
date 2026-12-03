@@ -13,7 +13,7 @@
 //! so the import behaves identically wherever it is triggered.
 //!
 //! Claude Code's *conversations* are a separate concern with a separate,
-//! strictly read-only reader: see [`crate::claude_session`]. The `~/.claude`
+//! strictly read-only reader: see [`crate::claude::session`]. The `~/.claude`
 //! path detectors live here, next to each other, so there is one place that
 //! knows the layout.
 
@@ -100,7 +100,7 @@ impl ImportOutcome {
 
 /// `~/.claude` if it exists — the marker that Claude Code is installed.
 pub fn claude_home() -> Option<PathBuf> {
-    let dir = crate::claude_dir::user_dir()?;
+    let dir = crate::claude::dir::user_dir()?;
     dir.is_dir().then_some(dir)
 }
 
@@ -117,7 +117,7 @@ pub fn claude_json_path() -> Option<PathBuf> {
 
 /// `~/.claude/projects` if it exists — one subdirectory per working directory,
 /// each holding that project's session transcripts. Read by
-/// [`crate::claude_session`], which never writes there.
+/// [`crate::claude::session`], which never writes there.
 pub fn claude_projects_dir() -> Option<PathBuf> {
     let dir = claude_home()?.join("projects");
     dir.is_dir().then_some(dir)

@@ -308,9 +308,9 @@ impl ClaudeFlags {
     pub fn known_agents(&self) -> Vec<crate::agent::subagent::SubagentConfig> {
         let root = std::env::current_dir().unwrap_or_default();
         let mut agents = crate::agent::subagent::builtin_configs();
-        agents.extend(crate::claude_dir::agents::available(&root));
+        agents.extend(crate::claude::dir::agents::available(&root));
         if let Some(json) = &self.agents {
-            agents.extend(crate::claude_dir::agents::from_json(json));
+            agents.extend(crate::claude::dir::agents::from_json(json));
         }
         agents
     }
@@ -981,7 +981,7 @@ pub fn prepare(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
 /// `--fork-session` into one concrete session, named by `resume_id` from here
 /// on, so the terminal and the headless runner open it the same way.
 fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
-    use crate::session_flags::{Request, select};
+    use crate::claude::session_flags::{Request, select};
     let flags = &cli.claude;
     if flags.fork_session && flags.resume_id.is_none() && !flags.continue_session && !cli.resume {
         eprintln!("wizard: --fork-session needs --resume or --continue; ignored");
@@ -1036,17 +1036,17 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     if has_wizard_session {
         return;
     }
-    let Some(projects) = crate::import_claude::claude_projects_dir() else {
+    let Some(projects) = crate::claude::import::claude_projects_dir() else {
         return;
     };
     // The newest few only: this runs before the session opens, and a project
     // can have thousands.
     let cwd = root.display().to_string();
-    let (paths, verify_cwd) = crate::claude_session::session_paths(&projects, &cwd);
+    let (paths, verify_cwd) = crate::claude::session::session_paths(&projects, &cwd);
     let rows: Vec<_> = paths
         .iter()
-        .filter_map(|path| crate::claude_session::preview_file(path))
-        .filter(|row| crate::claude_session::belongs(row, &cwd, verify_cwd))
+        .filter_map(|path| crate::claude::session::preview_file(path))
+        .filter(|row| crate::claude::session::belongs(row, &cwd, verify_cwd))
         .take(5)
         .collect();
     if rows.is_empty() {
