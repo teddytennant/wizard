@@ -409,8 +409,45 @@ pub fn manual_pages() -> Vec<ManualPage> {
             crate::tools::computer::driver::DRIVER_CONTRACT
         ),
     });
+    pages.push(ManualPage {
+        id: unique_id(&pages, "pi"),
+        title: "Pi extensions".to_string(),
+        body: PI_RULES.to_string(),
+    });
     pages
 }
+
+/// The `pi` manual page.
+const PI_RULES: &str = "\
+Wizard installs pi (pi.dev) packages: `wizard plugins search|inspect|install|list|remove \
+<spec>`, where a spec is an npm name, `git:github.com/owner/repo`, or a local directory. \
+Skills and prompt templates map to Wizard skills and commands. Extensions run in Node \
+22.18+, one process each, started with the session: their tools are your tools, their \
+commands are slash commands, and their `tool_call` handlers can block or rewrite your \
+calls. A tool error naming a pi extension came from that extension.
+
+When the user wants a new tool, command or tool-call guard, write an extension rather \
+than asking for a Rust change: `~/.wizard/extensions/<name>.ts` with \
+`export default function (pi: ExtensionAPI) { ... }`, then run `/reload` with \
+`run_command`; a load error shows as a notice. Example:
+```ts
+import type { ExtensionAPI } from \"@earendil-works/pi-coding-agent\";
+import { Type } from \"typebox\";
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({ name: \"greet\", description: \"Greet someone\",
+    parameters: Type.Object({ name: Type.String() }),
+    async execute(_id, p) { return { content: [{ type: \"text\", text: `Hi ${p.name}` }] }; } });
+  pi.on(\"tool_call\", async (e) => e.toolName === \"bash\" && e.input.command.includes(\"rm -rf /\")
+    ? { block: true, reason: \"no\" } : undefined);
+}
+```
+Supported: `pi.registerTool`, `pi.registerCommand` (output is what it passes to \
+`ctx.ui.notify`), `pi.on` for `tool_call` (block, or edit `event.input`; tools are named \
+`bash`, `read`, `write`, `edit`, `grep`, `find`), `tool_result`, `before_agent_start` \
+(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec` and \
+`pi.events`. Anything else throws \"... is not supported in Wizard\". pi's own \
+extensions (`~/.pi/agent/extensions`, `.pi/extensions`) run only after the user approves \
+them at startup.";
 
 /// The `computer` manual page, less the driver contract appended to it.
 const COMPUTER_USE_RULES: &str = "\

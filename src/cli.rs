@@ -511,9 +511,10 @@ pub enum Command {
     ///
     /// A Pi package bundles skills, prompt templates, extensions and themes.
     /// For Wizard, skills are copied to ~/.wizard/skills and prompts become
-    /// commands in ~/.wizard/commands; extensions and themes are listed as
-    /// not supported yet. `--for pi` runs `pi install`. Self-contained: no
-    /// config load, no onboarding, no LLM. See docs/pi-plugins.md.
+    /// commands in ~/.wizard/commands, extensions run from
+    /// ~/.wizard/extensions, and themes are listed as not supported yet. `--for
+    /// pi` runs `pi install`. Self-contained: no config load, no onboarding, no
+    /// LLM. See docs/pi-plugins.md.
     Plugins {
         #[command(subcommand)]
         cmd: PluginsCmd,

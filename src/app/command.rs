@@ -926,6 +926,9 @@ impl CommandContext<'_> {
         }
         *self.skills = load_skill_roots();
         self.app.custom_commands = crate::commands::load(self.project_root);
+        for why in crate::pi_plugins::ext::ensure().await {
+            self.app.notice(format!("error: {why}"));
+        }
         let mut manager = self.manager.lock().await;
         match McpConfig::load(self.mcp_path) {
             Ok(mcp_config) => {
@@ -1721,8 +1724,7 @@ impl CommandContext<'_> {
                     .collect();
                 self.app.picker = Some(Picker {
                     kind: PickerKind::PiGallery,
-                    title: " Pi plugins \u{b7} beta: skills and prompts work in Wizard "
-                        .to_string(),
+                    title: " Pi plugins \u{b7} beta ".to_string(),
                     items,
                     selected: 0,
                     filter: String::new(),

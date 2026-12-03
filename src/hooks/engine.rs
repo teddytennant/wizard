@@ -270,17 +270,20 @@ impl HookEngine {
 
     /// True when no hooks are configured (the default).
     pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty()
+        self.specs().next().is_none()
     }
 
     /// The configured hooks, for `/hooks`-style listings.
     pub fn specs(&self) -> impl Iterator<Item = &HookSpec> {
-        self.hooks.iter().map(|hook| &hook.spec)
+        self.hooks
+            .iter()
+            .map(|hook| &hook.spec)
+            .filter(|spec| spec.handler.live())
     }
 
     /// True when at least one hook listens for `event`.
     pub fn listens(&self, event: HookEvent) -> bool {
-        self.hooks.iter().any(|hook| hook.spec.event == event)
+        self.specs().any(|spec| spec.event == event)
     }
 
     /// Swap the payload session id (after `/clear` starts a new session).
@@ -1180,7 +1183,7 @@ impl HookEngine {
         subject: Option<&'a str>,
     ) -> impl Iterator<Item = &'a CompiledHook> + 'a {
         self.hooks.iter().filter(move |hook| {
-            if hook.spec.event != event {
+            if hook.spec.event != event || !hook.spec.handler.live() {
                 return false;
             }
             if matches!(hook.matcher, Matcher::Any) {
@@ -1285,6 +1288,19 @@ impl HookEngine {
                     tool,
                     input,
                 } => self.run_mcp(server, tool, input, payload).await,
+                Handler::Pi { event } => match crate::pi_plugins::ext::fire(event, payload).await {
+                    Ok(crate::pi_plugins::ext::Fired::Block(reason)) => RunResult::Exited {
+                        code: 2,
+                        stdout: String::new(),
+                        stderr: reason,
+                    },
+                    Ok(crate::pi_plugins::ext::Fired::Stdout(stdout)) => RunResult::Exited {
+                        code: 0,
+                        stdout,
+                        stderr: String::new(),
+                    },
+                    Err(why) => RunResult::Failed(why),
+                },
             }
         };
         match tokio::time::timeout(timeout, work).await {

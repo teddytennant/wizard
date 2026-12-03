@@ -2510,6 +2510,9 @@ pub async fn build_tool_registry(
     // a test reaches too: `boot` also calls it, but nothing calls `boot` in a
     // test binary, and a first-party tool nobody could test is not shipped.
     crate::plugins::bundled::ensure().await;
+    // Installed pi extensions start here, the first time a session needs
+    // tools, and `/reload` comes back through to start or stop changed ones.
+    let _ = crate::pi_plugins::ext::ensure().await;
     crate::plugins::install_tools_into(&mut base);
     base.apply_harness_overrides();
 

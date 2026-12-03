@@ -181,6 +181,7 @@ fn handler_label(handler: &Handler) -> &'static str {
         Handler::Prompt { .. } => "prompt",
         Handler::Agent { .. } => "agent",
         Handler::McpTool { .. } => "mcp_tool",
+        Handler::Pi { .. } => "pi",
     }
 }
 
