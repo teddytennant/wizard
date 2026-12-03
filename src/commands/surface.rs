@@ -982,12 +982,8 @@ pub fn help_text(surface: Surface) -> String {
         };
         text.push_str(&format!("\n\n{label}: {}", missing.join(", ")));
     }
-    // An ACP prompt reaches the agent as typed: custom commands and `@path`
-    // are expanded by the terminal and `-p`, not by this surface.
-    if surface != Surface::Acp {
-        text.push_str("\n\nplus any custom command in .wizard/commands/*.md, and @path to");
-        text.push_str(" reference a file.");
-    }
+    text.push_str("\n\nplus any custom command in .wizard/commands/*.md, and @path to");
+    text.push_str(" reference a file.");
     text
 }
 
@@ -1597,6 +1593,15 @@ mod tests {
             "but named, not silently absent: {text}"
         );
         assert!(text.contains("plus any custom command"));
+    }
+
+    /// ACP expands custom commands and `@path` before the model sees a prompt
+    /// (`plugins::acp`), so its `/help` offers them like the terminal's.
+    #[test]
+    fn acp_help_offers_custom_commands_and_at_paths() {
+        let text = help_text(Surface::Acp);
+        assert!(text.contains("plus any custom command"), "{text}");
+        assert!(text.contains("@path"), "{text}");
     }
 
     #[test]
