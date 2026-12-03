@@ -79,7 +79,9 @@ pub async fn run_tui(
         None if cli.resume => SessionTarget::Latest,
         None => SessionTarget::Fresh,
     };
-    let resumed = matches!(resume, SessionTarget::Id(_));
+    // `-c` and a bare `--resume` reopen the latest session; it is drawn like
+    // one named by id. A fresh session has nothing to draw.
+    let resumed = !matches!(resume, SessionTarget::Fresh);
     let mut client = startup_client(&mut config).await?;
     // A cloud provider's health probe was skipped at startup (it would block the
     // first paint); run_tui runs it in the background below. Local providers

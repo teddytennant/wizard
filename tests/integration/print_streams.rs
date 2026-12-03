@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
-enum Reply {
+pub(crate) enum Reply {
     /// A plain answer.
     Text(&'static str),
     /// Reasoning, then text, then a call to `execute`.
@@ -34,8 +34,8 @@ enum Reply {
     Status(u16),
 }
 
-struct Mock {
-    port: u16,
+pub(crate) struct Mock {
+    pub(crate) port: u16,
     requests: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -158,7 +158,7 @@ fn respond(mut stream: TcpStream, script: &[Reply], next: &AtomicUsize, log: &Mu
 }
 
 impl Mock {
-    fn start(script: Vec<Reply>) -> Self {
+    pub(crate) fn start(script: Vec<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
