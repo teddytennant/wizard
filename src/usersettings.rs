@@ -78,10 +78,6 @@ pub fn set_at(path: PathBuf, key: &str, value: Option<Value>) -> Result<PathBuf,
 }
 
 /// Merge `pairs` into the `env` block, and drop every name in `remove`.
-pub fn merge_env(pairs: &[(&str, String)], remove: &[&str]) -> Result<PathBuf, String> {
-    merge_env_at(path()?, pairs, remove)
-}
-
 pub fn merge_env_at(
     path: PathBuf,
     pairs: &[(&str, String)],

@@ -94,6 +94,7 @@ impl Runner {
         Self { program }
     }
 
+    #[cfg(test)]
     pub fn with_program(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),

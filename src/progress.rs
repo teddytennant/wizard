@@ -75,25 +75,6 @@ fn spinner_style() -> ProgressStyle {
         .tick_chars(TICK_CHARS)
 }
 
-/// Counted-bar style (fleet slots, multi-item work): position/length, current item, elapsed.
-fn bar_style() -> ProgressStyle {
-    ProgressStyle::with_template(
-        "{spinner:.white} [{bar:24.white/black}] {pos}/{len} {msg:.dim} {elapsed:.dim}",
-    )
-    .expect("static bar template is valid")
-    .tick_chars(TICK_CHARS)
-    .progress_chars("█▓░")
-}
-
-/// A counted progress bar over `len` items, drawn to stderr (hidden
-/// automatically when stderr is not a terminal). Wrap interleaved output in
-/// [`ProgressBar::suspend`] so lines land above the bar.
-pub fn bar(len: u64) -> ProgressBar {
-    let bar = ProgressBar::new(len).with_style(bar_style());
-    bar.enable_steady_tick(TICK_INTERVAL);
-    bar
-}
-
 /// Byte-counted style for downloads: a determinate bar with transfer rate and
 /// ETA when the total is known, an indeterminate spinner+counter otherwise.
 fn download_style(total_known: bool) -> ProgressStyle {
@@ -476,19 +457,6 @@ mod tests {
             bar.finish_and_clear();
         }
         let _ = multi.clear();
-    }
-
-    #[test]
-    fn bar_counts_and_finishes() {
-        let bar = bar(3);
-        bar.set_message("case-1");
-        bar.inc(1);
-        bar.suspend(|| {});
-        assert_eq!(bar.position(), 1);
-        // finish_and_clear advances the bar to its length.
-        bar.finish_and_clear();
-        assert_eq!(bar.position(), 3);
-        assert!(bar.is_finished());
     }
 
     #[test]

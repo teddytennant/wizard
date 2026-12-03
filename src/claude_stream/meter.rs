@@ -32,10 +32,6 @@ impl Meter {
         self.cancel = Some(cancel);
     }
 
-    pub fn limit(&self) -> Option<f64> {
-        self.limit
-    }
-
     /// Whether the estimate has passed the limit.
     pub fn exceeded(&self) -> bool {
         self.exceeded

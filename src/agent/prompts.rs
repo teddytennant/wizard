@@ -716,7 +716,7 @@ fn environment_section() -> String {
 /// replaces the compiled default when it exists and is non-empty. This is the
 /// single file external harness-evolution tools (e.g. AHE) mutate; with no
 /// override present, the result is byte-identical to the baked prompt. Only the
-/// *personality* is overridable: [`build_system_prompt`] appends the charter
+/// *personality* is overridable: [`system_prompt_sections`] appends the charter
 /// digest, the environment, skills, instructions, and memory on top of whatever
 /// this returns, and the digest's depth is served by the `manual` tool from a
 /// compiled-in constant, so neither the charter nor its lookup can be evolved
@@ -987,7 +987,8 @@ fn min_sections(
 /// any memories are saved).
 ///
 /// This is [`system_prompt_sections`] joined; see it for what each section is
-/// and why it sits where it does.
+/// and why it sits where it does. The tests' spelling of the joined prompt.
+#[cfg(test)]
 pub fn build_system_prompt(
     mode: Mode,
     skills: &[Skill],

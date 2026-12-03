@@ -92,6 +92,7 @@ impl OllamaError {
     /// over one set of statuses is how they came to disagree; there is now
     /// one, and [`typed`] already guarantees both error types are reachable
     /// from the same `anyhow` chain.
+    #[cfg(test)]
     pub fn is_transient(&self) -> bool {
         match self {
             OllamaError::Unreachable { .. } => true,
