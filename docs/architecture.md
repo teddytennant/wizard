@@ -41,11 +41,11 @@ wizard/
 ├── src/
 │   ├── main.rs / lib.rs     # entry, surface dispatch
 │   ├── cli.rs               # clap argument parsing
-│   ├── config.rs            # ~/.wizard/config.toml
+│   ├── config/              # ~/.wizard/config.toml, and the Claude settings it reads
 │   ├── app/ / ui/ / event.rs / vim.rs
 │   ├── agent/               # tool-calling loop, prompts, subagents, mission, ultra
 │   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry
-│   ├── mcp/                 # MCP client and mcp-serve server
+│   ├── mcp.rs               # mcp.toml; the client and mcp-serve are plugins/mcp/
 │   ├── tools/               # native tools + registry + scripted + code mode (lua.rs, code.rs), http.rs
 │   ├── kernel/              # the plugin host: Ctx, event bus, services, Lua VMs
 │   ├── plugins/             # every compiled-in plugin, one per cargo feature (see plugins.md)
@@ -77,27 +77,9 @@ wizard/
 
 ### CLI (`cli.rs`)
 
-Parses arguments and selects the surface:
+Parses arguments with clap and picks the surface: the TUI, a headless run, or a subcommand. `wizard --help` lists them.
 
-| Flag / command | Purpose |
-|------|---------|
-| `--mode genie\|sovereign` | Personality |
-| `-p, --prompt` | Initial task (headless or TUI pre-fill) |
-| `--continuous` | Perpetual sovereign loop (implies sovereign) |
-| `--plan` / `--omakase` | Start in plan mode / chef's-choice plan mode |
-| `--evolve` / `--deep` | Self-extension mode |
-| `--publish` | Fork-and-distribute |
-| `--max-hours` / `--loop` | Sovereign run limits |
-| `--gate` | Quality gate: a command that must exit 0 before a sovereign/continuous run may finish (repeatable) |
-| `--cwd` | Project root override |
-| `--bg` | Internal (hidden): marks a headless run dispatched from `/dashboard` |
-| `--output-format text\|json\|stream-json` | Headless output |
-| `wizard gui` | Open Wizard GUI, the desktop app (`--native` is still accepted and ignored) |
-| `wizard acp` | Agent Client Protocol over stdio |
-| `wizard mcp-serve` | Expose native tools as an MCP server |
-| `wizard agents` / `doctor` / `usage` / `sync` / `fleet` / `schedule` / `scheduler` / `gateway` / `peers` / `skills` / `harness` / `evolve` / `resume` / `update` / … | Utility subcommands (`update` exists but refuses every download today — see [Install scripts](#install-scripts)) |
-
-### Config (`config.rs`)
+### Config (`config/`)
 
 Loaded from `~/.wizard/config.toml` with optional env overrides (`WIZARD_MODEL`, `WIZARD_LLAMACPP_HOST`, `WIZARD_GGUF_PATH`, `WIZARD_OLLAMA_HOST`):
 
@@ -121,14 +103,15 @@ At TUI startup, a missing or unstartable local backend is not fatal. Wizard fall
 
 ### LLM clients (`llm/`)
 
-All providers implement the `LlmProvider` trait (health, model listing, streaming chat, optional context-window probe). Clients include:
+All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, model listing, streaming chat, optional context-window probe). Each provider is a plugin under `plugins/`, behind its own cargo feature ([plugins.md](plugins.md)):
 
-- `wire.rs`: the OpenAI Chat Completions wire protocol — the request shape, SSE decoding, the token seam and the model-family field rules. Not a provider of its own; six adapters build on it
-- `llamacpp.rs`: default local path; `wire`'s `/v1` client plus native `/health` and `/props`
-- `openai.rs`: OpenAI's own endpoint. Thin, because the protocol lives in `wire.rs`; what is left is the `prompt_cache_key` no other endpoint implements
-- `anthropic.rs`, `ollama.rs`, `openrouter.rs`, `xai` (via wire + oauth), `cloudflare.rs`
-- `chatgpt.rs` / `chatgpt_oauth.rs`: ChatGPT subscription via Codex backend
-- `fusion.rs`: multi-provider debate panel as one `LlmProvider`
+- `llm/wire.rs`: the OpenAI Chat Completions wire protocol (request shape, SSE decoding, model-family field rules). The OpenAI-protocol providers build on it
+- `plugins/llamacpp/`: the default local path, plus the `llama-server` lifecycle
+- `plugins/openai/`: OpenAI, OpenRouter and the other OpenAI-compatible endpoints
+- `plugins/anthropic.rs`, `plugins/ollama.rs`, `plugins/xai.rs`, `plugins/cloudflare.rs`
+- `plugins/chatgpt/`: ChatGPT subscription through the Codex backend
+- `plugins/claude_code/`, `plugins/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs
+- `llm/fusion.rs`: the `/fusion` panel as one `LlmProvider`
 
 Streaming tokens, native tool calls, and a prompt-based JSON fallback when the model lacks native tools all live behind the same trait.
 
@@ -136,7 +119,7 @@ Streaming tokens, native tool calls, and a prompt-based JSON fallback when the m
 
 When the active provider is llama.cpp and nothing answers at its `base_url`, Wizard starts `llama-server` itself (TUI/headless/gateway startup and after `/provider use` switches to llamacpp). Requirements: the URL points at this machine, `llama-server` is on `PATH`, and the provider's `gguf_path` exists. The child is detached in its own process group, logs to `~/.wizard/llama-server.log`, and records its PID in `~/.wizard/llama-server.pid`. Readiness is polled at `GET /health` for up to 60 s. `/server status|start|stop` manages it from the TUI; `stop` verifies the recorded PID is still a `llama-server` before signalling.
 
-All of that ships with the `provider-llamacpp` plugin, because all of it is llama.cpp's. What core keeps is `src/server.rs`: a three-method `LocalServer` trait and the lookup that finds whatever registered one, so `/server` works on the TUI, in the window and in a chat without any of them naming a backend. A build without the plugin answers `/server` with a sentence. See `docs/plugins.md`.
+All of that ships with the `provider-llamacpp` plugin, because all of it is llama.cpp's. What core keeps is `src/server.rs`: a three-method `LocalServer` trait and the lookup that finds whatever registered one, so `/server` works on the TUI, in the window and in a chat without any of them naming a backend. A build without the plugin answers `/server` with a sentence.
 
 ### Agent loop (`agent/turn.rs`)
 
@@ -203,9 +186,9 @@ Wizard is both an MCP client and an MCP server:
 - **Client:** servers in `~/.wizard/mcp.toml` (stdio or HTTP). On startup and `/reload`, tools are listed and merged into the registry. This is the path for browser control, databases, search, and similar. (Computer use is not one of them: `computer` is a native tool.)
 - **Server:** `wizard mcp-serve` exposes the native tool set over stdio. See [mcp.md](mcp.md).
 
-### Mesh (`mesh/`, `plugins/graph/`)
+### Mesh (`plugins/mesh/`)
 
-Peer-to-peer visibility between your own machines: discovery, a QUIC transport with per-peer trust, and `wizard peers` to list, trust, and watch them. It is an **observation** layer — a peer's turn arrives as an event you can watch. (The graph explorer that draws it is deferred and unreachable in 2.0; see [graph-explorer.md](graph-explorer.md).) It does not distribute work: there is no task frame on the wire and nothing in a shipping path hands a peer a job. See [mesh.md](mesh.md). Nothing accepts a connection until `[mesh] listen` is configured.
+Peer-to-peer visibility between your own machines: discovery, a QUIC transport with per-peer trust, and `wizard peers` to list, trust, and watch them. It is an observation layer: a peer's turn arrives as an event you can watch. It does not distribute work: there is no task frame on the wire and nothing in a shipping path hands a peer a job. See [mesh.md](mesh.md). Nothing accepts a connection until `[mesh] listen` is configured.
 
 ### Subagents (`agent/subagent.rs`)
 
@@ -243,8 +226,8 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 - **TUI** (`app/`, `ui/`, `event.rs`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
 - **Headless** (`agent` + `output.rs`): text / JSON / stream-json ([headless.md](headless.md))
 - **Wizard GUI** (`gui/`): the desktop app, its own Cargo workspace and release asset, forked from Zeron. It drives Wizard over ACP. `wizard gui` only starts it ([gui/README.md](../gui/README.md)).
-- **ACP** (`acp.rs`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
-- **Gateway** (`gateway/`): Telegram bot turns ([gateway.md](gateway.md))
+- **ACP** (`plugins/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
+- **Gateway** (`plugins/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
 - **Fleet / schedule / sync / doctor / update**: see the matching docs pages
 
 ## Data on disk
@@ -305,8 +288,6 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 | `toml` + `dirs` | Config |
 | `syntect` | Syntax highlighting in diffs |
 
-Target release binary: well under 60 MB stripped (current builds are much smaller).
-
 ## Security model
 
 - Inference goes to the active provider and nowhere else
@@ -314,11 +295,3 @@ Target release binary: well under 60 MB stripped (current builds are much smalle
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
 - There is no per-action y/n gate outside plan mode and hooks. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)
-
-## Roadmap-shaped ideas
-
-Not commitments, just directions that have come up:
-
-- Plugin marketplace (dynamic `.so` / WASM)
-- Richer ACP surface (images, todos, subagent events)
-- Deeper window parity with every TUI command
