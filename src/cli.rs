@@ -34,7 +34,8 @@ pub struct Cli {
     #[arg(long, value_enum)]
     pub mode: Option<Mode>,
 
-    /// Initial task. Pre-fills the first message in genie mode; the task to
+    /// Initial task. `-p` runs it and prints the answer, as `claude -p`
+    /// does; `--prompt` fills in the first message in genie mode. The task to
     /// complete in sovereign / evolve mode; the one question to answer in
     /// chat mode. A pasted task can start with
     /// `-` (a list item, a diff line), so the value is taken as written:
@@ -1282,7 +1283,10 @@ const SHORT_FLAGS: &[(&str, &str)] = &[
         "task",
         "The task as plain words: `wizard fix the failing test`",
     ),
-    ("prompt", "The task, instead of typing it in the TUI"),
+    (
+        "prompt",
+        "The task: `-p` prints the answer, `--prompt` opens the TUI with it",
+    ),
     ("print", "Print the answer and exit"),
     (
         "mode",

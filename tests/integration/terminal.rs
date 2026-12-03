@@ -1,6 +1,6 @@
 //! The terminal UI as a real process on a pseudo-terminal: what it draws when
-//! it reopens a session, and what it leaves the terminal in when a signal
-//! ends it.
+//! it reopens a session, what it leaves the terminal in when a signal ends it,
+//! and `-p`, which does not open it at all.
 
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -216,4 +216,19 @@ fn continue_and_bare_resume_draw_the_conversation_they_reopen() {
         tty.wait_for("first-answer");
         assert!(tty.written().contains("first-question"), "{flag}");
     }
+}
+
+#[test]
+fn dash_p_on_a_terminal_prints_the_answer_instead_of_opening_the_tui() {
+    let mock = Mock::start(vec![Reply::Text("the-answer")]);
+    let home = Home::new(&mock);
+    let mut tty = Tty::spawn(home.command(&["-p", "a question"]));
+    assert_eq!(tty.exit_code(), Some(0));
+    std::thread::sleep(Duration::from_millis(200));
+    let written = tty.written();
+    assert!(written.contains("the-answer\r\n"), "{written:?}");
+    assert!(
+        !written.contains("\x1b[?1049h"),
+        "no alternate screen: {written:?}"
+    );
 }
