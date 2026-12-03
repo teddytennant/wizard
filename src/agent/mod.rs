@@ -2759,16 +2759,6 @@ async fn build_headless_agent_inner(
         }
     };
 
-    // Lifecycle hooks, shared by the agent's dispatcher and the subagent
-    // spawner so subagent tool calls fire the same hooks.
-    let hooks = Arc::new(crate::ext::hooks::engine_for(
-        config,
-        project_root,
-        session.id.clone(),
-    ));
-    crate::ext::hooks::set_ambient(&hooks);
-
-    // Tools: natives + scripted + MCP, then the subagent spawner on top.
     boot.advance(Kind::Startup, "mcp");
     let connected;
     let manager = match mcp {
@@ -2779,18 +2769,48 @@ async fn build_headless_agent_inner(
         }
     };
     boot.advance(Kind::Startup, "tools");
-    let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, manager).await?;
+    let skills = load_skills();
+    assemble_agent(
+        client,
+        config,
+        project_root,
+        session,
+        manager,
+        skills,
+        native_tools,
+    )
+    .await
+}
+
+/// Build an [`Agent`] around a client and a session. Every surface ends here:
+/// the hook engine (shared by the dispatcher and the subagent spawner, so a
+/// subagent's tool calls fire the same hooks), the tool registry, the hooks'
+/// model backend, and the agent itself. `native_tools` is the caller's probe of
+/// `client`.
+pub async fn assemble_agent(
+    client: Arc<dyn LlmProvider>,
+    config: &Config,
+    project_root: &Path,
+    session: Session,
+    mcp: &McpManager,
+    skills: Vec<Skill>,
+    native_tools: bool,
+) -> Result<Agent> {
+    let hooks = Arc::new(crate::ext::hooks::engine_for(
+        config,
+        project_root,
+        session.id.clone(),
+    ));
+    crate::ext::hooks::set_ambient(&hooks);
+    let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, mcp).await?;
     crate::ext::hooks::backend::attach(
         &hooks,
         &client,
         config.active().model.clone(),
-        manager,
+        mcp,
         project_root,
     )
     .await;
-
-    let skills = load_skills();
-
     let mut agent = Agent::new(
         client,
         registry,
@@ -2802,7 +2822,7 @@ async fn build_headless_agent_inner(
         hooks,
     )?;
     agent.bind_subagent_model(subagent_model);
-    agent.set_mcp_servers(manager.server_status());
+    agent.set_mcp_servers(mcp.server_status());
     Ok(agent)
 }
 
