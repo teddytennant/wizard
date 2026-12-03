@@ -5672,3 +5672,32 @@ fn the_end_of_a_turn_drops_a_prompt_nobody_can_answer() {
     assert!(app.permission_prompts.is_empty());
     assert!(rx.try_recv().is_err(), "dropped, not answered");
 }
+
+/// The main loop draws when `stale` or `animating()` says so. An idle tick
+/// used to draw a frame ten times a second, and the frame cost grew with the
+/// transcript; now it draws nothing until something changes.
+#[test]
+fn an_idle_tick_draws_nothing() {
+    let mut app = App::new(crate::config::Config::default());
+    app.stale = false;
+    app.handle_event(Event::Tick).unwrap();
+    assert!(!app.stale);
+    assert!(!app.animating());
+
+    // A copy toast moves with the clock until it comes off the screen, and
+    // the tick that takes it off has to draw that.
+    app.copied = Some((3, Instant::now() - Duration::from_secs(60)));
+    assert!(app.animating());
+    app.handle_event(Event::Tick).unwrap();
+    assert!(app.copied.is_none());
+    assert!(app.stale);
+    assert!(!app.animating());
+
+    // Whatever arrives from the agent, a background task included, draws.
+    app.stale = false;
+    app.handle_agent_event(crate::agent::AgentEvent::Notice("done".into()));
+    assert!(app.stale);
+
+    app.status.busy = true;
+    assert!(app.animating(), "a running turn's spinner moves");
+}
