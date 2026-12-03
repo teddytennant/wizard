@@ -13,6 +13,7 @@ use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
 mod long_runs;
+mod shell;
 
 /// Temp project dir removed on drop.
 struct TempDir(PathBuf);

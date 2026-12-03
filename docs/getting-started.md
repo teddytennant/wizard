@@ -151,7 +151,7 @@ Type a task and press Enter:
 > Add error handling to the fetch_user function in src/api.rs
 ```
 
-Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals without the keyboard-enhancement protocol). Enter while a turn is running queues the message for when it finishes ([Queued user messages](usage.md#queued-user-messages)).
+Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals without the keyboard-enhancement protocol). `!cmd` runs a shell command and puts its output in the conversation. Enter while a turn is running queues the message for when it finishes ([Queued user messages](usage.md#queued-user-messages)).
 
 ## Providers
 

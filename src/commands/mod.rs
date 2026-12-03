@@ -2423,6 +2423,9 @@ pub struct Preprocessed {
     /// Absolute paths of image files referenced via `@path` (and any other
     /// image attachments the caller may merge in before the agent turn).
     pub images: Vec<PathBuf>,
+    /// `text` is a shell command typed after `!`, run as the user's own
+    /// `execute` call rather than sent to the model.
+    pub shell: bool,
 }
 
 impl Preprocessed {
@@ -2431,6 +2434,7 @@ impl Preprocessed {
         Self {
             text: text.into(),
             images: Vec::new(),
+            shell: false,
         }
     }
 }
@@ -2478,7 +2482,11 @@ pub fn expand_file_refs(input: &str, project_root: &Path) -> Preprocessed {
         }
         rest = &rest[token_end..];
     }
-    Preprocessed { text: out, images }
+    Preprocessed {
+        text: out,
+        images,
+        shell: false,
+    }
 }
 
 /// Result of expanding one `@` token.

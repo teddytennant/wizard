@@ -4128,15 +4128,27 @@ impl App {
             self.notice("the agent is rebuilding: try again in a moment");
             return None;
         }
-        let mut prepared =
-            crate::commands::preprocess(&input, &self.custom_commands, &self.project_root);
+        // `!cmd` runs `cmd` as a shell command of the user's own, and its
+        // output joins the conversation, as Claude Code's bash mode does.
+        let shell = input
+            .strip_prefix('!')
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let mut prepared = match shell {
+            Some(command) => crate::commands::Preprocessed {
+                shell: true,
+                ..crate::commands::Preprocessed::text_only(command)
+            },
+            None => crate::commands::preprocess(&input, &self.custom_commands, &self.project_root),
+        };
         // Merge staged paste attachments; prefer absolute unique paths.
         for path in self.pending_images.drain(..) {
-            if !prepared.images.iter().any(|p| p == &path) {
+            if !prepared.shell && !prepared.images.contains(&path) {
                 prepared.images.push(path);
             }
         }
-        if let Some(inbox) = self.steer.as_ref().filter(|_| prepared.images.is_empty()) {
+        let steerable = prepared.images.is_empty() && !prepared.shell;
+        if let Some(inbox) = self.steer.as_ref().filter(|_| steerable) {
             inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
             self.push_history(&input);
             self.clear_input();

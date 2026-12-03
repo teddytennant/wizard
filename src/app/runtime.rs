@@ -1456,8 +1456,11 @@ fn start_agent_turn(
     *interrupt_at = None;
     app.steer = Some(agent.inbox());
 
-    let prompt = prepared.text;
-    let images = prepared.images;
+    let crate::commands::Preprocessed {
+        text: prompt,
+        images,
+        shell,
+    } = prepared;
     // A goal loop arms `expected_goal_prompt` with the exact text of its next
     // turn (kickoff or rework). When that turn is the one starting, flag it so
     // its completion triggers the independent critic — and clear the arm, so a
@@ -1472,7 +1475,10 @@ fn start_agent_turn(
     // claim already open; anything else is a new request, so the round count
     // starts over.
     app.review_effects_mark = agent.effects();
-    if app.expected_review_rework.as_deref() == Some(prompt.as_str()) {
+    if shell {
+        // The user's own command: nothing for the completion review to judge.
+        app.review_request = None;
+    } else if app.expected_review_rework.as_deref() == Some(prompt.as_str()) {
         app.expected_review_rework = None;
     } else {
         app.review_request = Some(prompt.clone());
@@ -1496,10 +1502,14 @@ fn start_agent_turn(
         // and throwing all of that away to re-read the session file is a
         // strictly worse answer to "the renderer for one tool result had a
         // bug".
-        let outcome =
-            std::panic::AssertUnwindSafe(agent.run_turn_with_images(&prompt, images, agent_tx))
-                .catch_unwind()
-                .await;
+        let turn = async {
+            if shell {
+                agent.run_shell(&prompt, agent_tx).await
+            } else {
+                agent.run_turn_with_images(&prompt, images, agent_tx).await
+            }
+        };
+        let outcome = std::panic::AssertUnwindSafe(turn).catch_unwind().await;
         // run_turn ends with its own Done, failed or not. A panic sends
         // nothing, so make sure the UI unblocks.
         if let Some(message) = turn_failure(outcome) {

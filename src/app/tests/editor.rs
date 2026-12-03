@@ -1,4 +1,4 @@
-//! The composer's readline keys, pastes and Ctrl-C on a draft.
+//! The composer's readline keys, pastes, Ctrl-C on a draft and `!` commands.
 
 use super::*;
 
@@ -147,4 +147,64 @@ fn a_folded_paste_deletes_as_one() {
     assert_eq!(app.input, "[Pasted text #1]");
     press(&mut app, KeyCode::Backspace);
     assert!(app.input.is_empty());
+}
+
+#[test]
+fn a_bang_runs_a_shell_command_not_a_prompt() {
+    let mut app = typed("!ls -a");
+    let Some(AppAction::Submit(prepared)) = press(&mut app, KeyCode::Enter) else {
+        panic!("the command is submitted");
+    };
+    assert!(prepared.shell);
+    assert_eq!(prepared.text, "ls -a");
+    // A bang alone is just a message.
+    let mut app = typed("!");
+    let Some(AppAction::Submit(prepared)) = press(&mut app, KeyCode::Enter) else {
+        panic!("submitted");
+    };
+    assert!(!prepared.shell);
+}
+
+#[test]
+fn a_bang_during_a_turn_waits_its_turn() {
+    let mut app = typed("!git status");
+    app.status.busy = true;
+    assert!(press(&mut app, KeyCode::Enter).is_none());
+    let queued = app.message_queue.front().expect("queued");
+    assert!(queued.shell && queued.text == "git status");
+}
+
+#[test]
+fn a_bang_command_shows_its_output_in_the_compact_view() {
+    let mut app = app();
+    app.transcript.set_compact(true);
+    app.transcript.user("!ls".to_string(), Vec::new());
+    app.handle_agent_event(AgentEvent::ToolStarted {
+        name: "execute".to_string(),
+        args: serde_json::json!({ "command": "ls" }),
+    });
+    app.handle_agent_event(AgentEvent::ToolFinished {
+        name: "execute".to_string(),
+        output: crate::tools::ToolOutput::ok("main.rs"),
+    });
+    let shown = app.transcript.shown();
+    assert!(
+        shown
+            .iter()
+            .any(|(_, item)| matches!(item.as_ref(), TranscriptItem::Tool(_))),
+        "the card is drawn, not folded into a summary"
+    );
+}
+
+#[test]
+fn a_resumed_bang_command_reads_as_it_did_live() {
+    let mut app = app();
+    let record = "<bash-input>ls</bash-input>\n<bash-output>main.rs</bash-output>";
+    replay(&mut app, vec![crate::llm::ChatMessage::user(record)]);
+    let items: Vec<_> = app.transcript.iter().collect();
+    assert!(
+        matches!(items.as_slice(), [TranscriptItem::User { text, .. }, TranscriptItem::Tool(tool)]
+            if text == "!ls" && tool.output.as_ref().is_some_and(|o| o.content == "main.rs")),
+        "{items:?}"
+    );
 }

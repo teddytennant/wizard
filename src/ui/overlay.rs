@@ -74,7 +74,7 @@ pub(super) fn keys_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             "ctrl + c to interrupt, twice to quit".into(),
             hint("app:toggleTranscript", "ctrl+o", "for compact or full view"),
             hint("app:toggleTodos", "ctrl+t", "to open every turn"),
-            "/copy to copy the last reply".into(),
+            "! to run a shell command".into(),
         ],
         vec![
             hint("history:search", "ctrl+r", "to search history"),

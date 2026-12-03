@@ -131,6 +131,9 @@ Kitty, Ghostty, WezTerm, and iTerm2 (`TERM_PROGRAM`, or `TERM` containing
   kill, Ctrl-Y yanks the last kill. Shift+Enter, Alt+Enter, Ctrl-J and `\`
   then Enter break the line. A paste over 10 lines shows as
   `[Pasted text #1 +60 lines]`, deletes as one and is sent whole.
+- **`!cmd`** runs `cmd` as an `execute` call of your own, under the same
+  permission rules and hooks as the model's, and adds the command and its
+  output to the conversation.
 - **Shift+Tab** cycles genie → plan → omakase, and back. Sovereign and chat
   stay where `/mode` put them; Shift+Tab does not leave those. Inside a
   picker, Shift+Tab still moves the selection.

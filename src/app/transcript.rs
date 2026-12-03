@@ -522,7 +522,14 @@ impl TranscriptView {
                 activity.add(tool, stopped);
             }
         }
-        let open = anchor.is_some_and(|index| self.expanded.contains(&index));
+        // A `!cmd` was typed to see what it prints, so its card stays open.
+        let bang = start
+            .checked_sub(1)
+            .and_then(|at| items.get(at))
+            .is_some_and(
+                |item| matches!(item, TranscriptItem::User { text, .. } if text.starts_with('!')),
+            );
+        let open = bang || anchor.is_some_and(|index| self.expanded.contains(&index));
         let mut placed = false;
         for (offset, item) in items[start..end].iter().enumerate() {
             let index = start + offset;

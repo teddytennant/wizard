@@ -1908,6 +1908,20 @@ impl CallOutcome {
     }
 }
 
+/// How a `!` command and its output sit in the conversation.
+fn bash_record(command: &str, output: &str) -> String {
+    format!("<bash-input>{command}</bash-input>\n<bash-output>{output}</bash-output>")
+}
+
+/// The command and output of a message [`bash_record`] wrote, for a surface
+/// replaying the conversation.
+pub fn parse_bash_record(text: &str) -> Option<(&str, &str)> {
+    let (command, rest) = text
+        .strip_prefix("<bash-input>")?
+        .split_once("</bash-input>\n<bash-output>")?;
+    Some((command, rest.strip_suffix("</bash-output>")?))
+}
+
 /// The result body a tool's output feeds back as, with the error prefix the
 /// model keys off.
 pub(super) fn result_body(output: &ToolOutput) -> String {
@@ -2245,6 +2259,31 @@ impl Agent {
         // where a notice with no transcript in front of it belongs.
         self.bind_host(None);
         result
+    }
+
+    /// Run `command` the user typed after `!`: one `execute` call through the
+    /// same hooks and permission rules as the model's, shown like one, with no
+    /// model step. The command and its output go into the conversation as a
+    /// user message, the way Claude Code's bash mode records them, so the
+    /// next prompt can refer to them.
+    pub async fn run_shell(
+        &mut self,
+        command: &str,
+        events: mpsc::Sender<AgentEvent>,
+    ) -> Result<DoneReason> {
+        self.cancel.clear();
+        let call = ToolCall::new("execute", serde_json::json!({ "command": command }));
+        let sink = Sink::Turn(events.clone());
+        let outcome = TurnHost { agent: self }.dispatch(&call, &sink).await;
+        if let Some(output) = &outcome.output {
+            self.push(ChatMessage::user(bash_record(
+                command,
+                &result_body(output),
+            )));
+        }
+        let reason = outcome.done.unwrap_or(DoneReason::Completed);
+        emit(&events, AgentEvent::Done { reason }).await;
+        Ok(reason)
     }
 
     async fn turn_inner(
