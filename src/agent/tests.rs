@@ -12,6 +12,8 @@ use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
 
+mod long_runs;
+
 /// Temp project dir removed on drop.
 struct TempDir(PathBuf);
 
@@ -844,8 +846,10 @@ async fn empty_completions_are_retried_three_times() {
     assert_eq!(provider.requests.lock().unwrap().len(), 4);
 }
 
+/// A reply with nothing in it is not a finished task. It used to end the turn
+/// as `Completed`, and a headless run exited 0 on no answer at all.
 #[tokio::test]
-async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
+async fn an_empty_completion_that_stays_empty_fails_the_turn() {
     let (mut agent, provider, _tmp) = test_agent(vec![
         vec![final_chunk("")],
         vec![final_chunk("")],
@@ -854,14 +858,21 @@ async fn an_empty_completion_that_stays_empty_surfaces_a_notice() {
     ]);
 
     let (tx, mut rx) = mpsc::channel(64);
-    let reason = agent.run_turn("hi", tx).await.expect("turn ok");
-    assert_eq!(reason, DoneReason::Completed);
+    let err = agent
+        .run_turn("hi", tx)
+        .await
+        .expect_err("no answer is not an answer");
+    assert!(format!("{err:#}").contains("empty response"), "{err:#}");
 
     let (text, errors, _notices) = drain_events(&mut rx);
     assert!(text.is_empty());
-    assert!(
-        errors.iter().any(|e| e.contains("empty response")),
-        "visible notice emitted: {errors:?}"
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("empty response"))
+            .count(),
+        1,
+        "said once: {errors:?}"
     );
 
     assert_eq!(
@@ -2533,9 +2544,10 @@ async fn byte_threshold_compacts_between_steps_keeping_the_turn_tail() {
     for i in 0..13 {
         agent.history.push(ChatMessage::user(format!("filler {i}")));
     }
-    // Threshold just above the current size: crossed only once the 5k
-    // tool result lands, so the compaction must happen mid-turn.
-    let base: usize = agent.history.iter().map(|m| m.text().len()).sum();
+    // Threshold just above the current size (the system prompt is not part
+    // of the measure): crossed only once the 5k tool result lands, so the
+    // compaction must happen mid-turn.
+    let base: usize = agent.history[1..].iter().map(|m| m.text().len()).sum();
     agent.config.compact_threshold_bytes = base + 1_000;
 
     let (tx, _rx) = mpsc::channel(256);
@@ -3478,7 +3490,8 @@ async fn a_transient_stream_failure_emits_stream_retrying_then_recovers() {
 #[tokio::test]
 async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     // The summarization call streams an empty reply, which counts as a
-    // summary failure — the middle span is dropped instead.
+    // summary failure — the middle span is dropped instead, and a note in its
+    // place says so.
     let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("")]]);
     let extra = KEEP_RECENT + 5;
     for i in 0..extra {
@@ -3496,13 +3509,16 @@ async fn a_failed_summary_falls_back_to_truncating_the_middle() {
     }
     assert!(outcome.describe().contains("truncation"));
 
-    assert_eq!(agent.history.len(), 1 + KEEP_RECENT);
+    assert_eq!(agent.history.len(), 2 + KEEP_RECENT);
+    let note = agent.history[1].text();
     assert!(
-        agent
-            .history
-            .iter()
-            .all(|m| !m.text().contains("[Compacted progress summary]")),
-        "no summary note on the fallback path"
+        note.starts_with(
+            "[Compacted progress summary]\n[No summary could be written (empty summary)"
+        ) && note.contains(&format!(
+            "{} earlier messages were dropped",
+            before - 1 - KEEP_RECENT
+        )),
+        "the fallback path marks what it dropped: {note}"
     );
     assert_eq!(agent.history[0].role, Role::System);
     assert_eq!(
@@ -3523,9 +3539,10 @@ async fn rolling_summarization_chains_oversized_spans_through_chunk_summaries() 
         vec![final_chunk("summary of part one")],
         vec![final_chunk("summary of everything")],
     ]);
-    // One middle message larger than a single summarization chunk, made of
-    // multibyte characters so the split must respect char boundaries.
-    agent.history.push(ChatMessage::user("é".repeat(15_000)));
+    // One middle message larger than a single summarization chunk (the byte
+    // ceiling, with no window known), made of multibyte characters so the
+    // split must respect char boundaries.
+    agent.history.push(ChatMessage::user("é".repeat(30_000)));
     for i in 0..KEEP_RECENT {
         agent.history.push(ChatMessage::user(format!("tail {i}")));
     }
@@ -4878,3 +4895,5 @@ async fn genie_routes_skills_only_and_chat_is_never_routed() {
             .starts_with(prompts::GENIE_SYSTEM_PROMPT)
     );
 }
+
+mod context_limits;

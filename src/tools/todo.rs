@@ -91,6 +91,24 @@ pub fn summary_line(items: &[TodoItem]) -> String {
     }
 }
 
+/// The list as the last `todo` write in `history` left it.
+///
+/// The list lives in memory, so a resumed session used to start with an empty
+/// one while its transcript still showed the plan. Empty when the history
+/// holds no write, which includes one that a compaction has since summarized.
+pub fn last_written(history: &[crate::llm::ChatMessage]) -> TodoList {
+    history
+        .iter()
+        .rev()
+        .flat_map(|message| message.tool_calls().into_iter().rev())
+        .filter(|call| call.function.name == TODO_TOOL_NAME)
+        .find_map(|call| {
+            let args = crate::agent::normalize_args(&call.function.arguments);
+            serde_json::from_value(args.get("items")?.clone()).ok()
+        })
+        .unwrap_or_default()
+}
+
 /// What a `todo` call does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

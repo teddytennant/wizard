@@ -136,7 +136,7 @@ All of that ships with the `provider-llamacpp` plugin, because all of it is llam
 
 A turn runs until the model stops calling tools. `max_steps = 0` (the default) puts no ceiling on that; a positive `max_steps` caps the round trips. A turn is also bounded by a user interrupt or the sovereign loop-control file, the `--max-hours` limit, and the circuit breaker after repeated identical failures.
 
-Sessions append to `~/.wizard/sessions/<timestamp>.jsonl` after each turn. Auto-compaction and the agent's native `compact` tool shrink in-memory history while leaving the JSONL intact (the progress note is also appended as a system note). See [Agent-managed context](usage.md#agent-managed-context).
+Sessions append to `~/.wizard/sessions/<timestamp>.jsonl` after each turn. Auto-compaction and the agent's native `compact` tool shrink in-memory history while leaving the JSONL intact. The progress note is appended as a system note with a `keeps` count of the messages still in context behind it, and a resume loads from the last such note; readers that do not know the field load the whole file. See [Agent-managed context](usage.md#agent-managed-context).
 
 Genie is the interactive TUI personality. Sovereign is headless autonomy for one task. Continuous (`--continuous`) is perpetual sovereign: durable mission under `<project>/.wizard/mission.toml`, sleep-and-wake on provider blips, context compaction, and re-exec after evolve. Details in [modes.md](modes.md).
 

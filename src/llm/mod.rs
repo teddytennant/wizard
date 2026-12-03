@@ -640,39 +640,73 @@ impl ProviderError {
     /// failure with a *mechanical* remedy — compact the history and send
     /// again — so a caller that can drive compaction needs to tell it apart
     /// from a 400 that means the request was malformed, and the only place the
-    /// distinction survives is the body text.
+    /// distinction survives is the body text ([`says_context_overflow`]).
+    /// Anything unrecognized reads as `false`, so a caller that acts on this
+    /// fails towards reporting the error rather than towards compacting a
+    /// history that was never the problem.
     ///
-    /// Matched on a lowercased substring of the message, which already carries
-    /// the API's own body (see [`ProviderError::http`]'s callers). The
-    /// spellings are the ones the four wire shapes in this tree actually
-    /// return; anything unrecognized reads as `false`, so a caller that acts
-    /// on this fails towards reporting the error rather than towards
-    /// compacting a history that was never the problem.
+    /// A 413 needs no body: the status itself says the request is too large.
+    /// An overflow reported inside a 200 stream is typed as a 400 by the
+    /// adapter that decodes it, so it lands here too.
     ///
-    /// Nothing in `src/llm` consumes this: it is the typed half of a fix whose
-    /// other half (compact, then retry the turn) lives in the agent loop.
+    /// The agent loop is the consumer: it compacts and sends the step again
+    /// (`recover_overflow` in `agent/turn.rs`).
     pub fn is_context_overflow(&self) -> bool {
-        if self.status != Some(400) && self.status != Some(413) {
-            return false;
+        match self.status {
+            Some(413) => true,
+            Some(400) => says_context_overflow(&self.message),
+            _ => false,
         }
-        let message = self.message.to_ascii_lowercase();
-        [
-            // OpenAI and the compatible endpoints, including the error `code`
-            // that rides in the JSON body verbatim.
-            "context_length_exceeded",
-            "maximum context length",
-            // Anthropic: "prompt is too long: 213000 tokens > 200000 maximum".
-            "prompt is too long",
-            // xAI / Grok, and the Responses API's own spelling.
-            "model_context_window_exceeded",
-            "context window",
-            // llama.cpp and Ollama in front of a fixed `num_ctx`.
-            "exceeds the available context",
-            "exceed context window",
-        ]
-        .iter()
-        .any(|needle| message.contains(needle))
     }
+}
+
+/// Whether a provider's error text says the prompt does not fit the model's
+/// context window. A case-insensitive substring match on the phrases the
+/// endpoints Wizard is pointed at really send:
+///
+/// - OpenAI chat, Azure, OpenRouter, vLLM, DeepSeek, Mistral, Fireworks: "This
+///   model's maximum context length is 128000 tokens. However, your messages
+///   resulted in 130075 tokens", with `"code": "context_length_exceeded"`
+///   (Groq and Cerebras send the code with other wording).
+/// - OpenAI Responses and the ChatGPT backend: "Your input exceeds the context
+///   window of this model."
+/// - Anthropic: "prompt is too long: 213462 tokens > 200000 maximum", and
+///   "input length and `max_tokens` exceed context limit: 188240 + 21333 >
+///   200000".
+/// - xAI: "This model's maximum prompt length is 131072 but the request
+///   contains 537812 tokens."
+/// - Gemini's OpenAI endpoint: "The input token count (1196265) exceeds the
+///   maximum number of tokens allowed (1048575)".
+/// - llama.cpp: "the request exceeds the available context size, try
+///   increasing it". LM Studio: "... is greater than the context length".
+///   Ollama: "prompt too long; exceeded max context length by 4 tokens".
+///
+/// Not matched, on purpose: "max_tokens is too large" (the output ceiling, a
+/// different fix), and rate limits that mention tokens per minute.
+pub(crate) fn says_context_overflow(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "model_context_window_exceeded",
+        "prompt is too long",
+        "exceed context limit",
+        "maximum prompt length",
+        "exceeds the maximum number of tokens",
+        "exceeds the available context",
+        "greater than the context length",
+        "exceeded max context length",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// Whether `err` is a provider refusing the prompt as too long
+/// ([`ProviderError::is_context_overflow`]).
+pub fn error_is_context_overflow(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ProviderError>()
+        .is_some_and(ProviderError::is_context_overflow)
 }
 
 /// The typed failure for a response stream that stopped before the provider
@@ -2783,6 +2817,19 @@ mod tests {
             "prompt is too long: 213000 tokens > 200000 maximum",
             "MODEL_CONTEXT_WINDOW_EXCEEDED",
             "the request exceeds the available context size",
+            // The Responses API and the ChatGPT backend.
+            "Your input exceeds the context window of this model. Please adjust your input and try again.",
+            // Anthropic, when the input fits but leaves no room for `max_tokens`.
+            "input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, decrease input length or `max_tokens` and try again",
+            // xAI.
+            "{\"code\":\"Client specified an invalid argument\",\"error\":\"This model's maximum prompt length is 131072 but the request contains 537812 tokens.\"}",
+            // Gemini's OpenAI endpoint.
+            "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).",
+            // Groq and Cerebras: other wording, the same code.
+            "{\"error\":{\"message\":\"Please reduce the length of the messages or completion.\",\"code\":\"context_length_exceeded\"}}",
+            // LM Studio and Ollama.
+            "The number of tokens to keep from the initial prompt is greater than the context length",
+            "prompt too long; exceeded max context length by 4 tokens",
         ] {
             let err = ProviderError::http(400, body);
             assert!(err.is_context_overflow(), "{body}");
@@ -2791,8 +2838,9 @@ mod tests {
                 "still permanent: the same prompt cannot fit on a second try"
             );
         }
-        // A 413 is how a couple of gateways spell the same thing.
+        // A 413 says the request is too large whatever the body is.
         assert!(ProviderError::http(413, "prompt is too long: 9 > 8").is_context_overflow());
+        assert!(ProviderError::http(413, "Request Entity Too Large").is_context_overflow());
 
         // Every other 400, and every status that is not a 400 at all. Nothing
         // here may read as an overflow: a caller acting on this compacts the
@@ -2801,8 +2849,19 @@ mod tests {
         for (status, body) in [
             (400, "invalid value for 'temperature'"),
             (400, "unknown tool 'execute'"),
+            // The output ceiling is a different limit with a different fix.
+            (
+                400,
+                "max_tokens is too large: 100000. This model supports at most 16384 completion tokens",
+            ),
+            (400, "Invalid 'messages[3].content': string too long"),
+            (400, "tool_use ids were found without tool_result blocks"),
             (401, "prompt is too long"),
             (429, "maximum context length"),
+            (
+                429,
+                "Rate limit reached on tokens per minute (TPM): Limit 6000, Requested 9000",
+            ),
             (500, "context_length_exceeded"),
         ] {
             assert!(
@@ -2811,6 +2870,14 @@ mod tests {
             );
         }
         assert!(!ProviderError::transport("connection reset").is_context_overflow());
+
+        // Through an `anyhow` chain with context on top, as the loop sees it.
+        let wrapped = anyhow::Error::new(ProviderError::http(400, "prompt is too long"))
+            .context("starting chat completion");
+        assert!(error_is_context_overflow(&wrapped));
+        assert!(!error_is_context_overflow(&anyhow::anyhow!(
+            "prompt is too long"
+        )));
     }
 
     /// A stream that stopped before the provider said it was finished is

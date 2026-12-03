@@ -555,6 +555,10 @@ const REVIEW_MAX_STEPS: u32 = 24;
 /// prompt was not going to find.
 pub const REVIEW_MAX_ROUNDS: u32 = 1;
 
+/// Exit code of a one-shot run whose review said FAIL and was never answered
+/// by a PASS: the rework changed nothing, or the second look still failed.
+pub const EXIT_REVIEW_FAILED: i32 = 6;
+
 /// Seconds of the run's own deadline that must be left for a review to start.
 ///
 /// The review runs a model call and then some commands, and a review that is

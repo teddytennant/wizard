@@ -24,6 +24,8 @@ mod claude_subcommands;
 mod cli;
 mod cloud_equivalents;
 mod headless_shapes;
+#[cfg(target_os = "linux")]
+mod long_runs;
 #[cfg(feature = "mesh")]
 mod mesh_quic;
 mod print_streams;

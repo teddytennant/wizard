@@ -1610,8 +1610,8 @@ mod tests {
         let ended = repeat_program("local = = =", IDENTICAL_FAULT_TRIP + 2).await;
         assert_eq!(
             ended.len(),
-            IDENTICAL_FAULT_TRIP as usize,
-            "the identical-fault breaker ends it at {IDENTICAL_FAULT_TRIP}: {ended:?}"
+            IDENTICAL_FAULT_TRIP as usize + 1,
+            "the identical-fault breaker warns at {IDENTICAL_FAULT_TRIP} and ends it next: {ended:?}"
         );
         assert_eq!(
             ended.last().copied().flatten(),

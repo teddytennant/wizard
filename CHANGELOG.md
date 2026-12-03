@@ -31,8 +31,26 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- A full context no longer ends a run. When the provider refuses a prompt as too long, Wizard compacts and sends the step again, up to three times, and stops with a clear error only if compaction cannot make the prompt smaller. Before, the run died on the HTTP 400, `--resume` hit the same error, and `--continuous` gave up after five failed cycles. Overflows reported inside a response stream are recognized too, where they used to be retried six times as server errors.
+- Compaction keeps what you asked for. Your messages are repeated word for word in the note (within a size limit, with a mark where something was cut), the todo list is restated, and a summary call that fails is retried and then replaced by a line saying how many messages were dropped. Before, one 429 on the summary call silently erased the task and the todo list.
+- `--resume` continues from the last compaction instead of loading everything compaction had removed. The session file still holds every message; compaction notes gain a `keeps` count that older versions ignore.
+- A model with an unknown context window no longer compacts on every step: the byte threshold stopped counting the system prompt, which was larger than the threshold by itself.
+- One compaction pass is one summary call when the span fits half the window, where it took a call per 20,000 characters.
 - A signed-out Claude Code or a rejected key ends the run with the reason. Before, Wizard kept retrying it like an outage.
 - `--provider claude` uses the model saved on your `claude-code` provider. Before, it always ran `sonnet`.
+- Ctrl-C and SIGTERM stop a headless run within a few seconds whatever it is doing. With a request pending they did nothing for as long as the provider stayed silent. The command in flight is killed with everything it started, its call is saved with a result, and a one-shot run exits 130 or 143. A second Ctrl-C exits at once.
+- `--max-hours` is enforced inside a command, a subagent and a retry wait, not only between steps. A subagent stopped by a deadline hands back the last thing it reported.
+- A headless sovereign run, or any headless run given `--max-hours`, waits out a provider outage or a rate limit, up to the deadline or 12 hours, instead of ending after six retries. A bad key, an unknown model and a bad request still fail at once. A plain `--print` and a chat give up as before.
+- A tripped tool breaker no longer ends every later cycle of a `--continuous` run on its first failing command.
+- A model that returns nothing is an error (exit 1), not a completed run.
+- A completion review that said `FAIL` is looked at once more after the rework. If it still fails, or the rework changed nothing, a one-shot run exits 6 instead of 0.
+- Background commands a headless run started are killed, and waited for, before it exits, and the model is told once if it finishes while one is still running. A service started with `nohup ... &` is left alone.
+- A tool call that kept returning the same result was never noticed unless it failed. The model is now told, and further identical calls are slowed down. The run is never ended for it.
+- A failed tool call tells the model why. A subagent that died on a 401 used to report only `tool 'spawn_subagent' failed`.
+- After a kill, a resumed session no longer tells the model the interrupted command "was not executed", and it gets its todo list back.
+- The scheduler does not start an entry while its previous run is still going.
+- The tool breaker no longer ends a run that keeps trying new things. Eight failures in a row with a new command and a new error each time, like a proof or compile loop, used to end it; now only a repeated command or a repeated error counts. A run about to be stopped is warned first and asked to save its notes.
+- The time budget's late note no longer names an output path that cannot be created here, such as `/code/train.py` from an example on a host whose root is read-only.
 
 ## [2026.11.27] - 2026-11-27
 

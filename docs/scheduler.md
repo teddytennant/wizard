@@ -119,7 +119,9 @@ stale). Each pass (at least once a minute) it:
 3. Fires every due entry: `current_exe()` spawned as
    `wizard --mode sovereign -p "<prompt>" --cwd <cwd> [--max-hours H]`
    (`--continuous` for `mode = "continuous"`). Entries due at the same time
-   all spawn concurrently; runs are never serialized.
+   all spawn concurrently; runs are never serialized. An entry whose previous
+   run is still going is skipped for that occurrence, with a `skipped` line
+   in the log.
 4. Sleeps until the next fire, floored at 1 s and capped at 60 s.
 
 Semantics worth knowing:

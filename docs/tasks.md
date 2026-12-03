@@ -38,7 +38,7 @@ The command is spawned detached and registered as a background task; the call re
 
 ```
 Background task #N started: <command>
-You will be notified when it finishes; use task_output to inspect it or task_kill to stop it.
+You will be notified when it finishes; use task_output to inspect it or task_kill to stop it. It is killed if it runs longer than 30 minutes.
 ```
 
 The agent keeps working while the task runs.
@@ -46,7 +46,7 @@ The agent keeps working while the task runs.
 ## Lifecycle
 
 - Each task captures combined stdout/stderr into a per-task buffer capped at ~200 KB; once output exceeds the cap, only the most recent tail is kept
-- Background tasks are killed after **30 minutes**; the status reflects the timeout
+- Background tasks are killed after **30 minutes**; the status reflects the timeout. The model is told the limit when a task starts and when a foreground command is moved to the background
 - At the top of every agent step (and every `--continuous` cycle), finished tasks are reported to the model exactly once, as a history note like:
 
   ```
@@ -54,8 +54,8 @@ The agent keeps working while the task runs.
   <last ~2 KB of output>
   ```
 
-- The TUI, the `text` headless format, and `stream-json` (a `task_finished` line) each report a finished task; the `json` format does not; it only carries the run summary
-- All still-running tasks are killed when the agent shuts down
+- The TUI, the `text` headless format, and `stream-json` (a `task_finished` line) each report a finished task; the `json` format does not, it only carries the run summary
+- All still-running tasks are killed when the agent shuts down, with everything they started. A headless run waits for that before it exits, and tells the model once if it tries to finish while a task is still running. A service started inside a foreground command with `nohup <cmd> > log 2>&1 &` is not a task and is left alone
 
 The spawn still flows through the regular tool dispatch pipeline, so `pre_tool_use`/`post_tool_use` hooks apply to it like any other `execute` call.
 
