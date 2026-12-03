@@ -218,13 +218,23 @@ and can come later without changing the wiring above.
 
 ## Other ACP clients
 
-Editors are the common case. Any client that speaks ACP over stdio can drive
-the same `wizard acp` process. One documented layout is **[Buzz](buzz.md)**
-(Block's human+agent workspace): `buzz-acp` or Buzz Desktop spawns
-`wizard acp` on @mention, and the agent talks back to the room with
-`buzz-cli`. Both of those are Buzz's own binaries — this repo ships only the
-harness JSON and a room skill under `contrib/`, no Buzz code. See
-[Buzz](buzz.md).
+Any client that speaks ACP over stdio can drive `wizard acp`.
+
+### Buzz
+
+[Buzz](https://github.com/block/buzz) is a Nostr-relay workspace where people and agents share rooms. Its `buzz-acp` bridge (or Buzz Desktop) spawns `wizard acp` when the agent is @mentioned, and the agent posts back by running Buzz's `buzz` CLI, which has to be on `PATH`. Give the agent its own keypair, registered as a relay member; Buzz's README covers minting one.
+
+Headless, with `buzz-acp`:
+
+```bash
+export BUZZ_PRIVATE_KEY="nsec1..."            # the agent's secret
+export BUZZ_RELAY_URL="ws://localhost:3000"
+export BUZZ_ACP_AGENT_COMMAND="wizard"
+export BUZZ_ACP_AGENT_ARGS="acp"
+buzz-acp --respond-to anyone
+```
+
+In Buzz Desktop, add Wizard as a custom harness with [`contrib/buzz-harness-wizard.json`](../contrib/buzz-harness-wizard.json). [`contrib/buzz-room-skill.md`](../contrib/buzz-room-skill.md) is a skill that tells the agent to answer in the room with `buzz`; copy it to `~/.wizard/skills/buzz-room/SKILL.md`. Its `when_env` line keeps it out of sessions where the Buzz variables are unset. This repo ships no Buzz code, only those two files.
 
 ## Build
 
