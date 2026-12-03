@@ -3,6 +3,7 @@
 //! A server entry is a command to run, so a `.mcp.json` that arrives with a
 //! `git clone` is held back until the project is trusted: the same decision
 //! `crate::trust` records for the project's hooks, or `WIZARD_TRUST_PROJECT`.
+//! The file is part of what that decision covers, so editing it asks again.
 //! Plugin servers come from something the user installed or named with
 //! `--plugin-dir`, so they load.
 
@@ -48,9 +49,14 @@ fn cli_servers() -> (Vec<McpServerConfig>, Vec<String>) {
     (servers, unsupported)
 }
 
+/// The same decision that runs the project's hooks: approved with this
+/// `.mcp.json` as it is now, or [`crate::trust::TRUST_ENV`] for a project
+/// nobody has said no to.
 pub(crate) fn project_trusted(project_root: &Path) -> bool {
-    crate::trust::status(project_root) == crate::trust::Status::Trusted
-        || std::env::var_os(crate::trust::TRUST_ENV).is_some_and(|v| !v.is_empty())
+    matches!(
+        crate::trust::gate(project_root),
+        crate::trust::Gate::Allowed(_)
+    )
 }
 
 fn read_json(path: &Path) -> Option<Value> {

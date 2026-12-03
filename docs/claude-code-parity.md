@@ -862,10 +862,12 @@ shadows the user's.
 
 `.mcp.json` entries are commands to run, and the file arrives with a `git clone`. They connect only when the
 project has a recorded yes in `~/.wizard/trusted_projects` (the same decision the project's hooks wait on) or
-`WIZARD_TRUST_PROJECT` is set, or the user's own settings approve them (`enableAllProjectMcpServers`, or the
+`WIZARD_TRUST_PROJECT` is set and nobody has said no, or the user's own settings approve them (`enableAllProjectMcpServers`, or the
 name in `enabledMcpjsonServers`, in `~/.claude/settings.json` or the project's `.claude/settings.local.json`;
 `disabledMcpjsonServers` always wins). `/mcp` lists the ones waiting, and where each loaded server came from.
 Servers from plugins, `--mcp-config`, `~/.claude.json` and `wizard mcp add` load, since the user named them.
+`.mcp.json` is part of what the decision covers: starting Wizard in a terminal asks once, listing each server
+as the command it would run, and editing the file asks again.
 `wizard mcp reset-project-choices` forgets the project's decision.
 
 ### Not covered
