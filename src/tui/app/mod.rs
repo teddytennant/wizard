@@ -536,7 +536,7 @@ pub struct App {
     /// Working turns spent on the goal so far.
     pub goal_rounds: u32,
     /// The exact next prompt that counts as a goal turn (the kickoff or a
-    /// rework). When [`start_agent_turn`](crate::tui::app::runtime) starts a turn on
+    /// rework). When the main loop starts a turn on
     /// this prompt it flags the turn as a goal turn and clears this. Matching on
     /// the text keeps a user's own message, queued ahead, from being mistaken
     /// for a goal turn.

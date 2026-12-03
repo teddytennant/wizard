@@ -1,7 +1,6 @@
 //! Genie-mode entry point: the terminal event loop that drives [`App`],
 //! starts agent turns, and drains queued messages and agent commands.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -82,7 +81,7 @@ pub async fn run_tui(
     // `-c` and a bare `--resume` reopen the latest session; it is drawn like
     // one named by id. A fresh session has nothing to draw.
     let resumed = !matches!(resume, SessionTarget::Fresh);
-    let mut client = startup_client(&mut config).await?;
+    let client = startup_client(&mut config).await?;
     // A cloud provider's health probe was skipped at startup (it would block the
     // first paint); run_tui runs it in the background below. Local providers
     // already proved themselves in startup_client (and loaded the model).
@@ -117,7 +116,7 @@ pub async fn run_tui(
     let trust_refusal = crate::platform::trust::preflight(&project_root);
     crate::ext::pi::found::preflight(&project_root);
 
-    let mut skills = load_skill_roots();
+    let skills = load_skill_roots();
 
     let mcp_path = Config::mcp_config_path()?;
     // Start with no MCP servers connected. Connecting them means spawning stdio
@@ -143,15 +142,10 @@ pub async fn run_tui(
     );
     // Seed so `/btw` and `/fork` work before any turn has run (system prompt
     // alone is enough context for a factual aside or a first side quest).
-    let mut side_question_snapshot: Option<SideQuestionContext> = agent_slot
+    let side_question_snapshot: Option<SideQuestionContext> = agent_slot
         .as_ref()
         .map(|agent| agent.side_question_context());
-    let mut fork_snapshot: Option<ForkContext> =
-        agent_slot.as_ref().map(|agent| agent.fork_context());
-    // When no turn is in flight, fork progress still needs a live channel so
-    // the subagent rail can open panes. The collector below forwards into the
-    // main event loop; recreated whenever the previous one ends.
-    let mut idle_fork_tx: Option<mpsc::Sender<AgentEvent>> = None;
+    let fork_snapshot: Option<ForkContext> = agent_slot.as_ref().map(|agent| agent.fork_context());
     // `--plan` / `plan_first = true`: the session starts in plan mode (the
     // App mirror is set from the same config in App::new below).
     if (config.plan_first || handed_plan)
@@ -171,14 +165,6 @@ pub async fn run_tui(
     {
         agent.set_omakase(true);
     }
-    let mut agent_task: Option<JoinHandle<Agent>> = None;
-    // The running turn's cooperative cancel handle, cloned off the agent before
-    // it moved into `agent_task` — which is the only moment it can be had, and
-    // the reason it is kept here rather than reached for on Ctrl-C.
-    let mut agent_cancel: Option<CancelHandle> = None;
-    // When the cooperative interrupt gives up and the task is aborted instead.
-    // `Some` only between a Ctrl-C and the turn actually stopping.
-    let mut interrupt_at: Option<Instant> = None;
 
     // Genie-mode max_steps as configured, used when switching back from
     // sovereign in-session.
@@ -350,7 +336,7 @@ pub async fn run_tui(
     }
     tracing::debug!("terminal images: {:?}", app.images.borrow());
 
-    let mut events = EventLoop::new(Duration::from_millis(100));
+    let events = EventLoop::new(Duration::from_millis(100));
     super::term::send_signals_to(events.sender());
     // A pi extension's `pi.sendUserMessage` becomes the next queued message.
     {
@@ -503,12 +489,28 @@ pub async fn run_tui(
     let mut draw_faults = DrawFaults::new();
     let mut watchdog = TerminalWatchdog::new();
     let mut program_status = super::program_status::Reporter::new();
-    // Consecutive background rebuilds that came back empty-handed. Reset on
-    // the first one that produces an agent.
-    let mut failed_rebuilds: u32 = 0;
     // SIGTERM or SIGHUP, which ends the session and sets the exit code.
     let mut signalled: Option<i32> = None;
 
+    let mut session = Session {
+        app,
+        events,
+        client,
+        agent_slot,
+        agent_task: None,
+        agent_cancel: None,
+        interrupt_at: None,
+        side_question_snapshot,
+        fork_snapshot,
+        idle_fork_tx: None,
+        manager,
+        skills,
+        project_root,
+        mcp_path,
+        genie_max_steps,
+        failed_rebuilds: 0,
+    };
+    let s = &mut session;
     loop {
         // A panic on a spawned task runs the process-wide hook in `main`,
         // which restores the terminal — correctly, because it cannot know the
@@ -520,7 +522,7 @@ pub async fn run_tui(
                 Ok(fresh) => {
                     terminal = fresh;
                     let _ = terminal.clear();
-                    app.notice(
+                    s.app.notice(
                         "the terminal was reset by a background failure: display restored \
                          (see the session log for the panic)",
                     );
@@ -530,8 +532,8 @@ pub async fn run_tui(
         }
 
         // Draw only when the screen would change. An idle tick draws nothing.
-        if std::mem::take(&mut app.stale) || app.animating() {
-            if let Err(err) = present(&mut terminal, |frame| crate::tui::ui::draw(frame, &app)) {
+        if std::mem::take(&mut s.app.stale) || s.app.animating() {
+            if let Err(err) = present(&mut terminal, |frame| crate::tui::ui::draw(frame, &s.app)) {
                 if draw_faults.failed() {
                     return Err(
                         anyhow::Error::new(err).context("the terminal stopped accepting frames")
@@ -542,843 +544,89 @@ pub async fn run_tui(
                 if draw_faults.consecutive() == 1 {
                     tracing::warn!("frame not drawn: {err}");
                 }
-                app.stale = true;
+                s.app.stale = true;
             } else {
                 draw_faults.succeeded();
             }
-            program_status.sync(&app, &mut std::io::stdout());
+            program_status.sync(&s.app, &mut std::io::stdout());
         }
 
         // Refresh this session's heartbeat so other dashboards see it live.
         if last_heartbeat.elapsed() >= Duration::from_secs(3) {
-            session_registry::write(&app.session_record());
+            session_registry::write(&s.app.session_record());
             last_heartbeat = Instant::now();
         }
 
-        let Some(event) = events.next().await else {
+        let Some(event) = s.events.next().await else {
             break;
         };
         if let Event::Signal(signo) = event {
             signalled = Some(signo);
             break;
         }
-        app.stale |= !matches!(event, Event::Tick);
-
-        // Resize before anything else, and paint the new size in the same
-        // update that clears the old one. Waiting for the next tick left a
-        // torn frame in tmux for as long as nothing else arrived.
-        if let Event::Resize(cols, rows) = event {
-            if let Some(area) = resize_rect(cols, rows) {
-                let _ = present_resized(&mut terminal, area, |frame| {
-                    crate::tui::ui::draw(frame, &app)
-                });
-            }
-            continue;
-        }
-
-        // A background rebuild finished: restore the agent into the slot.
-        if let Event::AgentRebuilt(rebuild) = event {
-            let rebuild = *rebuild;
-            app.rebuilding = None;
-            let was_compacting = app.compacting;
-            let restored_agent = rebuild.agent.is_some();
-            app.compacting = false;
-            if let Some(model) = rebuild.model.clone() {
-                if rebuild.pin_model {
-                    // `/model` and the picker are a choice, so the provider
-                    // stops following the newest flagship until the next one.
-                    app.config.pin_active_model(&model);
-                    if let Err(err) = app.save_config() {
-                        app.notice(format!("could not save the model choice: {err:#}"));
-                    }
-                } else {
-                    app.config.model = model.clone();
-                }
-                app.status.model = model;
-            }
-            if let Some(mut agent) = rebuild.agent {
-                // A rebuilt agent starts with plan mode off; restore the
-                // session's setting.
-                if app.plan_mode {
-                    agent.set_plan_mode(true);
-                }
-                restore_ultra(&app, &mut agent);
-                // A rebuild brings a fresh tool context, so the old registry
-                // handle is dead — re-point the rail at the live one.
-                app.subagents = Some(agent.subagent_registry());
-                // After /compact the history shrank: refresh the context
-                // meter to the post-compact estimate (last_prompt was cleared
-                // so context_tokens() falls back to a char/4 estimate of the
-                // remaining history) instead of leaving the pre-compact size.
-                if was_compacting {
-                    app.status.context_tokens = agent.context_tokens();
-                }
-                // Fresh agent owns the conversation again; any mid-turn
-                // snapshot is stale.
-                side_question_snapshot = Some(agent.side_question_context());
-                fork_snapshot = Some(agent.fork_context());
-                agent_slot = Some(agent);
-            }
-            if was_compacting && restored_agent && app.compact_before > 0 {
-                let after = app.status.context_tokens;
-                app.notice(format!(
-                    "compacted {} → {}",
-                    crate::tui::ui::fmt_tokens(app.compact_before),
-                    crate::tui::ui::fmt_tokens(after),
-                ));
-            } else {
-                app.notice(rebuild.notice);
-            }
-            // An empty agent slot is invisible: the composer still accepts
-            // text, `drain_message_queue` still declines to start a turn, and
-            // the session is over without ever saying so. Try again from the
-            // session file, and when that stops working say plainly what the
-            // state is instead of retrying into the void.
-            match rebuild_recovery(agent_slot.is_some(), failed_rebuilds + 1) {
-                RebuildRecovery::Idle => failed_rebuilds = 0,
-                RebuildRecovery::Retry => {
-                    failed_rebuilds += 1;
-                    spawn_session_rebuild(
-                        &mut app,
-                        &client,
-                        &skills,
-                        &project_root,
-                        &manager,
-                        events.sender(),
-                        "agent restored",
-                    );
-                }
-                RebuildRecovery::GiveUp => {
-                    failed_rebuilds += 1;
-                    app.notice(
-                        "error: the agent could not be rebuilt; this session cannot run \
-                         another turn; /quit and relaunch",
-                    );
-                }
-            }
-            // A `/model` in the queue triggered this rebuild and deferred the
-            // rest of the queued commands; drain them now the agent is back.
-            drain_agent_commands(
-                &mut app,
-                &mut client,
-                &mut agent_slot,
-                &manager,
-                &mut skills,
-                &project_root,
-                &mcp_path,
-                genie_max_steps,
-                &events,
-            )
-            .await;
-            // Then any user prompts that were typed mid-turn.
-            drain_message_queue(
-                &mut app,
-                &mut agent_slot,
-                &mut agent_task,
-                &mut agent_cancel,
-                &mut interrupt_at,
-                &mut side_question_snapshot,
-                &mut fork_snapshot,
-                &mut idle_fork_tx,
-                &events,
-            );
-            continue;
-        }
-
-        if let Event::BtwFinished = event {
-            app.btw_inflight = false;
-            continue;
-        }
-
-        // A background `/plugins` install or remove finished: say what it
-        // did, and reload skills and commands so they are usable at once.
-        if let Event::PluginsChanged(report) = event {
-            CommandContext {
-                app: &mut app,
-                client: &mut client,
-                agent_slot: &mut agent_slot,
-                manager: &manager,
-                skills: &mut skills,
-                project_root: &project_root,
-                mcp_path: &mcp_path,
-                genie_max_steps,
-                events: &events,
-            }
-            .plugins_changed(report);
-            continue;
-        }
-
-        // The independent goal critic returned its verdict on a stopped turn.
-        // `ACHIEVED` ends the loop; `NOT ACHIEVED` queues a turn carrying the
-        // critic's feedback (drained below). The verdict summary was already
-        // shown as a notice by the critic task.
-        if let Event::GoalCritiqued {
-            epoch,
-            ran,
-            verdict,
-        } = event
-        {
-            use crate::agent::critic;
-            // The user stopped or replaced the loop while the critic was out.
-            if epoch != app.goal_epoch {
-                continue;
-            }
-            app.goal_inflight = false;
-            app.goal_critic = None;
-            app.goal_critic_failures = if ran {
-                0
-            } else {
-                app.goal_critic_failures.saturating_add(1)
-            };
-            if let Some(goal) = app.active_goal.clone() {
-                app.note_critique(&verdict.summary());
-                match critic::plan_after_critique(
-                    &goal,
-                    &verdict,
-                    app.goal_idle_turns,
-                    app.goal_critic_failures,
-                ) {
-                    critic::GoalOutcome::Achieved => app.finish_goal_loop(),
-                    critic::GoalOutcome::Rework(prompt) => app.queue_goal_turn(prompt),
-                    critic::GoalOutcome::Stop(why) => app.stop_goal_loop(&why),
-                }
-            }
-            continue;
-        }
-
-        if let Event::CompletionReviewed(verdict) = event {
-            app.review_inflight = false;
-            match crate::agent::critic::plan_after_review(
-                crate::agent::critic::Claim::Finished(
-                    app.review_request.as_deref().unwrap_or_default(),
-                ),
-                &verdict,
-                app.review_rounds,
-            ) {
-                crate::agent::critic::ReviewAction::Accept => {
-                    // Either it passed, or the rework round is spent and the
-                    // claim stands. Both were announced by the notice the
-                    // review itself sent; nothing to add.
-                }
-                crate::agent::critic::ReviewAction::Rework(prompt) => {
-                    app.expected_review_rework = Some(prompt.clone());
-                    app.queue_prompt_turn(prompt);
-                }
-            }
-            continue;
-        }
-
-        // The background MCP connect finished: merge the servers' tools into the
-        // live agent's registry. If a turn is running the agent is out of its
-        // slot, so defer the merge until the turn returns it.
-        if let Event::McpConnected {
-            connected,
-            configured,
-            extensions,
-        } = event
-        {
-            app.mcp_connecting = false;
-            // Some configured servers came up but not all: surface the shortfall
-            // as an `error:`-prefixed notice (bold/white, counts as conversation)
-            // — the actionable counterpart to the now-silent success path.
-            if connected < configured {
-                app.notice(format!(
-                    "error: {} of {configured} MCP servers failed to connect (see logs)",
-                    configured - connected
-                ));
-            }
-            if connected > 0 || extensions > 0 {
-                if agent_slot.is_some() {
-                    CommandContext {
-                        app: &mut app,
-                        client: &mut client,
-                        agent_slot: &mut agent_slot,
-                        manager: &manager,
-                        skills: &mut skills,
-                        project_root: &project_root,
-                        mcp_path: &mcp_path,
-                        genie_max_steps,
-                        events: &events,
-                    }
-                    .merge_mcp_registry()
-                    .await;
-                } else {
-                    app.mcp_merge_pending = true;
-                }
-            }
-            continue;
-        }
-
-        // The deferred cloud-provider health probe failed: store the error so
-        // it shows at launch (home screen + status bar) rather than only on the
-        // first message.
-        if let Event::ProviderHealthFailed(err) = event {
-            app.provider_health_error = Some(err);
-            continue;
-        }
-        if let Event::Pi(item) = event {
-            match item {
-                crate::ext::pi::ext::ToUser::Message(message) => app.queue_prompt_turn(message),
-                crate::ext::pi::ext::ToUser::Ask(questions, gate) => {
-                    app.handle_agent_event(AgentEvent::Interview { questions, gate });
-                }
-                crate::ext::pi::ext::ToUser::Notice(text) => app.notice(text),
-            }
-            continue;
-        }
-
-        if let Event::StarterPrompts(prompts) = event {
-            app.starter_prompts = prompts;
-            continue;
-        }
-
-        // A background sign-in succeeded: add and switch to the provider. Owned
-        // here because it mutates config and the agent slot.
-        if let Event::ProviderActivated(cfg) = event {
-            CommandContext {
-                app: &mut app,
-                client: &mut client,
-                agent_slot: &mut agent_slot,
-                manager: &manager,
-                skills: &mut skills,
-                project_root: &project_root,
-                mcp_path: &mcp_path,
-                genie_max_steps,
-                events: &events,
-            }
-            .add_provider_config(
-                *cfg,
-                "signed in to xAI: provider added and active".to_string(),
-            )
-            .await;
-            continue;
-        }
-
-        let done_reason = match &event {
-            Event::Agent(AgentEvent::Done { reason }) => Some(*reason),
-            _ => None,
-        };
-        let turn_done = done_reason.is_some();
-
-        // An event handler that fails is a failure to react to one keystroke.
-        // Propagating it here would unwind out of `run_tui` and end the
-        // process, taking the conversation with it — for a keypress the user
-        // could simply have pressed again. It goes in the transcript instead.
-        let action = match app.handle_event(event) {
-            Ok(action) => action,
-            Err(err) => {
-                app.notice(format!("error: could not handle that input: {err:#}"));
-                None
-            }
-        };
-        if let Some(action) = action {
-            match action {
-                AppAction::Submit(prepared) => {
-                    if !start_agent_turn(
-                        &mut app,
-                        &mut agent_slot,
-                        &mut agent_task,
-                        &mut agent_cancel,
-                        &mut interrupt_at,
-                        &mut side_question_snapshot,
-                        &mut fork_snapshot,
-                        &mut idle_fork_tx,
-                        &events,
-                        prepared,
-                    ) {
-                        app.notice("the agent is busy: wait for the current turn to finish");
-                    }
-                }
-                AppAction::Command(command) => {
-                    CommandContext {
-                        app: &mut app,
-                        client: &mut client,
-                        agent_slot: &mut agent_slot,
-                        manager: &manager,
-                        skills: &mut skills,
-                        project_root: &project_root,
-                        mcp_path: &mcp_path,
-                        genie_max_steps,
-                        events: &events,
-                    }
-                    .run(command)
-                    .await;
-                }
-                AppAction::CycleMode => {
-                    CommandContext {
-                        app: &mut app,
-                        client: &mut client,
-                        agent_slot: &mut agent_slot,
-                        manager: &manager,
-                        skills: &mut skills,
-                        project_root: &project_root,
-                        mcp_path: &mcp_path,
-                        genie_max_steps,
-                        events: &events,
-                    }
-                    .cycle_mode();
-                }
-                AppAction::Interrupt => {
-                    // Ask the turn to stop before killing it. The agent checks
-                    // the cancel flag between stream chunks and between tool
-                    // calls, and `/ultra`'s pre-phase selects on it — so on the
-                    // cooperative path every subagent closes its own pane out,
-                    // the partial answer stays on screen, and the agent comes
-                    // back through the ordinary Done path with no rebuild at
-                    // all. The flag cannot shorten a tool call that is already
-                    // running, though (a 5-minute `cargo build` is 5 minutes),
-                    // so the abort below takes over after `INTERRUPT_GRACE`.
-                    if agent_task.is_some() {
-                        match (&agent_cancel, interrupt_at) {
-                            // Asked already and it has not stopped: the user is
-                            // pressing again, so stop waiting for it.
-                            (_, Some(_)) => interrupt_at = Some(Instant::now()),
-                            (Some(cancel), None) => {
-                                cancel.cancel();
-                                interrupt_at = Some(Instant::now() + INTERRUPT_GRACE);
-                            }
-                            // A turn with no handle cannot be asked, only
-                            // killed. (It does not happen — the handle is cloned
-                            // wherever the task is spawned — but a Ctrl-C that
-                            // did nothing at all would be the worse failure.)
-                            (None, None) => interrupt_at = Some(Instant::now()),
-                        }
-                    }
-                }
-                AppAction::CopySelection => copy_app_selection(&mut terminal, &mut app),
-                AppAction::SelectWord { x, y } => {
-                    pick_then_copy(&mut terminal, &mut app, |buf, _| {
-                        crate::tui::ui::word_selection(buf, x, y)
-                    })
-                }
-                AppAction::SelectLine { y } => {
-                    pick_then_copy(&mut terminal, &mut app, |buf, app| {
-                        crate::tui::ui::line_selection(buf, y, &app.text_origins.borrow())
-                    })
-                }
-            }
-        }
-
-        // The `/settings` "Open config file" row asks the main loop (the
-        // terminal owner) to suspend the TUI and run an external editor.
-        // Each of the three suspends takes the reader off stdin first: the
-        // editor and the wizard read the terminal themselves, and a key the
-        // stream won instead would land in the composer afterwards.
-        if app.pending_edit_config {
-            app.pending_edit_config = false;
-            events.pause().await;
-            edit_config_file(&mut app, &mut terminal);
-            events.resume();
-        }
-        // A `/setup` row that asked questions on the plain terminal. The
-        // config it wrote is live now: the agent is rebuilt on it, the way
-        // the provider picker does, not after a restart.
-        if let Some(section) = app.pending_setup.take() {
-            events.pause().await;
-            let saved = run_setup_suspended(&mut app, &mut terminal, section);
-            events.resume();
-            if saved {
-                CommandContext {
-                    app: &mut app,
-                    client: &mut client,
-                    agent_slot: &mut agent_slot,
-                    manager: &manager,
-                    skills: &mut skills,
-                    project_root: &project_root,
-                    mcp_path: &mcp_path,
-                    genie_max_steps,
-                    events: &events,
-                }
-                .rebuild_active_provider("setup saved; the agent now runs on it".to_string())
-                .await;
-            }
-        }
-
-        // Ctrl-G: same suspend/restore dance, on the composer draft.
-        if app.pending_edit_prompt {
-            app.pending_edit_prompt = false;
-            events.pause().await;
-            edit_prompt_in_editor(&mut app, &mut terminal);
-            events.resume();
-        }
-
-        // `/compact`: take the agent and summarize history off the event loop
-        // so the TUI keeps animating the progress bar. The agent returns via
-        // Event::AgentRebuilt, the same path as crash recovery.
-        if app.pending_compact {
-            app.pending_compact = false;
-            match agent_slot.take() {
-                Some(mut agent) => {
-                    app.compacting = true;
-                    app.compact_before = app.status.context_tokens;
-                    app.compact_done = 0;
-                    app.compact_total = 0;
-                    // The agent has left its slot, so a panic in the summariser
-                    // would strand it: no `AgentRebuilt`, no agent, `compacting`
-                    // lit forever, and every message from then on silently
-                    // queued. The fallback hands the loop an empty rebuild,
-                    // which its recovery path turns back into a working agent.
-                    let progress = events.sender();
-                    spawn_answering(
-                        events.sender(),
-                        Event::AgentRebuilt(Box::new(AgentRebuild {
-                            agent: None,
-                            model: None,
-                            pin_model: false,
-                            notice: "compacting crashed: restarting the agent".to_string(),
-                        })),
-                        async move {
-                            // Bounded for the same reason the rebuild is: a
-                            // summarisation call that never returns holds the
-                            // agent hostage, and there is no key that gets it
-                            // back. Chunk counts ride the same channel the
-                            // rebuild will, so the bar fills while this task
-                            // still holds the agent.
-                            let rebuild = match within(
-                                "compacting the conversation",
-                                COMPACTION_DEADLINE,
-                                agent.compact_reporting(&|done, total| {
-                                    let _ =
-                                        progress.try_send(Event::CompactProgress { done, total });
-                                }),
-                            )
-                            .await
-                            {
-                                Ok(outcome) => AgentRebuild {
-                                    agent: Some(agent),
-                                    model: None,
-                                    pin_model: false,
-                                    notice: outcome.describe(),
-                                },
-                                // The agent is dropped with the timed-out
-                                // future; the loop rebuilds it from the
-                                // session, which is where the history it was
-                                // compacting lives anyway.
-                                Err(timed_out) => AgentRebuild {
-                                    agent: None,
-                                    model: None,
-                                    pin_model: false,
-                                    notice: timed_out,
-                                },
-                            };
-                            Some(Event::AgentRebuilt(Box::new(rebuild)))
-                        },
-                    );
-                }
-                None => app.notice("the agent is busy: try again in a moment"),
-            }
-        }
-
-        // `/btw`: fork a one-shot, tool-less completion against a snapshot of
-        // the conversation. Works while a turn holds the agent — that is the
-        // point — by reading the mid-turn snapshot kept below, falling back to
-        // the live agent when idle.
-        if let Some(question) = app.pending_btw.take() {
-            let ctx = agent_slot
-                .as_ref()
-                .map(|agent| agent.side_question_context())
-                .or_else(|| side_question_snapshot.clone());
-            match ctx {
-                Some(ctx) => {
-                    app.btw_inflight = true;
-                    let notify = events.sender();
-                    // `btw_inflight` gates the next `/btw`; a panic that never
-                    // sent `BtwFinished` disabled the command for the rest of
-                    // the session with nothing on screen to explain it.
-                    spawn_answering(notify.clone(), Event::BtwFinished, async move {
-                        let notice = match ctx.ask(&question).await {
-                            Ok(answer) => format!("/btw {question}\n{answer}"),
-                            Err(err) => format!("/btw failed: {err:#}"),
-                        };
-                        let _ = notify.send(Event::Notice(notice)).await;
-                        Some(Event::BtwFinished)
+        s.app.stale |= !matches!(event, Event::Tick);
+        match event {
+            // Resize before anything else, and paint the new size in the same
+            // update that clears the old one. Waiting for the next tick left a
+            // torn frame in tmux for as long as nothing else arrived.
+            Event::Resize(cols, rows) => {
+                if let Some(area) = resize_rect(cols, rows) {
+                    let _ = present_resized(&mut terminal, area, |frame| {
+                        crate::tui::ui::draw(frame, &s.app)
                     });
                 }
-                None => {
-                    // No agent in the slot and no mid-turn snapshot — still
-                    // try a bare context from the idle agent once it's back,
-                    // but right now there's nothing to ask against.
-                    app.notice(
-                        "no conversation context for /btw yet: wait for the agent to finish rebuilding",
-                    );
-                }
             }
-        }
-
-        // `/fork`: detach a side quest that inherits the full conversation.
-        // Works mid-turn via the snapshot captured when the turn started.
-        // Progress streams on the turn's event channel while a turn is running,
-        // or on a dedicated idle collector otherwise.
-        if let Some(task) = app.pending_fork.take() {
-            let ctx = agent_slot
-                .as_ref()
-                .map(|agent| agent.fork_context())
-                .or_else(|| fork_snapshot.clone());
-            match ctx {
-                Some(ctx) => {
-                    // Prefer the live turn's forwarder when one is up; otherwise
-                    // ensure an idle collector so panes still open between turns.
-                    let progress = if agent_task.is_some() {
-                        // A turn is running: its forwarder is already pumping
-                        // AgentEvents into the loop. We don't hold that sender
-                        // here, so open a sibling collector on the same path.
-                        ensure_idle_fork_tx(&mut idle_fork_tx, &events)
-                    } else {
-                        ensure_idle_fork_tx(&mut idle_fork_tx, &events)
-                    };
-                    let notify = events.sender();
-                    tokio::spawn(async move {
-                        match ctx.spawn(&task, Some(progress)).await {
-                            Ok(id) => {
-                                let _ = notify
-                                    .send(Event::Notice(format!("fork #{id} started: {task}")))
-                                    .await;
-                            }
-                            Err(err) => {
-                                let _ = notify
-                                    .send(Event::Notice(format!("/fork failed: {err:#}")))
-                                    .await;
-                            }
-                        }
-                    });
-                }
-                None => {
-                    app.notice(
-                        "no conversation context for /fork yet: wait for the agent to finish rebuilding",
-                    );
-                }
+            Event::AgentRebuilt(rebuild) => s.agent_rebuilt(*rebuild).await,
+            Event::BtwFinished => s.app.btw_inflight = false,
+            // A background `/plugins` install or remove finished: say what it
+            // did, and reload skills and commands so they are usable at once.
+            Event::PluginsChanged(report) => s.commands().plugins_changed(report),
+            Event::GoalCritiqued {
+                epoch,
+                ran,
+                verdict,
+            } => s.goal_critiqued(epoch, ran, verdict),
+            Event::CompletionReviewed(verdict) => s.completion_reviewed(verdict),
+            Event::McpConnected {
+                connected,
+                configured,
+                extensions,
+            } => s.mcp_connected(connected, configured, extensions).await,
+            // The deferred cloud-provider health probe failed: keep the error
+            // so it shows at launch rather than only on the first message.
+            Event::ProviderHealthFailed(err) => s.app.provider_health_error = Some(err),
+            Event::Pi(item) => s.pi(item),
+            Event::StarterPrompts(prompts) => s.app.starter_prompts = prompts,
+            // A background sign-in succeeded: add and switch to the provider.
+            Event::ProviderActivated(cfg) => {
+                s.commands()
+                    .add_provider_config(
+                        *cfg,
+                        "signed in to xAI: provider added and active".to_string(),
+                    )
+                    .await;
             }
+            event => s.input(event, &mut terminal).await,
         }
-
-        // Between turns, drain any background tasks/subagents (including forks)
-        // that finished while the agent was idle, so their reports land in
-        // history without waiting for the next user message.
-        if agent_task.is_none()
-            && let Some(agent) = agent_slot.as_mut()
-        {
-            for notification in agent.drain_finished_notifications() {
-                match notification {
-                    FinishedNotification::Task(task) => {
-                        app.handle_agent_event(AgentEvent::TaskFinished {
-                            id: task.id,
-                            command: task.command,
-                            status: task.status,
-                        });
-                    }
-                    FinishedNotification::Subagent(task) => {
-                        app.handle_agent_event(AgentEvent::SubagentFinished {
-                            id: task.id,
-                            name: task.name,
-                            task: task.task,
-                            completed: task.completed,
-                            output: task.output,
-                        });
-                    }
-                }
-            }
-            // Keep the mid-turn snapshots current after any history injection.
-            fork_snapshot = Some(agent.fork_context());
-            side_question_snapshot = Some(agent.side_question_context());
-        }
-
-        if turn_done && let Some(handle) = agent_task.take() {
-            // What the turn ended too soon to read is sent as the next one.
-            if let Some(inbox) = app.steer.take() {
-                for text in inbox.take_user().into_iter().rev() {
-                    app.message_queue
-                        .push_front(crate::commands::Preprocessed::text_only(text));
-                }
-            }
-            // Whatever ended it — a finished turn, or a cooperative interrupt
-            // that landed — this turn is no longer interruptible.
-            agent_cancel = None;
-            interrupt_at = None;
-            match handle.await {
-                Ok(agent) => {
-                    // Latest history is back in the slot; refresh the
-                    // mid-turn snapshots so a follow-up `/btw` or `/fork` sees it.
-                    side_question_snapshot = Some(agent.side_question_context());
-                    fork_snapshot = Some(agent.fork_context());
-                    // A goal turn just finished. Every time the builder stops,
-                    // a fresh critic examines the work off the event loop (a
-                    // model call must not freeze the TUI) and reports back via
-                    // `Event::GoalCritiqued`. The critic, not the builder's
-                    // say-so, decides whether the goal is met.
-                    let was_goal_turn = app.goal_turn_running;
-                    if app.goal_turn_running && !app.goal_inflight {
-                        app.goal_turn_running = false;
-                        if let Some(goal) = app.active_goal.clone() {
-                            use crate::agent::critic;
-                            let did_work = agent.effects() > app.review_effects_mark;
-                            app.goal_idle_turns = if did_work {
-                                0
-                            } else {
-                                app.goal_idle_turns.saturating_add(1)
-                            };
-                            match critic::plan_after_goal_turn(
-                                &goal,
-                                done_reason.unwrap_or(DoneReason::Stopped),
-                                app.goal_idle_turns,
-                            ) {
-                                critic::GoalStep::Continue(prompt) => app.queue_goal_turn(prompt),
-                                critic::GoalStep::Stop(why) => app.stop_goal_loop(&why),
-                                critic::GoalStep::Critique => {
-                                    spawn_goal_critic(&mut app, &agent, goal, &events);
-                                }
-                            }
-                        }
-                    }
-                    // Off in the TUI unless asked for: the user is reading
-                    // the claim as it arrives and can say so themselves, and
-                    // an extra model call per turn is their time and their
-                    // money. `completion_review = true` turns it on, and then
-                    // it works exactly as it does headless. A goal turn is the
-                    // goal loop's to judge, never both.
-                    if !was_goal_turn {
-                        maybe_review_completion(&mut app, &agent, &events);
-                    }
-                    agent_slot = Some(agent);
-                    // The provider just served a turn, so any earlier health
-                    // warning was transient — drop it so it self-heals.
-                    app.provider_health_error = None;
-                    // MCP finished connecting mid-turn: merge its tools now that
-                    // the agent is back in its slot.
-                    if app.mcp_merge_pending {
-                        app.mcp_merge_pending = false;
-                        CommandContext {
-                            app: &mut app,
-                            client: &mut client,
-                            agent_slot: &mut agent_slot,
-                            manager: &manager,
-                            skills: &mut skills,
-                            project_root: &project_root,
-                            mcp_path: &mcp_path,
-                            genie_max_steps,
-                            events: &events,
-                        }
-                        .merge_mcp_registry()
-                        .await;
-                    }
-                }
-                Err(err) => {
-                    // The turn task was aborted, or died somewhere the
-                    // `catch_unwind` in `start_agent_turn` could not reach, and
-                    // took the agent with it — and with it every subagent loop
-                    // that would have closed its own pane. The queued messages
-                    // are left alone: they are the user's, they were typed
-                    // before any of this, and the rebuild below will run them.
-                    app.notice(format!("agent task crashed: {err}"));
-                    app.end_turn_abruptly("the turn crashed");
-                    if app.goal_turn_running {
-                        app.stop_goal_loop("the turn crashed");
-                    }
-                    spawn_session_rebuild(
-                        &mut app,
-                        &client,
-                        &skills,
-                        &project_root,
-                        &manager,
-                        events.sender(),
-                        "agent restarted from the last session",
-                    );
-                }
-            }
-        }
-
-        // The interrupt the user asked for did not land: the turn is parked
-        // somewhere the cancel flag is not checked (inside a long tool call, in
-        // practice). Kill the task. That costs the agent — it moved into the
-        // task — so rebuild from the session, the same path as crash recovery.
-        //
-        // Checked *after* the join above, so a turn that did stop in time is
-        // already gone from `agent_task` and nothing here fires.
-        if let Some(deadline) = interrupt_at
-            && Instant::now() >= deadline
-            && let Some(handle) = agent_task.take()
-        {
-            interrupt_at = None;
-            agent_cancel = None;
-            handle.abort();
-            app.steer = None;
-            // Aborting drops every subagent loop the turn had in flight
-            // mid-poll and whatever `execute` was parked on, so none of them
-            // will ever close its own pane or announce that its console
-            // closed. `end_turn_abruptly` is what takes all of that back.
-            app.end_turn_abruptly("interrupted");
-            // Queued prompts belong to the interrupted conversation flow —
-            // drop them so the rebuild doesn't auto-start a turn the user may
-            // no longer want.
-            app.message_queue.clear();
-            // Interrupting a goal turn stops the whole critic-gated loop; the
-            // dropped rework and the arm go with the queue.
-            app.stop_goal_loop("the turn was interrupted");
-            // Same for a review's rework: the turn it was going to fix is gone.
-            app.expected_review_rework = None;
-            app.review_request = None;
-            app.notice("interrupted");
-            spawn_session_rebuild(
-                &mut app,
-                &client,
-                &skills,
-                &project_root,
-                &manager,
-                events.sender(),
-                "ready",
-            );
-        }
-
-        // Dispatch any slash commands the agent queued via `run_command` during
-        // the turn, now that it's back in its slot and can be reconfigured. A
-        // crashed turn leaves the slot empty (a rebuild is in flight); the queue
-        // then waits for that rebuild, or the next completed turn.
-        drain_agent_commands(
-            &mut app,
-            &mut client,
-            &mut agent_slot,
-            &manager,
-            &mut skills,
-            &project_root,
-            &mcp_path,
-            genie_max_steps,
-            &events,
-        )
-        .await;
-
-        // After the agent is idle again, start the next user prompt that was
-        // typed mid-turn. Only one per event-loop iteration: the turn's Done
-        // will come back around and drain the rest. Agent commands above may
-        // themselves rebuild the agent (`/model`), so re-check the slot.
-        drain_message_queue(
-            &mut app,
-            &mut agent_slot,
-            &mut agent_task,
-            &mut agent_cancel,
-            &mut interrupt_at,
-            &mut side_question_snapshot,
-            &mut fork_snapshot,
-            &mut idle_fork_tx,
-            &events,
-        );
-
-        if app.should_quit {
+        if s.app.should_quit {
             break;
         }
     }
 
     // session_end hooks: best-effort — skipped when quitting mid-turn took
     // the agent — with no event surfacing (the TUI is going away).
-    if let Some(agent) = agent_slot.as_ref() {
+    if let Some(agent) = session.agent_slot.as_ref() {
         agent.fire_session_end(None).await;
     }
 
     // Tell the peers watching that the session ended and close the socket,
     // rather than leaving every watcher's stream to expire at an idle timeout.
-    if let Some(tee) = app.mesh.take() {
+    if let Some(tee) = session.app.mesh.take() {
         tee.leave().await;
     }
 
     // Drop this session's heartbeat so it leaves the dashboard immediately.
-    session_registry::remove(&app.session_id);
+    session_registry::remove(&session.app.session_id);
 
     drop(_guard);
     restore_terminal_best_effort();
@@ -1388,25 +636,883 @@ pub async fn run_tui(
     }
     // The alternate screen took the conversation with it. Leave the one line
     // that says how to get it back, unless a look is about to take over.
-    let talked = app
+    let talked = session
+        .app
         .transcript
         .iter()
         .any(|item| matches!(item, crate::agent::transcript::TranscriptItem::User { .. }));
-    if talked && app.look.is_none() {
+    if talked && session.app.look.is_none() {
         println!("wizard --resume continues this conversation");
     }
-    let handoff = agent_slot.as_ref().map(|agent| Handoff {
+    let handoff = session.agent_slot.as_ref().map(|agent| Handoff {
         session: Some(agent.session().id.clone()),
-        provider: app.config.active().name,
+        provider: session.app.config.active().name,
         model: agent.model().to_string(),
         mode: agent.mode(),
-        effort: app.config.reasoning_effort,
+        effort: session.app.config.reasoning_effort,
         plan: agent.plan_mode(),
         omakase: agent.omakase(),
     });
-    Ok(app
+    Ok(session
+        .app
         .look
         .map_or(TuiExit::Quit(0), |look| TuiExit::Look(look, handoff)))
+}
+
+/// What the main loop owns besides the screen: the app, the agent and the
+/// turn that has it, and what a slash command needs to rebuild them.
+struct Session {
+    app: App,
+    events: EventLoop,
+    client: Arc<dyn LlmProvider>,
+    agent_slot: Option<Agent>,
+    agent_task: Option<JoinHandle<Agent>>,
+    /// The running turn's cooperative cancel handle, cloned off the agent
+    /// before it moved into `agent_task`.
+    agent_cancel: Option<CancelHandle>,
+    /// When the cooperative interrupt gives up and the task is aborted
+    /// instead. `Some` only between a Ctrl-C and the turn actually stopping.
+    interrupt_at: Option<Instant>,
+    /// Taken when a turn starts, so `/btw` and `/fork` work mid-turn.
+    side_question_snapshot: Option<SideQuestionContext>,
+    fork_snapshot: Option<ForkContext>,
+    /// Forwards fork progress into the loop while no turn is running.
+    idle_fork_tx: Option<mpsc::Sender<AgentEvent>>,
+    manager: Arc<Mutex<McpManager>>,
+    skills: Vec<Skill>,
+    project_root: std::path::PathBuf,
+    mcp_path: std::path::PathBuf,
+    /// Genie-mode `max_steps` as configured, for switching back from
+    /// sovereign in-session.
+    genie_max_steps: StepBudget,
+    /// Consecutive background rebuilds that came back empty-handed. Reset on
+    /// the first one that produces an agent.
+    failed_rebuilds: u32,
+}
+
+impl Session {
+    /// What a slash command runs against.
+    fn commands(&mut self) -> CommandContext<'_> {
+        CommandContext {
+            app: &mut self.app,
+            client: &mut self.client,
+            agent_slot: &mut self.agent_slot,
+            manager: &self.manager,
+            skills: &mut self.skills,
+            project_root: &self.project_root,
+            mcp_path: &self.mcp_path,
+            genie_max_steps: self.genie_max_steps,
+            events: &self.events,
+        }
+    }
+
+    /// Everything else: the person's input and the agent's own events, then
+    /// whatever they left to do before the next frame.
+    async fn input(&mut self, event: Event, terminal: &mut Tui) {
+        let done_reason = match &event {
+            Event::Agent(AgentEvent::Done { reason }) => Some(*reason),
+            _ => None,
+        };
+        // An event handler that fails is a failure to react to one keystroke.
+        // Propagating it would end the process, taking the conversation with
+        // it, for a keypress the user could simply have pressed again. It goes
+        // in the transcript instead.
+        let action = match self.app.handle_event(event) {
+            Ok(action) => action,
+            Err(err) => {
+                self.app
+                    .notice(format!("error: could not handle that input: {err:#}"));
+                None
+            }
+        };
+        if let Some(action) = action {
+            self.act(action, terminal).await;
+        }
+        self.run_suspended(terminal).await;
+        if std::mem::take(&mut self.app.pending_compact) {
+            self.start_compact();
+        }
+        if let Some(question) = self.app.pending_btw.take() {
+            self.start_btw(question);
+        }
+        if let Some(task) = self.app.pending_fork.take() {
+            self.start_fork(task);
+        }
+        self.collect_finished();
+        if done_reason.is_some() {
+            self.finish_turn(done_reason).await;
+        }
+        self.enforce_interrupt();
+        // Slash commands the agent queued via `run_command`, now that it is
+        // back in its slot. A crashed turn leaves the slot empty; the queue
+        // then waits for the rebuild.
+        self.drain_agent_commands().await;
+        // Then the next prompt typed mid-turn. One per event: the turn's Done
+        // comes back around and drains the rest.
+        self.drain_message_queue();
+    }
+
+    /// Start one agent turn from a preprocessed prompt: take the agent out of its
+    /// slot, mark the UI busy, and spawn the turn task. Returns `true` when the
+    /// turn was started. On a missing agent the prepared prompt is re-queued so a
+    /// later idle cycle can retry.
+    fn start_turn(&mut self, prepared: crate::commands::Preprocessed) -> bool {
+        let Some(mut agent) = self.agent_slot.take() else {
+            self.app.message_queue.push_front(prepared);
+            return false;
+        };
+        // Capture conversation context *before* the agent leaves its slot so a
+        // mid-turn `/btw` or `/fork` still has something to ground against.
+        self.side_question_snapshot = Some(agent.side_question_context());
+        self.fork_snapshot = Some(agent.fork_context());
+        // A turn brings its own event forwarder; drop any idle collector so we
+        // don't keep two pumps alive for the same surface.
+        self.idle_fork_tx = None;
+        self.app.status.busy = true;
+        self.app.status.step = 0;
+        self.app.transcript.commit();
+        self.app.turn_started = Some(Instant::now());
+        self.app.roll_spinner_verb();
+
+        let (agent_tx, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
+        // Keep a clone so mid-turn `/fork` can stream into the same forwarder
+        // the turn uses (panes open while the main turn is still running).
+        let turn_events = agent_tx.clone();
+        let forward = self.events.sender();
+        tokio::spawn(async move {
+            while let Some(agent_event) = agent_rx.recv().await {
+                if forward.send(Event::Agent(agent_event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // Stash the turn's event sender as the self.idle_fork_tx so a mid-turn /fork
+        // finds it. (When the turn ends, the next `start_turn` or the idle
+        // drain path replaces it.)
+        self.idle_fork_tx = Some(turn_events);
+
+        // Cloned before the agent moves into the task: Ctrl-C stops the turn
+        // through this, and only falls back to aborting the task (which loses
+        // the agent) when the turn does not take the hint.
+        self.agent_cancel = Some(agent.cancel_handle());
+        self.interrupt_at = None;
+        self.app.steer = Some(agent.inbox());
+
+        let crate::commands::Preprocessed {
+            text: prompt,
+            images,
+            shell,
+        } = prepared;
+        // A goal loop arms `expected_goal_prompt` with the exact text of its next
+        // turn (kickoff or rework). When that turn is the one starting, flag it so
+        // its completion triggers the independent critic — and clear the arm, so a
+        // user's own message queued behind it is never mistaken for a goal turn.
+        if self.app.expected_goal_prompt.as_deref() == Some(prompt.as_str()) {
+            self.app.goal_turn_running = true;
+            self.app.expected_goal_prompt = None;
+            self.app.count_goal_round();
+        }
+        // What the completion review will judge this turn against, and what it
+        // counts as work. A turn starting on the review's own rework continues the
+        // claim already open; anything else is a new request, so the round count
+        // starts over.
+        self.app.review_effects_mark = agent.effects();
+        if shell {
+            // The user's own command: nothing for the completion review to judge.
+            self.app.review_request = None;
+        } else if self.app.expected_review_rework.as_deref() == Some(prompt.as_str()) {
+            self.app.expected_review_rework = None;
+        } else {
+            self.app.review_request = Some(prompt.clone());
+            self.app.review_rounds = 0;
+        }
+        self.agent_task = Some(tokio::spawn(async move {
+            let fallback = agent_tx.clone();
+            // The turn runs inside `catch_unwind` because the alternative is the
+            // session ending on its feet. `Done` is what clears `App::status.busy`,
+            // returns the agent to its slot, and drains the queued messages; a
+            // turn task that unwinds sends no `Done`, so the spinner spins
+            // forever, every subsequent Enter queues a message that will never be
+            // sent, and the only way out is Ctrl-C twice. Nothing on screen says
+            // any of that happened. Catching it here turns the same crash into an
+            // error line, a stopped turn, and a working prompt.
+            //
+            // The agent is handed back afterwards rather than rebuilt. It is an
+            // owned value whose future was dropped mid-poll, so its conversation
+            // may be a message short of tidy — but the history it holds is the
+            // session's, the tool registry and MCP connections behind it are live,
+            // and throwing all of that away to re-read the session file is a
+            // strictly worse answer to "the renderer for one tool result had a
+            // bug".
+            let turn = async {
+                if shell {
+                    agent.run_shell(&prompt, agent_tx).await
+                } else {
+                    agent.run_turn_with_images(&prompt, images, agent_tx).await
+                }
+            };
+            let outcome = std::panic::AssertUnwindSafe(turn).catch_unwind().await;
+            // run_turn ends with its own Done, failed or not. A panic sends
+            // nothing, so make sure the UI unblocks.
+            if let Some(message) = turn_failure(outcome) {
+                let _ = fallback.send(AgentEvent::Error(message)).await;
+                let _ = fallback
+                    .send(AgentEvent::Done {
+                        reason: DoneReason::Stopped,
+                    })
+                    .await;
+            }
+            agent
+        }));
+        true
+    }
+
+    /// If the agent is idle and a user prompt is waiting, start it. One message
+    /// per call so the turn's Done comes back around and drains the rest.
+    fn drain_message_queue(&mut self) {
+        if self.app.status.busy || self.app.rebuilding.is_some() || self.agent_slot.is_none() {
+            return;
+        }
+        let Some(prepared) = self.app.pop_queued_message() else {
+            return;
+        };
+        let remaining = self.app.message_queue.len();
+        if self.start_turn(prepared) && remaining > 0 {
+            self.app.notice(format!(
+                "sending queued message ({remaining} still waiting)"
+            ));
+        }
+    }
+
+    /// Ensure a collector is pumping `AgentEvent`s into the main event loop while
+    /// no turn is running (or as a sibling of a running turn's forwarder). Returns
+    /// a sender the fork can stream into.
+    fn ensure_idle_fork_tx(&mut self) -> mpsc::Sender<AgentEvent> {
+        if let Some(tx) = self.idle_fork_tx.as_ref()
+            && !tx.is_closed()
+        {
+            return tx.clone();
+        }
+        let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
+        let forward = self.events.sender();
+        tokio::spawn(async move {
+            while let Some(agent_event) = rx.recv().await {
+                if forward.send(Event::Agent(agent_event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.idle_fork_tx = Some(tx.clone());
+        tx
+    }
+
+    /// Dispatch the slash commands the agent queued via `run_command`, in order,
+    /// now that the turn has ended and the agent is back in its slot. A command
+    /// that starts a background rebuild (e.g. `/model`) empties the slot; draining
+    /// stops there and leaves the rest queued, so the `AgentRebuilt` handler drains
+    /// them once the agent returns. Called both after a turn completes and after a
+    /// rebuild restores the slot, so no queued command is silently dropped.
+    async fn drain_agent_commands(&mut self) {
+        while self.agent_slot.is_some() && !self.app.pending_agent_commands.is_empty() {
+            let line = self.app.pending_agent_commands.remove(0);
+            let Some(Ok(command)) = SlashCommand::parse(&line) else {
+                continue;
+            };
+            // The critic judges the goal the user set. A builder that could swap
+            // it mid-loop could pass by asking for less.
+            if self.app.active_goal.is_some() && matches!(command, SlashCommand::Goal(Some(_))) {
+                self.app.notice(
+                    "refused the agent's `/goal`: a goal loop is running on the user's goal",
+                );
+                continue;
+            }
+            self.commands().run(command).await;
+        }
+    }
+
+    /// A background rebuild finished: put the agent back in its slot.
+    async fn agent_rebuilt(&mut self, rebuild: AgentRebuild) {
+        self.app.rebuilding = None;
+        let was_compacting = self.app.compacting;
+        let restored_agent = rebuild.agent.is_some();
+        self.app.compacting = false;
+        if let Some(model) = rebuild.model.clone() {
+            if rebuild.pin_model {
+                // `/model` and the picker are a choice, so the provider
+                // stops following the newest flagship until the next one.
+                self.app.config.pin_active_model(&model);
+                if let Err(err) = self.app.save_config() {
+                    self.app
+                        .notice(format!("could not save the model choice: {err:#}"));
+                }
+            } else {
+                self.app.config.model = model.clone();
+            }
+            self.app.status.model = model;
+        }
+        if let Some(mut agent) = rebuild.agent {
+            // A rebuilt agent starts with plan mode off; restore the
+            // session's setting.
+            if self.app.plan_mode {
+                agent.set_plan_mode(true);
+            }
+            restore_ultra(&self.app, &mut agent);
+            // A rebuild brings a fresh tool context, so the old registry
+            // handle is dead — re-point the rail at the live one.
+            self.app.subagents = Some(agent.subagent_registry());
+            // After /compact the history shrank: refresh the context
+            // meter to the post-compact estimate (last_prompt was cleared
+            // so context_tokens() falls back to a char/4 estimate of the
+            // remaining history) instead of leaving the pre-compact size.
+            if was_compacting {
+                self.app.status.context_tokens = agent.context_tokens();
+            }
+            // Fresh agent owns the conversation again; any mid-turn
+            // snapshot is stale.
+            self.side_question_snapshot = Some(agent.side_question_context());
+            self.fork_snapshot = Some(agent.fork_context());
+            self.agent_slot = Some(agent);
+        }
+        if was_compacting && restored_agent && self.app.compact_before > 0 {
+            let after = self.app.status.context_tokens;
+            self.app.notice(format!(
+                "compacted {} → {}",
+                crate::tui::ui::fmt_tokens(self.app.compact_before),
+                crate::tui::ui::fmt_tokens(after),
+            ));
+        } else {
+            self.app.notice(rebuild.notice);
+        }
+        // An empty agent slot is invisible: the composer still accepts
+        // text, `drain_message_queue` still declines to start a turn, and
+        // the session is over without ever saying so. Try again from the
+        // session file, and when that stops working say plainly what the
+        // state is instead of retrying into the void.
+        match rebuild_recovery(self.agent_slot.is_some(), self.failed_rebuilds + 1) {
+            RebuildRecovery::Idle => self.failed_rebuilds = 0,
+            RebuildRecovery::Retry => {
+                self.failed_rebuilds += 1;
+                spawn_session_rebuild(
+                    &mut self.app,
+                    &self.client,
+                    &self.skills,
+                    &self.project_root,
+                    &self.manager,
+                    self.events.sender(),
+                    "agent restored",
+                );
+            }
+            RebuildRecovery::GiveUp => {
+                self.failed_rebuilds += 1;
+                self.app.notice(
+                    "error: the agent could not be rebuilt; this session cannot run \
+                     another turn; /quit and relaunch",
+                );
+            }
+        }
+        // A `/model` in the queue triggered this rebuild and deferred the
+        // rest of the queued commands; drain them now the agent is back.
+        self.drain_agent_commands().await;
+        // Then any user prompts that were typed mid-turn.
+        self.drain_message_queue();
+    }
+
+    /// The independent goal critic returned its verdict on a stopped turn.
+    /// `ACHIEVED` ends the loop; `NOT ACHIEVED` queues a turn carrying the
+    /// critic's feedback.
+    fn goal_critiqued(
+        &mut self,
+        epoch: u64,
+        ran: bool,
+        verdict: crate::agent::critic::GoalVerdict,
+    ) {
+        use crate::agent::critic;
+        // The user stopped or replaced the loop while the critic was out.
+        if epoch != self.app.goal_epoch {
+            return;
+        }
+        self.app.goal_inflight = false;
+        self.app.goal_critic = None;
+        self.app.goal_critic_failures = if ran {
+            0
+        } else {
+            self.app.goal_critic_failures.saturating_add(1)
+        };
+        if let Some(goal) = self.app.active_goal.clone() {
+            self.app.note_critique(&verdict.summary());
+            match critic::plan_after_critique(
+                &goal,
+                &verdict,
+                self.app.goal_idle_turns,
+                self.app.goal_critic_failures,
+            ) {
+                critic::GoalOutcome::Achieved => self.app.finish_goal_loop(),
+                critic::GoalOutcome::Rework(prompt) => self.app.queue_goal_turn(prompt),
+                critic::GoalOutcome::Stop(why) => self.app.stop_goal_loop(&why),
+            }
+        }
+    }
+
+    /// The completion review came back: accept the claim or queue the rework.
+    fn completion_reviewed(&mut self, verdict: crate::agent::critic::ReviewVerdict) {
+        self.app.review_inflight = false;
+        match crate::agent::critic::plan_after_review(
+            crate::agent::critic::Claim::Finished(
+                self.app.review_request.as_deref().unwrap_or_default(),
+            ),
+            &verdict,
+            self.app.review_rounds,
+        ) {
+            crate::agent::critic::ReviewAction::Accept => {
+                // Either it passed, or the rework round is spent and the
+                // claim stands. Both were announced by the notice the
+                // review itself sent; nothing to add.
+            }
+            crate::agent::critic::ReviewAction::Rework(prompt) => {
+                self.app.expected_review_rework = Some(prompt.clone());
+                self.app.queue_prompt_turn(prompt);
+            }
+        }
+    }
+
+    /// The background MCP connect finished: merge the servers' tools into the
+    /// live agent's registry, or later if a turn has the agent.
+    async fn mcp_connected(&mut self, connected: usize, configured: usize, extensions: usize) {
+        self.app.mcp_connecting = false;
+        // Some configured servers came up but not all: surface the shortfall
+        // as an `error:`-prefixed notice (bold/white, counts as conversation)
+        // — the actionable counterpart to the now-silent success path.
+        if connected < configured {
+            self.app.notice(format!(
+                "error: {} of {configured} MCP servers failed to connect (see logs)",
+                configured - connected
+            ));
+        }
+        if connected > 0 || extensions > 0 {
+            if self.agent_slot.is_some() {
+                self.commands().merge_mcp_registry().await;
+            } else {
+                self.app.mcp_merge_pending = true;
+            }
+        }
+    }
+
+    /// A pi extension's message, dialog or notice for the person.
+    fn pi(&mut self, item: crate::ext::pi::ext::ToUser) {
+        match item {
+            crate::ext::pi::ext::ToUser::Message(message) => self.app.queue_prompt_turn(message),
+            crate::ext::pi::ext::ToUser::Ask(questions, gate) => {
+                self.app
+                    .handle_agent_event(AgentEvent::Interview { questions, gate });
+            }
+            crate::ext::pi::ext::ToUser::Notice(text) => self.app.notice(text),
+        }
+    }
+
+    /// What a keystroke or click asked for.
+    async fn act(&mut self, action: AppAction, terminal: &mut Tui) {
+        match action {
+            AppAction::Submit(prepared) => {
+                if !self.start_turn(prepared) {
+                    self.app
+                        .notice("the agent is busy: wait for the current turn to finish");
+                }
+            }
+            AppAction::Command(command) => {
+                self.commands().run(command).await;
+            }
+            AppAction::CycleMode => {
+                self.commands().cycle_mode();
+            }
+            AppAction::Interrupt => {
+                // Ask the turn to stop before killing it. The agent checks
+                // the cancel flag between stream chunks and between tool
+                // calls, and `/ultra`'s pre-phase selects on it — so on the
+                // cooperative path every subagent closes its own pane out,
+                // the partial answer stays on screen, and the agent comes
+                // back through the ordinary Done path with no rebuild at
+                // all. The flag cannot shorten a tool call that is already
+                // running, though (a 5-minute `cargo build` is 5 minutes),
+                // so the abort below takes over after `INTERRUPT_GRACE`.
+                if self.agent_task.is_some() {
+                    match (&self.agent_cancel, self.interrupt_at) {
+                        // Asked already and it has not stopped: the user is
+                        // pressing again, so stop waiting for it.
+                        (_, Some(_)) => self.interrupt_at = Some(Instant::now()),
+                        (Some(cancel), None) => {
+                            cancel.cancel();
+                            self.interrupt_at = Some(Instant::now() + INTERRUPT_GRACE);
+                        }
+                        // A turn with no handle cannot be asked, only
+                        // killed. (It does not happen — the handle is cloned
+                        // wherever the task is spawned — but a Ctrl-C that
+                        // did nothing at all would be the worse failure.)
+                        (None, None) => self.interrupt_at = Some(Instant::now()),
+                    }
+                }
+            }
+            AppAction::CopySelection => copy_app_selection(terminal, &mut self.app),
+            AppAction::SelectWord { x, y } => pick_then_copy(terminal, &mut self.app, |buf, _| {
+                crate::tui::ui::word_selection(buf, x, y)
+            }),
+            AppAction::SelectLine { y } => pick_then_copy(terminal, &mut self.app, |buf, app| {
+                crate::tui::ui::line_selection(buf, y, &app.text_origins.borrow())
+            }),
+        }
+    }
+
+    /// The three things that suspend the TUI for a program that owns the
+    /// terminal: the config file in an editor, a `/setup` section, and the
+    /// draft in an editor. Each takes the reader off stdin first, so a key the
+    /// stream won instead does not land in the composer afterwards.
+    async fn run_suspended(&mut self, terminal: &mut Tui) {
+        // The `/settings` "Open config file" row.
+        if self.app.pending_edit_config {
+            self.app.pending_edit_config = false;
+            self.events.pause().await;
+            edit_config_file(&mut self.app, terminal);
+            self.events.resume();
+        }
+        // A `/setup` row that asked questions on the plain terminal. The
+        // config it wrote is live now: the agent is rebuilt on it, the way
+        // the provider picker does, not after a restart.
+        if let Some(section) = self.app.pending_setup.take() {
+            self.events.pause().await;
+            let saved = run_setup_suspended(&mut self.app, terminal, section);
+            self.events.resume();
+            if saved {
+                self.commands()
+                    .rebuild_active_provider("setup saved; the agent now runs on it".to_string())
+                    .await;
+            }
+        }
+
+        // Ctrl-G: same suspend/restore dance, on the composer draft.
+        if self.app.pending_edit_prompt {
+            self.app.pending_edit_prompt = false;
+            self.events.pause().await;
+            edit_prompt_in_editor(&mut self.app, terminal);
+            self.events.resume();
+        }
+    }
+
+    /// `/compact`: take the agent and summarize history off the event loop so
+    /// the TUI keeps animating the progress bar. The agent returns via
+    /// `Event::AgentRebuilt`, the same path as crash recovery.
+    fn start_compact(&mut self) {
+        match self.agent_slot.take() {
+            Some(mut agent) => {
+                self.app.compacting = true;
+                self.app.compact_before = self.app.status.context_tokens;
+                self.app.compact_done = 0;
+                self.app.compact_total = 0;
+                // The agent has left its slot, so a panic in the summariser
+                // would strand it: no `AgentRebuilt`, no agent, `compacting`
+                // lit forever, and every message from then on silently
+                // queued. The fallback hands the loop an empty rebuild,
+                // which its recovery path turns back into a working agent.
+                let progress = self.events.sender();
+                spawn_answering(
+                    self.events.sender(),
+                    Event::AgentRebuilt(Box::new(AgentRebuild {
+                        agent: None,
+                        model: None,
+                        pin_model: false,
+                        notice: "compacting crashed: restarting the agent".to_string(),
+                    })),
+                    async move {
+                        // Bounded for the same reason the rebuild is: a
+                        // summarisation call that never returns holds the
+                        // agent hostage, and there is no key that gets it
+                        // back. Chunk counts ride the same channel the
+                        // rebuild will, so the bar fills while this task
+                        // still holds the agent.
+                        let rebuild = match within(
+                            "compacting the conversation",
+                            COMPACTION_DEADLINE,
+                            agent.compact_reporting(&|done, total| {
+                                let _ = progress.try_send(Event::CompactProgress { done, total });
+                            }),
+                        )
+                        .await
+                        {
+                            Ok(outcome) => AgentRebuild {
+                                agent: Some(agent),
+                                model: None,
+                                pin_model: false,
+                                notice: outcome.describe(),
+                            },
+                            // The agent is dropped with the timed-out
+                            // future; the loop rebuilds it from the
+                            // session, which is where the history it was
+                            // compacting lives anyway.
+                            Err(timed_out) => AgentRebuild {
+                                agent: None,
+                                model: None,
+                                pin_model: false,
+                                notice: timed_out,
+                            },
+                        };
+                        Some(Event::AgentRebuilt(Box::new(rebuild)))
+                    },
+                );
+            }
+            None => self.app.notice("the agent is busy: try again in a moment"),
+        }
+    }
+
+    /// `/btw`: a one-shot, tool-less completion against a snapshot of the
+    /// conversation. Works while a turn holds the agent, from the snapshot
+    /// taken when the turn started.
+    fn start_btw(&mut self, question: String) {
+        let ctx = self
+            .agent_slot
+            .as_ref()
+            .map(|agent| agent.side_question_context())
+            .or_else(|| self.side_question_snapshot.clone());
+        match ctx {
+            Some(ctx) => {
+                self.app.btw_inflight = true;
+                let notify = self.events.sender();
+                // `btw_inflight` gates the next `/btw`; a panic that never
+                // sent `BtwFinished` disabled the command for the rest of
+                // the session with nothing on screen to explain it.
+                spawn_answering(notify.clone(), Event::BtwFinished, async move {
+                    let notice = match ctx.ask(&question).await {
+                        Ok(answer) => format!("/btw {question}\n{answer}"),
+                        Err(err) => format!("/btw failed: {err:#}"),
+                    };
+                    let _ = notify.send(Event::Notice(notice)).await;
+                    Some(Event::BtwFinished)
+                });
+            }
+            None => {
+                // No agent in the slot and no mid-turn snapshot — still
+                // try a bare context from the idle agent once it's back,
+                // but right now there's nothing to ask against.
+                self.app.notice(
+                    "no conversation context for /btw yet: wait for the agent to finish rebuilding",
+                );
+            }
+        }
+    }
+
+    /// `/fork`: detach a side quest that inherits the full conversation. Its
+    /// progress streams into the loop through a collector that outlives turns.
+    fn start_fork(&mut self, task: String) {
+        let ctx = self
+            .agent_slot
+            .as_ref()
+            .map(|agent| agent.fork_context())
+            .or_else(|| self.fork_snapshot.clone());
+        match ctx {
+            Some(ctx) => {
+                // Prefer the live turn's forwarder when one is up; otherwise
+                // ensure an idle collector so panes still open between turns.
+                let progress = self.ensure_idle_fork_tx();
+                let notify = self.events.sender();
+                tokio::spawn(async move {
+                    match ctx.spawn(&task, Some(progress)).await {
+                        Ok(id) => {
+                            let _ = notify
+                                .send(Event::Notice(format!("fork #{id} started: {task}")))
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = notify
+                                .send(Event::Notice(format!("/fork failed: {err:#}")))
+                                .await;
+                        }
+                    }
+                });
+            }
+            None => {
+                self.app.notice(
+                    "no conversation context for /fork yet: wait for the agent to finish rebuilding",
+                );
+            }
+        }
+    }
+
+    /// Between turns, report the background tasks and subagents (forks
+    /// included) that finished while the agent was idle, so their reports land
+    /// in history without waiting for the next message.
+    fn collect_finished(&mut self) {
+        if self.agent_task.is_some() {
+            return;
+        }
+        let Some(agent) = self.agent_slot.as_mut() else {
+            return;
+        };
+        for notification in agent.drain_finished_notifications() {
+            match notification {
+                FinishedNotification::Task(task) => {
+                    self.app.handle_agent_event(AgentEvent::TaskFinished {
+                        id: task.id,
+                        command: task.command,
+                        status: task.status,
+                    });
+                }
+                FinishedNotification::Subagent(task) => {
+                    self.app.handle_agent_event(AgentEvent::SubagentFinished {
+                        id: task.id,
+                        name: task.name,
+                        task: task.task,
+                        completed: task.completed,
+                        output: task.output,
+                    });
+                }
+            }
+        }
+        // Keep the mid-turn snapshots current after any history injection.
+        self.fork_snapshot = Some(agent.fork_context());
+        self.side_question_snapshot = Some(agent.side_question_context());
+    }
+
+    /// The turn ended: take the agent back from its task, then start whatever
+    /// follows it (the goal critic, the completion review, a deferred MCP merge),
+    /// or rebuild when the task died with the agent.
+    async fn finish_turn(&mut self, done_reason: Option<DoneReason>) {
+        let Some(handle) = self.agent_task.take() else {
+            return;
+        };
+        // What the turn ended too soon to read is sent as the next one.
+        if let Some(inbox) = self.app.steer.take() {
+            for text in inbox.take_user().into_iter().rev() {
+                self.app
+                    .message_queue
+                    .push_front(crate::commands::Preprocessed::text_only(text));
+            }
+        }
+        // Whatever ended it — a finished turn, or a cooperative interrupt
+        // that landed — this turn is no longer interruptible.
+        self.agent_cancel = None;
+        self.interrupt_at = None;
+        match handle.await {
+            Ok(agent) => {
+                // Latest history is back in the slot; refresh the
+                // mid-turn snapshots so a follow-up `/btw` or `/fork` sees it.
+                self.side_question_snapshot = Some(agent.side_question_context());
+                self.fork_snapshot = Some(agent.fork_context());
+                // A goal turn just finished. Every time the builder stops,
+                // a fresh critic examines the work off the event loop (a
+                // model call must not freeze the TUI) and reports back via
+                // `Event::GoalCritiqued`. The critic, not the builder's
+                // say-so, decides whether the goal is met.
+                let was_goal_turn = self.app.goal_turn_running;
+                if self.app.goal_turn_running && !self.app.goal_inflight {
+                    self.app.goal_turn_running = false;
+                    if let Some(goal) = self.app.active_goal.clone() {
+                        use crate::agent::critic;
+                        let did_work = agent.effects() > self.app.review_effects_mark;
+                        self.app.goal_idle_turns = if did_work {
+                            0
+                        } else {
+                            self.app.goal_idle_turns.saturating_add(1)
+                        };
+                        match critic::plan_after_goal_turn(
+                            &goal,
+                            done_reason.unwrap_or(DoneReason::Stopped),
+                            self.app.goal_idle_turns,
+                        ) {
+                            critic::GoalStep::Continue(prompt) => self.app.queue_goal_turn(prompt),
+                            critic::GoalStep::Stop(why) => self.app.stop_goal_loop(&why),
+                            critic::GoalStep::Critique => {
+                                spawn_goal_critic(&mut self.app, &agent, goal, &self.events);
+                            }
+                        }
+                    }
+                }
+                // Off in the TUI unless asked for: the user is reading
+                // the claim as it arrives and can say so themselves, and
+                // an extra model call per turn is their time and their
+                // money. `completion_review = true` turns it on, and then
+                // it works exactly as it does headless. A goal turn is the
+                // goal loop's to judge, never both.
+                if !was_goal_turn {
+                    maybe_review_completion(&mut self.app, &agent, &self.events);
+                }
+                self.agent_slot = Some(agent);
+                // The provider just served a turn, so any earlier health
+                // warning was transient — drop it so it self-heals.
+                self.app.provider_health_error = None;
+                // MCP finished connecting mid-turn: merge its tools now that
+                // the agent is back in its slot.
+                if self.app.mcp_merge_pending {
+                    self.app.mcp_merge_pending = false;
+                    self.commands().merge_mcp_registry().await;
+                }
+            }
+            Err(err) => {
+                // The turn task was aborted, or died somewhere the
+                // `catch_unwind` in `start_turn` could not reach, and
+                // took the agent with it — and with it every subagent loop
+                // that would have closed its own pane. The queued messages
+                // are left alone: they are the user's, they were typed
+                // before any of this, and the rebuild below will run them.
+                self.app.notice(format!("agent task crashed: {err}"));
+                self.app.end_turn_abruptly("the turn crashed");
+                if self.app.goal_turn_running {
+                    self.app.stop_goal_loop("the turn crashed");
+                }
+                spawn_session_rebuild(
+                    &mut self.app,
+                    &self.client,
+                    &self.skills,
+                    &self.project_root,
+                    &self.manager,
+                    self.events.sender(),
+                    "agent restarted from the last session",
+                );
+            }
+        }
+    }
+
+    /// The interrupt the user asked for did not land: the turn is parked where
+    /// the cancel flag is not checked (inside a long tool call, in practice).
+    /// Kill the task. That costs the agent, which moved into the task, so
+    /// rebuild from the session, the same path as crash recovery. Runs after
+    /// [`Self::finish_turn`], so a turn that stopped in time is already gone.
+    fn enforce_interrupt(&mut self) {
+        let Some(deadline) = self.interrupt_at else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        let Some(handle) = self.agent_task.take() else {
+            return;
+        };
+        self.interrupt_at = None;
+        self.agent_cancel = None;
+        handle.abort();
+        self.app.steer = None;
+        // Aborting drops every subagent loop the turn had in flight
+        // mid-poll and whatever `execute` was parked on, so none of them
+        // will ever close its own pane or announce that its console
+        // closed. `end_turn_abruptly` is what takes all of that back.
+        self.app.end_turn_abruptly("interrupted");
+        // Queued prompts belong to the interrupted conversation flow —
+        // drop them so the rebuild doesn't auto-start a turn the user may
+        // no longer want.
+        self.app.message_queue.clear();
+        // Interrupting a goal turn stops the whole critic-gated loop; the
+        // dropped rework and the arm go with the queue.
+        self.app.stop_goal_loop("the turn was interrupted");
+        // Same for a review's rework: the turn it was going to fix is gone.
+        self.app.expected_review_rework = None;
+        self.app.review_request = None;
+        self.app.notice("interrupted");
+        spawn_session_rebuild(
+            &mut self.app,
+            &self.client,
+            &self.skills,
+            &self.project_root,
+            &self.manager,
+            self.events.sender(),
+            "ready",
+        );
+    }
 }
 
 /// How [`run_tui`] ended.
@@ -1417,133 +1523,6 @@ pub enum TuiExit {
     /// `/ui` picked a full look. Start it now that the terminal is back, on
     /// this conversation when the agent was not mid-turn.
     Look(crate::tui::skin::Skin, Option<Handoff>),
-}
-
-/// Start one agent turn from a preprocessed prompt: take the agent out of its
-/// slot, mark the UI busy, and spawn the turn task. Returns `true` when the
-/// turn was started. On a missing agent the prepared prompt is re-queued so a
-/// later idle cycle can retry.
-#[allow(clippy::too_many_arguments)]
-fn start_agent_turn(
-    app: &mut App,
-    agent_slot: &mut Option<Agent>,
-    agent_task: &mut Option<JoinHandle<Agent>>,
-    agent_cancel: &mut Option<CancelHandle>,
-    interrupt_at: &mut Option<Instant>,
-    side_question_snapshot: &mut Option<SideQuestionContext>,
-    fork_snapshot: &mut Option<ForkContext>,
-    idle_fork_tx: &mut Option<mpsc::Sender<AgentEvent>>,
-    events: &EventLoop,
-    prepared: crate::commands::Preprocessed,
-) -> bool {
-    let Some(mut agent) = agent_slot.take() else {
-        app.message_queue.push_front(prepared);
-        return false;
-    };
-    // Capture conversation context *before* the agent leaves its slot so a
-    // mid-turn `/btw` or `/fork` still has something to ground against.
-    *side_question_snapshot = Some(agent.side_question_context());
-    *fork_snapshot = Some(agent.fork_context());
-    // A turn brings its own event forwarder; drop any idle collector so we
-    // don't keep two pumps alive for the same surface.
-    *idle_fork_tx = None;
-    app.status.busy = true;
-    app.status.step = 0;
-    app.transcript.commit();
-    app.turn_started = Some(Instant::now());
-    app.roll_spinner_verb();
-
-    let (agent_tx, mut agent_rx) = mpsc::channel::<AgentEvent>(256);
-    // Keep a clone so mid-turn `/fork` can stream into the same forwarder
-    // the turn uses (panes open while the main turn is still running).
-    let turn_events = agent_tx.clone();
-    let forward = events.sender();
-    tokio::spawn(async move {
-        while let Some(agent_event) = agent_rx.recv().await {
-            if forward.send(Event::Agent(agent_event)).await.is_err() {
-                break;
-            }
-        }
-    });
-    // Stash the turn's event sender as the idle_fork_tx so a mid-turn /fork
-    // finds it. (When the turn ends, start_agent_turn's next call or the idle
-    // drain path replaces it.)
-    *idle_fork_tx = Some(turn_events);
-
-    // Cloned before the agent moves into the task: Ctrl-C stops the turn
-    // through this, and only falls back to aborting the task (which loses
-    // the agent) when the turn does not take the hint.
-    *agent_cancel = Some(agent.cancel_handle());
-    *interrupt_at = None;
-    app.steer = Some(agent.inbox());
-
-    let crate::commands::Preprocessed {
-        text: prompt,
-        images,
-        shell,
-    } = prepared;
-    // A goal loop arms `expected_goal_prompt` with the exact text of its next
-    // turn (kickoff or rework). When that turn is the one starting, flag it so
-    // its completion triggers the independent critic — and clear the arm, so a
-    // user's own message queued behind it is never mistaken for a goal turn.
-    if app.expected_goal_prompt.as_deref() == Some(prompt.as_str()) {
-        app.goal_turn_running = true;
-        app.expected_goal_prompt = None;
-        app.count_goal_round();
-    }
-    // What the completion review will judge this turn against, and what it
-    // counts as work. A turn starting on the review's own rework continues the
-    // claim already open; anything else is a new request, so the round count
-    // starts over.
-    app.review_effects_mark = agent.effects();
-    if shell {
-        // The user's own command: nothing for the completion review to judge.
-        app.review_request = None;
-    } else if app.expected_review_rework.as_deref() == Some(prompt.as_str()) {
-        app.expected_review_rework = None;
-    } else {
-        app.review_request = Some(prompt.clone());
-        app.review_rounds = 0;
-    }
-    *agent_task = Some(tokio::spawn(async move {
-        let fallback = agent_tx.clone();
-        // The turn runs inside `catch_unwind` because the alternative is the
-        // session ending on its feet. `Done` is what clears `App::status.busy`,
-        // returns the agent to its slot, and drains the queued messages; a
-        // turn task that unwinds sends no `Done`, so the spinner spins
-        // forever, every subsequent Enter queues a message that will never be
-        // sent, and the only way out is Ctrl-C twice. Nothing on screen says
-        // any of that happened. Catching it here turns the same crash into an
-        // error line, a stopped turn, and a working prompt.
-        //
-        // The agent is handed back afterwards rather than rebuilt. It is an
-        // owned value whose future was dropped mid-poll, so its conversation
-        // may be a message short of tidy — but the history it holds is the
-        // session's, the tool registry and MCP connections behind it are live,
-        // and throwing all of that away to re-read the session file is a
-        // strictly worse answer to "the renderer for one tool result had a
-        // bug".
-        let turn = async {
-            if shell {
-                agent.run_shell(&prompt, agent_tx).await
-            } else {
-                agent.run_turn_with_images(&prompt, images, agent_tx).await
-            }
-        };
-        let outcome = std::panic::AssertUnwindSafe(turn).catch_unwind().await;
-        // run_turn ends with its own Done, failed or not. A panic sends
-        // nothing, so make sure the UI unblocks.
-        if let Some(message) = turn_failure(outcome) {
-            let _ = fallback.send(AgentEvent::Error(message)).await;
-            let _ = fallback
-                .send(AgentEvent::Done {
-                    reason: DoneReason::Stopped,
-                })
-                .await;
-        }
-        agent
-    }));
-    true
 }
 
 /// Start the goal critic on the turn that just stopped.
@@ -1676,116 +1655,6 @@ fn maybe_review_completion(app: &mut App, agent: &Agent, events: &EventLoop) {
             Some(Event::CompletionReviewed(verdict))
         },
     );
-}
-
-/// Ensure a collector is pumping `AgentEvent`s into the main event loop while
-/// no turn is running (or as a sibling of a running turn's forwarder). Returns
-/// a sender the fork can stream into.
-fn ensure_idle_fork_tx(
-    idle_fork_tx: &mut Option<mpsc::Sender<AgentEvent>>,
-    events: &EventLoop,
-) -> mpsc::Sender<AgentEvent> {
-    if let Some(tx) = idle_fork_tx.as_ref()
-        && !tx.is_closed()
-    {
-        return tx.clone();
-    }
-    let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
-    let forward = events.sender();
-    tokio::spawn(async move {
-        while let Some(agent_event) = rx.recv().await {
-            if forward.send(Event::Agent(agent_event)).await.is_err() {
-                break;
-            }
-        }
-    });
-    *idle_fork_tx = Some(tx.clone());
-    tx
-}
-
-/// If the agent is idle and a user prompt is waiting, start it. One message
-/// per call so the turn's Done comes back around and drains the rest.
-#[allow(clippy::too_many_arguments)]
-fn drain_message_queue(
-    app: &mut App,
-    agent_slot: &mut Option<Agent>,
-    agent_task: &mut Option<JoinHandle<Agent>>,
-    agent_cancel: &mut Option<CancelHandle>,
-    interrupt_at: &mut Option<Instant>,
-    side_question_snapshot: &mut Option<SideQuestionContext>,
-    fork_snapshot: &mut Option<ForkContext>,
-    idle_fork_tx: &mut Option<mpsc::Sender<AgentEvent>>,
-    events: &EventLoop,
-) {
-    if app.status.busy || app.rebuilding.is_some() || agent_slot.is_none() {
-        return;
-    }
-    let Some(prepared) = app.pop_queued_message() else {
-        return;
-    };
-    let remaining = app.message_queue.len();
-    if start_agent_turn(
-        app,
-        agent_slot,
-        agent_task,
-        agent_cancel,
-        interrupt_at,
-        side_question_snapshot,
-        fork_snapshot,
-        idle_fork_tx,
-        events,
-        prepared,
-    ) && remaining > 0
-    {
-        app.notice(format!(
-            "sending queued message ({remaining} still waiting)"
-        ));
-    }
-}
-
-/// Dispatch the slash commands the agent queued via `run_command`, in order,
-/// now that the turn has ended and the agent is back in its slot. A command
-/// that starts a background rebuild (e.g. `/model`) empties the slot; draining
-/// stops there and leaves the rest queued, so the `AgentRebuilt` handler drains
-/// them once the agent returns. Called both after a turn completes and after a
-/// rebuild restores the slot, so no queued command is silently dropped.
-#[allow(clippy::too_many_arguments)]
-async fn drain_agent_commands(
-    app: &mut App,
-    client: &mut Arc<dyn LlmProvider>,
-    agent_slot: &mut Option<Agent>,
-    manager: &Arc<Mutex<McpManager>>,
-    skills: &mut Vec<Skill>,
-    project_root: &Path,
-    mcp_path: &Path,
-    genie_max_steps: StepBudget,
-    events: &EventLoop,
-) {
-    while agent_slot.is_some() && !app.pending_agent_commands.is_empty() {
-        let line = app.pending_agent_commands.remove(0);
-        let Some(Ok(command)) = SlashCommand::parse(&line) else {
-            continue;
-        };
-        // The critic judges the goal the user set. A builder that could swap
-        // it mid-loop could pass by asking for less.
-        if app.active_goal.is_some() && matches!(command, SlashCommand::Goal(Some(_))) {
-            app.notice("refused the agent's `/goal`: a goal loop is running on the user's goal");
-            continue;
-        }
-        CommandContext {
-            app: &mut *app,
-            client: &mut *client,
-            agent_slot: &mut *agent_slot,
-            manager,
-            skills: &mut *skills,
-            project_root,
-            mcp_path,
-            genie_max_steps,
-            events,
-        }
-        .run(command)
-        .await;
-    }
 }
 
 /// Re-render and copy the cells under `app.selection`. After a completed
