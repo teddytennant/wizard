@@ -446,12 +446,14 @@ impl Turn {
 /// Wizard's history as `claude -p` input: the leading system messages as the
 /// system prompt, and everything after them as one `stream-json` user line.
 ///
-/// A lone user message goes in as it is. A longer history becomes a labelled
-/// transcript, one text block per message, so a later call repeats the earlier
-/// blocks byte for byte and the prompt cache still matches them.
+/// User messages alone go in as they are, one text block each. A history
+/// with replies in it becomes a labelled transcript, one text block per
+/// message, so a later call repeats the earlier blocks byte for byte and the
+/// prompt cache still matches them.
 fn encode(messages: &[ChatMessage]) -> (String, Value) {
     let (system, rest) = split_system(messages);
-    (system, user_line(rest, rest.len() > 1))
+    let replied = rest.iter().any(|message| message.role != Role::User);
+    (system, user_line(rest, replied))
 }
 
 fn split_system(messages: &[ChatMessage]) -> (String, &[ChatMessage]) {
