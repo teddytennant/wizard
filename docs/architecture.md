@@ -40,34 +40,25 @@ flowchart TB
 wizard/
 ├── src/
 │   ├── main.rs / lib.rs     # entry, surface dispatch
-│   ├── cli.rs               # clap argument parsing
+│   ├── cli/                 # clap argument parsing
 │   ├── config/              # ~/.wizard/config.toml, and the Claude settings it reads
-│   ├── app/ / ui/ / event.rs / vim.rs
-│   ├── agent/               # tool-calling loop, prompts, subagents, mission, ultra
-│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry
-│   ├── mcp.rs               # mcp.toml; the client and mcp-serve are plugins/mcp/
+│   ├── agent/               # the tool-calling loop: turns, dispatch, gates, checkpoints,
+│   │                        #   memory, instructions, skills, permissions, subagents,
+│   │                        #   missions, ultra, workflows
+│   ├── llm/                 # LlmProvider, the shared OpenAI-protocol wire, the registry, usage
 │   ├── tools/               # native tools + registry + scripted + code mode (lua.rs, code.rs), http.rs
-│   ├── kernel/              # the plugin host: Ctx, event bus, services, Lua VMs
-│   ├── plugins/             # every compiled-in plugin, one per cargo feature (see plugins.md)
-│   │                        #   catalogue.rs / profile.rs / inventory.rs: the feature table,
-│   │                        #   the named build profiles, and `wizard builtins`
-│   ├── evolve/              # tiered self-extension + publish
 │   ├── commands/            # slash-command registry, shared by every surface
-│   ├── entrypoint.rs        # the lookup a CLI subcommand whose body ships in a plugin goes through
-│   ├── server.rs            # the seam `/server` goes through; the lifecycle is in plugins/llamacpp/
-│   ├── progress.rs          # the Progress/ByteProgress shape + the plain-terminal spinners
-│   ├── platform/            # OS seams: paths, service units, secrets, locks, host probes
-│   ├── schedule.rs          # cron-scheduled headless runs
-│   ├── git_util.rs          # shared async git / worktree helpers
-│   ├── hooks/               # pre/post tool hooks
-│   ├── trust.rs             # per-project trust gate for project-shipped hooks
-│   ├── logging.rs           # JSONL session log under ~/.wizard/logs (never stdio)
-│   ├── doctor.rs            # environment checks + redacted bug-report bundles
-│   ├── sync.rs              # signed config bundles
-│   ├── memory.rs / checkpoint.rs / usage.rs / update.rs / …
-│   └── skills/              # bundled skill loader
+│   ├── tui/                 # app state and main loop, rendering, skins, theme, vim, onboarding
+│   ├── headless/            # the sovereign runner, its output sinks and progress spinners
+│   ├── claude/              # Claude Code compatibility: flags, subcommands, .claude/,
+│   │                        #   settings, keybindings, statusline, transcripts, stream-json
+│   ├── ext/                 # plugin kernel, hooks, MCP, evolve, the skills registry, Pi packages
+│   ├── services/            # scheduler, triggers, sync, teleport
+│   ├── platform/            # OS seams plus update, doctor, logging, trust, credentials
+│   └── plugins/             # every compiled-in plugin, one per cargo feature (see plugins.md)
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
+├── looks/                   # the companion look binaries, a separate cargo workspace
 ├── docs/
 ├── install.sh
 └── install-byom.sh          # back-compat shim: install.sh with WIZARD_BYOM=1
@@ -75,7 +66,7 @@ wizard/
 
 ## Components
 
-### CLI (`cli.rs`)
+### CLI (`cli/`)
 
 Parses arguments with clap and picks the surface: the TUI, a headless run, or a subcommand. `wizard --help` lists them.
 
@@ -177,9 +168,9 @@ There is no per-action y/n gate outside plan mode and hooks. Genie is conversati
 
 Beyond the built-ins, the registry also serves scripted tools (`~/.wizard/tools/`, default runtime **embedded LuaJIT**) and MCP tools. All three kinds present the same interface to the agent loop.
 
-`run_code` is the ad hoc form of the same idea: one Lua program per call, with a bridge back into `dispatch.rs` so every tool it calls is hooked, snapshotted and post-hooked exactly like a direct call. Nothing survives the call, and it is registered only when `code_mode = true` **and** the model calls tools natively. See [code-mode.md](code-mode.md).
+`run_code` is the ad hoc form of the same idea: one Lua program per call, with a bridge back into `agent/dispatch.rs` so every tool it calls is hooked, snapshotted and post-hooked exactly like a direct call. Nothing survives the call, and it is registered only when `code_mode = true` **and** the model calls tools natively. See [code-mode.md](code-mode.md).
 
-### MCP (`mcp/`)
+### MCP (`ext/mcp.rs`, `plugins/mcp/`)
 
 Wizard is both an MCP client and an MCP server:
 
@@ -200,11 +191,11 @@ Isolated workers for parallel or decomposed work:
 - Runs emit `SubagentRun*` events; the TUI demuxes them onto the [subagent rail](usage.md#the-subagent-rail)
 - Fleet mode coordinates parallel workers over git worktrees ([fleet.md](fleet.md))
 
-### Skills (`skills/`)
+### Skills (`agent/skills/`)
 
 Markdown files with frontmatter. The system prompt carries each skill's name, description, and path; the body is read from disk when the skill matches. A skill may set `always: true` to inline its body. `when_env: VAR1, VAR2` omits the skill from the prompt unless at least one named variable is set (so Buzz room is not advertised in a plain terminal). Loaded at startup and on `/reload`. Bundled skills live under the repo's `skills/`; user skills under `~/.wizard/skills/`.
 
-### Self-extension (`evolve/`)
+### Self-extension (`ext/evolve/`)
 
 Triggered by `/evolve`, the `evolve` tool, or `--evolve` on the CLI. Two tiers; full walkthrough in [evolve.md](evolve.md).
 
@@ -223,8 +214,8 @@ Evolution events go to `~/.wizard/evolution.jsonl`. `/publish` pushes `~/.wizard
 
 ### Surfaces
 
-- **TUI** (`app/`, `ui/`, `event.rs`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
-- **Headless** (`agent` + `output.rs`): text / JSON / stream-json ([headless.md](headless.md))
+- **TUI** (`tui/`): chat, tool cards, git sidebar, subagent rail, status bar, slash commands
+- **Headless** (`headless/`): text / JSON / stream-json ([headless.md](headless.md))
 - **Wizard GUI** (`gui/`): the desktop app, its own Cargo workspace and release asset, forked from Zeron. It drives Wizard over ACP. `wizard gui` only starts it ([gui/README.md](../gui/README.md)).
 - **ACP** (`plugins/acp/`): editor embedding ([acp.md](acp.md)); also the surface Buzz and other ACP harnesses drive
 - **Gateway** (`plugins/gateway/`): Telegram bot turns ([gateway.md](gateway.md))
