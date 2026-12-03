@@ -369,6 +369,7 @@ const ANSI16: [(Color, (u8, u8, u8)); 16] = [
 
 /// Is this color already inside the 16-color palette (or `Reset`)? The
 /// low-color fallback's postcondition, and what its test asserts.
+#[cfg(test)]
 pub fn is_ansi16(color: Color) -> bool {
     matches!(color, Color::Reset) || ANSI16.iter().any(|(named, _)| *named == color)
 }
@@ -776,24 +777,26 @@ pub fn set_active_by_name(name: &str) -> Result<Arc<Theme>> {
     Ok(theme)
 }
 
-/// Re-render the active theme for a different terminal. This is the hook the
-/// Windows console path uses once it knows ConHost cannot do better than 16
-/// colors.
+/// Re-render the active theme for a different terminal, for tests.
+#[cfg(test)]
 pub fn set_color_depth(depth: ColorDepth) {
     set_active(Arc::new(active().with_depth(depth)));
 }
 
 /// Pin `theme` to the current thread until the returned guard drops.
+#[cfg(test)]
 pub fn pin(theme: Arc<Theme>) -> Pinned {
     let previous = PINNED.with(|pinned| pinned.borrow_mut().replace(theme));
     Pinned { previous }
 }
 
 /// Guard returned by [`pin`]; restores the previous pin on drop.
+#[cfg(test)]
 pub struct Pinned {
     previous: Option<Arc<Theme>>,
 }
 
+#[cfg(test)]
 impl Drop for Pinned {
     fn drop(&mut self) {
         let previous = self.previous.take();

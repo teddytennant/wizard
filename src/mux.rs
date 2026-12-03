@@ -60,13 +60,16 @@ pub fn install(config: &UiConfig) {
 }
 
 /// Pin the prefix table for this thread. Dropping the guard clears it.
+#[cfg(test)]
 pub fn pin(state: MuxState) -> Pin {
     PINNED.with(|slot| *slot.borrow_mut() = Some(state));
     Pin
 }
 
+#[cfg(test)]
 pub struct Pin;
 
+#[cfg(test)]
 impl Drop for Pin {
     fn drop(&mut self) {
         PINNED.with(|slot| *slot.borrow_mut() = None);

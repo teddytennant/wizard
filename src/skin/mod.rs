@@ -625,24 +625,20 @@ pub fn set_active(skin: Skin) {
     }
 }
 
-/// Swap to a named skin.
-pub fn set_active_by_name(name: &str) -> Result<Skin> {
-    let skin = load(name)?;
-    set_active(skin);
-    Ok(skin)
-}
-
 /// Pin `skin` to the current thread until the returned guard drops.
+#[cfg(test)]
 pub fn pin(skin: Skin) -> Pinned {
     let previous = PINNED.with(|pinned| pinned.borrow_mut().replace(skin));
     Pinned { previous }
 }
 
 /// Guard returned by [`pin`]; restores the previous pin on drop.
+#[cfg(test)]
 pub struct Pinned {
     previous: Option<Skin>,
 }
 
+#[cfg(test)]
 impl Drop for Pinned {
     fn drop(&mut self) {
         let previous = self.previous.take();
