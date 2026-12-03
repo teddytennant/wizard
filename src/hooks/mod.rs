@@ -501,33 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn load_files_appends_project_after_global_and_skips_bad_files() {
-        let dir = std::env::temp_dir().join(format!("wizard-hooks-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let global = dir.join("global.toml");
-        let project = dir.join("project.toml");
-        let broken = dir.join("broken.toml");
-        let missing = dir.join("missing.toml");
-        std::fs::write(
-            &global,
-            "[[hooks]]\nevent = \"turn_end\"\ncommand = \"global\"",
-        )
-        .unwrap();
-        std::fs::write(
-            &project,
-            "[[hooks]]\nevent = \"turn_end\"\ncommand = \"project\"",
-        )
-        .unwrap();
-        std::fs::write(&broken, "this is not toml [[[").unwrap();
-
-        let defs = load_files(&[global, broken, missing, project]);
-        let commands: Vec<&str> = defs.iter().map(|d| d.command.as_str()).collect();
-        assert_eq!(commands, vec!["global", "project"], "order preserved");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn matcher_glob_filters_tool_events() {
         let engine = engine(vec![
             def(HookEvent::PreToolUse, Some("execute"), "exact"),
@@ -658,14 +631,24 @@ mod tests {
         (root, sentinel)
     }
 
-    /// [`load`] with the environment opt-in pinned off, which is what every
-    /// surface sees on a machine that has not exported `WIZARD_TRUST_PROJECT`.
-    /// `cargo test` inherits the developer's (or the CI runner's) environment,
-    /// and `docs/hooks.md` recommends exporting the variable on unattended
-    /// machines, so a test about an *undecided* project has to say which
-    /// answer it is testing rather than inherit one.
-    fn load_undecided(root: &Path) -> Vec<HookDef> {
-        load_project(root, false, &log_refusal)
+    /// The hooks the production loader takes from `root`, with the
+    /// environment opt-in pinned off, which is what every surface sees on a
+    /// machine that has not exported `WIZARD_TRUST_PROJECT`. `cargo test`
+    /// inherits the developer's (or the CI runner's) environment, so a test
+    /// about an *undecided* project has to say which answer it is testing.
+    /// Hooks from the user's own files are left out: they are not the
+    /// project's, and this machine's are not the test's business.
+    fn project_hooks(root: &Path, report: Report<'_>) -> Vec<HookSpec> {
+        let root_label = root.display().to_string();
+        load_specs_with(root, false, report)
+            .0
+            .into_iter()
+            .filter(|spec| spec.source.starts_with(&root_label))
+            .collect()
+    }
+
+    fn load_undecided(root: &Path) -> Vec<HookSpec> {
+        project_hooks(root, &log_refusal)
     }
 
     #[tokio::test]
@@ -673,15 +656,12 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         crate::trust::record(&root, crate::trust::Decision::Deny).expect("record the refusal");
 
-        // `load`, the production entry point: a recorded refusal outranks the
-        // environment opt-in, so this holds whatever the suite was started
-        // with.
-        let defs = load(&root);
+        let defs = load_undecided(&root);
         assert!(
             defs.is_empty(),
             "an untrusted project contributes no hooks: {defs:?}"
         );
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             !sentinel.exists(),
@@ -696,9 +676,9 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         crate::trust::record(&root, crate::trust::Decision::Trust).expect("record the approval");
 
-        let defs = load(&root);
+        let defs = load_undecided(&root);
         assert_eq!(defs.len(), 1, "the project hook is loaded: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             sentinel.exists(),
@@ -725,9 +705,9 @@ mod tests {
         );
         assert_eq!(crate::trust::status(&root), crate::trust::Status::Trusted);
 
-        let defs = load(&root);
+        let defs = load_undecided(&root);
         assert_eq!(defs.len(), 1, "the approved project's hook loads: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             sentinel.exists(),
@@ -748,9 +728,9 @@ mod tests {
         ));
         assert_eq!(crate::trust::status(&root), crate::trust::Status::Denied);
 
-        let defs = load(&root);
+        let defs = load_undecided(&root);
         assert!(defs.is_empty(), "a refused project loads nothing: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
 
@@ -762,7 +742,7 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         crate::trust::record(&root, crate::trust::Decision::Deny).expect("record the refusal");
 
-        // `load` runs again on every agent rebuild (`/model`, a provider
+        // The loader runs again on every agent rebuild (`/model`, a provider
         // switch, `/fusion`, crash recovery), and each of those must be silent
         // about everything except the one report. Reaching the end of this
         // loop at all is half the assertion: a gate that prompted here would
@@ -770,7 +750,7 @@ mod tests {
         let reported = std::cell::RefCell::new(Vec::new());
         let report = |why: &str| reported.borrow_mut().push(why.to_string());
         for _ in 0..3 {
-            let defs = load_project(&root, false, &report);
+            let defs = project_hooks(&root, &report);
             assert!(
                 defs.is_empty(),
                 "a refused project contributes no hooks, ever: {defs:?}"
@@ -797,7 +777,7 @@ mod tests {
         // rebuild, and nothing a unit test can observe in-process tells "wrote
         // to fd 2" from "wrote to the log" without hijacking fd 2 for every
         // other test in the binary. So assert on this module's own source: it
-        // prints nowhere, and the reporter it hands `load_project` is the log.
+        // prints nowhere, and the reporter it hands the loader is the log.
         let source = include_str!("mod.rs");
         // Everything above this module's own tests. Tests may print; the
         // module may not, and this assertion has to be able to name what it
@@ -829,7 +809,7 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         let defs = load_undecided(&root);
         assert!(defs.is_empty(), "no decision on record means no hooks");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
         assert_eq!(
@@ -845,7 +825,7 @@ mod tests {
     async fn editing_the_hooks_file_revokes_the_old_approval() {
         let (root, sentinel) = project_with_session_start_hook();
         crate::trust::record(&root, crate::trust::Decision::Trust).expect("record the approval");
-        assert_eq!(load(&root).len(), 1, "approved as it stands");
+        assert_eq!(load_undecided(&root).len(), 1, "approved as it stands");
 
         // Same path, edited command: the approval covered the old content
         // only. It still touches the sentinel, so a gate that let the edit
@@ -863,7 +843,7 @@ mod tests {
             defs.is_empty(),
             "the edited file is a new question: {defs:?}"
         );
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
 
