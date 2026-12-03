@@ -26,7 +26,7 @@
 //!   test, `wizard doctor`, the settings sheet's probe — none of which hold a
 //!   kernel handle or, in some cases, a runtime.
 //! - **Lua plugins load once, asynchronously, and in two groups.** Building a
-//!   plugin's VM is real work and [`crate::kernel::lua::load_source`] is
+//!   plugin's VM is real work and [`crate::ext::kernel::lua::load_source`] is
 //!   `async`, so neither group can go inside the `OnceLock`. The *bundled*
 //!   ones ship in the binary and load from [`bundled::ensure`], which [`boot`]
 //!   calls and so does [`crate::agent::build_tool_registry`] — see [`bundled`]
@@ -134,7 +134,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
-use crate::kernel::{Kernel, KernelOptions, Plugin, PluginSource};
+use crate::ext::kernel::{Kernel, KernelOptions, Plugin, PluginSource};
 use crate::tools::registry::ToolRegistry;
 
 /// Every Rust plugin this build ships, in load order.
@@ -371,7 +371,7 @@ async fn load_user_plugins(kernel: &Kernel) {
 async fn load_user_js(
     kernel: &Kernel,
     dir: &Path,
-) -> Result<crate::kernel::PluginId, crate::kernel::KernelError> {
+) -> Result<crate::ext::kernel::PluginId, crate::ext::kernel::KernelError> {
     kernel.load_js(dir, PluginSource::Registry).await
 }
 
@@ -379,8 +379,8 @@ async fn load_user_js(
 async fn load_user_js(
     _kernel: &Kernel,
     dir: &Path,
-) -> Result<crate::kernel::PluginId, crate::kernel::KernelError> {
-    Err(crate::kernel::KernelError::Apply {
+) -> Result<crate::ext::kernel::PluginId, crate::ext::kernel::KernelError> {
+    Err(crate::ext::kernel::KernelError::Apply {
         plugin: dir.display().to_string(),
         source: anyhow::anyhow!(
             "this build has no JavaScript plugin backend — it was compiled without the \
@@ -895,7 +895,7 @@ mod tests {
             "the plugin itself"
         );
         assert_eq!(
-            crate::mcp::installed().is_some(),
+            crate::ext::mcp::installed().is_some(),
             has_mcp,
             "the client `mcp.toml` is dialed through"
         );

@@ -5,7 +5,7 @@
 //! service, a config slice. What is different here — and it is the reason the
 //! example plugin is written in JavaScript rather than in Lua — is that the
 //! round trip is *exact*. Lua has one table type, so `{}` is ambiguous between
-//! the empty object and the empty array and `src/kernel/lua/host.rs` carries an
+//! the empty object and the empty array and `src/ext/kernel/lua/host.rs` carries an
 //! `object_schema` repair for the half of that it can fix and a note saying the
 //! other half is unfixable. JavaScript has both, distinguishes them, and every
 //! JSON document survives `serde_json -> JS -> serde_json` unchanged.

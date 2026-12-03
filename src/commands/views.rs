@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::surface::SessionSnapshot;
 use crate::config::Config;
-use crate::hooks::{Handler, HookSpec};
+use crate::ext::hooks::{Handler, HookSpec};
 use crate::permissions::{PermissionMode, Policy, Rule};
 
 fn trust_line(root: &Path) -> &'static str {
@@ -55,7 +55,7 @@ fn current_policy(root: &Path) -> (Policy, Vec<PathBuf>, Vec<String>) {
     let config = Config::load().unwrap_or_default();
     // The same loader a session uses, so a project's rules count once it is
     // trusted and not before.
-    let (_, settings) = crate::hooks::load_specs(root);
+    let (_, settings) = crate::ext::hooks::load_specs(root);
     let policy = crate::permissions::build(&config, &settings, root);
     (policy, settings.sources, settings.warnings)
 }
@@ -210,7 +210,7 @@ fn hook_line(spec: &HookSpec) -> String {
 }
 
 pub fn hooks(root: &Path) -> String {
-    let (specs, settings) = crate::hooks::load_specs(root);
+    let (specs, settings) = crate::ext::hooks::load_specs(root);
     let mut out = String::from("hooks\n");
     if specs.is_empty() {
         out.push_str("  none configured\n");
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn a_hook_line_names_its_matcher_handler_and_source() {
         let spec = HookSpec {
-            event: crate::hooks::HookEvent::PreToolUse,
+            event: crate::ext::hooks::HookEvent::PreToolUse,
             matcher: Some("Bash".into()),
             handler: Handler::Http {
                 url: "https://example.test/h".into(),
@@ -278,7 +278,7 @@ mod tests {
                 allowed_env_vars: Vec::new(),
             },
             timeout_secs: Some(5),
-            origin: crate::hooks::Origin::Claude,
+            origin: crate::ext::hooks::Origin::Claude,
             json: true,
             condition: Some("Bash(git *)".into()),
             is_async: true,

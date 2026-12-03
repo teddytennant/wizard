@@ -24,8 +24,8 @@
 //!
 //! # What core kept
 //!
-//! [`crate::mcp`] — the `mcp.toml` format, the [`McpClient`] and
-//! [`McpConnector`] traits, and the [`McpManager`](crate::mcp::McpManager)
+//! [`crate::ext::mcp`] — the `mcp.toml` format, the [`McpClient`] and
+//! [`McpConnector`] traits, and the [`McpManager`](crate::ext::mcp::McpManager)
 //! four surfaces hold. Nothing in this file is named outside it.
 
 pub mod plugin;
@@ -48,8 +48,8 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::ext::mcp::{McpClient, McpConfig, McpConnector, McpServerConfig, McpTransport};
 use crate::llm::Image;
-use crate::mcp::{McpClient, McpConfig, McpConnector, McpServerConfig, McpTransport};
 use crate::tools::{Tool, ToolContext, ToolError, ToolKind, ToolOutput};
 
 /// MCP protocol revision this plugin speaks, as a client and as a server.
@@ -1086,7 +1086,7 @@ fn json_type_name(value: &Value) -> &'static str {
 /// Every MCP connection this process holds, and the plugin's half of
 /// [`McpClient`].
 ///
-/// Core's [`McpManager`](crate::mcp::McpManager) holds one of these as a
+/// Core's [`McpManager`](crate::ext::mcp::McpManager) holds one of these as a
 /// `Box<dyn McpClient>`, which is the whole of the seam: a surface keeps the
 /// manager for the life of a session and never learns what is inside it.
 pub struct Connections {

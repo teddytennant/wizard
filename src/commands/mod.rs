@@ -290,7 +290,7 @@ pub enum ProviderAction {
 }
 
 /// What a `/plugins` subcommand does. Each one is the terminal spelling of a
-/// `wizard plugins` verb, and runs the same code ([`crate::pi_plugins`]).
+/// `wizard plugins` verb, and runs the same code ([`crate::ext::pi`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginsAction {
     /// `/plugins [terms]` — search the Pi gallery and pick one to install.
@@ -300,18 +300,18 @@ pub enum PluginsAction {
     /// `/plugins install <spec> [--for wizard|pi|both]`.
     Install {
         spec: String,
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
     },
     /// `/plugins remove <name> [--for wizard|pi|both]`.
     Remove {
         name: String,
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
     },
 }
 
 /// Parse the arguments to `/plugins` (everything after the command word).
 fn parse_plugins(args: &[&str]) -> Result<SlashCommand, String> {
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     let target = |rest: &[&str]| -> Result<Target, String> {
         let value = match rest {
             [] => return Ok(Target::Wizard),

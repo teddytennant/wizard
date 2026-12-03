@@ -55,7 +55,7 @@ pub enum Handler {
         input: Value,
     },
     /// Run every pi extension's handlers for one pi event
-    /// ([`crate::pi_plugins::ext`]).
+    /// ([`crate::ext::pi::ext`]).
     Pi { event: String },
 }
 
@@ -76,7 +76,7 @@ impl Handler {
     /// False for a pi extension event no running extension listens for.
     pub fn live(&self) -> bool {
         match self {
-            Handler::Pi { event } => crate::pi_plugins::ext::listening(event),
+            Handler::Pi { event } => crate::ext::pi::ext::listening(event),
             _ => true,
         }
     }

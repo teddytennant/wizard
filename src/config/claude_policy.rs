@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::hooks::spec::{Handler, HookSpec};
-use crate::mcp::McpServerConfig;
+use crate::ext::hooks::spec::{Handler, HookSpec};
+use crate::ext::mcp::McpServerConfig;
 
 /// One entry of `allowedMcpServers` or `deniedMcpServers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,8 +249,8 @@ impl PolicyKeys {
     /// `config` without the servers the lists refuse, and the names removed.
     pub fn filter_mcp(
         &self,
-        mut config: crate::mcp::McpConfig,
-    ) -> (crate::mcp::McpConfig, Vec<String>) {
+        mut config: crate::ext::mcp::McpConfig,
+    ) -> (crate::ext::mcp::McpConfig, Vec<String>) {
         let mut removed = Vec::new();
         config.servers.retain(|server| {
             let keep = self.allows_mcp(server);
@@ -360,9 +360,9 @@ mod tests {
         McpServerConfig {
             name: name.to_string(),
             transport: if url.is_some() {
-                crate::mcp::McpTransport::Http
+                crate::ext::mcp::McpTransport::Http
             } else {
-                crate::mcp::McpTransport::Stdio
+                crate::ext::mcp::McpTransport::Stdio
             },
             command: command.map(str::to_string),
             args: args.iter().map(|a| a.to_string()).collect(),
@@ -459,7 +459,7 @@ mod tests {
             true,
         );
         let http = |url: &str| HookSpec {
-            event: crate::hooks::event::HookEvent::Stop,
+            event: crate::ext::hooks::event::HookEvent::Stop,
             matcher: None,
             handler: Handler::Http {
                 url: url.to_string(),
@@ -467,7 +467,7 @@ mod tests {
                 allowed_env_vars: vec!["TOKEN".into(), "SECRET".into()],
             },
             timeout_secs: None,
-            origin: crate::hooks::spec::Origin::Claude,
+            origin: crate::ext::hooks::spec::Origin::Claude,
             json: true,
             condition: None,
             is_async: false,

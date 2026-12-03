@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::judge::{self, MAX_TOKENS, Verdict, judge as ask_judge, parse, prompt, refusal};
-use crate::hooks::HookBackend;
+use crate::ext::hooks::HookBackend;
 
 /// A model that answers with one canned reply and remembers what it was
 /// asked, with the token cap it was given.

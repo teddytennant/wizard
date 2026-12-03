@@ -11,8 +11,8 @@ use super::reply::extract_json_object;
 use super::{EvolveOutcome, EvolveRequest, Evolver, truncate};
 use crate::agent::subagent::{DEFAULT_MAX_STEPS, SubagentConfig};
 use crate::config::{Config, StepBudget};
+use crate::ext::mcp::{McpConfig, McpServerConfig, McpTransport};
 use crate::llm::ChatMessage;
-use crate::mcp::{McpConfig, McpServerConfig, McpTransport};
 use crate::platform::exe_swap;
 use crate::tools::scripted::ScriptManifest;
 

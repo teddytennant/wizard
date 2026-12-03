@@ -691,9 +691,13 @@ async fn a_pi_extension_command_answers_with_its_notifications() {
 }
 
 /// A hook engine with just the pi specs, firing into `extensions`.
-fn pi_hooks(extensions: &[std::sync::Arc<ext::Extension>]) -> crate::hooks::HookEngine {
+fn pi_hooks(extensions: &[std::sync::Arc<ext::Extension>]) -> crate::ext::hooks::HookEngine {
     ext::scope_for_test(extensions.to_vec());
-    crate::hooks::HookEngine::from_specs(ext::hook_specs(), std::env::temp_dir(), "s".to_string())
+    crate::ext::hooks::HookEngine::from_specs(
+        ext::hook_specs(),
+        std::env::temp_dir(),
+        "s".to_string(),
+    )
 }
 
 #[test]
@@ -701,13 +705,16 @@ fn pi_hook_specs_are_invisible_while_no_extension_listens() {
     assert!(pi_hooks(&[]).is_empty());
 }
 
-async fn blocked(engine: &crate::hooks::HookEngine, args: serde_json::Value) -> Option<String> {
+async fn blocked(
+    engine: &crate::ext::hooks::HookEngine,
+    args: serde_json::Value,
+) -> Option<String> {
     match engine
         .pre_tool_use("write_file", &args, crate::config::Mode::Genie, None)
         .await
     {
-        crate::hooks::PreToolUse::Block(reason) => Some(reason),
-        crate::hooks::PreToolUse::Continue(_) => None,
+        crate::ext::hooks::PreToolUse::Block(reason) => Some(reason),
+        crate::ext::hooks::PreToolUse::Continue(_) => None,
     }
 }
 
@@ -718,8 +725,8 @@ async fn a_pi_tool_call_handler_blocks_through_the_hook_engine() {
     };
     let ext = ext::start_for_test("protected-test", &entry).await.unwrap();
     let engine = pi_hooks(&[ext]);
-    assert!(engine.listens(crate::hooks::HookEvent::PreToolUse));
-    assert!(!engine.listens(crate::hooks::HookEvent::SessionStart));
+    assert!(engine.listens(crate::ext::hooks::HookEvent::PreToolUse));
+    assert!(!engine.listens(crate::ext::hooks::HookEvent::SessionStart));
     let reason = blocked(&engine, serde_json::json!({"path": ".env", "content": "x"})).await;
     assert!(reason.unwrap().contains(r#"Path ".env" is protected"#));
     assert_eq!(

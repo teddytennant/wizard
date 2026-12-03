@@ -1,6 +1,6 @@
 //! JavaScript plugin host tests.
 //!
-//! `src/kernel/lua/tests.rs`, asked of the other engine. The three groups are
+//! `src/ext/kernel/lua/tests.rs`, asked of the other engine. The three groups are
 //! that module's, in the same order and for the same reasons: that the VM is
 //! genuinely long-lived and can await, that the `ctx` object means what it
 //! means from Rust and from Lua, and that the capability table in
@@ -18,11 +18,11 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::kernel::manifest::{Capability, PluginManifest, PluginSource};
-use crate::kernel::testing::{
+use crate::ext::kernel::manifest::{Capability, PluginManifest, PluginSource};
+use crate::ext::kernel::testing::{
     RecordingHost, TempDir, TestPlugin, call, kernel_in, kernel_with_host,
 };
-use crate::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
+use crate::ext::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
 
 use super::load_source;
 
@@ -33,7 +33,7 @@ async fn load(
     caps: &[Capability],
     source: PluginSource,
     script: &str,
-) -> Result<PluginId, crate::kernel::KernelError> {
+) -> Result<PluginId, crate::ext::kernel::KernelError> {
     load_source(
         kernel,
         PluginManifest::new(name).with_capabilities(caps.iter().copied()),
@@ -487,7 +487,7 @@ async fn all_three_backends_share_one_service_namespace() {
 
     // And a Lua plugin's service reaches a JavaScript one, which is the claim
     // that the namespace is shared rather than merely parallel.
-    crate::kernel::lua::load_source(
+    crate::ext::kernel::lua::load_source(
         &kernel,
         PluginManifest::new("luaish"),
         PluginSource::FirstParty,
@@ -920,7 +920,7 @@ async fn a_js_tools_declared_shape_reaches_the_model() {
         json!({"type": "object", "properties": {}})
     );
 
-    // No `object_schema` repair here, and none needed. `src/kernel/lua/host.rs`
+    // No `object_schema` repair here, and none needed. `src/ext/kernel/lua/host.rs`
     // carries one because mlua serialises an empty table as `[]`, and it
     // records that the mirror-image case — an empty JSON *array* — cannot be
     // written from Lua at all. Both are ordinary values in JavaScript.

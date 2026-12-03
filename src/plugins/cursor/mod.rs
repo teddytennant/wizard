@@ -43,7 +43,7 @@ use tokio::task::JoinHandle;
 
 use self::bridge::{Bridge, Call};
 use crate::config::ProviderConfig;
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{

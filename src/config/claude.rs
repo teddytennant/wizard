@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::claude_policy::{self, PolicyKeys};
-use crate::hooks::spec::{self, HookSpec};
+use crate::ext::hooks::spec::{self, HookSpec};
 use crate::permissions::{PermissionMode, Rule};
 use crate::platform::trust::Surface;
 

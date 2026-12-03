@@ -44,7 +44,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall,

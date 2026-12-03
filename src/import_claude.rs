@@ -24,7 +24,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::mcp::{McpConfig, McpServerConfig, McpTransport};
+use crate::ext::mcp::{McpConfig, McpServerConfig, McpTransport};
 
 /// Which Claude Code artifacts to bring over. Each flag maps to one section of
 /// [`run_import`].

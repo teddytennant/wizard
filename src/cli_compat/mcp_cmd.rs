@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::{McpCmd, Scope, Transport};
 use crate::claude_dir::mcp::Approvals;
-use crate::mcp::{McpConfig, McpServerConfig, McpTransport};
+use crate::ext::mcp::{McpConfig, McpServerConfig, McpTransport};
 
 /// `KEY=value` pairs from `-e`.
 pub fn parse_env(items: &[String]) -> Result<HashMap<String, String>> {
@@ -484,7 +484,7 @@ async fn health(entry: &Entry, approvals: &Approvals, project_trusted: bool) -> 
             return Health::Pending;
         }
     }
-    let probe = crate::mcp::probe(server);
+    let probe = crate::ext::mcp::probe(server);
     match tokio::time::timeout(Duration::from_secs(20), probe).await {
         Ok(Ok(sentence)) => Health::Connected(sentence),
         Ok(Err(err)) => Health::Failed(format!("{err:#}").lines().next().unwrap_or("").to_string()),

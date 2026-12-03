@@ -76,9 +76,9 @@ use crate::agent::{
 use crate::config::Config;
 use crate::config::defaults::DefaultPick;
 use crate::entrypoint::{self, Entrypoint};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::mcp::McpManager;
 use crate::llm::{self, ChatMessage, Role};
-use crate::mcp::McpManager;
 use crate::tools::CommandDispatch;
 use crate::tools::subagent_tasks::{FROM_USER, Inbox};
 
@@ -2352,7 +2352,7 @@ mod tests {
     /// other test already booted plugins.
     #[test]
     fn applying_the_plugin_registers_the_acp_entrypoint() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(AcpPlugin::new()))
             .expect("the acp plugin loads");
@@ -2367,7 +2367,7 @@ mod tests {
     /// answering to one name.
     #[tokio::test]
     async fn unloading_the_plugin_withdraws_the_entrypoint() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(AcpPlugin::new()))
             .expect("the acp plugin loads");

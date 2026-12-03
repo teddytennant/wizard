@@ -278,7 +278,7 @@ impl Ctx {
     /// Record a child the Lua host loaded directly.
     ///
     /// `Ctx::plugin` does this for a Rust child; a Lua child is loaded through
-    /// [`crate::kernel::lua::load_dir`], which returns an id rather than taking
+    /// [`crate::ext::kernel::lua::load_dir`], which returns an id rather than taking
     /// a `Ctx`, so the host records it here. Recording a child nothing loaded
     /// would arrange for it to be disposed twice, which is why this is not on
     /// the public surface.

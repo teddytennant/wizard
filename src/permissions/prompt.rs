@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Policy, shell};
-use crate::hooks::toolmap::{self, ToolClass};
+use crate::ext::hooks::toolmap::{self, ToolClass};
 
 /// Tools Claude Code asks about outside read-only access: shell commands,
 /// file edits, the web, MCP servers, and the few tools that run code or

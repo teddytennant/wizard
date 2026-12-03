@@ -38,7 +38,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::dispatch::DispatchOutcome;
-use crate::hooks::PromptSubmit;
+use crate::ext::hooks::PromptSubmit;
 use crate::images::ImageStore;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
@@ -624,7 +624,7 @@ pub(super) trait Host: Send {
         _calls: &[ToolCall],
         _results: &[ToolResultBlock],
         _sink: &Sink,
-    ) -> Option<crate::hooks::lifecycle::BatchVerdict> {
+    ) -> Option<crate::ext::hooks::lifecycle::BatchVerdict> {
         None
     }
 
@@ -1040,7 +1040,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             }
             // `Stop` hooks: a hook may send the model back to work. Capped, so
             // a hook that always objects cannot hold the run open forever.
-            if stop_continuations < crate::hooks::lifecycle::STOP_CONTINUATION_CAP
+            if stop_continuations < crate::ext::hooks::lifecycle::STOP_CONTINUATION_CAP
                 && let Some(feedback) = host
                     .stop_feedback(&content, stop_continuations > 0, sink)
                     .await
@@ -2080,7 +2080,7 @@ impl Host for TurnHost<'_> {
                 .message_display(last_text, self.agent.mode, sink.channel())
                 .await;
         }
-        if !hooks.listens(crate::hooks::event::HookEvent::Stop) {
+        if !hooks.listens(crate::ext::hooks::event::HookEvent::Stop) {
             return None;
         }
         hooks
@@ -2093,21 +2093,21 @@ impl Host for TurnHost<'_> {
         calls: &[ToolCall],
         results: &[ToolResultBlock],
         sink: &Sink,
-    ) -> Option<crate::hooks::lifecycle::BatchVerdict> {
+    ) -> Option<crate::ext::hooks::lifecycle::BatchVerdict> {
         let hooks = &self.agent.hooks;
-        if !hooks.listens(crate::hooks::event::HookEvent::PostToolBatch) {
+        if !hooks.listens(crate::ext::hooks::event::HookEvent::PostToolBatch) {
             return None;
         }
         let args: Vec<Value> = calls
             .iter()
             .map(|call| crate::agent::normalize_args(&call.function.arguments))
             .collect();
-        let batch: Vec<crate::hooks::lifecycle::BatchCall<'_>> = calls
+        let batch: Vec<crate::ext::hooks::lifecycle::BatchCall<'_>> = calls
             .iter()
             .zip(&args)
             .zip(results)
             .map(
-                |((call, args), result)| crate::hooks::lifecycle::BatchCall {
+                |((call, args), result)| crate::ext::hooks::lifecycle::BatchCall {
                     tool: &call.function.name,
                     args,
                     tool_use_id: &call.id,
@@ -2516,7 +2516,7 @@ mod tests {
     use super::*;
     use crate::agent::session::Session;
     use crate::config::Config;
-    use crate::hooks::HookEngine;
+    use crate::ext::hooks::HookEngine;
     use crate::llm::provider::LlmProvider;
     use crate::llm::{ChatChunk, ChatStream};
     use crate::tools::registry::ToolRegistry;

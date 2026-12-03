@@ -19,7 +19,7 @@
 //! order to keep a signature uniform.
 
 use crate::entrypoint::{self, Entrypoint};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 
 /// The line `wizard --help` gives `fleet`.
 ///
@@ -122,7 +122,7 @@ mod tests {
     /// something in a binary where some other test already booted plugins.
     #[test]
     fn applying_the_plugin_registers_the_fleet_entrypoint() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(FleetPlugin::new()))
             .expect("the fleet plugin loads");
@@ -137,7 +137,7 @@ mod tests {
     /// answering to one name.
     #[tokio::test]
     async fn unloading_the_plugin_withdraws_the_entrypoint() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(FleetPlugin::new()))
             .expect("the fleet plugin loads");

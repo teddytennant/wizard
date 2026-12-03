@@ -121,7 +121,7 @@ pub fn check_config_file(path: &Path) -> Check {
 /// One `hooks.toml` parses. Missing file means no hooks — fine.
 pub fn check_hooks_file(label: &str, path: &Path) -> Check {
     match std::fs::read_to_string(path) {
-        Ok(raw) => match crate::hooks::parse(&raw) {
+        Ok(raw) => match crate::ext::hooks::parse(&raw) {
             Ok(hooks) => Check::pass(
                 label,
                 format!("{} hook(s) in {}", hooks.len(), path.display()),
@@ -810,7 +810,7 @@ fn check_cloud_route() -> Check {
 /// budget a session connects under — so a server that works in the app never
 /// fails doctor on startup time alone.
 ///
-/// The connect is [`crate::mcp::probe`]'s and so is every word of the detail:
+/// The connect is [`crate::ext::mcp::probe`]'s and so is every word of the detail:
 /// the protocol, the timeout and what is worth saying about a server that
 /// answered all belong to whatever implements the client. What doctor keeps is
 /// the row, the label, and the decision that a failed handshake is a failed
@@ -818,7 +818,7 @@ fn check_cloud_route() -> Check {
 /// along. On a build with no MCP client the failure names the feature, because
 /// somebody who wrote a `[[server]]` entry meant it.
 async fn check_mcp_servers(path: &Path) -> Vec<Check> {
-    let config = match crate::mcp::McpConfig::load(path) {
+    let config = match crate::ext::mcp::McpConfig::load(path) {
         Ok(config) => config,
         Err(err) => return vec![Check::fail("mcp", format!("{err:#}"))],
     };
@@ -828,7 +828,7 @@ async fn check_mcp_servers(path: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     for server in config.servers {
         let label = format!("mcp {}", server.name);
-        checks.push(match crate::mcp::probe(&server).await {
+        checks.push(match crate::ext::mcp::probe(&server).await {
             Ok(detail) => Check::pass(label, detail),
             Err(err) => Check::fail(label, format!("{err:#}")),
         });
@@ -1588,7 +1588,7 @@ pub fn known_secrets_from(
     // args, and endpoint URLs, and substituting those out would gut the bug
     // report. The credential-bearing leaves are the two free-form maps whose
     // own documentation shows literal tokens in them (`[server.env]` and
-    // `[server.headers]`, see [`crate::mcp::McpConfig`]); a `env:VAR` header
+    // `[server.headers]`, see [`crate::ext::mcp::McpConfig`]); a `env:VAR` header
     // is an indirection, so its variable joins the lookup list instead.
     if let Ok(raw) = std::fs::read_to_string(wizard_dir.join("mcp.toml"))
         && let Ok(value) = raw.parse::<toml::Value>()

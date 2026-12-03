@@ -59,7 +59,7 @@ use serde_json::{Value, json};
 
 use crate::config::{Config, StepBudget};
 use crate::dispatch::{DispatchOutcome, Dispatcher};
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
 use crate::tools::subagent_tasks::SubagentRunResult;
@@ -796,7 +796,7 @@ impl Host for SubRun<'_> {
     ) -> Option<String> {
         if !self
             .hooks
-            .listens(crate::hooks::event::HookEvent::SubagentStop)
+            .listens(crate::ext::hooks::event::HookEvent::SubagentStop)
         {
             return None;
         }

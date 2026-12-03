@@ -1501,7 +1501,7 @@ mod tests {
 
     use super::*;
     use crate::agent::session::Session;
-    use crate::hooks::HookEngine;
+    use crate::ext::hooks::HookEngine;
     use crate::llm::provider::LlmProvider;
     use crate::llm::{ChatChunk, ChatMessage, ChatRequest, ChatStream};
     use crate::tools::registry::ToolRegistry;

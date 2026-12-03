@@ -131,8 +131,8 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
 
     for (path, _) in &files {
         let global = globals.iter().any(|g| g == path);
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::InstructionsLoaded,
+        crate::ext::hooks::emit_detached(
+            crate::ext::hooks::event::HookEvent::InstructionsLoaded,
             Some("session_start".to_string()),
             serde_json::json!({
                 "file_path": path,

@@ -27,7 +27,7 @@ use crate::agent::subagent::SPAWN_SUBAGENT_TOOL_NAME;
 use crate::agent::turn::Sink;
 use crate::agent::{AgentEvent, DoneReason, coerce_scalars, normalize_args};
 use crate::config::Mode;
-use crate::hooks::{Before, HookEngine};
+use crate::ext::hooks::{Before, HookEngine};
 use crate::llm::ToolCall;
 use crate::tools::plan::EXIT_PLAN_TOOL_NAME;
 use crate::tools::{ToolAccess, ToolContext, ToolOutput, registry::ToolRegistry};
@@ -154,7 +154,7 @@ enum Pipeline {
 /// A shell call whose every piece only reads, which plan mode lets run
 /// (Claude Code's plan mode runs `ls` and `pwd` too).
 fn runs_read_only_command(name: &str, args: &Value) -> bool {
-    crate::hooks::toolmap::class(name) == crate::hooks::toolmap::ToolClass::Shell
+    crate::ext::hooks::toolmap::class(name) == crate::ext::hooks::toolmap::ToolClass::Shell
         && args
             .get("command")
             .and_then(Value::as_str)
@@ -164,7 +164,7 @@ fn runs_read_only_command(name: &str, args: &Value) -> bool {
 /// What the model reads when plan mode refuses a call. A file write says what
 /// Claude Code's plan mode says; everything else keeps Wizard's text.
 fn plan_block_message(name: &str, args: &Value, cwd: &std::path::Path) -> String {
-    use crate::hooks::toolmap::{self, ToolClass};
+    use crate::ext::hooks::toolmap::{self, ToolClass};
     if toolmap::class(name) == ToolClass::Edit
         && let Some(path) = toolmap::paths(name, args).first()
     {
@@ -496,7 +496,7 @@ impl Dispatcher {
             )
             .await
         {
-            crate::hooks::append_context(&mut output.content, &extra);
+            crate::ext::hooks::append_context(&mut output.content, &extra);
         }
         if let Some(extra) = pre_context {
             output.content.push_str(
@@ -1081,7 +1081,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_a_hook_blocks_is_announced_first() {
         use crate::agent::turn::Sink;
-        use crate::hooks::{HookDef, HookEvent};
+        use crate::ext::hooks::{HookDef, HookEvent};
 
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(FakeTool {

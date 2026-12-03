@@ -394,7 +394,7 @@ fn install_host(lua: &Lua, ctx: &Ctx, caps: &CapabilitySet) -> mlua::Result<()> 
 /// program whose name contains spaces and fails as "no such file", and an
 /// empty `argv` would otherwise become a request the host has to reject with
 /// less context than this has.
-fn exec_request(spec: &Table) -> mlua::Result<crate::kernel::ExecRequest> {
+fn exec_request(spec: &Table) -> mlua::Result<crate::ext::kernel::ExecRequest> {
     let argv: Table = spec.get("argv").map_err(|_| {
         mlua::Error::external(
             "wizard.process.exec needs argv = { 'program', 'arg', ... }; a shell line goes to \
@@ -411,7 +411,7 @@ fn exec_request(spec: &Table) -> mlua::Result<crate::kernel::ExecRequest> {
     }
     let cwd: Option<String> = spec.get("cwd").ok().filter(|s: &String| !s.is_empty());
     let millis: Option<u64> = spec.get("timeout_ms").ok();
-    Ok(crate::kernel::ExecRequest {
+    Ok(crate::ext::kernel::ExecRequest {
         argv,
         cwd: cwd.map(std::path::PathBuf::from),
         timeout: millis.map_or(DEFAULT_EXEC_TIMEOUT, Duration::from_millis),
@@ -849,7 +849,7 @@ fn config_fn(lua: &Lua, ctx: &Ctx) -> mlua::Result<mlua::Function> {
 /// Run a plugin's Lua teardowns, newest first.
 ///
 /// An error is recorded and the next one runs, matching
-/// [`crate::kernel::lifecycle`]: a plugin gets to leak its own socket, it does
+/// [`crate::ext::kernel::lifecycle`]: a plugin gets to leak its own socket, it does
 /// not get to leave the rest of the unload undone.
 pub(crate) async fn run_effects(state: &VmState) -> VmShutdown {
     let effects = {
@@ -987,7 +987,7 @@ impl Tool for LuaTool {
 /// A tool body's return value as the [`ToolOutput`] the registry hands the
 /// model. The Lua and JavaScript hosts share it, so a tool ported between the
 /// two languages keeps its contract.
-pub(in crate::kernel) fn tool_output(value: Value) -> ToolOutput {
+pub(in crate::ext::kernel) fn tool_output(value: Value) -> ToolOutput {
     let (content, declared) = tool_result(value);
     // The `error:` convention scripted tools already use, so a plugin tool
     // and a scripted tool report a soft failure the same way. It is the
@@ -1094,7 +1094,7 @@ impl EventHandler for LuaEventHandler {
 
 /// Read an event handler's return value as a [`Verdict`]; see
 /// [`LuaEventHandler`] for the protocol. Shared with the JavaScript host.
-pub(in crate::kernel) fn verdict_of(answer: Value) -> Verdict {
+pub(in crate::ext::kernel) fn verdict_of(answer: Value) -> Verdict {
     let Value::Object(map) = &answer else {
         return Verdict::Continue;
     };

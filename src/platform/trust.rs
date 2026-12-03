@@ -43,7 +43,7 @@ use crate::config::Config;
 use crate::platform::{lockfile, process, secrets};
 
 /// Project-relative path of the file through which a project hands Wizard
-/// shell commands. Named rather than inlined because [`crate::hooks`] has to
+/// shell commands. Named rather than inlined because [`crate::ext::hooks`] has to
 /// pick its own file out of an approved [`Surface`], which may grow other
 /// members.
 pub const PROJECT_HOOKS_FILE: &str = ".wizard/hooks.toml";
@@ -512,7 +512,7 @@ pub(crate) fn gate_with_console_env(
 /// The refusal a surface with no console is going to get, or `None` when the
 /// project's hooks may run.
 ///
-/// [`gate`] is the enforcement point and runs inside `crate::hooks::load`
+/// [`gate`] is the enforcement point and runs inside `crate::ext::hooks::load`
 /// regardless; this is for the surfaces that can never ask (the messaging
 /// gateway, the GUI server) and want to say so once, where their operator or
 /// their user can see it, instead of letting a project's hooks vanish with
@@ -1792,7 +1792,7 @@ mod tests {
             // full Lua stdlib, and it answers `Console::Unavailable` when either
             // stream is not a terminal, so a piped or CI install refuses rather
             // than reading a stray byte as consent.
-            Path::new("registry_client.rs"),
+            Path::new("ext/registry.rs"),
             // `wizard gateway setup`, which owns the terminal on the same
             // terms: a one-shot command, dispatched before any TUI, GUI or
             // gateway exists. It asks before storing a bot token and before
@@ -1807,7 +1807,10 @@ mod tests {
         ];
         // Plus the files that may merely *name* the capability: this module
         // defines it, and `hooks` documents where the answer comes from.
-        let may_mention: [&Path; 2] = [Path::new("platform/trust.rs"), Path::new("hooks/mod.rs")];
+        let may_mention: [&Path; 2] = [
+            Path::new("platform/trust.rs"),
+            Path::new("ext/hooks/mod.rs"),
+        ];
 
         let mut offenders: Vec<String> = Vec::new();
         let mut wired: Vec<String> = Vec::new();
@@ -1832,9 +1835,9 @@ mod tests {
             wired,
             vec![
                 "app/runtime.rs".to_string(),
+                "ext/registry.rs".to_string(),
                 "headless/mod.rs".to_string(),
                 "plugins/gateway/setup.rs".to_string(),
-                "registry_client.rs".to_string(),
             ],
             "every console-owning call site is still wired up; without the TUI and \
              the headless runner a project's hooks can never be approved through the \

@@ -677,7 +677,7 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().expect("test binary path"))
             .args([
                 "--exact",
-                &format!("evolve::gate::tests::{probe}"),
+                &format!("ext::evolve::gate::tests::{probe}"),
                 "--nocapture",
             ])
             .env(probe_env, source)
@@ -783,7 +783,7 @@ mod tests {
             let mut cmd = std::process::Command::new(&exe);
             cmd.args([
                 "--exact",
-                "evolve::gate::tests::timeout_probe",
+                "ext::evolve::gate::tests::timeout_probe",
                 "--nocapture",
             ])
             .env(TIMEOUT_PROBE_ENV, "1");

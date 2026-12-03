@@ -67,8 +67,8 @@
 
 use tokio::sync::OnceCell;
 
-use crate::kernel::manifest::{PluginManifest, PluginSource};
-use crate::kernel::{Kernel, lua};
+use crate::ext::kernel::manifest::{PluginManifest, PluginSource};
+use crate::ext::kernel::{Kernel, lua};
 
 /// Which backend loads a bundled plugin's script.
 ///
@@ -185,7 +185,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
             }
             #[cfg(feature = "plugin-js")]
             Language::Js => {
-                crate::kernel::js::load_source(
+                crate::ext::kernel::js::load_source(
                     kernel,
                     manifest,
                     PluginSource::FirstParty,
@@ -216,11 +216,11 @@ pub(crate) async fn load_into(kernel: &Kernel) {
     any(feature = "tool-git", feature = "tool-publish", feature = "tool-json")
 ))]
 pub(crate) fn test_kernel(root: &std::path::Path) -> Kernel {
-    Kernel::new(crate::kernel::KernelOptions {
+    Kernel::new(crate::ext::kernel::KernelOptions {
         project_root: root.to_path_buf(),
         plugin_root: root.join("plugins"),
         host: std::sync::Arc::new(super::host::WizardHost::new(root)),
-        ..crate::kernel::KernelOptions::default()
+        ..crate::ext::kernel::KernelOptions::default()
     })
 }
 

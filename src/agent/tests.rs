@@ -6,8 +6,8 @@ use futures_util::stream;
 
 use super::*;
 use crate::config::StepBudget;
+use crate::ext::hooks::{HookDef, HookEvent};
 use crate::headless::rollback_failed_cycle;
-use crate::hooks::{HookDef, HookEvent};
 use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::platform::paths::rust_sources;
 use crate::tools::ToolOutput;
@@ -4047,7 +4047,7 @@ fn agent_events_round_trip_through_serde() {
         AgentEvent::HookFired {
             event: "pre_tool_use".to_string(),
             command: "./check.sh".to_string(),
-            outcome: crate::hooks::HookOutcome::Blocked("deploy is frozen".to_string()),
+            outcome: crate::ext::hooks::HookOutcome::Blocked("deploy is frozen".to_string()),
         },
         AgentEvent::TaskFinished {
             id: 3,
@@ -4246,7 +4246,7 @@ async fn code_mode_registry(config: &Config) -> ToolRegistry {
         tmp.0.clone(),
         "code-mode-test".to_string(),
     ));
-    let manager = crate::mcp::McpManager::empty();
+    let manager = crate::ext::mcp::McpManager::empty();
     let (registry, _model) = build_tool_registry(config, &client, &hooks, &manager)
         .await
         .expect("build the registry");

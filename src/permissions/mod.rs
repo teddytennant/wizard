@@ -29,7 +29,7 @@ pub use persist::{persist_allow, settings_local_path};
 pub use prompt::{Offer, Scope, denial, offer, rejection};
 pub use rule::{Rule, absolutize};
 
-use crate::hooks::toolmap::{self, ToolClass};
+use crate::ext::hooks::toolmap::{self, ToolClass};
 use crate::tools::ToolAccess;
 
 /// How strictly tool calls are checked.

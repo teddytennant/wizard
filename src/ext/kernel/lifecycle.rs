@@ -315,7 +315,7 @@ impl PluginKind {
     ///
     /// A Rust plugin's teardowns are `FnOnce`s the ledger already ran
     /// synchronously, so it answers `false` and is dropped where it stands
-    /// rather than being carried to the end of [`crate::kernel::Kernel::unload`].
+    /// rather than being carried to the end of [`crate::ext::kernel::Kernel::unload`].
     pub(crate) fn has_vm(&self) -> bool {
         match self {
             PluginKind::Rust(_) => false,

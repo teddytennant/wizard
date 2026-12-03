@@ -59,7 +59,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::wire::TokenSource;
 use crate::llm::xai_oauth::{self, XaiTokenSource};
 use crate::tools::http::{

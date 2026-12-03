@@ -96,7 +96,7 @@ pub trait SessionTee: Send + Sync + std::fmt::Debug {
 type Opening = Pin<Box<dyn Future<Output = Result<Option<Box<dyn SessionTee>>>> + Send>>;
 
 /// The boxed constructor. `Fn` rather than `FnOnce` because a
-/// [`Service`](crate::kernel::Service) is shared: the registry hands out
+/// [`Service`](crate::ext::kernel::Service) is shared: the registry hands out
 /// `Arc`s, and only one caller per process will ever run it.
 type Body = Box<dyn Fn(Config, String) -> Opening + Send + Sync>;
 

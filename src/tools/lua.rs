@@ -22,7 +22,7 @@
 //! - Locally authored tools (everything `/evolve` writes, everything the user
 //!   drops in `~/.wizard/tools/`) run [`Stdlib::Full`], exactly as they always
 //!   have. Their author is the user.
-//! - Tools installed from the registry (`crate::registry_client`) run
+//! - Tools installed from the registry (`crate::ext::registry`) run
 //!   [`Stdlib::Sandboxed`] unless the user granted more at install time. Their
 //!   author is a stranger.
 //!
@@ -39,7 +39,7 @@ use serde_json::Value as JsonValue;
 
 use super::shell::{DEFAULT_TIMEOUT, MAX_TIMEOUT};
 use super::{MAX_OUTPUT_BYTES, ToolError, ToolOutput, truncate_output};
-use crate::registry_client::Trust;
+use crate::ext::registry::Trust;
 
 /// Which Lua standard libraries a script gets, and the whole of Wizard's
 /// answer to "a marketplace of installable tools is a supply chain".
@@ -56,7 +56,7 @@ use crate::registry_client::Trust;
 /// base-library functions that are blanked on top of it. A tool whose
 /// published manifest declares capabilities can be granted [`Stdlib::Full`]
 /// instead, but only through an explicit opt-in that names the author and what
-/// is being granted (`crate::registry_client::decide_trust`).
+/// is being granted (`crate::ext::registry::decide_trust`).
 ///
 /// No `Default` impl on purpose: at a trust boundary, the profile is a
 /// decision every caller has to make out loud.
@@ -440,15 +440,15 @@ pub fn install_bounds(lua: &Lua, bounds: &BoundsHandle) -> mlua::Result<()> {
 /// The profile a script at `script_path` runs under.
 ///
 /// Registry installs leave a receipt next to the script recording what the
-/// user granted (`crate::registry_client::trust_for_script`); anything with no
+/// user granted (`crate::ext::registry::trust_for_script`); anything with no
 /// receipt is locally authored and keeps [`Stdlib::Full`], which is the
 /// behaviour every existing tool was written against. An unreadable or
 /// unparseable receipt resolves to [`Stdlib::Sandboxed`], so corrupting a
 /// receipt file downgrades a tool instead of promoting one — see
-/// [`crate::registry_client::trust_for_script`], which is where "unreadable"
+/// [`crate::ext::registry::trust_for_script`], which is where "unreadable"
 /// has to be told apart from "absent" for that to be true.
 pub fn resolve_stdlib(script_path: &Path) -> Stdlib {
-    match crate::registry_client::trust_for_script(script_path) {
+    match crate::ext::registry::trust_for_script(script_path) {
         Some(Trust::Full) => Stdlib::Full,
         Some(Trust::Sandboxed) => Stdlib::Sandboxed,
         None => Stdlib::Full,
@@ -1684,7 +1684,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
             "installed_at": "2026-01-01T00:00:00Z",
             "trust": "sandboxed",
         });
-        let receipt_path = crate::registry_client::receipt_for_script(&script);
+        let receipt_path = crate::ext::registry::receipt_for_script(&script);
         std::fs::write(&receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
         assert_eq!(resolve_stdlib(&script), Stdlib::Sandboxed);
 
@@ -2032,7 +2032,7 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
             "trust": "sandboxed",
         });
         std::fs::write(
-            crate::registry_client::receipt_for_script(&script),
+            crate::ext::registry::receipt_for_script(&script),
             serde_json::to_vec(&receipt).unwrap(),
         )
         .unwrap();

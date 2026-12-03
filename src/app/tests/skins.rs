@@ -716,7 +716,7 @@ fn a_drag_copy_leaves_the_transcript_gutter_behind_in_every_skin() {
 #[test]
 fn plugins_parses_its_verbs() {
     use crate::commands::PluginsAction;
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     let parse = |line: &str| SlashCommand::parse(line).unwrap();
     assert_eq!(
         parse("/plugins"),
@@ -770,7 +770,7 @@ fn plugins_parses_its_verbs() {
 #[test]
 fn plugin_target_picker_asks_only_when_pi_is_here() {
     use super::picker::{plugin_target_picker, split_target};
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     assert!(plugin_target_picker("npm:pi-x", false).is_none());
     let picker = plugin_target_picker("npm:pi-x", true).unwrap();
     assert_eq!(picker.kind, PickerKind::PiTarget);
@@ -790,7 +790,7 @@ fn plugin_target_picker_asks_only_when_pi_is_here() {
 fn plugin_pickers_emit_install_and_remove() {
     use super::picker::{plugin_remove_picker, plugin_target_picker};
     use crate::commands::PluginsAction;
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     let mut app = app();
     app.picker = plugin_target_picker("npm:pi-x", true);
     press(&mut app, KeyCode::Down);

@@ -8,7 +8,7 @@
 //! take* is about whether anybody read it.
 //!
 //! [`Capability`] answers the first. It is a superset of
-//! [`crate::registry_client::Capability`], which today gates registry-installed
+//! [`crate::ext::registry::Capability`], which today gates registry-installed
 //! scripted tools with two names — `filesystem` and `process`. Those two keep
 //! their exact meaning here; `network`, `model`, `ui` and `agent` are new, and
 //! the two worth arguing about are `network` and `model`, because they are the
@@ -97,7 +97,7 @@ impl Capability {
 
     /// One line naming what the grant actually is, phrased for a human who is
     /// deciding whether to give it. Mirrors
-    /// [`crate::registry_client::Capability::describe`] for the two names the
+    /// [`crate::ext::registry::Capability::describe`] for the two names the
     /// two enums share, so the prompt reads the same wherever it comes from.
     pub fn describe(self) -> &'static str {
         match self {
@@ -168,7 +168,7 @@ impl CapabilitySet {
     /// level up rather than here: `filesystem` alone still gets `os.execute`,
     /// `io.popen` and `os.getenv` blanked, and `process` alone still gets
     /// `io.open`, `os.remove` and `os.rename` blanked (see
-    /// [`crate::kernel::lua::host::narrow_stdlib`]). Splitting `StdLib` itself
+    /// [`crate::ext::kernel::lua::host::narrow_stdlib`]). Splitting `StdLib` itself
     /// would mean a second allowlist to keep in sync with
     /// [`crate::tools::lua::sandboxed_libs`], which is the one set whose
     /// accidental widening is a supply-chain hole.
@@ -215,7 +215,7 @@ pub enum PluginSource {
 }
 
 /// A plugin's `manifest.toml`, and the in-memory declaration a Rust plugin
-/// returns from [`crate::kernel::Plugin::manifest`].
+/// returns from [`crate::ext::kernel::Plugin::manifest`].
 ///
 /// Deserialized with `deny_unknown_fields` so a key that is a typo of a real
 /// one fails at load instead of being quietly dropped — the failure mode this

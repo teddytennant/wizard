@@ -2040,8 +2040,8 @@ impl Config {
         let raw = toml::to_string_pretty(self).context("serializing config")?;
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::ConfigChange,
+        crate::ext::hooks::emit_detached(
+            crate::ext::hooks::event::HookEvent::ConfigChange,
             Some("user_settings".to_string()),
             serde_json::json!({ "source": "user_settings", "file_path": path }),
         );

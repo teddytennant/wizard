@@ -368,7 +368,7 @@ fn hook_events_appear_only_when_asked_for() {
     let hook = AgentEvent::HookFired {
         event: "pre_tool_use".into(),
         command: "./check.sh".into(),
-        outcome: crate::hooks::HookOutcome::Blocked("no".into()),
+        outcome: crate::ext::hooks::HookOutcome::Blocked("no".into()),
     };
     let mut quiet = ClaudeRun::new(info(false));
     assert!(quiet.on_event(&hook).is_empty());

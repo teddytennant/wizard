@@ -29,8 +29,8 @@ use crate::commands::surface::{
 use crate::commands::{ProviderAction, ServerAction};
 use crate::config::defaults::DefaultPick;
 use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
+use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
-use crate::mcp::McpManager;
 use crate::tools::tasks::Task;
 
 /// Cap on a command's answer, the same as a tool result's: `/diff` on a big
@@ -385,13 +385,13 @@ impl CommandSurface for AcpSurface<'_> {
 
     async fn evolve(&mut self, deep: bool, description: String) {
         let tier = match deep {
-            true => crate::evolve::EvolveTier::Deep,
-            false => crate::evolve::EvolveTier::Runtime,
+            true => crate::ext::evolve::EvolveTier::Deep,
+            false => crate::ext::evolve::EvolveTier::Runtime,
         };
-        let request = crate::evolve::EvolveRequest { description, tier };
-        let mut evolver = crate::evolve::Evolver::new(self.config.clone());
+        let request = crate::ext::evolve::EvolveRequest { description, tier };
+        let mut evolver = crate::ext::evolve::Evolver::new(self.config.clone());
         match evolver.run(request).await {
-            Ok(outcome) => self.say(crate::evolve::describe_outcome(&outcome)),
+            Ok(outcome) => self.say(crate::ext::evolve::describe_outcome(&outcome)),
             Err(err) => self.say(format!("evolve failed: {err:#}")),
         }
     }

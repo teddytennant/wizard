@@ -24,24 +24,19 @@ pub mod decisions;
 pub mod dispatch;
 pub mod entrypoint;
 pub mod event;
-pub mod evolve;
+pub mod ext;
 pub mod fuse;
 pub mod gates;
-pub mod harness;
 pub mod headless;
-pub mod hooks;
 pub mod image_view;
 pub mod images;
 pub mod import_claude;
 pub mod instructions;
-pub mod kernel;
 pub mod llm;
-pub mod mcp;
 pub mod memory;
 pub mod mux;
 pub mod onboarding;
 pub mod permissions;
-pub mod pi_plugins;
 pub mod platform;
 pub mod services;
 pub mod starter;
@@ -51,7 +46,6 @@ pub mod turing;
 // core is allowed to name, because it is the table rather than a plugin.
 pub mod keybindings;
 pub mod plugins;
-pub mod registry_client;
 pub mod server;
 pub mod session_flags;
 pub mod session_registry;
@@ -143,7 +137,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
         }
-        return harness::run(cmd.clone()).map(|()| 0);
+        return ext::harness::run(cmd.clone()).map(|()| 0);
     }
 
     // `wizard builtins`: the report on this binary's own plugin set. Self-
@@ -275,7 +269,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // Evolution history: reads ~/.wizard/evolution.jsonl and touches the
     // recorded artifacts directly (list / undo) — no config, no LLM.
     if let Some(cli::Command::Evolve { cmd }) = &cli.command {
-        return evolve::run_history_cli(cmd.clone());
+        return ext::evolve::run_history_cli(cmd.clone());
     }
 
     // Self-update: `wizard update` downloads a release binary from GitHub,
@@ -419,10 +413,10 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // working directory (both work entirely under ~/.wizard), which is why
     // they are the only arms in this chain without a chdir.
     if let Some(cli::Command::Skills { cmd }) = &cli.command {
-        return registry_client::run_cli(cmd.clone()).await;
+        return ext::registry::run_cli(cmd.clone()).await;
     }
     if let Some(cli::Command::Plugins { cmd }) = &cli.command {
-        return pi_plugins::run_cli(cmd.clone()).await;
+        return ext::pi::run_cli(cmd.clone()).await;
     }
     // `wizard peers` is the second CLI subcommand whose body ships in a
     // plugin, and the first that carries arguments. Core parsed `peers` and
@@ -584,7 +578,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.evolve {
-        return evolve::run_cli(config, cli).await.map(|()| 0);
+        return ext::evolve::run_cli(config, cli).await.map(|()| 0);
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical

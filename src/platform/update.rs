@@ -48,7 +48,7 @@
 //! is told which one served the binary. See the mirror section below.
 //!
 //! [`crate::platform::exe_swap::install_executable`] is the one place a binary
-//! is swapped into position; deep evolve (`crate::evolve`) installs its rebuilt
+//! is swapped into position; deep evolve (`crate::ext::evolve`) installs its rebuilt
 //! binary through it too.
 //!
 //! The passive check ([`maybe_check_on_startup`]) is a courtesy notice by

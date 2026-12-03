@@ -17,8 +17,8 @@ use crate::agent::{
 use crate::commands::SlashCommand;
 use crate::config::{Config, Credentials, StepBudget};
 use crate::event::{Event, EventLoop};
+use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
-use crate::mcp::{McpConfig, McpManager};
 use crate::session_registry;
 use crate::skills::Skill;
 use crate::skin::handoff::Handoff;
@@ -113,7 +113,7 @@ pub async fn run_tui(
     // its answer, `/model` would hang behind a modal, and it would re-ask on
     // every branch switch. One question, before the TUI, is the smaller design.
     let trust_refusal = crate::platform::trust::preflight(&project_root);
-    crate::pi_plugins::found::preflight(&project_root);
+    crate::ext::pi::found::preflight(&project_root);
 
     let mut skills = load_skill_roots();
 
@@ -127,7 +127,7 @@ pub async fn run_tui(
     let manager = Arc::new(Mutex::new(McpManager::empty()));
 
     // pi extensions start with the MCP servers, after the first frame.
-    crate::pi_plugins::ext::defer();
+    crate::ext::pi::ext::defer();
     let mut agent_slot: Option<Agent> = Some(
         build_agent(
             &client,
@@ -418,7 +418,7 @@ pub async fn run_tui(
                 extensions: 0,
             },
             async move {
-                let (extensions, failed) = crate::pi_plugins::ext::start_deferred().await;
+                let (extensions, failed) = crate::ext::pi::ext::start_deferred().await;
                 for why in failed {
                     let _ = notify.send(Event::Notice(format!("error: {why}"))).await;
                 }

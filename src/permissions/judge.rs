@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::hooks::HookBackend;
-use crate::hooks::toolmap;
+use crate::ext::hooks::HookBackend;
+use crate::ext::hooks::toolmap;
 
 /// The most the judge may say, in tokens. A verdict is one line.
 pub const MAX_TOKENS: u32 = 96;

@@ -24,15 +24,15 @@
 //!
 //! Deliberately deferred, and not for lack of a mechanism: `~/.wizard/plugins/`
 //! already loads a `plugin.lua` or `plugin.js` dropped into it, bounded, as
-//! [`PluginSource::Registry`](crate::kernel::PluginSource::Registry). An
+//! [`PluginSource::Registry`](crate::ext::kernel::PluginSource::Registry). An
 //! `install` verb would be a downloader in front of a `cp`, and the three
 //! things that make it worth having are all missing:
 //!
-//! - **There is nowhere to install from.** `crate::registry_client` publishes
+//! - **There is nowhere to install from.** `crate::ext::registry` publishes
 //!   skills and scripted tools, not plugins; a plugin index is a server-side
 //!   change, not a client one.
 //! - **The grant decision would have nowhere to be recorded.**
-//!   [`crate::registry_client::decide_trust`] persists a yes against an exact
+//!   [`crate::ext::registry::decide_trust`] persists a yes against an exact
 //!   author, version, checksum and capability list. A plugin installer that
 //!   printed a capability list and then wrote the files would be asking a
 //!   question it does not keep the answer to, so every subsequent load would
@@ -44,7 +44,7 @@
 //! What is here instead is the half that makes the other half safe to write
 //! later: `wizard builtins show` prints the capabilities a plugin declared and
 //! what each one grants, in the same words
-//! [`crate::registry_client::grant_prompt`] uses, so the sentence an installer
+//! [`crate::ext::registry::grant_prompt`] uses, so the sentence an installer
 //! would have to put in front of a yes/no already exists and is already read
 //! off the manifest rather than restated.
 
@@ -53,8 +53,8 @@ use serde_json::{Value, json};
 
 use super::{catalogue, profile};
 use crate::cli::PluginCmd;
-use crate::kernel::PluginReport;
-use crate::kernel::manifest::PluginSource;
+use crate::ext::kernel::PluginReport;
+use crate::ext::kernel::manifest::PluginSource;
 
 /// Run `wizard builtins <verb>`. Always exits 0 except when a name was not found.
 ///
@@ -283,7 +283,7 @@ fn report_json(report: &PluginReport) -> Value {
 /// Collapsing the middle case into the last is the failure this surface exists
 /// to prevent.
 fn show(name: &str, as_json: bool) -> Result<i32> {
-    if let Some(report) = super::kernel().describe(&crate::kernel::PluginId::new(name)) {
+    if let Some(report) = super::kernel().describe(&crate::ext::kernel::PluginId::new(name)) {
         if as_json {
             println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
         } else {

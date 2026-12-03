@@ -239,7 +239,7 @@ pub fn commands(project_root: &Path) -> Vec<(String, PathBuf)> {
 /// `hooks` key (a path inside the plugin, or the hooks object itself).
 /// `${CLAUDE_PLUGIN_ROOT}` in a command, its arguments or a URL is the plugin
 /// directory.
-pub fn plugin_hooks(plugin: &Plugin) -> Vec<crate::hooks::HookSpec> {
+pub fn plugin_hooks(plugin: &Plugin) -> Vec<crate::ext::hooks::HookSpec> {
     let manifest: Option<Value> = std::fs::read_to_string(manifest_path(&plugin.root))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok());
@@ -259,11 +259,11 @@ pub fn plugin_hooks(plugin: &Plugin) -> Vec<crate::hooks::HookSpec> {
     let label = format!("plugin {}", plugin.name);
     let root = plugin.root.display().to_string();
     let swap = |text: &str| text.replace("${CLAUDE_PLUGIN_ROOT}", &root);
-    crate::hooks::spec::from_claude_settings(events, &label)
+    crate::ext::hooks::spec::from_claude_settings(events, &label)
         .into_iter()
         .map(|mut spec| {
             match &mut spec.handler {
-                crate::hooks::Handler::Command { command, args } => {
+                crate::ext::hooks::Handler::Command { command, args } => {
                     *command = swap(command);
                     if let Some(args) = args {
                         for arg in args.iter_mut() {
@@ -271,7 +271,7 @@ pub fn plugin_hooks(plugin: &Plugin) -> Vec<crate::hooks::HookSpec> {
                         }
                     }
                 }
-                crate::hooks::Handler::Http { url, .. } => *url = swap(url),
+                crate::ext::hooks::Handler::Http { url, .. } => *url = swap(url),
                 _ => {}
             }
             spec
@@ -286,7 +286,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// The hooks of every active plugin, in plugin order.
-pub fn hook_specs(project_root: &Path) -> Vec<crate::hooks::HookSpec> {
+pub fn hook_specs(project_root: &Path) -> Vec<crate::ext::hooks::HookSpec> {
     enabled(project_root)
         .iter()
         .flat_map(plugin_hooks)
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(specs.len(), 3);
         let pre: Vec<_> = specs
             .iter()
-            .filter(|s| s.event == crate::hooks::HookEvent::PreToolUse)
+            .filter(|s| s.event == crate::ext::hooks::HookEvent::PreToolUse)
             .collect();
         assert_eq!(pre.len(), 2);
         assert_eq!(pre[0].matcher.as_deref(), Some("Bash"));
@@ -895,13 +895,13 @@ mod tests {
         assert_eq!(pre[0].timeout_secs, Some(5));
         let root_text = root.display().to_string();
         match &pre[0].handler {
-            crate::hooks::Handler::Command { command, .. } => {
+            crate::ext::hooks::Handler::Command { command, .. } => {
                 assert_eq!(command, &format!("{root_text}/check.sh"));
             }
             other => panic!("not a command: {other:?}"),
         }
         match &pre[1].handler {
-            crate::hooks::Handler::Http { url, .. } => {
+            crate::ext::hooks::Handler::Http { url, .. } => {
                 assert_eq!(url, &format!("https://h.test/{root_text}"));
             }
             other => panic!("not http: {other:?}"),

@@ -10,9 +10,9 @@ use futures_util::StreamExt;
 use serde_json::Value;
 
 use super::engine::{HookBackend, HookEngine};
+use crate::ext::mcp::McpManager;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatOptions, ChatRequest};
-use crate::mcp::McpManager;
 use crate::tools::{Tool, ToolContext};
 
 /// Model client plus the connected MCP tools.

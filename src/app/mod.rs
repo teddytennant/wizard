@@ -3430,7 +3430,7 @@ impl App {
                         }
                         PickerKind::PiGallery => {
                             let spec = item.value.clone();
-                            match plugin_target_picker(&spec, crate::pi_plugins::pi_available()) {
+                            match plugin_target_picker(&spec, crate::ext::pi::pi_available()) {
                                 Some(next) => {
                                     self.picker = Some(next);
                                     return Ok(None);
@@ -3438,7 +3438,7 @@ impl App {
                                 None => AppAction::Command(SlashCommand::Plugins(
                                     PluginsAction::Install {
                                         spec,
-                                        target: crate::pi_plugins::Target::Wizard,
+                                        target: crate::ext::pi::Target::Wizard,
                                     },
                                 )),
                             }
@@ -3455,7 +3455,7 @@ impl App {
                         PickerKind::PiInstalled => {
                             self.picker = Some(plugin_remove_picker(
                                 &item.value,
-                                crate::pi_plugins::pi_available(),
+                                crate::ext::pi::pi_available(),
                             ));
                             return Ok(None);
                         }

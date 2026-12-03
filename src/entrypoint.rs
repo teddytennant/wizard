@@ -21,7 +21,7 @@
 //!
 //! # Why this is a service and not a slash command
 //!
-//! [`Ctx::command`](crate::kernel::Ctx::command) already exists and already
+//! [`Ctx::command`](crate::ext::kernel::Ctx::command) already exists and already
 //! registers something a plugin owns, so it is the obvious hook and it is the
 //! wrong one. A [`PluginCommand`](crate::commands::PluginCommand) is a
 //! `String -> String` body that runs *inside a session*, on a surface that is
@@ -106,8 +106,8 @@ pub const GATEWAY: &str = "gateway";
 /// over stdio.
 ///
 /// The plugin's other registration is not an entrypoint at all — it is the
-/// MCP *client*, a [`McpConnector`](crate::mcp::McpConnector) under
-/// [`crate::mcp::MCP_CONNECTOR`] — so unlike the gateway's pair these two
+/// MCP *client*, a [`McpConnector`](crate::ext::mcp::McpConnector) under
+/// [`crate::ext::mcp::MCP_CONNECTOR`] — so unlike the gateway's pair these two
 /// names live in two modules. That is the honest arrangement: a name belongs
 /// beside the lookup that uses it, and only one of the two is a subcommand.
 pub const MCP_SERVE: &str = "mcp-serve";
@@ -119,7 +119,7 @@ pub const MCP_SERVE: &str = "mcp-serve";
 /// this is the constant that documents why. [`Entrypoint`]'s type parameter
 /// separates a lookup at the wrong type from a lookup at the right one, but it
 /// is not a second dimension of the registry key:
-/// [`ServiceRegistry`](crate::kernel::ServiceRegistry) is a
+/// [`ServiceRegistry`](crate::ext::kernel::ServiceRegistry) is a
 /// `HashMap<String, _>` whose `provide` *replaces* a name that is already
 /// taken — deliberately, so a reload can put a service back with no window in
 /// which injectors see [`None`]. Registering both gateway surfaces under
@@ -134,7 +134,7 @@ pub const GATEWAY_SERVICE: &str = "gateway-service";
 /// itself could not be handed out twice even though only one caller will ever
 /// run it.
 ///
-/// [`Service`]: crate::kernel::Service
+/// [`Service`]: crate::ext::kernel::Service
 type Body<A> = Box<dyn Fn(A) -> Pin<Box<dyn Future<Output = Result<i32>> + Send>> + Send + Sync>;
 
 /// A long-running surface a plugin owns, injected by name.
@@ -173,7 +173,7 @@ type Body<A> = Box<dyn Fn(A) -> Pin<Box<dyn Future<Output = Result<i32>> + Send>
 /// The default is [`Config`] because that is what a surface with nothing to
 /// parse takes, and it keeps the common `Entrypoint` spelling unqualified.
 ///
-/// [`ServiceRegistry::inject_as`]: crate::kernel::ServiceRegistry::inject_as
+/// [`ServiceRegistry::inject_as`]: crate::ext::kernel::ServiceRegistry::inject_as
 pub struct Entrypoint<A = Config> {
     name: &'static str,
     about: &'static str,

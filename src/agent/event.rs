@@ -126,7 +126,7 @@ pub enum AgentEvent {
         /// The hook's shell command.
         command: String,
         /// What the hook did.
-        outcome: crate::hooks::HookOutcome,
+        outcome: crate::ext::hooks::HookOutcome,
     },
     /// Plan mode: the model presented a plan via `exit_plan` and the turn is
     /// paused awaiting a verdict. The plan markdown is also persisted to

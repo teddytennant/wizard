@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::kernel::manifest::{Capability, PluginManifest, PluginSource};
-use crate::kernel::testing::{
+use crate::ext::kernel::manifest::{Capability, PluginManifest, PluginSource};
+use crate::ext::kernel::testing::{
     RecordingHost, TempDir, TestPlugin, call, kernel_in, kernel_with_host,
 };
-use crate::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
+use crate::ext::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
 
 use super::load_source;
 
@@ -24,7 +24,7 @@ async fn load(
     caps: &[Capability],
     source: PluginSource,
     script: &str,
-) -> Result<PluginId, crate::kernel::KernelError> {
+) -> Result<PluginId, crate::ext::kernel::KernelError> {
     load_source(
         kernel,
         PluginManifest::new(name).with_capabilities(caps.iter().copied()),

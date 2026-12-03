@@ -45,7 +45,7 @@ Unknown keys and capability names are load errors.
 
 ### Capabilities
 
-From `src/kernel/manifest.rs`. A namespace whose capability is not granted is
+From `src/ext/kernel/manifest.rs`. A namespace whose capability is not granted is
 absent, so `if wizard.http then` is how a plugin asks.
 
 | Capability | Grants |
@@ -74,7 +74,7 @@ Where a plugin came from decides its bounds:
 An installed plugin gets the capabilities its manifest declares without asking
 you, so read the manifest before you drop a plugin in, and check what it holds
 with `wizard builtins show <name>`. The install-time grant prompt
-(`decide_trust` and `grant_prompt` in `src/registry_client.rs`, skipped with
+(`decide_trust` and `grant_prompt` in `src/ext/registry.rs`, skipped with
 `--grant-full-stdlib`) belongs to `wizard skills install`, which installs
 registry skills and Lua tools, not kernel plugins; see [market.md](market.md).
 

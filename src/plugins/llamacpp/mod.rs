@@ -66,7 +66,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::OnceCell;
 
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::OpenAiProvider;
@@ -339,7 +339,7 @@ impl Plugin for LlamaCppPlugin {
         ctx.provider(descriptor())?;
         ctx.provide(
             crate::server::LOCAL_SERVER,
-            crate::kernel::Service::native(crate::server::LocalServerHandle::new(
+            crate::ext::kernel::Service::native(crate::server::LocalServerHandle::new(
                 server::LlamaCppServer,
             )),
         );

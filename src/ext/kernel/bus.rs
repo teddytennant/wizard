@@ -1,6 +1,6 @@
 //! The async event bus: ordered handlers that may observe, rewrite, or veto.
 //!
-//! This is the interception surface `src/hooks/` has today, generalised. A
+//! This is the interception surface `src/ext/hooks/` has today, generalised. A
 //! `hooks.toml` entry can rewrite `pre_tool_use` arguments, append context, or
 //! exit 2 to block; every one of those is a [`Verdict`] here, and a shell hook
 //! becomes a plugin that subscribes rather than a second mechanism with its own
@@ -20,7 +20,7 @@
 //!   anybody can write against.
 //! - **A broken handler cannot wedge a turn.** An error is logged and skipped;
 //!   so is a panic, which is why every handler future is driven inside
-//!   `catch_unwind`. `src/hooks/` gives this guarantee today for shell hooks
+//!   `catch_unwind`. `src/ext/hooks/` gives this guarantee today for shell hooks
 //!   (any exit code that is not 0 or 2 is a warning and the pipeline
 //!   continues), and a plugin bus that gave less would be a regression dressed
 //!   as a generalisation.
@@ -44,7 +44,7 @@ use super::lifecycle::PluginId;
 
 /// A lifecycle point a plugin can subscribe to.
 ///
-/// The six that [`crate::hooks::HookEvent`] already has keep their exact names,
+/// The six that [`crate::ext::hooks::HookEvent`] already has keep their exact names,
 /// so a `hooks.toml` file and a plugin subscription name the same instant. The
 /// rest are the points Lua plugins need and `hooks.toml` never had: the model
 /// call itself, compaction, checkpoints, and the plugin graph changing under
@@ -120,14 +120,14 @@ impl Event {
     /// one. Nothing in the kernel reads it yet; it is what a later phase's
     /// shell-hook plugin uses to map one mechanism onto the other without a
     /// second table of string literals.
-    pub fn hook_event(self) -> Option<crate::hooks::HookEvent> {
+    pub fn hook_event(self) -> Option<crate::ext::hooks::HookEvent> {
         match self {
-            Event::SessionStart => Some(crate::hooks::HookEvent::SessionStart),
-            Event::SessionEnd => Some(crate::hooks::HookEvent::SessionEnd),
-            Event::UserPrompt => Some(crate::hooks::HookEvent::UserPromptSubmit),
-            Event::TurnEnd => Some(crate::hooks::HookEvent::TurnEnd),
-            Event::PreToolUse => Some(crate::hooks::HookEvent::PreToolUse),
-            Event::PostToolUse => Some(crate::hooks::HookEvent::PostToolUse),
+            Event::SessionStart => Some(crate::ext::hooks::HookEvent::SessionStart),
+            Event::SessionEnd => Some(crate::ext::hooks::HookEvent::SessionEnd),
+            Event::UserPrompt => Some(crate::ext::hooks::HookEvent::UserPromptSubmit),
+            Event::TurnEnd => Some(crate::ext::hooks::HookEvent::TurnEnd),
+            Event::PreToolUse => Some(crate::ext::hooks::HookEvent::PreToolUse),
+            Event::PostToolUse => Some(crate::ext::hooks::HookEvent::PostToolUse),
             _ => None,
         }
     }

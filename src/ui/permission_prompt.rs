@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 
 use super::{accent, diff, dim, muted, wrap_lines};
 use crate::agent::PermissionAnswer;
-use crate::hooks::toolmap::{self, ToolClass};
+use crate::ext::hooks::toolmap::{self, ToolClass};
 use crate::permissions::Offer;
 use crate::theme::{self, Token};
 

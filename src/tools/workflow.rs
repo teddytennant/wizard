@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::registry::ToolRegistry;
 use super::{CommandDispatch, Tool, ToolContext, ToolError, ToolOutput};
 use crate::agent::subagent::{SharedActiveModel, SubagentConfig};
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::workflow::engine::Limits;
 use crate::workflow::launch::{self, Deps, Input};

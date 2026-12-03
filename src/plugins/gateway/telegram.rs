@@ -1135,7 +1135,7 @@ const DISPLAY_CHARS: usize = 64;
 /// "Add chat … ? [y/N]", so unescaped bytes there could repaint the question
 /// being answered. Control characters become a space, runs of whitespace
 /// collapse, and the result is clipped. Same defence, and the same reasoning,
-/// as the registry listing in [`crate::registry_client`].
+/// as the registry listing in [`crate::ext::registry`].
 fn one_line(text: &str) -> String {
     let mut out = String::new();
     let mut kept = 0usize;

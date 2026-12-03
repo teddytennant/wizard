@@ -28,7 +28,7 @@
 //! `Entrypoint<GatewayCmd>` really are different types and `inject_as`
 //! really does separate them by `TypeId`. It does not work, and the gateway
 //! is the first plugin to find out, because
-//! [`ServiceRegistry`](crate::kernel::ServiceRegistry) is a
+//! [`ServiceRegistry`](crate::ext::kernel::ServiceRegistry) is a
 //! `HashMap<String, _>`: the second `provide` under a name *replaces* the
 //! first, deliberately, so that a reload can put a service back without a
 //! window where injectors see [`None`]. The downcast is what keeps a
@@ -47,7 +47,7 @@
 use crate::cli::GatewayCmd;
 use crate::config::Config;
 use crate::entrypoint::{self, Entrypoint};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 
 /// The messaging gateway, as a plugin.
 ///
@@ -142,7 +142,7 @@ mod tests {
     /// plugins first.
     #[test]
     fn applying_the_plugin_registers_both_gateway_surfaces() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(GatewayPlugin::new()))
             .expect("the gateway plugin loads");
@@ -166,7 +166,7 @@ mod tests {
     /// [`None`] rather than into the wrong surface starting up.
     #[test]
     fn the_two_surfaces_do_not_answer_to_each_others_names_or_types() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(GatewayPlugin::new()))
             .expect("the gateway plugin loads");
@@ -190,7 +190,7 @@ mod tests {
     /// which is the one thing a kernel exists to prevent.
     #[tokio::test]
     async fn unloading_the_plugin_withdraws_both_surfaces() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(GatewayPlugin::new()))
             .expect("the gateway plugin loads");

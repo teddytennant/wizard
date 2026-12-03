@@ -1288,13 +1288,13 @@ impl HookEngine {
                     tool,
                     input,
                 } => self.run_mcp(server, tool, input, payload).await,
-                Handler::Pi { event } => match crate::pi_plugins::ext::fire(event, payload).await {
-                    Ok(crate::pi_plugins::ext::Fired::Block(reason)) => RunResult::Exited {
+                Handler::Pi { event } => match crate::ext::pi::ext::fire(event, payload).await {
+                    Ok(crate::ext::pi::ext::Fired::Block(reason)) => RunResult::Exited {
                         code: 2,
                         stdout: String::new(),
                         stderr: reason,
                     },
-                    Ok(crate::pi_plugins::ext::Fired::Stdout(stdout)) => RunResult::Exited {
+                    Ok(crate::ext::pi::ext::Fired::Stdout(stdout)) => RunResult::Exited {
                         code: 0,
                         stdout,
                         stderr: String::new(),

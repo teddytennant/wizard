@@ -14,7 +14,7 @@ use rquickjs::{AsyncContext, AsyncRuntime, Ctx as JsCtx, Exception, Function, Ob
 use serde_json::{Value, json};
 
 use super::engine::{AgentRequest, Engine, Pending};
-use crate::kernel::js::convert::js_to_json;
+use crate::ext::kernel::js::convert::js_to_json;
 
 const PRELUDE: &str = include_str!("prelude.js");
 

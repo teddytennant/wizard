@@ -35,7 +35,7 @@
 
 use crate::app::tee;
 use crate::entrypoint::{self, Subcommand};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 
 /// The P2P mesh, as a plugin.
 ///
@@ -121,7 +121,7 @@ mod tests {
     /// in a binary where another test booted plugins first.
     #[test]
     fn applying_the_plugin_registers_the_peers_tree_and_the_tee_factory() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(MeshPlugin::new()))
             .expect("the mesh plugin loads");
@@ -145,7 +145,7 @@ mod tests {
     /// track of.
     #[tokio::test]
     async fn unloading_the_plugin_withdraws_both_registrations() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(MeshPlugin::new()))
             .expect("the mesh plugin loads");

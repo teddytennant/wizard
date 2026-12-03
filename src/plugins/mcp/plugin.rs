@@ -9,9 +9,9 @@
 //!
 //! # The two are not two surfaces, and that is the difference from the gateway
 //!
-//! - [`crate::mcp::MCP_CONNECTOR`] is the **client**: an
-//!   [`McpConnector`](crate::mcp::McpConnector) that
-//!   [`McpManager`](crate::mcp::McpManager) injects to dial the servers in
+//! - [`crate::ext::mcp::MCP_CONNECTOR`] is the **client**: an
+//!   [`McpConnector`](crate::ext::mcp::McpConnector) that
+//!   [`McpManager`](crate::ext::mcp::McpManager) injects to dial the servers in
 //!   `mcp.toml`, and that `wizard doctor` injects to probe one. Nobody types a
 //!   command to reach it; it is how a model gets tools it was not compiled
 //!   with.
@@ -20,7 +20,7 @@
 //!
 //! So one is a capability and one is a surface, and they degrade differently
 //! for that reason. An absent client is zero tools plus, if `mcp.toml` names a
-//! server, the sentence [`crate::mcp`] writes; an absent surface is
+//! server, the sentence [`crate::ext::mcp`] writes; an absent surface is
 //! [`entrypoint::absent`], because the `clap` variant keeps parsing whatever
 //! this build contains and somebody will still type the verb.
 //!
@@ -30,14 +30,14 @@
 //! `OnceLock` initializer that runs synchronously, sometimes with no tokio
 //! runtime, from unit tests and from `wizard doctor`. Both lines below are map
 //! inserts. The first `initialize` handshake is issued by whoever holds an
-//! [`McpManager`](crate::mcp::McpManager) and asked it to connect — the TUI on
+//! [`McpManager`](crate::ext::mcp::McpManager) and asked it to connect — the TUI on
 //! a background task, off the draw path, because `npx -y @playwright/mcp` is a
 //! couple of seconds of npm resolution before it says a word.
 
 use crate::cli::McpServeCmd;
 use crate::entrypoint::{self, Entrypoint};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
-use crate::mcp::{self, McpConnectorHandle};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
+use crate::ext::mcp::{self, McpConnectorHandle};
 
 /// The Model Context Protocol, in both directions, as a plugin.
 ///
@@ -118,7 +118,7 @@ impl Plugin for McpPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::McpConnector;
+    use crate::ext::mcp::McpConnector;
 
     /// Both registrations land, under the names and at the types core looks
     /// them up with. A kernel of its own rather than the process one, so this
@@ -126,7 +126,7 @@ mod tests {
     /// first.
     #[test]
     fn applying_the_plugin_registers_the_client_and_the_server() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         kernel
             .load(std::sync::Arc::new(McpPlugin::new()))
             .expect("the mcp plugin loads");
@@ -150,7 +150,7 @@ mod tests {
     /// plugin that is gone.
     #[tokio::test]
     async fn unloading_the_plugin_withdraws_both() {
-        let kernel = crate::kernel::Kernel::new(crate::kernel::KernelOptions::default());
+        let kernel = crate::ext::kernel::Kernel::new(crate::ext::kernel::KernelOptions::default());
         let id = kernel
             .load(std::sync::Arc::new(McpPlugin::new()))
             .expect("the mcp plugin loads");
@@ -176,9 +176,9 @@ mod tests {
     /// `command =` line instead of their network.
     #[tokio::test]
     async fn probing_a_server_that_cannot_be_spawned_says_so_quickly() {
-        let server = crate::mcp::McpServerConfig {
+        let server = crate::ext::mcp::McpServerConfig {
             name: "nope".to_string(),
-            transport: crate::mcp::McpTransport::Stdio,
+            transport: crate::ext::mcp::McpTransport::Stdio,
             command: Some("wizard-no-such-mcp-server-binary".to_string()),
             args: Vec::new(),
             url: None,

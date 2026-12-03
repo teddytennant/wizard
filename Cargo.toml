@@ -21,7 +21,7 @@ repository = "https://github.com/teddytennant/wizard"
 homepage = "https://github.com/teddytennant/wizard"
 # Edition 2024 needs 1.85, but that is not the binding constraint: the tree uses
 # `if let` chains (for example `RegistryClient::index` in
-# `src/registry_client.rs`, which reads the cache age and the cache itself in one
+# `src/ext/registry.rs`, which reads the cache age and the cache itself in one
 # condition), and those stabilized in 1.88. CI does not pin a toolchain — both
 # jobs use `dtolnay/rust-toolchain@stable` — so nothing there would catch a
 # feature from a newer release sneaking in; this line is the only floor a
@@ -192,7 +192,7 @@ provider-openai = []
 # was a struct and a string is the flag this file already refuses to ship for a
 # credential variant.
 #
-# What stays in core when this is left out is `src/mcp.rs`: the `mcp.toml`
+# What stays in core when this is left out is `src/ext/mcp.rs`: the `mcp.toml`
 # format, the two traits and the `McpManager` four surfaces hold. The format
 # because `wizard import-claude` writes one, `/evolve` upserts into one and
 # `wizard doctor` lists one, none of which dials a server — the `[web]` rule
@@ -250,7 +250,7 @@ tool-git = []
 #
 # The second Lua plugin, and the first one that is a *whole subsystem* rather
 # than a tool wrapper: `src/tools/publish.rs` was a twenty-line adapter over
-# `src/evolve/publish.rs`, and both are gone. What is left in Rust is the
+# `src/ext/evolve/publish.rs`, and both are gone. What is left in Rust is the
 # `--publish` flag, the `/publish` command and the three surfaces that print
 # what comes back.
 #
@@ -259,7 +259,7 @@ tool-git = []
 # checkout at `~/.wizard/src` is deep evolve's and is still there.
 tool-publish = []
 
-# The JavaScript/TypeScript plugin backend: `src/kernel/js/`, one embedded
+# The JavaScript/TypeScript plugin backend: `src/ext/kernel/js/`, one embedded
 # QuickJS VM per plugin, a peer of the LuaJIT backend rather than a
 # replacement for it.
 #
@@ -468,7 +468,7 @@ mlua = { version = "0.12", default-features = false, features = ["luajit", "vend
 # than an oversight. `loader` is QuickJS's module resolver and `dyn-load` is
 # its native-library loader — `package.loadlib` under another name — so
 # neither is enabled and `import` has nothing to resolve against. See
-# `src/kernel/js/host.rs`, which enumerates the rest. `parallel` is what makes
+# `src/ext/kernel/js/host.rs`, which enumerates the rest. `parallel` is what makes
 # an `AsyncRuntime` `Send`, which is what lets a plugin's VM live on a
 # `tokio::spawn`ed task exactly as a Lua plugin's does, and `futures` is what
 # makes a host call awaitable from straight-line JavaScript.

@@ -860,10 +860,10 @@ pub enum PluginCmd {
 ///
 /// Installing a tool is running its author's code, so the trust decision is
 /// part of this surface rather than a detail behind it.
-/// [`crate::registry_client::decide_trust`] refuses an entry that declares
+/// [`crate::ext::registry::decide_trust`] refuses an entry that declares
 /// capabilities unless a human said yes to the exact author, version,
 /// checksum and capability list that
-/// [`crate::registry_client::grant_prompt`] prints, and the entry then runs
+/// [`crate::ext::registry::grant_prompt`] prints, and the entry then runs
 /// under [`crate::tools::lua::Stdlib::Full`] rather than the sandbox.
 /// `--grant-full-stdlib` is that yes, given up front; it is spelled out
 /// rather than called `--yes` because a flag in somebody's shell history has
@@ -968,7 +968,7 @@ pub enum PluginsCmd {
         spec: String,
         /// Which harness gets it.
         #[arg(long = "for", value_enum, default_value = "wizard")]
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
         #[arg(long)]
         json: bool,
     },
@@ -984,7 +984,7 @@ pub enum PluginsCmd {
         name: String,
         /// Which harness loses it.
         #[arg(long = "for", value_enum, default_value = "wizard")]
-        target: crate::pi_plugins::Target,
+        target: crate::ext::pi::Target,
         #[arg(long)]
         json: bool,
     },

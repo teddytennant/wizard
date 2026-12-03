@@ -721,8 +721,8 @@ fn source_file_listing(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evolve::gate::{CargoRun, test_verdict};
-    use crate::evolve::history::read_events;
+    use crate::ext::evolve::gate::{CargoRun, test_verdict};
+    use crate::ext::evolve::history::read_events;
 
     #[test]
     fn parses_file_selection_with_prose_and_fences() {

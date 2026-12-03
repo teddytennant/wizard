@@ -196,7 +196,7 @@ fn load_specs_with(
 /// the `env` from Claude-format settings handed to spawned commands.
 pub fn engine_for(config: &Config, project_root: &Path, session_id: String) -> HookEngine {
     let (mut specs, settings) = load_specs(project_root);
-    specs.extend(crate::pi_plugins::ext::hook_specs());
+    specs.extend(crate::ext::pi::ext::hook_specs());
     crate::platform::shell::set_session_env(
         settings
             .env

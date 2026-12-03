@@ -27,7 +27,7 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 
 use crate::agent::AgentEvent;
-use crate::hooks::toolmap;
+use crate::ext::hooks::toolmap;
 use meter::Meter;
 
 /// The Claude Code release whose message shapes these follow.

@@ -12,9 +12,9 @@ use tokio::sync::{Mutex, mpsc};
 use crate::agent::{Agent, session::Session, subagent};
 use crate::config::{Config, ProviderConfig, ProviderKind};
 use crate::event::Event;
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
+use crate::ext::mcp::McpManager;
 use crate::llm::provider::LlmProvider;
-use crate::mcp::McpManager;
 use crate::skills::Skill;
 use crate::tools::CommandDispatch;
 use crate::tools::registry::ToolRegistry;
@@ -90,15 +90,15 @@ pub(super) async fn build_agent(
             None => open_latest_or_fresh()?,
         },
     };
-    let hooks = Arc::new(crate::hooks::engine_for(
+    let hooks = Arc::new(crate::ext::hooks::engine_for(
         config,
         project_root,
         session.id.clone(),
     ));
-    crate::hooks::set_ambient(&hooks);
+    crate::ext::hooks::set_ambient(&hooks);
     let (registry, subagent_model) = build_registry(config, manager, client, &hooks).await?;
     let model = config.active().model;
-    crate::hooks::backend::attach(&hooks, client, model.clone(), manager, project_root).await;
+    crate::ext::hooks::backend::attach(&hooks, client, model.clone(), manager, project_root).await;
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
     let mut agent = Agent::new(
         Arc::clone(client),

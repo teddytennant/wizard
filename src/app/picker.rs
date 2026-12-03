@@ -210,7 +210,7 @@ impl Picker {
 /// Pi isn't on this machine, where the only answer is Wizard and asking would
 /// be a one-row menu.
 pub(super) fn plugin_target_picker(spec: &str, pi_available: bool) -> Option<Picker> {
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     if !pi_available {
         return None;
     }
@@ -235,7 +235,7 @@ pub(super) fn plugin_target_picker(spec: &str, pi_available: bool) -> Option<Pic
 
 /// Level 2 of a `/plugins list` pick: where to remove `name` from.
 pub(super) fn plugin_remove_picker(name: &str, pi_available: bool) -> Picker {
-    use crate::pi_plugins::Target;
+    use crate::ext::pi::Target;
     let row = |target: Target, detail: &str| PickerItem {
         value: format!("{} {name}", target_word(target)),
         detail: detail.to_string(),
@@ -254,8 +254,8 @@ pub(super) fn plugin_remove_picker(name: &str, pi_available: bool) -> Picker {
     }
 }
 
-fn target_word(target: crate::pi_plugins::Target) -> &'static str {
-    use crate::pi_plugins::Target;
+fn target_word(target: crate::ext::pi::Target) -> &'static str {
+    use crate::ext::pi::Target;
     match target {
         Target::Wizard => "wizard",
         Target::Pi => "pi",
@@ -264,8 +264,8 @@ fn target_word(target: crate::pi_plugins::Target) -> &'static str {
 }
 
 /// `both npm:x` → `(Both, "npm:x")`: the value a target row carries.
-pub(super) fn split_target(value: &str) -> Option<(crate::pi_plugins::Target, String)> {
-    use crate::pi_plugins::Target;
+pub(super) fn split_target(value: &str) -> Option<(crate::ext::pi::Target, String)> {
+    use crate::ext::pi::Target;
     let (word, rest) = value.split_once(' ')?;
     let target = match word {
         "wizard" => Target::Wizard,

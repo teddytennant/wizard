@@ -684,7 +684,7 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// tasks spawn (`crate::tools::tasks`), so the prompt cannot describe a shell
 /// other than the one those actually run.
 ///
-/// Hooks are *not* claimed here, though they were: `crate::hooks` spawns
+/// Hooks are *not* claimed here, though they were: `crate::ext::hooks` spawns
 /// `sh -c` directly rather than through the platform layer, so on any target
 /// where [`crate::platform::shell::name`] is not `sh` this line would have the
 /// model writing hook commands in a syntax hooks never feed to that shell. The

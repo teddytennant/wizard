@@ -68,7 +68,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::turn::Sink;
 use crate::dispatch::{Dispatcher, Grade};
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
 use crate::llm::ToolCall;
 use crate::tools::lua::{self as luahost, BoundsHandle, Stdlib, StopReason};
 use crate::tools::registry::ToolRegistry;
@@ -148,7 +148,7 @@ pub struct RunCodeTool {
     /// Advertised description, built once.
     ///
     /// Not shadowable through a harness bundle in v1, and deliberately so:
-    /// `crate::harness::export` derives `tool_descriptions/` from
+    /// `crate::ext::harness::export` derives `tool_descriptions/` from
     /// `ToolRegistry::with_native_tools()`, and `run_code` is registered in
     /// `build_tool_registry` instead, so no `run_code.md` is exported and an
     /// override file naming it would be skipped with a warning. Making it
@@ -1097,7 +1097,7 @@ mod tests {
     use crate::agent::CancelHandle;
     use crate::config::Mode;
     use crate::dispatch::{IDENTICAL_FAULT_TRIP, TOOL_FAILURE_TRIP};
-    use crate::hooks::{HookDef, HookEvent};
+    use crate::ext::hooks::{HookDef, HookEvent};
     use crate::tools::file::{EditFileTool, ReadFileTool, WriteFileTool};
 
     /// Temp project root removed on drop.

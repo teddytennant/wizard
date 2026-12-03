@@ -6,7 +6,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde_json::Value;
 
 use super::shell;
-use crate::hooks::toolmap::{self, ToolClass};
+use crate::ext::hooks::toolmap::{self, ToolClass};
 
 /// A parsed rule. `raw` is the text as written, for messages.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::mcp::McpServerConfig;
+use crate::ext::mcp::McpServerConfig;
 
 #[derive(Debug, Default)]
 pub struct Found {
@@ -296,10 +296,13 @@ fn discover_with(
 /// `config` (from `mcp.toml`) with `.mcp.json`, plugin and `--mcp-config`
 /// servers added. A name already in `config` keeps the user's entry; with
 /// `--strict-mcp-config` only the command-line servers remain.
-pub fn overlay(config: crate::mcp::McpConfig, project_root: &Path) -> crate::mcp::McpConfig {
+pub fn overlay(
+    config: crate::ext::mcp::McpConfig,
+    project_root: &Path,
+) -> crate::ext::mcp::McpConfig {
     let found = discover(project_root);
     let base = if found.strict {
-        crate::mcp::McpConfig::default()
+        crate::ext::mcp::McpConfig::default()
     } else {
         config
     };

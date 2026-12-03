@@ -39,8 +39,8 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::headless::progress::{ByteProgress, Progress};
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{ChatChunk, ChatOptions, ChatRequest, ChatStream, ProviderError};

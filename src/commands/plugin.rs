@@ -59,7 +59,7 @@
 //! actually diagnose.
 //!
 //! Refusing also matches what the kernel already does for tool and provider
-//! names — "Names are owned", `crate::kernel`'s `claim` — so a plugin author
+//! names — "Names are owned", `crate::ext::kernel`'s `claim` — so a plugin author
 //! learns one rule rather than three.
 //!
 //! The refusal is not fatal by construction: `Ctx::command` returns a `Result`,

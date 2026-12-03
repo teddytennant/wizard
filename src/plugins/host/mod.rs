@@ -80,7 +80,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use crate::agent::AgentEvent;
-use crate::kernel::HostBridge;
+use crate::ext::kernel::HostBridge;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatRequest};
 use crate::tools::{Tool, ToolContext};
@@ -339,7 +339,7 @@ impl HostBridge for WizardHost {
     ///
     /// Falls back to the log when no surface is attached, and returns `Ok`
     /// either way. This is the one place where degrading beats refusing:
-    /// [`UnwiredHost`](crate::kernel::UnwiredHost)'s argument against a silent
+    /// [`UnwiredHost`](crate::ext::kernel::UnwiredHost)'s argument against a silent
     /// no-op is that nobody can hear it, and a `tracing::info!` is somewhere it
     /// can be heard.
     async fn notify(&self, plugin: &str, text: &str) -> anyhow::Result<()> {
@@ -475,8 +475,8 @@ impl HostBridge for WizardHost {
     async fn exec(
         &self,
         plugin: &str,
-        request: crate::kernel::ExecRequest,
-    ) -> anyhow::Result<crate::kernel::ExecOutcome> {
+        request: crate::ext::kernel::ExecRequest,
+    ) -> anyhow::Result<crate::ext::kernel::ExecOutcome> {
         let Some((program, args)) = request.argv.split_first() else {
             anyhow::bail!("wizard.process.exec needs an argv with at least a program in it");
         };
@@ -538,16 +538,16 @@ impl HostBridge for WizardHost {
                     Some(std::io::ErrorKind::NotFound) => 127,
                     _ => 126,
                 };
-                return Ok(crate::kernel::ExecOutcome {
+                return Ok(crate::ext::kernel::ExecOutcome {
                     stderr: format!("{program}: {source:#}"),
                     code: Some(code),
-                    ..crate::kernel::ExecOutcome::default()
+                    ..crate::ext::kernel::ExecOutcome::default()
                 });
             }
             Err(err) => return Err(anyhow::Error::new(err)),
         };
 
-        Ok(crate::kernel::ExecOutcome {
+        Ok(crate::ext::kernel::ExecOutcome {
             stdout: result.stdout,
             stderr: result.stderr,
             code: result.code,

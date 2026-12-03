@@ -61,8 +61,8 @@ pub async fn head_and_dirty(repo: &Path) -> Option<(String, bool)> {
 pub async fn worktree_add(repo: &Path, dest: &Path, ref_: &str) -> Result<()> {
     let result = worktree_add_inner(repo, dest, ref_).await;
     if result.is_ok() {
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::WorktreeCreate,
+        crate::ext::hooks::emit_detached(
+            crate::ext::hooks::event::HookEvent::WorktreeCreate,
             None,
             serde_json::json!({ "name": dest.file_name().map(|n| n.to_string_lossy().into_owned()), "worktree_path": dest }),
         );
@@ -222,8 +222,8 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<()> {
 /// Remove the worktree at `dest`, best-effort: replay cleanup must never
 /// mask the actual case result.
 pub async fn worktree_remove(repo: &Path, dest: &Path) {
-    crate::hooks::emit_detached(
-        crate::hooks::event::HookEvent::WorktreeRemove,
+    crate::ext::hooks::emit_detached(
+        crate::ext::hooks::event::HookEvent::WorktreeRemove,
         None,
         serde_json::json!({ "worktree_path": dest }),
     );

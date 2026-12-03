@@ -24,10 +24,10 @@ use crate::config::{
     Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, StepBudget, UltraConfig,
 };
 use crate::event::{Event, EventLoop};
-use crate::evolve::{EvolveRequest, EvolveTier, Evolver};
+use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
+use crate::ext::mcp::{McpConfig, McpManager};
 use crate::import_claude::{self, ImportSelection};
 use crate::llm::provider::LlmProvider;
-use crate::mcp::{McpConfig, McpManager};
 use crate::server;
 use crate::skills::Skill;
 use crate::skin;
@@ -926,7 +926,7 @@ impl CommandContext<'_> {
         }
         *self.skills = load_skill_roots();
         self.app.custom_commands = crate::commands::load(self.project_root);
-        for why in crate::pi_plugins::ext::ensure().await {
+        for why in crate::ext::pi::ext::ensure().await {
             self.app.notice(format!("error: {why}"));
         }
         let mut manager = self.manager.lock().await;
@@ -1073,7 +1073,7 @@ impl CommandContext<'_> {
         let notify = self.events.sender();
         tokio::spawn(async move {
             let message = match evolver.run(request).await {
-                Ok(outcome) => crate::evolve::describe_outcome(&outcome),
+                Ok(outcome) => crate::ext::evolve::describe_outcome(&outcome),
                 Err(err) => format!("evolve failed: {err:#}"),
             };
             let _ = notify.send(Event::Notice(message)).await;
@@ -1687,10 +1687,10 @@ impl CommandContext<'_> {
     /// and remove run in the background (a Pi install can take minutes of
     /// `npm install`) and report through [`Event::PluginsChanged`].
     async fn plugins_command(&mut self, action: PluginsAction) {
-        use crate::pi_plugins;
+        use crate::ext::pi;
         match action {
             PluginsAction::Browse(query) => {
-                let hits = match pi_plugins::search(&query, 25).await {
+                let hits = match pi::search(&query, 25).await {
                     Ok(hits) => hits,
                     Err(err) => {
                         self.app
@@ -1702,7 +1702,7 @@ impl CommandContext<'_> {
                     self.app.notice(format!("no Pi packages match {query:?}"));
                     return;
                 }
-                let installed: Vec<String> = pi_plugins::list_wizard()
+                let installed: Vec<String> = pi::list_wizard()
                     .unwrap_or_default()
                     .into_iter()
                     .map(|p| p.name)
@@ -1731,7 +1731,7 @@ impl CommandContext<'_> {
                 });
             }
             PluginsAction::List => {
-                let plugins = match pi_plugins::list_wizard() {
+                let plugins = match pi::list_wizard() {
                     Ok(plugins) => plugins,
                     Err(err) => {
                         self.app
@@ -1768,16 +1768,16 @@ impl CommandContext<'_> {
                     .notice(format!("installing {spec} for {}\u{2026}", target.label()));
                 let notify = self.events.sender();
                 tokio::spawn(async move {
-                    let report = pi_plugins::install(&spec, target).await;
-                    let text = pi_plugins::describe_report(&report, "installed");
+                    let report = pi::install(&spec, target).await;
+                    let text = pi::describe_report(&report, "installed");
                     let _ = notify.send(Event::PluginsChanged(text)).await;
                 });
             }
             PluginsAction::Remove { name, target } => {
                 let notify = self.events.sender();
                 tokio::spawn(async move {
-                    let report = pi_plugins::remove(&name, target).await;
-                    let text = pi_plugins::describe_report(&report, "removed");
+                    let report = pi::remove(&name, target).await;
+                    let text = pi::describe_report(&report, "removed");
                     let _ = notify.send(Event::PluginsChanged(text)).await;
                 });
             }

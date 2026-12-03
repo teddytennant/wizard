@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{Price, RunInfo};
 use crate::config::Config;
-use crate::hooks::toolmap;
+use crate::ext::hooks::toolmap;
 
 /// Flags that change the stream, as the headless runner reads them.
 #[derive(Debug, Clone, Default)]

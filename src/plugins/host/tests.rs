@@ -15,8 +15,8 @@ use serde_json::json;
 
 use super::*;
 use crate::agent::subagent::SPAWN_SUBAGENT_TOOL_NAME;
-use crate::kernel::testing::TempDir;
-use crate::kernel::{Kernel, KernelOptions, PluginSource};
+use crate::ext::kernel::testing::TempDir;
+use crate::ext::kernel::{Kernel, KernelOptions, PluginSource};
 use crate::llm::{CacheTokens, ChatChunk, ChatStream};
 use crate::tools::registry::ToolRegistry;
 use crate::usage::UsageTracker;
@@ -599,7 +599,7 @@ async fn a_plugin_subagent_runs_through_the_spawn_tool() {
     let dir = TempDir::new("host-agent");
     let (kernel, host) = fixture(&dir).await;
     let client = OneAnswer::arc("the worker's report");
-    let hooks = Arc::new(crate::hooks::HookEngine::new(
+    let hooks = Arc::new(crate::ext::hooks::HookEngine::new(
         Vec::new(),
         dir.path.clone(),
         "host-test".to_string(),

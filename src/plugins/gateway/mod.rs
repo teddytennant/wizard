@@ -2640,7 +2640,7 @@ mod tests {
     fn test_agent(cwd: &Path) -> Agent {
         let sessions = Config::sessions_dir().expect("sessions dir");
         let session = Session::create_in(&sessions, cwd).expect("session");
-        let hooks = std::sync::Arc::new(crate::hooks::HookEngine::new(
+        let hooks = std::sync::Arc::new(crate::ext::hooks::HookEngine::new(
             Vec::new(),
             cwd.to_path_buf(),
             session.id.clone(),
@@ -2661,7 +2661,7 @@ mod tests {
     /// Run one command line the way [`serve`] does.
     async fn run_command(agent: &mut Agent, cwd: &Path, line: &str) -> String {
         let config = Config::default();
-        let mut mcp = crate::mcp::McpManager::empty();
+        let mut mcp = crate::ext::mcp::McpManager::empty();
         let mut fusion = false;
         let mut ctx = command::GatewayCtx {
             config: &config,

@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use async_trait::async_trait;
 
+use crate::ext::mcp::McpManager;
 use crate::llm::ToolSpec;
-use crate::mcp::McpManager;
 use crate::tools::{Tool, ToolAccess, ToolContext, ToolError, ToolKind, ToolOutput};
 
 use super::command::RunCommandTool;
@@ -42,8 +42,8 @@ fn only_listed(name: &str) -> bool {
             .filter(|listed| !listed.is_empty())
             .any(|listed| {
                 listed == name
-                    || listed == crate::hooks::toolmap::claude_name(name)
-                    || crate::hooks::toolmap::wizard_name(listed) == Some(name)
+                    || listed == crate::ext::hooks::toolmap::claude_name(name)
+                    || crate::ext::hooks::toolmap::wizard_name(listed) == Some(name)
             })
 }
 

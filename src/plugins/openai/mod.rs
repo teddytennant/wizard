@@ -28,7 +28,7 @@
 
 pub mod openrouter;
 
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, endpoint_takes_a_cache_key, prompt_cache_key};
 #[cfg(feature = "provider-chatgpt")]

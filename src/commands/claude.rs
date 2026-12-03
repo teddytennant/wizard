@@ -441,7 +441,7 @@ fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> Str
     let skills = crate::agent::load_skills().len();
     let commands = super::load(root).len();
     let servers = crate::config::Config::mcp_config_path()
-        .and_then(|path| crate::mcp::McpConfig::load(&path))
+        .and_then(|path| crate::ext::mcp::McpConfig::load(&path))
         .map_or(0, |config| config.servers.len());
     let next = session
         .context_tokens
@@ -459,11 +459,11 @@ fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> Str
 fn mcp_report(root: &Path) -> String {
     let mut out = String::from("MCP servers\n");
     let configured = crate::config::Config::mcp_config_path()
-        .and_then(|path| crate::mcp::McpConfig::load(&path))
+        .and_then(|path| crate::ext::mcp::McpConfig::load(&path))
         .map(|config| config.servers)
         .unwrap_or_default();
     let found = crate::claude_dir::mcp::discover(root);
-    let line = |server: &crate::mcp::McpServerConfig, source: &str| {
+    let line = |server: &crate::ext::mcp::McpServerConfig, source: &str| {
         let target = server
             .url
             .clone()

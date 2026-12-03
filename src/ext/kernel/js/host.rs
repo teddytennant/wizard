@@ -1,11 +1,11 @@
 //! The globals a JavaScript plugin sees: `ctx` and `wizard`.
 //!
-//! `src/kernel/lua/host.rs` with a different engine under it, and that is the
+//! `src/ext/kernel/lua/host.rs` with a different engine under it, and that is the
 //! whole design brief. `ctx.tool`, `ctx.command`, `ctx.provider`, `ctx.on`,
 //! `ctx.emit`, `ctx.provide`, `ctx.inject`, `ctx.plugin`, `ctx.effect`,
 //! `ctx.config`, `ctx.name` mean what they mean from Lua and from Rust, take
 //! the same shapes, and go through the same [`Ctx`]. `wizard.*` reaches the
-//! same [`crate::kernel::HostBridge`] — there is one `WizardHost` in the process and both
+//! same [`crate::ext::kernel::HostBridge`] — there is one `WizardHost` in the process and both
 //! backends call it. Nothing here is a second implementation of anything.
 //!
 //! The one spelling difference is punctuation: Lua's `ctx:tool{...}` passes
@@ -33,7 +33,7 @@
 //! them through a *loader* the embedder installs. rquickjs ships two:
 //! `loader` (filesystem modules) and `dyn-load` (native `.so` modules, which
 //! is `package.loadlib` with different spelling). Neither cargo feature is
-//! enabled and [`crate::kernel::js::runtime_for`] never calls `set_loader`, so
+//! enabled and [`crate::ext::kernel::js::runtime_for`] never calls `set_loader`, so
 //! both forms of `import` fail with nothing to resolve against. This is
 //! stronger than blanking a global: there is no loader to reach rather than a
 //! loader nobody named.
@@ -110,7 +110,7 @@ const REGISTRY: &str = "__wizard_callbacks__";
 
 /// Longest a plugin may park in `wizard.sleep`.
 ///
-/// [`crate::kernel::lua::host`]'s figure and its reason: a sleeping plugin
+/// [`crate::ext::kernel::lua::host`]'s figure and its reason: a sleeping plugin
 /// costs no CPU so the interrupt handler will never stop it, but it holds one
 /// of the VM's in-flight slots, and a plugin that slept for a day would look
 /// exactly like one that had wedged.
@@ -305,7 +305,7 @@ pub(crate) fn call_function(
 /// Run a plugin's teardowns, newest first.
 ///
 /// An error is recorded and the next one runs, matching
-/// [`crate::kernel::lifecycle`] and the Lua backend: a plugin gets to leak its
+/// [`crate::ext::kernel::lifecycle`] and the Lua backend: a plugin gets to leak its
 /// own socket, it does not get to leave the rest of the unload undone.
 pub(crate) async fn run_effects(state: &VmState) -> VmShutdown {
     let effects = {
@@ -341,7 +341,7 @@ pub(crate) async fn run_effects(state: &VmState) -> VmShutdown {
 ///
 /// Setting an absent global to `undefined` is already a no-op, so over-listing
 /// costs nothing and under-listing is the only mistake available — the same
-/// property [`crate::kernel::lua::host::narrow_stdlib`] relies on.
+/// property [`crate::ext::kernel::lua::host::narrow_stdlib`] relies on.
 fn narrow_globals(js: &JsCtx<'_>) -> rquickjs::Result<()> {
     let globals = js.globals();
     for name in ["Atomics", "SharedArrayBuffer", "FinalizationRegistry"] {
@@ -369,7 +369,7 @@ fn install_callback_table<'js>(js: &JsCtx<'js>) -> rquickjs::Result<()> {
 ///
 /// JavaScript authors reach for `console` before they read any documentation,
 /// so a VM without one produces a `TypeError` on the first debugging attempt.
-/// It writes to `tracing` for [`crate::kernel::lua::host::install_print`]'s
+/// It writes to `tracing` for [`crate::ext::kernel::lua::host::install_print`]'s
 /// reason: a plugin's VM never ends, so a buffer the host reads afterwards
 /// would be a leak with a `console.log` in front of it. A plugin with
 /// something to tell the *user* asks for `ui` and calls `wizard.ui.notify`.
@@ -694,7 +694,7 @@ fn install_output_budget<'js>(js: &JsCtx<'js>, wizard: &Object<'js>) -> rquickjs
 /// reason: both available mistakes are silent. An `argv` given as a string
 /// runs a program whose name contains spaces, and an empty one becomes a
 /// request the host has to reject with less context than this has.
-fn exec_request(spec: &Object<'_>) -> rquickjs::Result<crate::kernel::ExecRequest> {
+fn exec_request(spec: &Object<'_>) -> rquickjs::Result<crate::ext::kernel::ExecRequest> {
     let cx = spec.ctx();
     let argv: rquickjs::Array = spec.get("argv").map_err(|_| {
         external(
@@ -714,7 +714,7 @@ fn exec_request(spec: &Object<'_>) -> rquickjs::Result<crate::kernel::ExecReques
     }
     let cwd: Option<String> = spec.get("cwd").ok().filter(|s: &String| !s.is_empty());
     let millis: Option<u64> = spec.get("timeout_ms").ok();
-    Ok(crate::kernel::ExecRequest {
+    Ok(crate::ext::kernel::ExecRequest {
         argv,
         cwd: cwd.map(std::path::PathBuf::from),
         timeout: millis.map_or(DEFAULT_EXEC_TIMEOUT, Duration::from_millis),

@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::kernel::testing::TempDir;
-use crate::kernel::{Ctx, Kernel, Plugin, PluginManifest, PluginSource};
+use crate::ext::kernel::testing::TempDir;
+use crate::ext::kernel::{Ctx, Kernel, Plugin, PluginManifest, PluginSource};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 
 /// Iterations per measurement. Enough that a single scheduler hiccup does not
@@ -145,7 +145,7 @@ async fn what_the_lua_bridge_costs_per_call() {
     kernel
         .load(Arc::new(NullPlugin(PluginManifest::new("nullrust"))))
         .expect("rust plugin loads");
-    crate::kernel::lua::load_source(
+    crate::ext::kernel::lua::load_source(
         &kernel,
         PluginManifest::new("nulllua"),
         PluginSource::FirstParty,
@@ -158,7 +158,7 @@ async fn what_the_lua_bridge_costs_per_call() {
     .expect("lua tool loads");
 
     #[cfg(feature = "plugin-js")]
-    crate::kernel::js::load_source(
+    crate::ext::kernel::js::load_source(
         &kernel,
         PluginManifest::new("nulljs"),
         PluginSource::FirstParty,

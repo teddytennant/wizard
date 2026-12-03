@@ -1,6 +1,6 @@
 //! `publish`, ported.
 //!
-//! `src/tools/publish.rs` and `src/evolve/publish.rs` are both deleted, and
+//! `src/tools/publish.rs` and `src/ext/evolve/publish.rs` are both deleted, and
 //! this file is what their two test modules became. The old ones could only
 //! reach the pure helpers — `install_one_liner`, `fork_slug`, `parse_gh_login`
 //! and three `parse_args` cases — because everything else in that file was a
@@ -32,8 +32,8 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use crate::config::Config;
-use crate::kernel::testing::TempDir;
-use crate::kernel::{ExecOutcome, ExecRequest, HostBridge, Kernel, KernelOptions};
+use crate::ext::kernel::testing::TempDir;
+use crate::ext::kernel::{ExecOutcome, ExecRequest, HostBridge, Kernel, KernelOptions};
 use crate::tools::{ToolAccess, ToolContext};
 
 use super::{bundled_kernel, call};

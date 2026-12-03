@@ -205,7 +205,7 @@ pub(crate) fn kernel_with_host(
 /// A temp directory that removes itself.
 ///
 /// The tree has this shape in half a dozen test modules already
-/// (`src/tools/lua.rs`, `src/registry_client.rs`); it is repeated rather than
+/// (`src/tools/lua.rs`, `src/ext/registry.rs`); it is repeated rather than
 /// shared because a test helper that lives in another module's `#[cfg(test)]`
 /// is not reachable from here.
 pub(crate) struct TempDir {

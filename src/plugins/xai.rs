@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use crate::kernel::{Capability, Ctx, Plugin, PluginManifest};
+use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, StaticToken, endpoint_takes_a_cache_key, prompt_cache_key};
 use crate::llm::xai_oauth::{DEFAULT_KEY_ENV, XaiTokenSource};

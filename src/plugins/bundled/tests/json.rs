@@ -15,7 +15,7 @@
 
 use serde_json::json;
 
-use crate::kernel::testing::TempDir;
+use crate::ext::kernel::testing::TempDir;
 use crate::tools::{ToolAccess, ToolKind};
 
 use super::{bundled_kernel, call};
@@ -25,7 +25,7 @@ use super::{bundled_kernel, call};
 /// The kernel's project root is the confinement `wizard.fs` applies, so the
 /// fixture and the sandbox are the same directory by construction rather than
 /// by a test remembering to line them up.
-async fn fixture(name: &str, file: &str, contents: &str) -> (TempDir, crate::kernel::Kernel) {
+async fn fixture(name: &str, file: &str, contents: &str) -> (TempDir, crate::ext::kernel::Kernel) {
     let dir = TempDir::new(name);
     std::fs::write(dir.path.join(file), contents).expect("the fixture file");
     let kernel = bundled_kernel(&dir.path).await;

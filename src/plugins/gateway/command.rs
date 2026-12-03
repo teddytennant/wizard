@@ -39,8 +39,8 @@ use crate::agent::{Agent, RewindCandidate, ultra};
 use crate::commands::surface::{CommandSurface, PlanState, SessionSnapshot, Surface, dispatch};
 use crate::commands::{ServerAction, SlashCommand};
 use crate::config::{Config, Mode, ReasoningEffort};
+use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, NATIVE_TOOLS_ON_PROBE_FAILURE};
-use crate::mcp::McpManager;
 use crate::tools::tasks::Task;
 
 /// What the gateway's command executor may reach besides the agent itself.
@@ -276,7 +276,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     /// the service. The MCP config reloads into the manager this process
     /// already runs (see [`GatewayCtx::mcp`]).
     async fn reload(&mut self) {
-        match Config::mcp_config_path().and_then(|path| crate::mcp::McpConfig::load(&path)) {
+        match Config::mcp_config_path().and_then(|path| crate::ext::mcp::McpConfig::load(&path)) {
             Ok(config) => {
                 let reloaded = self.ctx.mcp.reload(&config).await;
                 if let Err(err) = reloaded {
@@ -375,14 +375,14 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     /// outcome. There is no transcript to stream progress into.
     async fn evolve(&mut self, deep: bool, description: String) {
         let tier = match deep {
-            true => crate::evolve::EvolveTier::Deep,
-            false => crate::evolve::EvolveTier::Runtime,
+            true => crate::ext::evolve::EvolveTier::Deep,
+            false => crate::ext::evolve::EvolveTier::Runtime,
         };
-        let request = crate::evolve::EvolveRequest { description, tier };
-        let mut evolver = crate::evolve::Evolver::new(self.ctx.config.clone());
+        let request = crate::ext::evolve::EvolveRequest { description, tier };
+        let mut evolver = crate::ext::evolve::Evolver::new(self.ctx.config.clone());
         let outcome = evolver.run(request).await;
         match outcome {
-            Ok(outcome) => self.say(crate::evolve::describe_outcome(&outcome)),
+            Ok(outcome) => self.say(crate::ext::evolve::describe_outcome(&outcome)),
             Err(err) => self.say(format!("evolve failed: {err:#}")),
         }
     }

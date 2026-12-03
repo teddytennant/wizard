@@ -32,11 +32,11 @@ use tokio::sync::mpsc;
 
 use crate::config::{Config, Mode};
 use crate::dispatch::Dispatcher;
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
+use crate::ext::mcp::{McpConfig, McpManager};
 use crate::images::{ImageRef, ImageStore};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatOptions, ChatRequest, FunctionCall, Image, Role, ToolCall};
-use crate::mcp::{McpConfig, McpManager};
 use crate::skills::Skill;
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
@@ -1018,7 +1018,7 @@ impl Agent {
     /// Build an agent: compose the system prompt from `mode`, `skills`, and
     /// any project `AGENTS.md`; seed history from `session` (resumed
     /// sessions replay their persisted messages under a fresh system
-    /// prompt). `hooks` is loaded by the builders (`crate::hooks::load`) and
+    /// prompt). `hooks` is loaded by the builders (`crate::ext::hooks::load`) and
     /// injected so tests can supply their own definitions.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1924,13 +1924,13 @@ impl Agent {
             "requested_model": model,
             "source": "command",
         });
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::PreModelSwitch,
+        crate::ext::hooks::emit_detached(
+            crate::ext::hooks::event::HookEvent::PreModelSwitch,
             Some(model.clone()),
             switch.clone(),
         );
-        crate::hooks::emit_detached(
-            crate::hooks::event::HookEvent::PostModelSwitch,
+        crate::ext::hooks::emit_detached(
+            crate::ext::hooks::event::HookEvent::PostModelSwitch,
             Some(model.clone()),
             switch,
         );
@@ -2512,7 +2512,7 @@ pub async fn build_tool_registry(
     crate::plugins::bundled::ensure().await;
     // Installed pi extensions start here, the first time a session needs
     // tools, and `/reload` comes back through to start or stop changed ones.
-    let _ = crate::pi_plugins::ext::ensure().await;
+    let _ = crate::ext::pi::ext::ensure().await;
     crate::plugins::install_tools_into(&mut base);
     base.apply_harness_overrides();
 
@@ -2730,12 +2730,12 @@ async fn build_headless_agent_inner(
 
     // Lifecycle hooks, shared by the agent's dispatcher and the subagent
     // spawner so subagent tool calls fire the same hooks.
-    let hooks = Arc::new(crate::hooks::engine_for(
+    let hooks = Arc::new(crate::ext::hooks::engine_for(
         config,
         project_root,
         session.id.clone(),
     ));
-    crate::hooks::set_ambient(&hooks);
+    crate::ext::hooks::set_ambient(&hooks);
 
     // Tools: natives + scripted + MCP, then the subagent spawner on top.
     let connected;
@@ -2747,7 +2747,7 @@ async fn build_headless_agent_inner(
         }
     };
     let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, manager).await?;
-    crate::hooks::backend::attach(
+    crate::ext::hooks::backend::attach(
         &hooks,
         &client,
         config.active().model.clone(),

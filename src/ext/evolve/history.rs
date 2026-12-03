@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::{EvolveOutcome, EvolveTier, truncate};
 use crate::config::Config;
-use crate::mcp::McpConfig;
+use crate::ext::mcp::McpConfig;
 use crate::platform::exe_swap;
 use crate::tools::scripted::ScriptManifest;
 

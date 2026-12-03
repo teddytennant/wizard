@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use serde_json::json;
 
-use crate::kernel::testing::TempDir;
-use crate::kernel::{ExecOutcome, ExecRequest, HostBridge, Kernel, KernelOptions};
+use crate::ext::kernel::testing::TempDir;
+use crate::ext::kernel::{ExecOutcome, ExecRequest, HostBridge, Kernel, KernelOptions};
 use crate::tools::{MAX_DIFF_BYTES, ToolAccess, ToolContext};
 
 use super::{bundled_kernel, call};

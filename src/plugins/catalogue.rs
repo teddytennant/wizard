@@ -296,7 +296,7 @@ mod tests {
     async fn every_compiled_in_plugin_has_a_catalogue_row() {
         super::super::bundled::ensure().await;
         for report in super::super::kernel().reports() {
-            if report.source != crate::kernel::PluginSource::FirstParty {
+            if report.source != crate::ext::kernel::PluginSource::FirstParty {
                 continue;
             }
             let id = &report.id;

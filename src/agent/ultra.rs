@@ -63,7 +63,7 @@ use futures_util::future::join_all;
 use tokio::sync::mpsc;
 
 use crate::config::{StepBudget, UltraConfig};
-use crate::hooks::HookEngine;
+use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatRequest, ChatStream, Role};
 use crate::tools::{ToolAccess, ToolContext, registry::ToolRegistry};

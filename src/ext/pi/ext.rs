@@ -21,8 +21,8 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::oneshot;
 
 use crate::commands::PluginCommand;
-use crate::hooks::{Handler, HookEvent, HookSpec, Origin};
-use crate::kernel::{Ctx, Kernel, Plugin, PluginId, PluginManifest, PluginSource};
+use crate::ext::hooks::{Handler, HookEvent, HookSpec, Origin};
+use crate::ext::kernel::{Ctx, Kernel, Plugin, PluginId, PluginManifest, PluginSource};
 use crate::tools::{Tool, ToolContext, ToolError, ToolKind, ToolOutput};
 
 const HOST: &str = include_str!("host.mjs");
