@@ -52,6 +52,9 @@ pub trait HistoryCell: Debug + Send {
     fn is_stream_continuation(&self) -> bool {
         false
     }
+    /// The app has put the cell where it draws from. A cell whose first and later renders differ
+    /// (a streamed answer) is told when the first is behind it, even if that render never ran.
+    fn placed(&self) {}
     /// Tinted user-message rows get a reversed style when the backtrack preview selects them.
     fn is_user_message(&self) -> bool {
         false
