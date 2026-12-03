@@ -35,6 +35,8 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::config::Config;
 
+pub mod timing;
+
 /// Environment variable selecting what gets logged, in `RUST_LOG` directive
 /// syntax: `WIZARD_LOG=debug`, `WIZARD_LOG=wizard::agent=trace`,
 /// `WIZARD_LOG=off`.
@@ -218,20 +220,21 @@ fn record_line(level: &str, target: &str, fields: serde_json::Value) -> String {
 
 /// Delete session logs until at most `keep` remain, oldest first.
 ///
-/// Only this module's own files are candidates: `*.jsonl` directly inside
-/// `dir`. `crate::schedule` keeps `scheduler.log` and a `jobs/` subdirectory in
-/// the same place, and neither is ours to delete.
+/// Only this module's own files are candidates: names ending in `suffix`
+/// (`.jsonl`, or `.timing.json` for timing summaries) directly inside `dir`.
+/// `crate::schedule` keeps `scheduler.log` and a `jobs/` subdirectory in the
+/// same place, and neither is ours to delete.
 ///
 /// Errors are swallowed on purpose. This runs from inside the subscriber, on
 /// the first event of a session, where a failure has nowhere to go; a log
 /// directory one file over its cap is not worth propagating.
-fn prune(dir: &Path, keep: usize) {
+fn prune(dir: &Path, keep: usize, suffix: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let mut logs: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(suffix))
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .map(|entry| {
             let modified = entry
@@ -478,7 +481,7 @@ impl SessionLog {
     fn create(&self) -> std::io::Result<File> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
-            prune(dir, MAX_SESSION_LOGS.saturating_sub(1));
+            prune(dir, MAX_SESSION_LOGS.saturating_sub(1), ".jsonl");
         }
         OpenOptions::new()
             .create(true)
@@ -707,7 +710,7 @@ mod tests {
         std::fs::write(dir.path().join("scheduler.log"), b"started\n").expect("write log");
         std::fs::create_dir_all(dir.path().join("jobs")).expect("create jobs dir");
 
-        prune(dir.path(), 5);
+        prune(dir.path(), 5, ".jsonl");
 
         let mut kept: Vec<String> = std::fs::read_dir(dir.path())
             .expect("read dir")
@@ -731,7 +734,7 @@ mod tests {
 
         // Idempotent: a second pass over a directory already at the cap is a
         // no-op rather than an off-by-one that keeps eating logs.
-        prune(dir.path(), 5);
+        prune(dir.path(), 5, ".jsonl");
         let count = std::fs::read_dir(dir.path()).expect("read dir").count();
         assert_eq!(count, 7);
     }
@@ -755,7 +758,7 @@ mod tests {
                 .expect("stamp log");
         }
 
-        prune(dir.path(), 1);
+        prune(dir.path(), 1, ".jsonl");
 
         let kept: Vec<String> = std::fs::read_dir(dir.path())
             .expect("read dir")

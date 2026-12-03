@@ -760,6 +760,7 @@ impl Pass<'_> {
 /// the history to the low-water mark this pass was aiming for, there is
 /// nothing left for a summary to reclaim and the call is skipped outright.
 pub async fn compact(history: &mut Vec<ChatMessage>, pass: Pass<'_>) -> Compacted {
+    let _timed = crate::logging::timing::scope(crate::logging::timing::Kind::Compaction, "");
     // First, for free: results the transcript itself proves are out of date.
     // Done before the boundary is chosen so the tail is measured at the size
     // it will actually be sent at, and so the summarizer is not paid to read

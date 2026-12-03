@@ -652,6 +652,7 @@ impl HookEngine {
         let Some(events) = events else {
             return PermissionAnswer::Unavailable;
         };
+        let _timed = crate::logging::timing::scope(crate::logging::timing::Kind::Permission, tool);
         let (gate, answer) = PermissionGate::open();
         let request = AgentEvent::PermissionRequest {
             tool: tool.to_string(),
@@ -943,7 +944,10 @@ impl HookEngine {
                 self.spawn_async(hook, payload);
                 continue;
             }
+            let timed =
+                crate::logging::timing::span(crate::logging::timing::Kind::Hook, event.name());
             let run = self.execute(hook, &payload).await;
+            timed.end(matches!(run, RunResult::Exited { code: 0, .. }));
             let before_args = args_now.clone();
             if self
                 .absorb(hook, &fire, tool_name, run, &mut out, &mut args_now)

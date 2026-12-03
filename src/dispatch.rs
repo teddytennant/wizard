@@ -599,7 +599,17 @@ impl Dispatcher {
         // call itself could not be carried out" — the distinction existed all
         // along and was thrown away exactly here, one line before the breakers
         // that most needed it.
-        Some(match self.registry.execute(name, args, &ctx).await {
+        let timed = crate::logging::timing::span(crate::logging::timing::Kind::Tool, name);
+        if timed.live() {
+            // Only a hash of the arguments, to count identical repeats.
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (name, args.to_string()).hash(&mut hasher);
+            timed.identity(hasher.finish());
+        }
+        let result = self.registry.execute(name, args, &ctx).await;
+        timed.end(matches!(&result, Ok(output) if !output.is_error));
+        Some(match result {
             Ok(output) if output.is_error => (output, Grade::Reported),
             Ok(output) => (output, Grade::Fine),
             Err(err) => (ToolOutput::error(fault_text(err)), Grade::Fault),
