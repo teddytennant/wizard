@@ -36,7 +36,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -353,7 +353,9 @@ fn status_of(store: &Path, root: &Path, fingerprint: &str) -> Status {
 /// Last matching line wins, so a hand-edited store with duplicates still
 /// behaves like the newest decision.
 fn last_entry(store: &Path, root: &Path) -> Option<Entry> {
-    load_entries(store)
+    load_entries(store, true)
+        .inspect_err(|err| tracing::warn!("{err:#}"))
+        .ok()?
         .into_iter()
         .rev()
         .find(|entry| Path::new(&entry.root) == root)
@@ -404,7 +406,7 @@ pub fn forget(project_root: &Path) -> Result<bool> {
         return Ok(false);
     }
     let _lock = lock_store(dir);
-    let mut entries = load_entries(&store);
+    let mut entries = load_entries(&store, false)?;
     let before = entries.len();
     entries.retain(|entry| Path::new(&entry.root) != root);
     if entries.len() == before {
@@ -445,7 +447,7 @@ fn record_in(
     // entries this rewrite drops are the ones it just read, not the ones some
     // other wizard added in between.
     let _lock = lock_store(dir);
-    let mut entries = load_entries(store);
+    let mut entries = load_entries(store, false)?;
     // One entry per project: a new decision replaces the old one rather than
     // stacking up behind it.
     entries.retain(|entry| Path::new(&entry.root) != root);
@@ -676,28 +678,31 @@ fn canonical_root(root: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Read the store. A missing file means no decisions; an unparseable line is
-/// skipped with a warning, so a corrupt store degrades to "ask again" rather
-/// than to "trust everything".
-fn load_entries(path: &Path) -> Vec<Entry> {
+/// Read the store. A missing file means no decisions. With `lenient` an
+/// unparseable line is skipped with a warning, so a reader degrades to "ask
+/// again" rather than to "trust everything". Without it the line is an
+/// error: a caller about to rewrite the store would drop it, and with it
+/// every decision it held.
+fn load_entries(path: &Path, lenient: bool) -> Result<Vec<Entry>> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(err) => {
-            tracing::warn!("could not read {}: {err}", path.display());
-            return Vec::new();
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
     };
-    raw.lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| match serde_json::from_str::<Entry>(line) {
-            Ok(entry) => Some(entry),
-            Err(err) => {
+    let mut entries = Vec::new();
+    for (n, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Entry>(line) {
+            Ok(entry) => entries.push(entry),
+            Err(err) if lenient => {
                 tracing::warn!("skipping unreadable line in {}: {err}", path.display());
-                None
             }
-        })
-        .collect()
+            Err(err) => bail!("{} line {}: {err}; left alone", path.display(), n + 1),
+        }
+    }
+    Ok(entries)
 }
 
 /// Sidecar file the store's cross-process lock is taken on.
@@ -1608,7 +1613,7 @@ mod tests {
         )
         .expect("write");
         assert_eq!(
-            load_entries(&store).len(),
+            load_entries(&store, true).expect("load").len(),
             1,
             "only the well-formed line survives the parse"
         );
@@ -1633,6 +1638,21 @@ mod tests {
         )
         .expect("write");
         assert_eq!(status_in(&store, &root), Status::Trusted);
+    }
+
+    #[test]
+    fn a_corrupt_store_is_never_rewritten() {
+        let tmp = TempDir::new();
+        let store = tmp.store();
+        let root = project_with_hooks(&tmp, "true");
+        let other = project_named(&tmp, "other", "false");
+        record_at(&store, &other, Decision::Trust).expect("record");
+        let before = std::fs::read_to_string(&store).expect("read") + "{\"root\": \"cut off\n";
+        std::fs::write(&store, &before).expect("write");
+
+        let err = record_at(&store, &root, Decision::Trust).expect_err("record must refuse");
+        assert!(format!("{err:#}").contains("line 2"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&store).expect("read"), before);
     }
 
     #[test]
