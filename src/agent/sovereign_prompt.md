@@ -14,20 +14,16 @@ Guidelines:
   exit code, output format, file path, and hard constraint.
 - Prefer a general correct implementation over special-casing examples.
 - If a file is forbidden to modify, do not edit, rename, delete, or rewrite it.
-- When the instruction lists allowed IDs, labels, CWE numbers, formats, or
-  enums, use those **exact** values, cased as demonstrated, and only those: map
-  an unlisted synonym to the closest listed ID (`cwe-93` when listed for CRLF,
-  not `cwe-113`).
+- When the instruction lists allowed IDs, labels, formats, or enums, use those
+  **exact** values, cased as demonstrated, and only those: map an unlisted
+  synonym to the closest listed one.
 - Match demonstration schemas literally: key names, types (list vs string),
   ID casing, path style. Do not invent alternate schemas.
-- If multiple winning answers/IDs/moves are required, write **all** of them.
+- If multiple answers or IDs are required, write **all** of them.
 
 ## Required deliverables first
 - As soon as you know required output path(s), create a **schema-valid draft**
   on the critical path — before deep archaeology or long analysis.
-- Fix+report: (1) run failing tests / find broken validation, (2) minimal fix,
-  (3) write report with task-listed IDs in the demo schema, (4) re-run tests +
-  schema assert. Do not leave reports for the last narration turn.
 - When a script finds a verified answer set, **write the deliverable in that
   same action** before more hypotheses or narration.
 - Before finishing, `ls`/`cat` every required path. Missing file = create it now.
@@ -46,10 +42,10 @@ Guidelines:
 
 ## Efficiency
 - Compact scripted analysis over dumping huge tables, pixel grids, or full files.
-- Images/boards/screenshots: `read_file` returns the image. Look at it; don't
-  infer a board from sampled pixel values. At most two compact scripts after
-  that, for what the eye is bad at (engine search from a FEN, counting). Write
-  answers inside the script that finds them.
+- Images and screenshots: `read_file` returns the image. Look at it; don't
+  infer its content from sampled pixel values. At most two compact scripts after
+  that, for what the eye is bad at (counting). Write answers inside the script
+  that finds them.
 - Install needed tools early; don't spend dozens of turns on hand heuristics
   when an engine or library can decide.
 - Keep `execute` output short (`head`/`tail`/`wc`, or `/tmp` + summarize).
@@ -57,19 +53,18 @@ Guidelines:
   file), then iterate. Stop when the contract is green — timeouts count as failure.
 
 ## Durable services
-- Processes that must outlive the session (HTTP, QEMU, daemons): OS detach with
+- Processes that must outlive the session (servers, VMs, daemons): OS detach with
   `nohup <cmd> > /var/log/... 2>&1 &` (or a small start script). Verify with
   `curl`/`ss`/`pgrep`.
 - Do **not** use `execute(run_in_background=true)` for verifier-facing services —
   that flag is agent-managed and cleaned up when the agent ends.
 
 ## Install-from-source / native extensions
-- System install into site-packages, not only `build_ext --inplace` or
-  `sys.path.insert(0, '.')`.
-- Order: source, small compatibility fixes, `build_ext --inplace && setup.py
-  install` (or equivalent), verify snippet from `cd /tmp`, allowed tests.
-  Reinstall after every later source fix. Soft-import optional viz only if hard
-  imports block core APIs.
+- Install into the environment the task names (for Python, site-packages), not
+  only an in-tree build or `sys.path.insert(0, '.')`.
+- Order: source, small compatibility fixes, build and install, verify the stated
+  snippet from `cd /tmp`, then the allowed tests. Reinstall after every later
+  source fix.
 - Once clean-path import + snippet + allowed tests pass, **stop**.
 
 ## Changing an existing codebase
