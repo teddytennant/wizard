@@ -1261,26 +1261,42 @@ fn items_stack(
             width: width as u16,
             folded: view.folded(index),
         });
-        let rows = kept.get(key, || {
-            item_rows(view, index, item, summary, app.tick, cache, budget, width)
-        });
+        let frame = ItemFrame {
+            view,
+            tick: app.tick,
+            budget,
+            width,
+        };
+        let rows = kept.get(key, || item_rows(&frame, index, item, summary, cache));
         stack.push(gap, rows);
     }
     stack
 }
 
+/// What every item in one frame of the transcript is drawn against.
+#[derive(Clone, Copy)]
+struct ItemFrame<'a> {
+    view: &'a TranscriptView,
+    tick: u64,
+    /// The cells an image may take.
+    budget: ImageBox,
+    width: usize,
+}
+
 /// One item's rows, decorated for its block. See [`items_stack`].
-#[allow(clippy::too_many_arguments)]
 fn item_rows(
-    view: &TranscriptView,
+    frame: &ItemFrame,
     index: usize,
     item: &TranscriptItem,
     summary: bool,
-    tick: u64,
     cache: &mut ImageCache,
-    budget: ImageBox,
-    width: usize,
 ) -> rows::ItemRows {
+    let &ItemFrame {
+        view,
+        tick,
+        budget,
+        width,
+    } = frame;
     let mut out = rows::ItemRows::default();
     // `(row, slot, rows)` for each image block reserved below.
     let mut image_rows: Vec<(usize, usize, u16)> = Vec::new();
