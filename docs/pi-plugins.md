@@ -62,11 +62,13 @@ win.
 
 ## Extensions
 
-Each installed extension runs in its own Node process (22.18 or newer, which strips
-TypeScript types itself), started when a session first needs its tools. `/reload`
-starts newly installed extensions and stops removed ones. Pi's host packages (`@earendil-works/pi-coding-agent`,
-`@earendil-works/pi-ai`, `typebox` and their old names) resolve to small built-in
-stand-ins, so write type imports as `import type`.
+Each extension runs in its own Node process (22.18 or newer, which strips
+TypeScript types itself). The TUI starts them after its first frame, ACP on a
+session's first prompt, and `wizard -p` before its prompt; other commands never
+start Node. `/reload` starts new extensions, stops removed ones, restarts ones whose
+files changed, and retries ones that failed to load. Pi's host packages
+(`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, `typebox` and their old
+names) resolve to small built-in stand-ins, so write type imports as `import type`.
 
 What works:
 
@@ -76,23 +78,28 @@ What works:
   `ctx.ui.notify` is its output.
 - `pi.on` for `tool_call` (block, or change `event.input`), `tool_result` (read
   only), `before_agent_start` (a returned `message` is added to the prompt) and
-  `agent_end`. They run as hooks, in the same chain as `hooks.toml`.
-  `session_start` fires when the extension starts and `session_shutdown` when it
-  stops. In `tool_call` and `tool_result`, Wizard's tools carry pi's
-  names (`bash`, `read`, `write`, `edit`, `grep`, `find`) and Wizard's arguments.
-  A `tool_call` handler that throws, or an extension that has exited, blocks the
-  call, as in pi.
+  `agent_end`. They run as hooks, in the same chain as `hooks.toml`. In
+  `tool_call` and `tool_result`, Wizard's tools carry pi's names (`bash`, `read`,
+  `write`, `edit`, `grep`, `find`) and Wizard's arguments. A `tool_call` handler
+  that throws, or an extension that has exited, blocks the call, as in pi.
+- `session_start` fires when the extension starts and again when the Wizard
+  session changes (`/clear`, `/resume`); `session_shutdown` fires as Wizard exits,
+  which waits up to two seconds for it.
+- In the TUI, `ctx.hasUI` is true and `ctx.ui.select`, `confirm` and `input` ask in
+  Wizard's question box. Elsewhere `ctx.hasUI` is false and they throw.
+- `pi.appendEntry` keeps data with the Wizard session, and
+  `ctx.sessionManager.getEntries()` (or `getBranch()`) reads it back, so state
+  survives a restart and `/resume`. Only custom entries are there, not messages.
 - `pi.sendUserMessage` queues the text as your next message in the TUI (elsewhere
   it is dropped with a warning in the log), and `ctx.isIdle()` is always true.
-- `pi.exec`, `pi.events`, and `ctx.cwd`. `ctx.hasUI` is false and `ctx.mode` is
-  `"json"`, so `setStatus`, `setWidget` and `setTitle` do nothing, as in pi's JSON
-  mode. Message and tool renderers are ignored.
+- `pi.exec`, `pi.events`, and `ctx.cwd`. `setStatus`, `setWidget` and `setTitle` do
+  nothing, and message and tool renderers are ignored.
 
-Anything else (`ctx.ui.confirm`, `pi.sendUserMessage`, `pi.registerProvider`,
-`pi.appendEntry`, custom TUI components, events Wizard doesn't fire) throws
-`... is not supported in Wizard` when called, or is named in a warning in the log
-when the extension loads. Returning `systemPrompt` from `before_agent_start`, or a
-new result from `tool_result`, is an error rather than being dropped.
+Anything else (`pi.registerProvider`, `ctx.ui.custom`, `ctx.ui.editor`, flags,
+shortcuts, events Wizard doesn't fire) throws `... is not supported in Wizard` when
+called, or is named in a warning in the log when the extension loads. Returning
+`systemPrompt` from `before_agent_start`, or a new result from `tool_result`, is an
+error rather than being dropped.
 
 To write one, put it in `~/.wizard/extensions/`, as `<name>.ts` or as
 `<name>/index.ts`:

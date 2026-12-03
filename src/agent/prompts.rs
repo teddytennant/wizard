@@ -445,7 +445,8 @@ Supported: `pi.registerTool`, `pi.registerCommand` (output is what it passes to 
 `ctx.ui.notify`), `pi.on` for `tool_call` (block, or edit `event.input`; tools are named \
 `bash`, `read`, `write`, `edit`, `grep`, `find`), `tool_result`, `before_agent_start` \
 (return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec`, \
-`pi.events` and `pi.sendUserMessage` (queues a message in the TUI). Anything else throws \"... is not supported in Wizard\". pi's own \
+`pi.events`, `pi.sendUserMessage`, `pi.appendEntry` with `ctx.sessionManager.getEntries()`, \
+and in the TUI `ctx.ui.select`/`confirm`/`input`. Anything else throws \"... is not supported in Wizard\". pi's own \
 extensions (`~/.pi/agent/extensions`, `.pi/extensions`) run only after the user approves \
 them at startup.";
 
