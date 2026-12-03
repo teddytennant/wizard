@@ -575,7 +575,7 @@ async fn the_unwired_host_refuses_with_a_reason_rather_than_no_opping() {
             rendered.contains("no host bridge is attached"),
             "{rendered}"
         );
-        assert!(rendered.contains("docs/plugins.md"), "{rendered}");
+        assert!(rendered.contains("is not wired to a host"), "{rendered}");
     }
 }
 

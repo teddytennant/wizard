@@ -2,16 +2,17 @@
 //! the same model client and tool list the session itself uses.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::Value;
 
-use super::engine::HookBackend;
+use super::engine::{HookBackend, HookEngine};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatOptions, ChatRequest};
+use crate::mcp::McpManager;
 use crate::tools::{Tool, ToolContext};
 
 /// Model client plus the connected MCP tools.
@@ -40,6 +41,25 @@ impl SessionBackend {
             root,
         }
     }
+}
+
+/// Give `hooks` the session's model and MCP tools, which `prompt`, `agent` and
+/// `mcp_tool` hooks, the auto-mode judge and `--permission-prompt-tool` all
+/// run through. Every surface that builds an agent calls this: one that skips
+/// it leaves those hooks failing with "no model is attached".
+pub async fn attach(
+    hooks: &HookEngine,
+    client: &Arc<dyn LlmProvider>,
+    model: String,
+    manager: &McpManager,
+    root: &Path,
+) {
+    hooks.set_backend(Arc::new(SessionBackend::new(
+        Arc::clone(client),
+        model,
+        manager.tools().await.unwrap_or_default(),
+        root.to_path_buf(),
+    )));
 }
 
 impl SessionBackend {

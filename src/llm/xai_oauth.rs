@@ -80,13 +80,6 @@ pub const LEGACY_STAMP: &str = "grok-4.6";
 /// Default env var holding a plain xAI API key (`kind = "xai"`).
 pub const DEFAULT_KEY_ENV: &str = "XAI_API_KEY";
 
-/// `n` random bytes as lowercase hex (used for `state` and `nonce`).
-fn random_hex(n: usize) -> Result<String> {
-    let mut bytes = vec![0u8; n];
-    getrandom::fill(&mut bytes).map_err(|err| anyhow!("gathering randomness: {err}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 // ---------------------------------------------------------------------------
 // JWT expiry
 // ---------------------------------------------------------------------------
@@ -186,42 +179,11 @@ pub fn token_path() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("xai_oauth.json"))
 }
 
-/// Write tokens atomically, owner-only, through
-/// [`crate::platform::secrets::write_private_atomic`].
-///
-/// This used to be a hand-written copy of that sequence (create the parent,
-/// chmod 0700, open 0600, chmod again, write, fsync, rename) with a *fixed*
-/// scratch name, `.xai_oauth.json.tmp`. Two Wizards refreshing an expired
-/// access token at the same moment, which is ordinary on a machine running two
-/// sessions, both truncated that one name and interleaved their writes into a
-/// single inode: the first rename published a JSON blob spliced from two token
-/// sets and the second failed with ENOENT. The platform primitive owns the
-/// scratch name, the modes, and the fsync-before-rename for every secret
-/// Wizard stores.
-pub fn save_tokens(path: &Path, tokens: &StoredTokens) -> Result<()> {
-    let raw = serde_json::to_string_pretty(tokens).context("serializing xAI tokens")?;
-    crate::platform::secrets::write_private_atomic(path, raw.as_bytes())
-}
+pub use oauth_callback::{clear_tokens, save_tokens};
 
-/// Read stored tokens; `Ok(None)` when nobody has logged in yet.
+/// Read stored tokens; `Ok(None)` when nobody has signed in yet.
 pub fn load_tokens(path: &Path) -> Result<Option<StoredTokens>> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-    };
-    let tokens: StoredTokens =
-        serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
-    Ok(Some(tokens))
-}
-
-/// Delete stored tokens (revoked/expired session). Missing file is fine.
-pub fn clear_tokens(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err).with_context(|| format!("removing {}", path.display())),
-    }
+    oauth_callback::load_tokens(path)
 }
 
 /// True when `~/.wizard/xai_oauth.json` holds an access token. The access
@@ -337,8 +299,8 @@ async fn begin_login(redirect_uri: &str) -> Result<PendingLogin> {
     let discovery = discover(&http).await?;
 
     let pkce = generate_pkce()?;
-    let state = random_hex(16)?;
-    let nonce = random_hex(16)?;
+    let state = oauth_callback::random_hex(16)?;
+    let nonce = oauth_callback::random_hex(16)?;
 
     let mut authorize_url = reqwest::Url::parse(&discovery.authorization_endpoint)
         .context("parsing the authorization endpoint")?;
@@ -561,7 +523,7 @@ pub struct PendingBrowserLogin {
 /// authorize URL. The caller sends the user to `authorize_url`, then hands this
 /// back to [`wait_and_complete`].
 pub async fn begin_browser_login() -> Result<PendingBrowserLogin> {
-    let listener = bind_callback_listener().await?;
+    let listener = bind_callback_listener()?;
     let port = listener
         .local_addr()
         .context("reading listener port")?
@@ -690,64 +652,26 @@ fn callback_port() -> u16 {
 
 /// Bind [`callback_port`], or fail. There is nothing to fall back to: an
 /// ephemeral port yields a redirect_uri xAI has never heard of, so it would
-/// authorize against an address the browser is never sent to — a sign-in that
-/// can only hang. Better to name the conflict — after [`REBIND_GRACE`] has ruled
-/// out the one conflict that is not one.
-async fn bind_callback_listener() -> Result<TcpListener> {
+/// authorize against an address the browser is never sent to, a sign-in that
+/// can only hang.
+fn bind_callback_listener() -> Result<TcpListener> {
     let port = callback_port();
-    let deadline = Instant::now() + oauth_callback::REBIND_GRACE;
-    loop {
-        match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => return Ok(listener),
-            Err(err)
-                if err.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "could not bind 127.0.0.1:{port} for the xAI sign-in callback; \
-                         it is the only redirect xAI accepts for this client, so the sign-in \
-                         cannot run elsewhere; close whatever is using it (another wizard \
-                         sign-in?) and retry"
-                    )
-                });
-            }
-        }
-    }
+    let (listener, _) = oauth_callback::bind_loopback(&[port]).with_context(|| {
+        format!(
+            "could not bind 127.0.0.1:{port} for the xAI sign-in callback; \
+             it is the only redirect xAI accepts for this client, so the sign-in \
+             cannot run elsewhere; close whatever is using it (another wizard \
+             sign-in?) and retry"
+        )
+    })?;
+    Ok(listener)
 }
 
 /// Classify a request line's target (e.g. `/callback?code=...&state=...`).
 fn parse_callback(target: &str, expected_state: &str) -> Callback {
-    let url = match reqwest::Url::parse(&format!("http://127.0.0.1{target}")) {
-        Ok(url) => url,
-        Err(_) => return Callback::Ignored,
-    };
-    if url.path() != CALLBACK_PATH {
-        return Callback::Ignored;
-    }
-    let mut code = None;
-    let mut state = None;
-    let mut error = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => state = Some(value.into_owned()),
-            "error" => error = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    if let Some(error) = error {
-        return Callback::Failed(format!("xAI returned an OAuth error: {error}"));
-    }
-    if state.as_deref() != Some(expected_state) {
-        return Callback::Failed("OAuth state mismatch; aborting the login".to_string());
-    }
-    match code {
-        Some(code) => Callback::Code(code),
-        None => Callback::Failed("the OAuth callback carried no code".to_string()),
-    }
+    oauth_callback::parse_callback(target, CALLBACK_PATH, expected_state, |detail| {
+        format!("xAI returned an OAuth error: {detail}")
+    })
 }
 
 /// Exchange the authorization code for tokens. xAI quirk: the token POST must
@@ -1477,7 +1401,7 @@ mod tests {
         let port = callback_port();
         let _held = oauth_callback::take_test_port(port);
         let err = runtime()
-            .block_on(bind_callback_listener())
+            .block_on(async { bind_callback_listener() })
             .expect_err("the port is taken");
         assert!(
             format!("{err:#}").contains(&port.to_string()),
@@ -1497,7 +1421,7 @@ mod tests {
         // the GUI's retry races the flow it has just cancelled.
         std::thread::spawn(move || drop(held));
         runtime()
-            .block_on(bind_callback_listener())
+            .block_on(async { bind_callback_listener() })
             .expect("the port comes back well inside the grace");
     }
 
