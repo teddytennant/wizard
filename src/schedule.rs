@@ -133,6 +133,16 @@ pub struct ScheduleFile {
     pub entries: Vec<ScheduleEntry>,
 }
 
+/// `--cwd` as given, or the directory `wizard schedule add` was run from.
+fn resolve_cwd(cwd: Option<PathBuf>) -> Result<PathBuf> {
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => std::env::current_dir().context("reading the current directory")?,
+    };
+    cwd.canonicalize()
+        .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))
+}
+
 /// Dispatch a `wizard schedule` subcommand against the default schedule
 /// file. Returns the process exit code (`run` propagates the child's).
 pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
@@ -146,9 +156,7 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
             max_hours,
             mode,
         } => {
-            let cwd = cwd
-                .canonicalize()
-                .with_context(|| format!("--cwd {}: directory must exist", cwd.display()))?;
+            let cwd = resolve_cwd(cwd)?;
             let entry = ScheduleEntry {
                 name,
                 cron,
@@ -1273,6 +1281,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = load_schedule(&dir.path().join("absent.toml")).expect("loads");
         assert!(file.entries.is_empty());
+    }
+
+    #[test]
+    fn no_cwd_means_the_current_directory() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(resolve_cwd(None).unwrap(), here);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_cwd(Some(dir.path().to_path_buf())).unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
+        assert!(resolve_cwd(Some(dir.path().join("missing"))).is_err());
     }
 
     #[test]

@@ -1151,9 +1151,10 @@ pub enum ScheduleCmd {
         #[arg(long, allow_hyphen_values = true)]
         prompt: String,
 
-        /// Directory the run executes in (must exist).
+        /// Directory the run executes in (must exist). Defaults to the
+        /// current directory.
         #[arg(long)]
-        cwd: PathBuf,
+        cwd: Option<PathBuf>,
 
         /// Wall-clock cap in hours for the spawned run.
         #[arg(long, value_parser = parse_max_hours)]
@@ -1900,15 +1901,33 @@ mod tests {
         assert_eq!(name, "nightly");
         assert_eq!(cron, "0 3 * * *");
         assert_eq!(prompt, "tidy up");
-        assert_eq!(cwd, PathBuf::from("/tmp/proj"));
+        assert_eq!(cwd, Some(PathBuf::from("/tmp/proj")));
         assert_eq!(max_hours, None);
         assert_eq!(mode, "sovereign");
     }
 
     #[test]
-    fn schedule_add_requires_cron_prompt_and_cwd() {
+    fn schedule_add_requires_cron_and_prompt_but_not_cwd() {
         let err = parse(&["schedule", "add", "nightly"]).expect_err("missing args rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+
+        let cli = parse(&[
+            "schedule",
+            "add",
+            "nightly",
+            "--cron",
+            "0 3 * * *",
+            "--prompt",
+            "x",
+        ])
+        .expect("cwd is optional");
+        let Some(Command::Schedule {
+            cmd: ScheduleCmd::Add { cwd, .. },
+        }) = cli.command
+        else {
+            panic!("expected schedule add");
+        };
+        assert_eq!(cwd, None);
     }
 
     #[test]

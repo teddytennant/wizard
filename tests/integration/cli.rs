@@ -82,6 +82,29 @@ fn help_prints_usage_and_documented_flags() {
 }
 
 #[test]
+fn schedule_add_without_cwd_uses_the_current_directory() {
+    let home = TempDir::new();
+    let output = run_wizard(
+        &home.0,
+        &[
+            "schedule",
+            "add",
+            "nightly",
+            "--cron",
+            "0 3 * * *",
+            "--prompt",
+            "x",
+        ],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "add must succeed:\n{stderr}");
+    let file = std::fs::read_to_string(home.0.join(".wizard").join("schedule.toml")).unwrap();
+    let here = home.0.canonicalize().unwrap();
+    assert!(file.contains(&here.to_string_lossy().to_string()), "{file}");
+}
+
+#[test]
 fn version_prints_name_and_version() {
     let home = TempDir::new();
     let output = run_wizard(&home.0, &["--version"], &[]);
