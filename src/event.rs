@@ -114,6 +114,14 @@ pub enum Event {
     /// another terminal, which is as close to "it randomly stopped" as this
     /// program gets.
     InputClosed(String),
+    /// Rows for the picker `feed` opened (see [`crate::app::feed`]); `done`
+    /// on the last batch, with a notice to show when there is one.
+    PickerRows {
+        feed: u64,
+        rows: Vec<crate::app::PickerItem>,
+        done: bool,
+        notice: Option<String>,
+    },
 }
 
 /// Drops a terminal's answer to the image query when it arrives after the

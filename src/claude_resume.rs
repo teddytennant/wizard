@@ -139,26 +139,18 @@ pub fn prepare(mut cli: Cli, request: Request) -> Result<Option<Cli>> {
     Ok(Some(cli))
 }
 
-/// Print the picker rows: what each session was about, and how much of it
-/// would come back.
+/// Print the picker rows: what each session was about, and when.
 fn print_previews(previews: &[SessionPreview]) {
     for (row, preview) in previews.iter().enumerate() {
         let updated = match preview.updated {
-            Some(stamp) => stamp.format("%Y-%m-%d %H:%M").to_string(),
+            Some(stamp) => stamp
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
             None => "undated".to_string(),
         };
-        // Branch points are shown because they are what makes the count above
-        // them smaller than the file: a session that forked holds several
-        // conversations and only one of them is being offered.
-        let branches = match preview.branch_points {
-            0 => "unbranched".to_string(),
-            1 => "1 branch point".to_string(),
-            n => format!("{n} branch points"),
-        };
         println!("{:>3}  {}", row + 1, preview.title);
-        let count = preview.message_count;
-        println!("     {updated}  {count} message(s)  {branches}");
-        println!("     {}", preview.session_id);
+        println!("     {updated}  {}", preview.session_id);
     }
 }
 
@@ -378,50 +370,120 @@ const UNKNOWN_TOOL: &str = "unknown";
 
 /// Convert the replayable part of `chain` into Wizard's own message history.
 ///
-/// The mapping is mechanical except in three places, and those are decisions
+/// The mapping is mechanical except in these places, and those are decisions
 /// rather than omissions:
 ///
-/// - **Reasoning is dropped.** A Claude Code thinking block carries a
-///   `signature`, and Anthropic accepts a replayed one only when that
-///   signature comes back untouched. It was issued for another client's
-///   request, on another account, and Wizard may not even be pointed at
-///   Anthropic; replaying it would fail the first turn of the resumed session
-///   with a provider error about a block the user never knew was there.
-///   Dropping loses how the model got there and keeps what it said.
-/// - **A user line becomes up to two messages.** Claude Code puts the answers
-///   to the previous turn's tool calls on a `user` line, sometimes alongside
-///   something the user actually typed (an interrupt). Wizard's tool results
-///   live on [`Role::Tool`] messages and its prose on [`Role::User`] ones, so
-///   the line splits, results first, in the order a provider needs them.
+/// - **Reasoning keeps its text and loses its signature.** A Claude Code
+///   thinking block's `signature` was issued for another client's request, and
+///   Anthropic rejects a replayed block whose signature it does not accept.
+///   Unsigned, every provider leaves the block out of the request (see
+///   `thinking_block` in the Anthropic plugin), so the model is not sent it
+///   while the session file, and every surface that shows reasoning, still
+///   has it.
+/// - **One model reply can be several lines.** Claude Code writes each block
+///   of a response (thinking, text, every parallel tool call) as its own
+///   assistant line under the same `message.id`, each the child of the last.
+///   They become one assistant message again, because a provider needs a
+///   turn's calls together, followed by their results.
+/// - **A parallel call's result is off the chain.** Its user line hangs off
+///   the call it answers, beside the next call, so walking parents back from
+///   the tip skips every result but the last. Results are therefore looked up
+///   by call id across the whole main conversation and placed right after the
+///   reply that made the calls.
+/// - **A compaction is crossed, and its summary left out.** The chain carries
+///   on through the boundary into the history before it (see
+///   [`ClaudeSession::resolve_chain`]), so the summary Claude Code wrote in its
+///   place would say everything twice. When that history is not in the file,
+///   the summary is all there is, and it stays. Wizard compacts the history
+///   again if it is too long for the model it is sent to.
+/// - **A user line becomes up to two messages.** Tool results go on a
+///   [`Role::Tool`] message and anything typed alongside them (an interrupt)
+///   on a [`Role::User`] one, results first.
 /// - **Tool results are text.** Wizard's [`ToolResultBlock`] carries a string,
-///   so an image inside a `tool_result` does not survive. The text does, and
-///   an error result says so in its first word, because Wizard has no
-///   `is_error` field to carry the flag in.
+///   so an image inside a `tool_result` becomes a note saying it was there,
+///   and an error result says so in its first word.
 ///
-/// Assistant tool calls left without a result (the conversation ended
-/// mid-turn) are deliberately *not* patched here: `Session::load_history`
-/// synthesizes the missing results when the session is opened, which is the
-/// same repair an interrupted Wizard run gets, in one place.
+/// A call left without a result anywhere (the conversation ended mid-turn) is
+/// deliberately *not* patched here: `Session::load_history` closes it with a
+/// result saying it did not run, the same repair an interrupted Wizard run
+/// gets. Nothing from the old session is ever run again.
 fn to_chat_messages(session: &ClaudeSession, chain: &Chain) -> Vec<ChatMessage> {
-    // Tool name by call id, filled in as the chain is walked. Claude Code's
-    // `tool_result` blocks carry the id and not the name, and Wizard needs
-    // both: every surface labels the result card with the name, and a session
-    // file has to stay readable on its own. The chain is root-first, so a
-    // call is always seen before the result that answers it.
-    let mut tool_names: HashMap<String, String> = HashMap::new();
-    let mut out: Vec<ChatMessage> = Vec::new();
+    let mut results: HashMap<&str, (&Value, bool)> = HashMap::new();
+    for node in session
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::User && !node.is_sidechain)
+    {
+        for block in &node.content {
+            if let ClaudeBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = block
+            {
+                results
+                    .entry(tool_use_id.as_str())
+                    .or_insert((content, *is_error));
+            }
+        }
+    }
+    let result_block = |id: &str, name: String, (content, is_error): (&Value, bool)| {
+        ContentBlock::ToolResult(ToolResultBlock {
+            tool_use_id: id.to_string(),
+            name,
+            content: result_text(content, is_error),
+            is_error: Some(is_error),
+        })
+    };
 
-    for node in chain.replayable(session) {
+    // Tool name by call id: Claude Code's results carry the id and not the
+    // name, and every Wizard surface labels a result with the name.
+    let mut tool_names: HashMap<&str, &str> = HashMap::new();
+    let mut answered: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut out: Vec<ChatMessage> = Vec::new();
+    let mut summary_replaced = false;
+
+    let nodes = chain.nodes(session);
+    let mut at = 0;
+    while at < nodes.len() {
+        let node = nodes[at];
+        at += 1;
+        if node.subtype.as_deref() == Some("compact_boundary") {
+            summary_replaced = at > 1;
+            continue;
+        }
+        if node.is_compact_summary && std::mem::take(&mut summary_replaced) {
+            continue;
+        }
+        if !node.is_replayable() {
+            continue;
+        }
         match node.kind {
             NodeKind::Assistant => {
+                let mut reply = vec![node];
+                while let Some(next) = nodes.get(at).copied()
+                    && next.kind == NodeKind::Assistant
+                    && next.message_id.is_some()
+                    && next.message_id == node.message_id
+                {
+                    if next.is_replayable() {
+                        reply.push(next);
+                    }
+                    at += 1;
+                }
                 let mut blocks = Vec::new();
-                for block in &node.content {
+                let mut calls = Vec::new();
+                for block in reply.iter().flat_map(|line| &line.content) {
                     match block {
+                        ClaudeBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
+                            blocks.push(ContentBlock::thinking(thinking.clone(), None));
+                        }
                         ClaudeBlock::Text(text) if !text.trim().is_empty() => {
                             blocks.push(ContentBlock::text(text.clone()));
                         }
                         ClaudeBlock::ToolUse { id, name, input } => {
-                            tool_names.insert(id.clone(), name.clone());
+                            tool_names.insert(id.as_str(), name.as_str());
+                            calls.push((id.as_str(), name.as_str()));
                             blocks.push(ContentBlock::ToolUse(ToolCall {
                                 id: id.clone(),
                                 function: FunctionCall {
@@ -433,12 +495,28 @@ fn to_chat_messages(session: &ClaudeSession, chain: &Chain) -> Vec<ChatMessage> 
                         _ => {}
                     }
                 }
-                if !blocks.is_empty() {
-                    out.push(ChatMessage::new(Role::Assistant, blocks));
+                // Reasoning alone is not a turn a provider can take.
+                if blocks
+                    .iter()
+                    .all(|block| matches!(block, ContentBlock::Thinking(_)))
+                {
+                    continue;
+                }
+                out.push(ChatMessage::new(Role::Assistant, blocks));
+                let answers: Vec<ContentBlock> = calls
+                    .into_iter()
+                    .filter_map(|(id, name)| {
+                        let found = results.get(id)?;
+                        answered.insert(id);
+                        Some(result_block(id, name.to_string(), *found))
+                    })
+                    .collect();
+                if !answers.is_empty() {
+                    out.push(ChatMessage::new(Role::Tool, answers));
                 }
             }
             NodeKind::User => {
-                let mut results = Vec::new();
+                let mut stray = Vec::new();
                 let mut said = Vec::new();
                 for block in &node.content {
                     match block {
@@ -450,30 +528,30 @@ fn to_chat_messages(session: &ClaudeSession, chain: &Chain) -> Vec<ChatMessage> 
                                 said.push(ContentBlock::Image(image));
                             }
                         }
+                        // A result whose call is not on this chain: the chain
+                        // starts mid-turn, after a `/clear` or a compaction
+                        // whose history is gone. The result is real; its name
+                        // is not in the file.
                         ClaudeBlock::ToolResult {
                             tool_use_id,
                             content,
                             is_error,
-                        } => {
+                        } if !answered.contains(tool_use_id.as_str()) => {
                             let name = tool_names
-                                .get(tool_use_id)
-                                .cloned()
-                                .unwrap_or_else(|| UNKNOWN_TOOL.to_string());
-                            results.push(ContentBlock::ToolResult(ToolResultBlock {
-                                tool_use_id: tool_use_id.clone(),
-                                name,
-                                content: result_text(content, *is_error),
-                                is_error: Some(*is_error),
-                            }));
+                                .get(tool_use_id.as_str())
+                                .copied()
+                                .unwrap_or(UNKNOWN_TOOL);
+                            stray.push(result_block(
+                                tool_use_id,
+                                name.to_string(),
+                                (content, *is_error),
+                            ));
                         }
                         _ => {}
                     }
                 }
-                // Results before prose: a tool result answers the turn that
-                // came before it, and an interrupt typed alongside it is the
-                // start of the next one.
-                if !results.is_empty() {
-                    out.push(ChatMessage::new(Role::Tool, results));
+                if !stray.is_empty() {
+                    out.push(ChatMessage::new(Role::Tool, stray));
                 }
                 if !said.is_empty() {
                     out.push(ChatMessage::new(Role::User, said));
@@ -498,8 +576,12 @@ fn result_text(content: &Value, is_error: bool) -> String {
         Value::Array(items) => {
             let mut joined = String::new();
             for item in items {
-                let Some(part) = item.get("text").and_then(Value::as_str) else {
-                    continue;
+                let part = match item.get("type").and_then(Value::as_str) {
+                    Some("image") => "[an image was here; it was not carried over]",
+                    _ => match item.get("text").and_then(Value::as_str) {
+                        Some(text) => text,
+                        None => continue,
+                    },
                 };
                 if !joined.is_empty() {
                     joined.push('\n');
@@ -640,27 +722,156 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_is_not_replayed() {
-        // The fixture has thinking blocks. Their signatures were issued for
-        // another client's request, so carrying them across would fail the
-        // first turn of the resumed session rather than help it.
+    fn reasoning_keeps_its_text_and_drops_its_signature() {
+        // The signatures were issued for another client's request; an unsigned
+        // block is shown, and left out of what is sent to a provider.
         let session = load("branched.jsonl");
+        let messages = to_chat_messages(&session, &session.resume_chain());
+        let thinking: Vec<_> = messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Thinking(thinking) => Some(thinking),
+                _ => None,
+            })
+            .collect();
+        assert!(!thinking.is_empty(), "the fixture's reasoning comes across");
+        for block in thinking {
+            assert!(!block.thinking.is_empty());
+            assert_eq!((&block.signature, &block.data), (&None, &None));
+        }
+    }
+
+    /// The shape Claude Code 2.1 writes for one reply with reasoning and two
+    /// parallel calls: a line per block under one `message.id`, each the child
+    /// of the last, and each result hanging off the call it answers. Taken
+    /// from a transcript the real `claude` wrote against a fake server.
+    const PARALLEL: &str = concat!(
+        r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Read two files"}}"#,
+        "\n",
+        r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"thinking","thinking":"both at once","signature":"sig"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a"}}]}}"#,
+        "\n",
+        r#"{"type":"assistant","uuid":"a3","parentUuid":"a2","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"echo two"}}]}}"#,
+        "\n",
+        r#"{"type":"user","uuid":"r1","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"file a"}]}}"#,
+        "\n",
+        r#"{"type":"user","uuid":"r2","parentUuid":"a3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"two"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","uuid":"a4","parentUuid":"r2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Both read."}]}}"#,
+        "\n",
+    );
+
+    /// Walking parents back from the tip passes the second call's result and
+    /// never the first's. Before, the first call came back unanswered, so the
+    /// resumed session told the model it had not run, and the file counted a
+    /// branch that was never there.
+    #[test]
+    fn parallel_calls_come_back_as_one_reply_with_every_result() {
+        let session = ClaudeSession::parse(PathBuf::from("p.jsonl"), PARALLEL);
         assert!(
-            session.nodes.iter().any(|node| node
-                .content
-                .iter()
-                .any(|block| matches!(block, ClaudeBlock::Thinking { .. }))),
-            "the fixture is only meaningful if it has reasoning in it"
+            session.branch_points().is_empty(),
+            "parallel results are not a fork"
         );
         let messages = to_chat_messages(&session, &session.resume_chain());
-        for message in &messages {
-            for block in &message.content {
-                assert!(
-                    !matches!(block, ContentBlock::Thinking(_)),
-                    "no reasoning survives the import"
-                );
-            }
-        }
+        let roles: Vec<Role> = messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::User, Role::Assistant, Role::Tool, Role::Assistant]
+        );
+        let calls: Vec<&str> = messages[1]
+            .tool_calls()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(calls, vec!["t1", "t2"]);
+        assert!(matches!(messages[1].content[0], ContentBlock::Thinking(_)));
+        let answers: Vec<(&str, &str, &str)> = messages[2]
+            .tool_results()
+            .iter()
+            .map(|r| (r.tool_use_id.as_str(), r.name.as_str(), r.content.as_str()))
+            .collect();
+        assert_eq!(
+            answers,
+            vec![("t1", "Read", "file a"), ("t2", "Bash", "two")]
+        );
+
+        // And the session it writes opens without a single call patched up
+        // as not run.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("p.jsonl");
+        std::fs::write(&source, PARALLEL).expect("write");
+        let sessions = dir.path().join("sessions");
+        let imported = import_into(&sessions, &source, None, dir.path()).expect("import");
+        let history = Session::open_by_id(&sessions, &imported.id)
+            .expect("open")
+            .expect("written")
+            .load_history()
+            .expect("load");
+        let patched = history
+            .iter()
+            .flat_map(|m| m.tool_results())
+            .filter(|r| r.content == crate::agent::session::INTERRUPTED_TOOL_RESULT)
+            .count();
+        assert_eq!(patched, 0);
+    }
+
+    /// `/compact` starts a new root, with the summary under it and the old
+    /// history still in the file. The import crosses the boundary and leaves
+    /// the summary out; only when the old history is gone does the summary
+    /// stand in for it.
+    #[test]
+    fn a_compaction_is_crossed_and_its_summary_kept_only_without_the_history() {
+        let before = concat!(
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"before"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"early"}]}}"#,
+            "\n",
+        );
+        let after = concat!(
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"b","parentUuid":null,"logicalParentUuid":"a1","content":"Conversation compacted"}"#,
+            "\n",
+            r#"{"type":"user","uuid":"s","parentUuid":"b","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued. Summary: before, early."}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"c","parentUuid":"s","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u2","parentUuid":"c","message":{"role":"user","content":"after"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"late"}]}}"#,
+            "\n",
+        );
+        let texts = |text: &str| {
+            let session = ClaudeSession::parse(PathBuf::from("c.jsonl"), text);
+            let chain = session.resume_chain();
+            let texts: Vec<String> = to_chat_messages(&session, &chain)
+                .iter()
+                .map(ChatMessage::text)
+                .collect();
+            (texts, chain.stop)
+        };
+        let (whole, stop) = texts(&format!("{before}{after}"));
+        assert_eq!(whole, vec!["before", "early", "after", "late"]);
+        assert_eq!(stop, ChainStop::Root);
+
+        let (cut, stop) = texts(after);
+        assert_eq!(
+            cut[0],
+            "This session is being continued. Summary: before, early."
+        );
+        assert_eq!(&cut[1..], ["after", "late"]);
+        assert_eq!(stop, ChainStop::MissingParent("a1".to_string()));
+    }
+
+    #[test]
+    fn an_image_in_a_tool_result_is_named_not_dropped_silently() {
+        let content = serde_json::json!([
+            {"type": "text", "text": "a screenshot"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}
+        ]);
+        let text = result_text(&content, false);
+        assert!(text.starts_with("a screenshot\n"), "{text}");
+        assert!(text.contains("image"), "{text}");
     }
 
     #[test]
@@ -669,7 +880,7 @@ mod tests {
         // conversation comes back is decided by the leaf, not by reading the
         // file top to bottom. The fixture forks in exactly one place, and the
         // branch that was abandoned there must not appear in the import.
-        let session = load("branched.jsonl");
+        let session = load("rewound.jsonl");
         let points = session.branch_points();
         assert_eq!(points.len(), 1, "the fixture forks exactly once");
 
@@ -728,7 +939,10 @@ mod tests {
             {"type": "image", "source": {}},
             {"type": "text", "text": "two"},
         ]);
-        assert_eq!(result_text(&blocks, false), "one\ntwo");
+        assert_eq!(
+            result_text(&blocks, false),
+            "one\n[an image was here; it was not carried over]\ntwo"
+        );
         assert_eq!(result_text(&Value::Null, false), "");
     }
 
@@ -760,8 +974,8 @@ mod tests {
     fn importing_a_branched_session_writes_only_the_chosen_branch() {
         let sessions = tempfile::tempdir().expect("sessions dir");
         let workspace = tempfile::tempdir().expect("workspace");
-        let source = fixture("branched.jsonl");
-        let session = load("branched.jsonl");
+        let source = fixture("rewound.jsonl");
+        let session = load("rewound.jsonl");
 
         let tip = session.tip().map(str::to_string);
         let imported = import_into(sessions.path(), &source, tip.as_deref(), workspace.path())

@@ -85,9 +85,12 @@ use models::{Catalog, Selection};
 /// command output does not flood the transcript.
 const TOOL_OUTPUT_CAP: usize = 8_192;
 
-/// How long a `session/new` waits for a first-ever model listing before
-/// answering with the configured models alone.
+/// How long a sign-in waits for the new provider's model list.
 const CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a `session/new` waits for a first-ever model listing before
+/// answering with what has arrived; the rest follows as an update.
+const FIRST_LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Sessions per `session/list` page.
 const SESSION_LIST_PAGE: usize = 50;
@@ -114,17 +117,39 @@ pub async fn run(config: Config) -> Result<()> {
         next_call_id: Arc::new(AtomicU64::new(0)),
         catalog: std::sync::Mutex::new(catalog),
         catalog_ready,
+        connection: std::sync::Mutex::new(None),
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
     });
     if refresh_due {
+        // Each provider's list goes in as it arrives, and every open session
+        // hears about it, so one slow or dead provider holds up nobody else.
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            let current = state.catalog().clone();
-            let next = current.refresh(&state.config()).await;
-            if let Err(err) = next.save() {
+            use futures_util::StreamExt;
+            let config = state.config();
+            let mut pending: futures_util::stream::FuturesUnordered<_> = models::providers(&config)
+                .into_iter()
+                .map(|provider| async move {
+                    let listed = models::fetch(&provider).await;
+                    (provider, listed)
+                })
+                .collect();
+            while let Some((provider, listed)) = pending.next().await {
+                if let Some(listed) = listed {
+                    state
+                        .catalog()
+                        .record(&provider, listed, models::now_secs());
+                    state.tell_sessions().await;
+                }
+            }
+            let catalog = {
+                let mut catalog = state.catalog();
+                catalog.retain_configured(&config);
+                catalog.clone()
+            };
+            if let Err(err) = catalog.save() {
                 tracing::debug!("acp: could not cache the model catalog: {err:#}");
             }
-            *state.catalog.lock().unwrap_or_else(|e| e.into_inner()) = next;
             let _ = catalog_done.send(true);
         });
     }
@@ -196,6 +221,7 @@ pub async fn run(config: Config) -> Result<()> {
                         responder: Responder<NewSessionResponse>,
                         cx: ConnectionTo<Client>| {
                 let cwd = args.cwd.clone();
+                new_session_state.keep_connection(&cx);
                 match open_session(&new_session_state, args).await {
                     Ok(response) => {
                         let id = response.session_id.clone();
@@ -228,6 +254,7 @@ pub async fn run(config: Config) -> Result<()> {
                         cx: ConnectionTo<Client>| {
                 let id = args.session_id.clone();
                 let cwd = args.cwd.clone();
+                load_session_state.keep_connection(&cx);
                 match load_session(&load_session_state, args, &cx).await {
                     Ok(response) => {
                         responder.respond(response)?;
@@ -387,6 +414,9 @@ struct State {
     /// Flips to true once a startup refresh of `catalog` is done (or was not
     /// needed).
     catalog_ready: watch::Receiver<bool>,
+    /// The client, once it has opened a session, for telling every session
+    /// about a model list that arrived late.
+    connection: std::sync::Mutex<Option<ConnectionTo<Client>>>,
     /// The client asked, in `initialize`'s `_meta` (`wizard.unknownCommands`), for a `/name`
     /// nothing runs to be answered as unknown. Other clients send it to the model as before.
     answer_unknown: std::sync::atomic::AtomicBool,
@@ -437,16 +467,45 @@ impl State {
     }
 
     /// The config options for a session with `selection`. The first session
-    /// of a fresh install waits briefly for the providers' model lists, so a
-    /// client that asks once (to fill a picker) sees them.
+    /// of a fresh install waits a moment for the providers' model lists; any
+    /// that come later reach it as a `config_option_update`.
     async fn config_options(&self, selection: &Selection) -> Vec<SessionConfigOption> {
         let config = self.config();
         if self.catalog().is_missing_any(&config) {
             let mut ready = self.catalog_ready.clone();
-            let _ = tokio::time::timeout(CATALOG_WAIT, ready.wait_for(|done| *done)).await;
+            let _ = tokio::time::timeout(FIRST_LIST_WAIT, ready.wait_for(|done| *done)).await;
         }
         let catalog = self.catalog().clone();
         models::config_options(&config, &catalog, selection)
+    }
+
+    /// Remember the client, so late model lists can reach its sessions.
+    fn keep_connection(&self, connection: &ConnectionTo<Client>) {
+        self.connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| connection.clone());
+    }
+
+    /// Send every open session its options again, after a model list landed.
+    async fn tell_sessions(&self) {
+        let Some(connection) = self
+            .connection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let config = self.config();
+        let catalog = self.catalog().clone();
+        for (id, entry) in self.sessions.lock().await.iter() {
+            let options = models::config_options(&config, &catalog, &entry.selection);
+            let _ = connection.send_notification(SessionNotification::new(
+                SessionId::new(id.clone()),
+                SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
+            ));
+        }
     }
 }
 
@@ -756,10 +815,17 @@ async fn load_session(
     Ok(LoadSessionResponse::new().config_options(options))
 }
 
-/// One page of saved sessions, newest first, for `session/list`.
+/// One page of saved sessions, newest first, for `session/list`. Files past
+/// the cursor are not opened, and the page stops reading once it is full, so a
+/// page costs the same with ten thousand sessions on disk as with ten.
 fn list_sessions(args: &ListSessionsRequest) -> Result<ListSessionsResponse, acp::Error> {
     let dir = Config::sessions_dir().map_err(internal)?;
-    let listed = session::summaries(&dir).into_iter().filter_map(|summary| {
+    let cursor = args.cursor.as_deref();
+    let files = session::files_newest_first(&dir)
+        .into_iter()
+        .filter(|(id, _)| cursor.is_none_or(|cursor| id.as_str() < cursor));
+    let listed = files.filter_map(|(id, path)| {
+        let summary = session::summarize(&id, &path)?;
         let cwd = summary.cwd?;
         let updated_at = std::fs::metadata(dir.join(format!("{}.jsonl", summary.id)))
             .and_then(|meta| meta.modified())

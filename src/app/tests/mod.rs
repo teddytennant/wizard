@@ -1188,8 +1188,8 @@ fn resume_claude_picker_selection_becomes_a_resume_claude_command() {
     assert!(app.picker.is_none(), "the picker closed");
 }
 
-/// With no Claude Code history for this directory the picker does not open at
-/// all, and the notice says *why* it is empty.
+/// With no Claude Code history for this directory the picker closes once the
+/// reading finds nothing, and the notice says *why* it is empty.
 ///
 /// "No sessions" on its own sends people looking for a bug in the import.
 /// Claude Code files history under a slug of the working directory, so the
@@ -1203,7 +1203,24 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
     // whose checkout it runs in is worse than no test.
     let empty = tempfile::tempdir().expect("workspace");
     app.project_root = empty.path().to_path_buf();
-    app.open_resume_claude_picker();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    app.open_resume_picker(tx, true);
+    assert!(app.picker.is_some(), "it paints before anything is read");
+    loop {
+        let Some(crate::event::Event::PickerRows {
+            feed,
+            rows,
+            done,
+            notice,
+        }) = rx.blocking_recv()
+        else {
+            panic!("the reader ends with a last batch");
+        };
+        app.take_rows(feed, rows, done, notice);
+        if done {
+            break;
+        }
+    }
     assert!(app.picker.is_none(), "nothing to pick from");
     let notice = app
         .transcript
@@ -1218,6 +1235,51 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
         notice.contains("slug of the working directory"),
         "got: {notice}"
     );
+}
+
+/// Rows that arrive after the picker painted go at the end, so the row the
+/// user is on stays the row Enter picks; and once the picker closes, late
+/// rows are dropped and the reading behind them is told to stop.
+#[test]
+fn late_rows_never_move_the_selection_and_a_closed_picker_stops_its_feed() {
+    let row = |value: &str| PickerItem {
+        value: value.to_string(),
+        detail: String::new(),
+        current: false,
+    };
+    let mut app = app();
+    let id = app.start_feed(PickerKind::Resume);
+    let stop = app.feed.as_ref().expect("started").cancelled();
+    app.picker = Some(Picker {
+        kind: PickerKind::Resume,
+        title: format!(" resume session{} ", crate::app::feed::LOADING),
+        items: Vec::new(),
+        selected: 0,
+        filter: String::new(),
+    });
+    app.take_rows(id, vec![row("b"), row("a")], false, None);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .expect("key");
+    app.take_rows(id, vec![row("z")], true, None);
+    let picker = app.picker.as_ref().expect("open");
+    let (_, chosen) = picker.visible_items().nth(picker.selected).expect("a row");
+    assert_eq!(chosen.value, "a");
+    assert!(!picker.title.contains("loading"), "{}", picker.title);
+
+    let id = app.start_feed(PickerKind::Resume);
+    let stop_again = app.feed.as_ref().expect("started").cancelled();
+    assert!(
+        stop.load(std::sync::atomic::Ordering::Relaxed),
+        "the old feed was ended"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .expect("key");
+    assert!(
+        stop_again.load(std::sync::atomic::Ordering::Relaxed),
+        "Esc stops the reading"
+    );
+    app.take_rows(id, vec![row("late")], true, None);
+    assert!(app.picker.is_none(), "a late row does not reopen anything");
 }
 
 #[test]

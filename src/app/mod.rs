@@ -3,6 +3,7 @@
 //! [`crate::event`].
 
 mod command;
+pub(crate) mod feed;
 mod goal;
 mod link;
 mod paste;
@@ -362,6 +363,10 @@ pub struct App {
     pub project_root: PathBuf,
     /// Open selection popup (model / mode / rewind / subagent picker), if any.
     pub picker: Option<Picker>,
+    /// The reading that fills `picker` after it opened, if any.
+    pub feed: Option<feed::Feed>,
+    /// Feeds started so far, for the next one's id.
+    feeds: u64,
     /// In-progress interactive provider setup, when the composer is collecting
     /// fields ([`InputMode::Prompt`]).
     pub prompt: Option<ProviderPrompt>,
@@ -680,6 +685,8 @@ impl App {
             custom_commands: Vec::new(),
             project_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             picker: None,
+            feed: None,
+            feeds: 0,
             prompt: None,
             web_key_backend: None,
             pending_images: Vec::new(),
@@ -1143,112 +1150,126 @@ impl App {
     }
 
     /// Open the `/resume` picker: every past session on disk, newest first,
-    /// each row labeled with its first prompt. The current session is marked
-    /// and selecting it is a no-op. The conversations Claude Code recorded for
-    /// this directory follow, marked `claude`; choosing one imports a copy, as
-    /// `/resume-claude` does.
-    pub fn open_resume_picker(&mut self) {
-        let dir = match crate::config::Config::sessions_dir() {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.notice(format!("cannot locate sessions: {err:#}"));
-                return;
+    /// each row labeled with its first prompt and age, then the conversations
+    /// Claude Code recorded for this directory, marked `claude` (choosing one
+    /// imports a copy, as `/resume-claude` does). `claude_only` is
+    /// `/resume-claude`, which lists only those.
+    ///
+    /// It paints at once and the rows stream in from a thread
+    /// ([`feed::read_resume_rows`]) as each file's first lines are read; the
+    /// current session is marked, and selecting it is a no-op.
+    pub fn open_resume_picker(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<crate::event::Event>,
+        claude_only: bool,
+    ) {
+        let sessions = if claude_only {
+            None
+        } else {
+            match crate::config::Config::sessions_dir() {
+                Ok(dir) => Some(dir),
+                Err(err) => {
+                    self.notice(format!("cannot locate sessions: {err:#}"));
+                    return;
+                }
             }
         };
-        let summaries = crate::agent::session::summaries(&dir);
-        let claude = session_registry::claude_chats(&self.project_root.display().to_string());
-        if summaries.is_empty() && claude.is_empty() {
-            self.notice("no past sessions to resume");
+        let (kind, title) = if claude_only {
+            // Says what Enter *does*, because it is not what the other
+            // picker's Enter does: this one copies a conversation out of
+            // another program rather than reopening one of Wizard's own.
+            (
+                PickerKind::ResumeClaude,
+                " continue from claude code · enter imports a copy",
+            )
+        } else {
+            (PickerKind::Resume, " resume session")
+        };
+        let id = self.start_feed(kind);
+        let cancel = self
+            .feed
+            .as_ref()
+            .map(feed::Feed::cancelled)
+            .expect("just started");
+        let cwd = self.project_root.display().to_string();
+        let current = self.session_id.clone();
+        let reader = std::thread::Builder::new()
+            .name("resume-list".to_string())
+            .spawn(move || {
+                feed::read_resume_rows(id, sessions.as_deref(), &cwd, &current, &cancel, &tx);
+            });
+        if let Err(err) = reader {
+            self.feed = None;
+            self.notice(format!("cannot list sessions: {err}"));
             return;
         }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let mut items: Vec<PickerItem> = summaries
-            .into_iter()
-            .map(|session| {
-                let plural = if session.messages == 1 { "" } else { "s" };
-                PickerItem {
-                    detail: format!("{} · {} msg{plural}", session.summary, session.messages),
-                    current: session.id == self.session_id,
-                    value: session.id,
-                }
-            })
-            .collect();
-        items.extend(claude.into_iter().map(|row| PickerItem {
-            detail: format!(
-                "claude · {} · {}",
-                row.title,
-                session_registry::relative_age(row.updated_unix, now)
-            ),
-            current: false,
-            value: format!("{CLAUDE_ROW}{}", row.id),
-        }));
         self.picker = Some(Picker {
-            kind: PickerKind::Resume,
-            title: " resume session ".to_string(),
-            items,
+            kind,
+            title: format!("{title}{} ", feed::LOADING),
+            items: Vec::new(),
             selected: 0,
             filter: String::new(),
         });
     }
 
-    /// `/resume-claude`: the conversations Claude Code recorded for this
-    /// directory, as the same picker `/resume` opens.
-    ///
-    /// Rows come from [`session_registry::claude_chats`], which is what the
-    /// window's sidebar reads, so the two surfaces cannot list different
-    /// sessions. Claude Code files its history under a slug of the working
-    /// directory, so an empty list here usually means Claude Code was run
-    /// somewhere else rather than never run — the notice says so, because
-    /// "no sessions" on its own sends people looking for a bug.
-    ///
-    /// Nothing is imported yet: selecting a row is what does that, in
-    /// [`AppCommand::resume_claude`](crate::app::command::AppCommand). The
-    /// branch-point count is on the row because it is why a conversation can
-    /// come back shorter than the file it came from.
-    pub fn open_resume_claude_picker(&mut self) {
-        let cwd = self.project_root.display().to_string();
-        let rows = session_registry::claude_chats(&cwd);
-        if rows.is_empty() {
-            self.notice(format!(
-                "Claude Code has no sessions recorded for {cwd}. It files them under a slug of \
-                 the working directory, so this is also what you get when it was run elsewhere."
-            ));
+    /// Start a new [`feed::Feed`] for a picker of `kind`, ending any earlier
+    /// one, and return its id.
+    pub(crate) fn start_feed(&mut self, kind: PickerKind) -> u64 {
+        self.feeds += 1;
+        self.feed = Some(feed::Feed::new(self.feeds, kind));
+        self.feeds
+    }
+
+    /// Rows for the picker `feed` opened. Ignored, and the reading behind it
+    /// stopped, when that picker has closed.
+    pub fn take_rows(
+        &mut self,
+        feed: u64,
+        rows: Vec<PickerItem>,
+        done: bool,
+        notice: Option<String>,
+    ) {
+        let ours = self.feed.as_ref().filter(|open| open.id == feed);
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| ours.is_some_and(|open| open.kind == picker.kind))
+        else {
+            if ours.is_some() {
+                self.feed = None;
+            }
             return;
-        }
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let items: Vec<PickerItem> = rows
-            .into_iter()
-            .map(|row| {
-                let ago = session_registry::relative_age(row.updated_unix, now);
-                let branches = match &row.origin {
-                    session_registry::Origin::Claude { branch_points, .. } => *branch_points,
-                    // Not reachable: `claude_chats` only produces Claude rows.
-                    // Reported as unbranched rather than panicking on a row
-                    // this picker did not build.
-                    session_registry::Origin::Wizard => 0,
-                };
-                let detail = match branches {
-                    0 => format!("{} · {ago}", row.title),
-                    1 => format!("{} · {ago} · 1 branch point", row.title),
-                    n => format!("{} · {ago} · {n} branch points", row.title),
-                };
-                PickerItem {
-                    detail,
-                    current: false,
-                    value: row.id,
+        };
+        for row in rows {
+            // The model picker opens on the current model; the list names it
+            // again, with the detail the first row did not have yet.
+            match picker.items.first_mut() {
+                Some(first) if picker.kind == PickerKind::Model && first.value == row.value => {
+                    first.detail = row.detail;
                 }
-            })
-            .collect();
-        self.picker = Some(Picker {
-            kind: PickerKind::ResumeClaude,
-            // Says what Enter *does*, because it is not what the other picker's
-            // Enter does: this one copies a conversation out of another
-            // program rather than reopening one of Wizard's own.
-            title: " continue from claude code · enter imports a copy ".to_string(),
-            items,
-            selected: 0,
-            filter: String::new(),
-        });
+                _ => picker.items.push(row),
+            }
+        }
+        if done {
+            self.feed = None;
+            picker.title = picker.title.replace(feed::LOADING, "");
+            if picker.items.is_empty() {
+                let kind = picker.kind;
+                self.picker = None;
+                self.notice(match kind {
+                    PickerKind::ResumeClaude => format!(
+                        "Claude Code has no sessions recorded for {}. It files them under a slug \
+                         of the working directory, so this is also what you get when it was run \
+                         elsewhere.",
+                        self.project_root.display()
+                    ),
+                    _ => "no past sessions to resume".to_string(),
+                });
+            }
+        }
+        if let Some(notice) = notice {
+            self.notice(notice);
+        }
     }
 
     /// Rebuild the transcript view from a session's persisted messages, so a
@@ -2739,6 +2760,15 @@ impl App {
                 Ok(None)
             }
             Event::Resize(_, _) => Ok(None),
+            Event::PickerRows {
+                feed,
+                rows,
+                done,
+                notice,
+            } => {
+                self.take_rows(feed, rows, done, notice);
+                Ok(None)
+            }
             Event::InputClosed(why) => {
                 // Nothing can reach this session again, so staying up only
                 // produces a window that repaints forever and answers nothing.
@@ -3211,9 +3241,11 @@ impl App {
                 }
                 KeyCode::Esc => {
                     self.picker = None;
+                    self.feed = None;
                 }
                 KeyCode::Enter => {
                     let picker = self.picker.take().expect("picker is open");
+                    self.feed = None;
                     let Some((_, item)) = picker.visible_items().nth(picker.selected) else {
                         // Empty filter result: keep the picker open.
                         self.picker = Some(picker);

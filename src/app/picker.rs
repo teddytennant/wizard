@@ -147,10 +147,13 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// True when typing narrows the list. Model only: Mode/Effort/multi-select
-    /// keep their existing key bindings unchanged.
+    /// True when typing narrows the list: the long ones. Mode/Effort and the
+    /// multi-selects keep their single-key bindings.
     pub fn filterable(&self) -> bool {
-        matches!(self.kind, PickerKind::Model)
+        matches!(
+            self.kind,
+            PickerKind::Model | PickerKind::Resume | PickerKind::ResumeClaude
+        )
     }
 
     /// Empty filter matches everything; otherwise case-insensitive substring
@@ -191,7 +194,9 @@ impl Picker {
     /// different hint than the Enter-to-select pickers.
     pub fn footer_hint(&self) -> &'static str {
         match self.kind {
-            PickerKind::Model => " type to filter · ↑↓ move · enter select · esc cancel ",
+            PickerKind::Model | PickerKind::Resume | PickerKind::ResumeClaude => {
+                " type to filter · ↑↓ move · enter select · esc cancel "
+            }
             PickerKind::ClaudeImport => " ↑↓ move · space toggles · enter runs · esc cancel ",
             PickerKind::FusionPanel | PickerKind::UltraLenses => {
                 " ↑↓ move · space toggles · enter saves · esc cancel "

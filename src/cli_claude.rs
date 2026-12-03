@@ -1022,8 +1022,9 @@ fn choose_session(cli: &mut crate::cli::Cli) -> anyhow::Result<()> {
 fn tell_about_claude_sessions(root: &std::path::Path) {
     let here = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let has_wizard_session = crate::config::Config::sessions_dir().is_ok_and(|dir| {
-        crate::agent::session::summaries(&dir)
+        crate::agent::session::files_newest_first(&dir)
             .iter()
+            .filter_map(|(id, path)| crate::agent::session::summarize(id, path))
             .any(|session| {
                 session.cwd.as_deref().is_some_and(|cwd| {
                     std::path::Path::new(cwd)
@@ -1035,16 +1036,25 @@ fn tell_about_claude_sessions(root: &std::path::Path) {
     if has_wizard_session {
         return;
     }
-    let rows = crate::session_registry::claude_chats(&root.display().to_string());
+    let Some(projects) = crate::import_claude::claude_projects_dir() else {
+        return;
+    };
+    // The newest few only: this runs before the session opens, and a project
+    // can have thousands.
+    let cwd = root.display().to_string();
+    let (paths, verify_cwd) = crate::claude_session::session_paths(&projects, &cwd);
+    let rows: Vec<_> = paths
+        .iter()
+        .filter_map(|path| crate::claude_session::preview_file(path))
+        .filter(|row| crate::claude_session::belongs(row, &cwd, verify_cwd))
+        .take(5)
+        .collect();
     if rows.is_empty() {
         return;
     }
-    eprintln!(
-        "wizard: no Wizard session here to resume; Claude Code recorded {} for this directory:",
-        rows.len()
-    );
-    for row in rows.iter().take(5) {
-        eprintln!("  {}  {}", row.id, row.title);
+    eprintln!("wizard: no Wizard session here to resume; Claude Code's newest for this directory:");
+    for row in &rows {
+        eprintln!("  {}  {}", row.session_id, row.title);
     }
     eprintln!("`wizard resume --claude` continues one (`--list` shows them all).");
 }
