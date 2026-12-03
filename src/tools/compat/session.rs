@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::{invalid, str_arg};
@@ -313,26 +314,6 @@ impl PowerShellTool {
     }
 }
 
-/// Standard base64, for `-EncodedCommand`.
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | ((*b as u32) << (16 - 8 * i)));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 /// The `execute` arguments that run `script` in PowerShell.
 fn encoded_command(program: &str, script: &str) -> String {
     let utf16: Vec<u8> = script
@@ -341,7 +322,7 @@ fn encoded_command(program: &str, script: &str) -> String {
         .collect();
     format!(
         "{program} -NoProfile -NonInteractive -EncodedCommand {}",
-        base64(&utf16)
+        base64::engine::general_purpose::STANDARD.encode(&utf16)
     )
 }
 
@@ -399,15 +380,6 @@ impl Tool for PowerShellTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_the_standard_alphabet_and_padding() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-    }
 
     #[test]
     fn a_script_becomes_an_encoded_utf16_command() {
