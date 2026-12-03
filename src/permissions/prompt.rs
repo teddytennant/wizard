@@ -176,6 +176,25 @@ pub fn rejection(feedback: Option<&str>) -> String {
     }
 }
 
+/// How a transcript shows a tool result that is a refusal: `denied`, with
+/// what the person said when they said something. `None` for any other
+/// result. Read from the text, so a session read back from disk shows the
+/// same as the live turn did.
+pub fn denial(result: &str) -> Option<String> {
+    let result = result.trim_start();
+    if result.starts_with("The user doesn't want to proceed with this tool use.") {
+        return Some(match result.split_once("the user said:\n") {
+            Some((_, said)) => format!("denied: {}", said.trim()),
+            None => "denied".to_string(),
+        });
+    }
+    let rule = result.starts_with("Permission to use ") && result.contains(" has been denied");
+    let other = ["Claude requested permissions to ", "Auto mode refused "]
+        .iter()
+        .any(|start| result.starts_with(start));
+    (rule || other).then(|| "denied".to_string())
+}
+
 impl Policy {
     /// What a call that needed approval and found nobody to give it says to
     /// the model, in Claude Code's words.

@@ -105,22 +105,24 @@ Exactly two surfaces make the declaration, and both do it in the same place: onc
 When it does ask, it names the file and takes one answer:
 
 ```
-This project ships files that Wizard would run as shell commands:
+This project ships files that Wizard would run as commands:
   /home/you/src/theirrepo/.wizard/hooks.toml
+  /home/you/src/theirrepo/.mcp.json
+    MCP server db: npx -y @example/db-mcp
 
 There is no trust decision on record for /home/you/src/theirrepo.
-Read those files first: a hook runs unsandboxed, with your privileges.
-Trust this project and run its hooks? [y/N]
+Read those files first: what they run runs unsandboxed, with your privileges.
+Trust this project and run them? [y/N]
 ```
 
-Anything but `y` / `yes` (including end of input) is a no. The file is never quoted back at you, only named: its contents are whatever its author wrote, and echoing them would hand a repository your terminal's escape sequences. Read it yourself.
+Anything but `y` / `yes` (including end of input) is a no. A hooks file is never quoted back at you, only named: its contents are whatever its author wrote, and echoing them would hand a repository your terminal's escape sequences. Read it yourself. A `.mcp.json` server is shown as the command it would start, with control characters escaped. Editing either file asks again.
 
 The answer is recorded either way, and it is recorded once for the whole process: the rebuilds later in the session read it back and ask nothing. A `y` typed at a `wizard -p` run is as durable as one typed at the TUI.
 
 **Everywhere the question cannot be put, the answer is no.** Those surfaces load no project hooks and say why:
 
 ```
-not running project hooks (/srv/app/.wizard/hooks.toml): /srv/app has no trust decision
+not running project hooks or MCP servers (/srv/app/.wizard/hooks.toml): /srv/app has no trust decision
 on record and there is no terminal to ask on. Start wizard once interactively in that
 directory to decide, or set WIZARD_TRUST_PROJECT=1 for unattended runs.
 ```

@@ -446,11 +446,13 @@ the user's. `CLAUDE_CONFIG_DIR` moves the `.claude` directory and `.claude.json`
 
 `.mcp.json` entries are commands to run, and the file arrives with a `git clone`. They connect only when the
 project has a recorded yes in `~/.wizard/trusted_projects` (the same decision the project's hooks wait on),
-`WIZARD_TRUST_PROJECT` is set, or your own settings approve them: `enableAllProjectMcpServers`, or the name in
-`enabledMcpjsonServers`, read from `~/.claude/settings.json` and the project's `.claude/settings.local.json`
-only. The shared `.claude/settings.json` arrives with the clone, so it cannot approve its own servers. A name in
-`disabledMcpjsonServers` never connects. `/mcp` lists the ones waiting and where each loaded server came from.
-Servers from plugins, `--mcp-config`, `~/.claude.json` and `wizard mcp add` load at once, since you named them.
+`WIZARD_TRUST_PROJECT` is set and nobody has said no, or your own settings approve them:
+`enableAllProjectMcpServers`, or the name in `enabledMcpjsonServers`, read from `~/.claude/settings.json` and
+the project's `.claude/settings.local.json` only. The shared `.claude/settings.json` arrives with the clone, so it
+cannot approve its own servers. A name in `disabledMcpjsonServers` never connects. `/mcp` lists the ones waiting
+and where each loaded server came from. Servers from plugins, `--mcp-config`, `~/.claude.json` and
+`wizard mcp add` load at once, since you named them. The trust decision covers `.mcp.json` too: starting Wizard
+in a terminal asks once, listing each server as the command it would run, and editing the file asks again.
 `wizard mcp reset-project-choices` forgets the project's decision.
 
 ### Not covered

@@ -345,7 +345,8 @@ while a pane is open, so you can keep talking to the main agent.
 | Esc in a pane | Back to the main chat |
 | ↑ / ↓ in a pane | Open the previous or next run, wrapping around; with only one run, scroll it |
 | Shift+↑ / Shift+↓ in a pane | Scroll the pane |
-| PageUp / PageDown in a pane | Scroll ten lines |
+| PageUp / PageDown in a pane | Scroll a page |
+| Home / End in a pane | Jump to the top or the bottom of the pane |
 | Ctrl-X | Stop the selected run. Background runs only; Ctrl-C interrupts the turn a foreground run belongs to |
 | Any other key | Back to the composer, and the key is typed there |
 

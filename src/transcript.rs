@@ -191,6 +191,14 @@ pub struct ToolItemOutput {
     pub is_error: bool,
 }
 
+impl ToolItemOutput {
+    /// How the row reads when permission was refused and the call never
+    /// ran: `denied`, with the person's note if they left one.
+    pub fn denial(&self) -> Option<String> {
+        crate::permissions::denial(&self.content)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Change signalling
 // ---------------------------------------------------------------------------

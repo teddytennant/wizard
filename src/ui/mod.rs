@@ -775,7 +775,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let max_scroll = total.saturating_sub(inner_height);
     // Cache for key handlers so they can convert a follow-tail view into a
     // stable top-anchored offset without re-wrapping the transcript.
-    app.transcript.max_scroll.set(max_scroll as u16);
+    app.transcript.measured(max_scroll, inner_height);
     // Stick-to-bottom: when following (or the content still fits), pin to the
     // live tail. Otherwise hold the absolute top-of-viewport offset so new
     // streaming lines do not yank the user away from what they were reading.
@@ -1548,11 +1548,15 @@ fn tool_card_lines(
     // it works (see [`crate::transcript::ToolItem::progress`]). The spinner
     // keeps turning either way: a ✓ over a half-written prompt would be a lie.
     let running = result.is_none();
-    let is_error = result.is_some_and(|result| result.is_error);
-    let output = match result {
-        Some(result) => Some(result.content.as_str()),
-        None if !tool.progress.is_empty() => Some(tool.progress.as_str()),
-        None => None,
+    // A refused call never ran. It reads `denied`, not as a failure, and an
+    // edit that was refused is not drawn as a change.
+    let denial = result.and_then(|result| result.denial());
+    let is_error = result.is_some_and(|result| result.is_error) || denial.is_some();
+    let output = match (result, &denial) {
+        (_, Some(denial)) => Some(denial.as_str()),
+        (Some(result), None) => Some(result.content.as_str()),
+        (None, None) if !tool.progress.is_empty() => Some(tool.progress.as_str()),
+        (None, None) => None,
     };
     // `execute` folds a non-zero exit into its last output line; the header
     // is where the reader looks for it, so it moves up there and the body
@@ -1579,6 +1583,7 @@ fn tool_card_lines(
 
     let chrome = skin::chrome();
     let glyph = match (running, is_error) {
+        _ if denial.is_some() => Span::styled(skin::glyphs::adapt(chrome.tool_failed), muted()),
         (true, _) => {
             let mark = if house_skin() {
                 motion::glyph(motion::Kind::Tool, tick)
@@ -3525,7 +3530,7 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
     // PageUp/Shift+↑ stay put while the run keeps writing.
     let total = lines.len();
     let max_scroll = total.saturating_sub(inner_height);
-    pane.transcript.max_scroll.set(max_scroll as u16);
+    pane.transcript.measured(max_scroll, inner_height);
     let start = if pane.transcript.follow || max_scroll == 0 {
         max_scroll
     } else {

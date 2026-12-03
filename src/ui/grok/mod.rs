@@ -1040,7 +1040,10 @@ fn tool_entry(tool: &ToolItem, app: &App, folded: bool, index: usize, width: u16
 
     let kind = ToolKind::of(&tool.name);
     let running = tool.output.is_none();
-    let failed = tool.output.as_ref().is_some_and(|out| out.is_error);
+    // A refused call never ran: a dim mark, no failure rail, and the
+    // person's note as the body.
+    let denial = tool.output.as_ref().and_then(|out| out.denial());
+    let failed = tool.output.as_ref().is_some_and(|out| out.is_error) && denial.is_none();
     // Fold is a boolean, so rest is one step more open than grok-build's
     // default: Collapsed there, Truncated here. Execute and Read already
     // rest Truncated upstream. Truncated and Expanded paint the same body
@@ -1062,16 +1065,28 @@ fn tool_entry(tool: &ToolItem, app: &App, folded: bool, index: usize, width: u16
         ))]
     };
     if mode != Mode::Collapsed {
-        rows.extend(tool_output(tool, kind, running, width, mode));
+        match &denial {
+            Some(note) => rows.extend([
+                Row::plain(Line::from("")),
+                Row::plain(indented(note, super::muted())),
+            ]),
+            None => rows.extend(tool_output(tool, kind, running, width, mode)),
+        }
     }
 
     Entry {
         kind: Kind::Tool,
         mode,
-        accent: tool_accent(kind, running, failed, mode),
+        accent: denial
+            .is_none()
+            .then(|| tool_accent(kind, running, failed, mode))
+            .flatten(),
         animated: running,
         pending: false,
-        bullet: Some(tool_bullet(running, failed)),
+        bullet: Some(match denial {
+            Some(_) => (crate::skin::chrome().tool_failed, Token::Faint),
+            None => tool_bullet(running, failed),
+        }),
         rows,
         card: Some(index),
         images: Vec::new(),
@@ -3317,7 +3332,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     let height = area.height as usize;
     let total = lines.len();
     let max_scroll = total.saturating_sub(height);
-    app.transcript.max_scroll.set(max_scroll as u16);
+    app.transcript.measured(max_scroll, height);
     let start = if app.transcript.follow || max_scroll == 0 {
         max_scroll
     } else {

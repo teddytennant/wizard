@@ -4023,6 +4023,39 @@ fn wheel_and_page_keys_drive_stick_to_bottom() {
 }
 
 #[test]
+fn page_keys_move_a_page_and_home_end_jump_while_nothing_is_typed() {
+    let mut app = app();
+    // 3000 rows past a 40-row viewport, following the tail.
+    app.transcript.measured(3000, 40);
+
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(app.transcript.scroll, 3000 - 38, "a page, less two rows");
+    press(&mut app, KeyCode::PageDown);
+    assert!(app.transcript.follow);
+
+    press(&mut app, KeyCode::Home);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    press(&mut app, KeyCode::End);
+    assert!(app.transcript.follow);
+    press_mod(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    press_mod(&mut app, KeyCode::End, KeyModifiers::CONTROL);
+    assert!(app.transcript.follow);
+
+    // With a draft, Home and End move along the line and leave the view.
+    type_str(&mut app, "hello");
+    press(&mut app, KeyCode::Home);
+    assert_eq!(app.cursor, 0);
+    assert!(app.transcript.follow);
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.cursor, 5);
+    // The Ctrl versions still scroll, and the draft stays.
+    press_mod(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!((app.transcript.scroll, app.transcript.follow), (0, false));
+    assert_eq!(app.input, "hello");
+}
+
+#[test]
 fn esc_from_a_pane_lands_in_the_composer_in_one_press() {
     let mut app = app_with_panes(2);
     app.attach_pane(1);
@@ -5532,6 +5565,7 @@ fn open_permission(
         }),
         gate,
     });
+    app.permission_prompts.last_mut().unwrap().arm();
     rx
 }
 
@@ -5575,6 +5609,10 @@ fn escape_refuses_the_prompt_and_two_prompts_queue() {
         1,
         "the second is on screen now"
     );
+    // It came up under keys that were meant for the first one.
+    press(&mut app, KeyCode::Enter);
+    assert!(second.try_recv().is_err(), "a fresh prompt waits for quiet");
+    app.permission_prompts[0].arm();
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         second.try_recv(),
