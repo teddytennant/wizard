@@ -87,6 +87,7 @@ impl Extension {
             .arg(host)
             .arg(entry)
             .current_dir(cwd)
+            .env("NODE_NO_WARNINGS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -236,32 +237,33 @@ pub fn defer() {
 }
 
 /// Start what [`defer`] held back. Returns how many extensions are running,
-/// so the caller knows whether the registry needs rebuilding.
-pub async fn start_deferred() -> usize {
+/// so the caller knows whether the registry needs rebuilding, and why any
+/// didn't start.
+pub async fn start_deferred() -> (usize, Vec<String>) {
     DEFERRED.store(false, Ordering::Relaxed);
-    ensure().await;
-    running().len()
+    let failed = ensure().await;
+    (running().len(), failed)
 }
 
 /// Serializes [`ensure`], so two sessions starting at once start each
 /// extension once.
 static SYNCING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Make the running extensions match what is installed: start new ones and
-/// load them into the plugin kernel, unload and stop removed ones. Called when
-/// a session builds its tools, so commands that run no session never start
-/// Node, and `/reload` picks up installs and removals. Does nothing while the
-/// TUI has [`defer`]red it.
-pub async fn ensure() {
+/// Make the running extensions match what may run: start new ones and load
+/// them into the plugin kernel, unload and stop removed ones. Called when a
+/// session builds its tools, so commands that run no session never start
+/// Node, and `/reload` picks up installs, removals and new files. Does nothing
+/// while the TUI has [`defer`]red it. Returns why any extension didn't start.
+pub async fn ensure() -> Vec<String> {
     if DEFERRED.load(Ordering::Relaxed) {
-        return;
+        return Vec::new();
     }
     let _syncing = SYNCING.lock().await;
     let Ok(home) = super::wizard_home() else {
-        return;
+        return Vec::new();
     };
-    let wanted = super::installed_extensions(&home);
     let kernel = crate::plugins::kernel();
+    let wanted = super::runnable_extensions(&home, kernel.project_root());
     let gone: Vec<Arc<Extension>> = {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
         let (keep, gone) = running
@@ -279,14 +281,14 @@ pub async fn ensure() {
         .filter(|(name, _)| !running().iter().any(|ext| ext.name == *name))
         .collect();
     if new.is_empty() {
-        return;
+        return Vec::new();
     }
     let host = home.join("extensions").join(".host.mjs");
+    let _ = std::fs::create_dir_all(home.join("extensions"));
     if std::fs::read_to_string(&host).ok().as_deref() != Some(HOST)
         && let Err(err) = std::fs::write(&host, HOST)
     {
-        tracing::warn!("couldn't write {}: {err}", host.display());
-        return;
+        return vec![format!("couldn't write {}: {err}", host.display())];
     }
     let root = kernel.project_root().to_path_buf();
     let started = futures_util::future::join_all(
@@ -294,12 +296,18 @@ pub async fn ensure() {
             .map(|(name, entry)| Extension::start(name, entry, &host, &root)),
     )
     .await;
+    let mut failed = Vec::new();
     for ((name, _), result) in new.iter().zip(started) {
         match result {
             Ok(ext) => load(kernel, ext),
-            Err(err) => tracing::warn!("pi extension {name} didn't start: {err:#}"),
+            Err(err) => {
+                let why = format!("pi extension {name} didn't start: {err:#}");
+                tracing::warn!("{why}");
+                failed.push(why);
+            }
         }
     }
+    failed
 }
 
 /// The plugin kernel's name for an extension.

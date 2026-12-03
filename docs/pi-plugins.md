@@ -92,7 +92,8 @@ Anything else (`ctx.ui.confirm`, `pi.sendUserMessage`, `pi.registerProvider`,
 when the extension loads. Returning `systemPrompt` from `before_agent_start`, or a
 new result from `tool_result`, is an error rather than being dropped.
 
-To write one, make a directory with `extensions/index.ts`:
+To write one, put it in `~/.wizard/extensions/`, as `<name>.ts` or as
+`<name>/index.ts`:
 
 ```ts
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -110,9 +111,16 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-then `wizard plugins install ./that-directory` and `/reload`. Wizard
-doesn't load `~/.pi/agent/extensions` or a project's `.pi/extensions`; only what was
-installed for Wizard runs.
+then `/reload`. If it fails to load, the error is shown as a notice. Files there are
+yours and load without a question, like `~/.wizard/plugins` and
+`~/.wizard/hooks.toml`. Ask the agent for a tool or a guard on its tool calls and it
+can write one for you.
+
+Extensions pi itself would load, from `~/.pi/agent/extensions/` and a project's
+`.pi/extensions/`, are offered when the TUI starts: Wizard lists the files that
+would run and asks once. The answer is kept in `~/.wizard/pi-extension-answers.json`
+with a hash of those files, so a changed file is asked about again. Without a yes
+they never run, and headless runs only use answers already given.
 
 ## Bookkeeping
 

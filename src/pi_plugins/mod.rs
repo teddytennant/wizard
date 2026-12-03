@@ -18,6 +18,7 @@
 //! does both. Pi keeps its own state; nothing here writes under `~/.pi`.
 
 pub mod ext;
+pub mod found;
 pub mod layout;
 pub mod source;
 
@@ -471,6 +472,34 @@ fn installed_extensions(home: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+/// Every extension that may run for `project`: installed packages, the
+/// user's own in `~/.wizard/extensions/`, and pi's that the user said yes to.
+fn runnable_extensions(home: &Path, project: &Path) -> Vec<(String, PathBuf)> {
+    let installed = installed_extensions(home);
+    let packages: Vec<PathBuf> = Store::load(home)
+        .map(|store| {
+            store
+                .plugins
+                .iter()
+                .flat_map(|p| &p.items)
+                .filter(|i| i.kind == ItemKind::Extension)
+                .filter_map(|i| i.path.as_deref().and_then(|p| resolve(home, p)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let others = found::local(home, &packages)
+        .into_iter()
+        .chain(found::approved(home, project))
+        .map(|entry| {
+            let name = match dirs::home_dir().and_then(|h| entry.strip_prefix(h).ok()) {
+                Some(rest) => format!("~/{}", rest.display()),
+                None => entry.display().to_string(),
+            };
+            (name, entry)
+        });
+    installed.into_iter().chain(others).collect()
 }
 
 /// Wizard's installs, each item checked against what the loaders see now.

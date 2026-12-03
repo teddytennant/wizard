@@ -113,6 +113,7 @@ pub async fn run_tui(
     // its answer, `/model` would hang behind a modal, and it would re-ask on
     // every branch switch. One question, before the TUI, is the smaller design.
     let trust_refusal = crate::trust::preflight(&project_root);
+    crate::pi_plugins::found::preflight(&project_root);
 
     let mut skills = load_skill_roots();
 
@@ -417,7 +418,10 @@ pub async fn run_tui(
                 extensions: 0,
             },
             async move {
-                let extensions = crate::pi_plugins::ext::start_deferred().await;
+                let (extensions, failed) = crate::pi_plugins::ext::start_deferred().await;
+                for why in failed {
+                    let _ = notify.send(Event::Notice(format!("error: {why}"))).await;
+                }
                 let mcp_config = match McpConfig::load(&mcp_path) {
                     Ok(config) => config,
                     Err(err) => {

@@ -224,7 +224,9 @@ try {
 	if (typeof module.default !== "function") throw new Error("the extension has no default export function");
 	await module.default(pi);
 } catch (err) {
-	send({ error: err?.message ?? String(err) });
+	// A syntax error's stack starts with the file and line.
+	const where = err instanceof SyntaxError ? String(err.stack).split("\n")[0] : "";
+	send({ error: where.startsWith("/") ? `${where}: ${err.message}` : (err?.message ?? String(err)) });
 	process.exit(1);
 }
 started = true;

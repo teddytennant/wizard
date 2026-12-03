@@ -361,7 +361,7 @@ fn extension_entry(dir: &Path) -> Option<Vec<PathBuf>> {
         .map(|p| vec![p])
 }
 
-fn extension_entries(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn extension_entries(dir: &Path) -> Vec<PathBuf> {
     if let Some(found) = extension_entry(dir) {
         return found;
     }
