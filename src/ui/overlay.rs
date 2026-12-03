@@ -12,7 +12,6 @@ use super::{dim, muted};
 use crate::app::App;
 use crate::theme::{self, Token};
 use crate::tools::tasks::TaskStatus;
-use crate::transcript::TranscriptItem;
 
 pub(super) fn draw(frame: &mut Frame, app: &App, body: Rect) {
     if body.width == 0 || body.height == 0 {
@@ -160,25 +159,9 @@ fn body_cap() -> usize {
 }
 
 fn find_count(app: &App, query: &str) -> String {
-    if query.is_empty() {
-        return String::new();
-    }
-    let q = query.to_ascii_lowercase();
-    let hits = app
-        .transcript
-        .iter()
-        .filter(|item| item_text(item).to_ascii_lowercase().contains(&q))
-        .count();
-    format!("{hits}")
-}
-
-fn item_text(item: &TranscriptItem) -> String {
-    match item {
-        TranscriptItem::User { text, .. }
-        | TranscriptItem::Text(text)
-        | TranscriptItem::Thinking(text)
-        | TranscriptItem::Notice(text) => text.clone(),
-        TranscriptItem::Tool(tool) => format!("{} {}", tool.name, tool.progress),
-        _ => String::new(),
+    match app.transcript.found.get() {
+        _ if query.is_empty() => String::new(),
+        Some(found) => format!("{} of {}", found.nth + 1, found.total),
+        None => "no match".to_string(),
     }
 }
