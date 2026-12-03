@@ -100,7 +100,10 @@ final. If it fails again, or the rework changed nothing, the run ends with
 `review still failing after its rework round: ...` and exit code 6.
 
 The review is skipped when the turn wrote nothing and ran nothing, when the claim
-has already had its round, and in the last minute of `--max-hours`. The verdict arrives as a notice, so it
+has already had its round, when the answer itself says what it did not verify
+("clippy never ran", "the tests have not run"), and in the last minute of
+`--max-hours`. A review gets at most five minutes; one that runs out gives no
+verdict and the claim stands unreviewed. The verdict arrives as a notice, so it
 shows up in every output format: `~ review: PASS ...` under `text`, a
 `{"type":"notice"}` line under `stream-json`. `--no-completion-review` turns it off, and
 so does `completion_review = false`. See

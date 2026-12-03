@@ -1288,6 +1288,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                     // has its answer already.
                                     if critic::plan_review(
                                         review_on,
+                                        &report,
                                         agent.effects().saturating_sub(failed_at),
                                         0,
                                         secs_left(deadline),
@@ -1314,17 +1315,19 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 } else {
                                     match critic::plan_review(
                                         review_on,
+                                        &report,
                                         agent.effects().saturating_sub(effects_mark),
                                         review_rounds,
                                         secs_left(deadline),
                                     ) {
-                                        Err(_)
-                                            if critic::plan_self_check(
-                                                self_check_on,
-                                                agent.effects().saturating_sub(effects_mark),
-                                                review_rounds,
-                                                turn_began.elapsed().as_secs(),
-                                            ) =>
+                                        Err(skip)
+                                            if skip != critic::ReviewSkip::Unverified
+                                                && critic::plan_self_check(
+                                                    self_check_on,
+                                                    agent.effects().saturating_sub(effects_mark),
+                                                    review_rounds,
+                                                    turn_began.elapsed().as_secs(),
+                                                ) =>
                                         {
                                             review_rounds = review_rounds.saturating_add(1);
                                             Some(critic::SELF_CHECK_PROMPT.to_string())

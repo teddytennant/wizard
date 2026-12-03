@@ -1619,6 +1619,7 @@ fn maybe_review_completion(app: &mut App, agent: &Agent, events: &EventLoop) {
         || app.goal_inflight
         || critic::plan_review(
             enabled,
+            &critic::last_reply(agent.history()).unwrap_or_default(),
             agent.effects().saturating_sub(app.review_effects_mark),
             app.review_rounds,
             None,

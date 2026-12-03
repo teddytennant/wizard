@@ -156,8 +156,11 @@ impl CritiqueContext {
         budget: Option<Duration>,
     ) -> Result<critic::ReviewVerdict> {
         let (config, task) = critic::review_run(claim, &self.ctx.cwd, &self.record);
+        let budget = budget.map_or(critic::REVIEW_MAX_TIME, |left| {
+            left.min(critic::REVIEW_MAX_TIME)
+        });
         let output = self
-            .run(config, task, subagent::RunScope::Inspect, budget)
+            .run(config, task, subagent::RunScope::Inspect, Some(budget))
             .await?;
         Ok(critic::parse_review(&output).unwrap_or(critic::ReviewVerdict::Unclear))
     }
