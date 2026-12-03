@@ -61,7 +61,12 @@ fn main() {
         .enable_all()
         .build()
         .expect("build tokio runtime");
-    let code = match runtime.block_on(wizard::run(cli)) {
+    let code = match runtime.block_on(async {
+        let code = wizard::run(cli).await;
+        // pi extensions get to run their `session_shutdown` handlers.
+        wizard::pi_plugins::ext::shutdown().await;
+        code
+    }) {
         Ok(code) => code,
         Err(err) => {
             // Make sure the error lands on a sane terminal even when the TUI

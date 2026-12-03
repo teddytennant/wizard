@@ -97,6 +97,8 @@ const SESSION_TITLE_CHARS: usize = 100;
 
 /// Serve the ACP protocol over stdio until the client closes the pipe.
 pub async fn run(config: Config) -> Result<()> {
+    // No Node until a session is prompted; see `run_prompt`.
+    crate::pi_plugins::ext::defer();
     // The model catalog is read from disk now and refreshed off the request
     // path when a provider was never listed or its list has gone stale.
     let catalog = Catalog::load();
@@ -468,6 +470,9 @@ struct SessionEntry {
     /// Turns run through the fusion panel (`/fusion`). A rebuild onto another
     /// model leaves it.
     fusion: bool,
+    /// [`crate::pi_plugins::ext::generation`] when the agent's tools were
+    /// built; the first prompt after extensions start rebuilds them.
+    tools_generation: u64,
 }
 
 /// Tell the client which slash commands a session runs. Sent after the
@@ -518,6 +523,7 @@ async fn open_session(
             selection,
             unused_file: Some(unused_file),
             fusion: false,
+            tools_generation: crate::pi_plugins::ext::generation(),
         },
     );
     Ok(NewSessionResponse::new(session_id).config_options(options))
@@ -739,6 +745,7 @@ async fn load_session(
             selection,
             unused_file: None,
             fusion: false,
+            tools_generation: crate::pi_plugins::ext::generation(),
         },
     );
 
@@ -931,19 +938,42 @@ async fn run_prompt(
     }
     let prepared = crate::commands::preprocess(&text, &custom, &cwd);
 
-    let (agent_cell, cancel) = {
+    // pi extensions start with the first prompt rather than with `session/new`.
+    let (_, failed) = crate::pi_plugins::ext::start_deferred().await;
+    for why in failed {
+        connection.send_notification(SessionNotification::new(
+            session_id.clone(),
+            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(format!(
+                "error: {why}\n"
+            )))),
+        ))?;
+    }
+    let (agent_cell, cancel, stale_tools) = {
         let mut sessions = state.sessions.lock().await;
         let entry = sessions
             .get_mut(session_id.0.as_ref())
             .ok_or_else(acp::Error::invalid_params)?;
         // Something is being said in it now: the file stays.
         entry.unused_file = None;
-        (Arc::clone(&entry.agent), entry.cancel.clone())
+        let generation = crate::pi_plugins::ext::generation();
+        let stale = entry.tools_generation != generation;
+        entry.tools_generation = generation;
+        (Arc::clone(&entry.agent), entry.cancel.clone(), stale)
     };
     // One turn at a time per session: a still-running turn keeps the lock.
     let mut agent = agent_cell
         .try_lock()
         .map_err(|_| acp::Error::internal_error())?;
+    if stale_tools {
+        let (client, hooks) = (Arc::clone(agent.client()), Arc::clone(agent.hooks()));
+        match agent::build_tool_registry(&state.config(), &client, &hooks, &state.mcp).await {
+            Ok((registry, subagent_model)) => {
+                agent.set_registry(registry);
+                agent.bind_subagent_model(subagent_model);
+            }
+            Err(err) => tracing::warn!("acp: adding pi extension tools: {err:#}"),
+        }
+    }
 
     let (update_tx, mut update_rx) = mpsc::unbounded_channel();
     let mut translator = Translator {
