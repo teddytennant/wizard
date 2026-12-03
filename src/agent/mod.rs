@@ -1038,8 +1038,8 @@ impl Agent {
     /// Build an agent: compose the system prompt from `mode`, `skills`, and
     /// any project `AGENTS.md`; seed history from `session` (resumed
     /// sessions replay their persisted messages under a fresh system
-    /// prompt). `hooks` is loaded by the builders (`crate::ext::hooks::load`) and
-    /// injected so tests can supply their own definitions.
+    /// prompt). `hooks` is loaded by the builders (`crate::ext::hooks::engine_for`)
+    /// and injected so tests can supply their own definitions.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         client: Arc<dyn LlmProvider>,

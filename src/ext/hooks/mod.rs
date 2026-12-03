@@ -24,7 +24,7 @@ pub use engine::{Before, Fire, HookBackend, HookEngine, Outcome};
 pub use spec::{Handler, HookSpec, Origin};
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -84,14 +84,20 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
     toml::from_str::<HooksFile>(raw).map(|file| file.hooks)
 }
 
-/// Load hook definitions for a project: global `~/.wizard/hooks.toml` first,
-/// then `<project>/.wizard/hooks.toml` appended after it, the latter only
-/// when the project is trusted ([`crate::platform::trust`]).
+/// Every hook for a project, from every source: `~/.wizard/hooks.toml`,
+/// `<project>/.wizard/hooks.toml`, and the hooks in Claude-format settings
+/// files (`~/.claude/settings.json`, `.claude/settings.json`,
+/// `.claude/settings.local.json` and the `.wizard/settings*.json` twins).
+/// The settings that were read come back with them, for the rules, `env`
+/// and other keys.
 ///
 /// This is the single funnel every surface goes through (TUI, sovereign,
-/// gateway, GUI, fleet), so the trust gate lives here rather than at the four
-/// call sites: a hook that is never loaded can never fire, on any surface,
-/// for any event.
+/// gateway, GUI, fleet), so the trust gate lives here rather than at the call
+/// sites: a hook that is never loaded can never fire, on any surface, for any
+/// event. Project-owned files go through the gate once, here, and the bytes it
+/// approved are the bytes that are read. The global `hooks.toml` lives in the
+/// user's own `~/.wizard` and is theirs by construction; only the project
+/// files arrive with a `git clone`, so only they are gated.
 ///
 /// Never prompts, on any surface, ever. This runs again on every agent rebuild
 /// (`/model`, a provider switch, `/fusion`, crash recovery), by which time the
@@ -100,34 +106,6 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
 /// rather than asked about. The question is settled once, earlier, by the
 /// surface that still owns its terminal (`crate::platform::trust::preflight`); by the
 /// time anything gets here the answer is on record and this only reads it.
-pub fn load(project_root: &Path) -> Vec<HookDef> {
-    let mut paths = Vec::new();
-    match Config::wizard_dir() {
-        Ok(dir) => paths.push(dir.join("hooks.toml")),
-        Err(err) => tracing::warn!("could not resolve ~/.wizard for hooks: {err}"),
-    }
-    // The global file lives in the user's own ~/.wizard and is theirs by
-    // construction; only the project file arrives with a `git clone`, so only
-    // the project file is gated.
-    let mut defs = load_files(&paths);
-    defs.extend(load_project(
-        project_root,
-        crate::platform::trust::env_trust(),
-        &log_refusal,
-    ));
-    defs
-}
-
-/// Every hook for a project, from every source: `~/.wizard/hooks.toml`,
-/// `<project>/.wizard/hooks.toml`, and the hooks in Claude-format settings
-/// files (`~/.claude/settings.json`, `.claude/settings.json`,
-/// `.claude/settings.local.json` and the `.wizard/settings*.json` twins).
-/// The settings that were read come back with them, for the rules, `env`
-/// and other keys.
-///
-/// This is the funnel production code uses; [`load`] is the same thing for
-/// `hooks.toml` alone. Project-owned files go through the trust gate once,
-/// here, and the bytes it approved are the bytes that are read.
 pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
     load_specs_with(
         project_root,
@@ -136,6 +114,23 @@ pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
     )
 }
 
+/// [`load_specs`] with the environment opt-in and the refusal reporter given.
+///
+/// Cloning a repository must not be enough to run its shell commands, and
+/// `session_start` fires before the model has said a word, so an untrusted
+/// project contributes no hooks at all.
+///
+/// The approved bytes come back from the gate and are parsed here rather than
+/// read again: between the read the trust decision was made on and a second
+/// read at load time sits a `git pull`, a branch switch, or Wizard's own edit
+/// of the project it is working in, and what runs must be what was approved.
+///
+/// The console declaration is hard-coded to
+/// [`crate::platform::trust::Console::Unavailable`] and not a parameter, because there is
+/// no caller for which it could be anything else: this is the funnel every
+/// surface shares, including the mid-turn rebuilds that run underneath a live
+/// TUI. `env_trusted` *is* a parameter so a test can say which side of the
+/// opt-in it is testing instead of inheriting the shell's.
 fn load_specs_with(
     project_root: &Path,
     env_trusted: bool,
@@ -251,7 +246,7 @@ pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
 /// Where a trust refusal goes from *here*. One seam, one destination: the log.
 ///
 /// The refusal used to be written to stderr as well, on the theory that a log
-/// file is nobody's idea of a notification. But [`load_project`] runs again on
+/// file is nobody's idea of a notification. But [`load_specs`] runs again on
 /// every agent rebuild (`/model`, a provider switch, `/fusion`, crash
 /// recovery), and under the TUI that put a multi-line message straight onto
 /// the alternate screen with the terminal in raw mode, where a bare `\n`
@@ -274,84 +269,6 @@ fn log_refusal(why: &str) {
 /// How a refusal is surfaced, injected so a test can count the reports without
 /// depending on a global tracing subscriber.
 type Report<'a> = &'a dyn Fn(&str);
-
-/// `<project>/.wizard/hooks.toml`, behind the per-project trust gate.
-///
-/// Cloning a repository must not be enough to run its shell commands, and
-/// `session_start` fires before the model has said a word, so an untrusted
-/// project contributes no hooks at all.
-///
-/// The approved bytes come back from the gate and are parsed here rather than
-/// read again: between the read the trust decision was made on and a second
-/// read at load time sits a `git pull`, a branch switch, or Wizard's own edit
-/// of the project it is working in, and what runs must be what was approved.
-///
-/// The console declaration is hard-coded to
-/// [`crate::platform::trust::Console::Unavailable`] and not a parameter, because there is
-/// no caller for which it could be anything else: this is the funnel every
-/// surface shares, including the mid-turn rebuilds that run underneath a live
-/// TUI. `env_trusted` *is* a parameter so a test can say which side of the
-/// opt-in it is testing instead of inheriting the shell's.
-fn load_project(project_root: &Path, env_trusted: bool, report: Report<'_>) -> Vec<HookDef> {
-    match crate::platform::trust::gate_with_console_env(
-        project_root,
-        crate::platform::trust::Console::Unavailable,
-        env_trusted,
-    ) {
-        crate::platform::trust::Gate::Allowed(surface) => {
-            match surface.contents_of(crate::platform::trust::PROJECT_HOOKS_FILE) {
-                Some(raw) => parse_bytes(
-                    &project_root.join(crate::platform::trust::PROJECT_HOOKS_FILE),
-                    raw,
-                ),
-                // No project hooks file at all: the common case.
-                None => Vec::new(),
-            }
-        }
-        crate::platform::trust::Gate::Refused(why) => {
-            report(&why);
-            Vec::new()
-        }
-    }
-}
-
-/// Read and parse each path in order, concatenating the results. Missing
-/// files mean no hooks; unreadable or invalid files are skipped with a
-/// warning so a bad hook file can never prevent startup.
-fn load_files(paths: &[PathBuf]) -> Vec<HookDef> {
-    let mut defs = Vec::new();
-    for path in paths {
-        let raw = match std::fs::read(path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                tracing::warn!("could not read {}: {err}", path.display());
-                continue;
-            }
-        };
-        defs.append(&mut parse_bytes(path, &raw));
-    }
-    defs
-}
-
-/// Parse one hooks file's bytes. Invalid UTF-8 or invalid TOML costs that
-/// file's hooks and nothing else: a bad hook file can never prevent startup.
-fn parse_bytes(path: &Path, raw: &[u8]) -> Vec<HookDef> {
-    let raw = match std::str::from_utf8(raw) {
-        Ok(raw) => raw,
-        Err(err) => {
-            tracing::warn!("skipping {}: not valid UTF-8: {err}", path.display());
-            return Vec::new();
-        }
-    };
-    match parse(raw) {
-        Ok(hooks) => hooks,
-        Err(err) => {
-            tracing::warn!("skipping invalid {}: {err}", path.display());
-            Vec::new()
-        }
-    }
-}
 
 /// What one hook execution did, surfaced via `AgentEvent::HookFired`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -434,6 +351,7 @@ mod auto_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use serde_json::json;
@@ -510,33 +428,6 @@ mod tests {
     fn parse_empty_and_missing_hooks_key() {
         assert!(parse("").expect("empty file parses").is_empty());
         assert!(parse("# just a comment\n").expect("parses").is_empty());
-    }
-
-    #[test]
-    fn load_files_appends_project_after_global_and_skips_bad_files() {
-        let dir = std::env::temp_dir().join(format!("wizard-hooks-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let global = dir.join("global.toml");
-        let project = dir.join("project.toml");
-        let broken = dir.join("broken.toml");
-        let missing = dir.join("missing.toml");
-        std::fs::write(
-            &global,
-            "[[hooks]]\nevent = \"turn_end\"\ncommand = \"global\"",
-        )
-        .unwrap();
-        std::fs::write(
-            &project,
-            "[[hooks]]\nevent = \"turn_end\"\ncommand = \"project\"",
-        )
-        .unwrap();
-        std::fs::write(&broken, "this is not toml [[[").unwrap();
-
-        let defs = load_files(&[global, broken, missing, project]);
-        let commands: Vec<&str> = defs.iter().map(|d| d.command.as_str()).collect();
-        assert_eq!(commands, vec!["global", "project"], "order preserved");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -670,14 +561,41 @@ mod tests {
         (root, sentinel)
     }
 
-    /// [`load`] with the environment opt-in pinned off, which is what every
-    /// surface sees on a machine that has not exported `WIZARD_TRUST_PROJECT`.
-    /// `cargo test` inherits the developer's (or the CI runner's) environment,
-    /// and `docs/hooks.md` recommends exporting the variable on unattended
-    /// machines, so a test about an *undecided* project has to say which
-    /// answer it is testing rather than inherit one.
-    fn load_undecided(root: &Path) -> Vec<HookDef> {
-        load_project(root, false, &log_refusal)
+    /// What `root`'s own `.wizard/hooks.toml` put into a production load.
+    ///
+    /// [`load_specs_with`] returns every source at once, and two of them are
+    /// not the test's to control: `~/.claude/settings.json` and the installed
+    /// Claude plugins of whoever runs the suite. Counting those would make
+    /// "the project contributes nothing" depend on the machine, and handing
+    /// them to an engine would run a developer's real `session_start` hooks
+    /// from a unit test. The `source` label is the one `load_specs_with`
+    /// stamps on the project file.
+    fn own_hooks(root: &Path, loaded: (Vec<HookSpec>, ClaudeSettings)) -> Vec<HookSpec> {
+        let label = root.join(crate::platform::trust::PROJECT_HOOKS_FILE);
+        let label = label.display().to_string();
+        let (specs, _) = loaded;
+        specs
+            .into_iter()
+            .filter(|spec| spec.source == label)
+            .collect()
+    }
+
+    /// [`load_specs`], the production entry point, narrowed to the project's
+    /// own hooks. The opt-in comes from the environment, as it does in
+    /// production, so this is for projects with a decision on record: a
+    /// recorded answer outranks the opt-in either way.
+    fn load_decided(root: &Path) -> Vec<HookSpec> {
+        own_hooks(root, load_specs(root))
+    }
+
+    /// [`load_specs_with`] with the environment opt-in pinned off, which is
+    /// what every surface sees on a machine that has not exported
+    /// `WIZARD_TRUST_PROJECT`. `cargo test` inherits the developer's (or the
+    /// CI runner's) environment, and `docs/hooks.md` recommends exporting the
+    /// variable on unattended machines, so a test about an *undecided* project
+    /// has to say which answer it is testing rather than inherit one.
+    fn load_undecided(root: &Path) -> Vec<HookSpec> {
+        own_hooks(root, load_specs_with(root, false, &log_refusal))
     }
 
     #[tokio::test]
@@ -686,15 +604,15 @@ mod tests {
         crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
             .expect("record the refusal");
 
-        // `load`, the production entry point: a recorded refusal outranks the
-        // environment opt-in, so this holds whatever the suite was started
-        // with.
-        let defs = load(&root);
+        // `load_specs`, the production entry point: a recorded refusal
+        // outranks the environment opt-in, so this holds whatever the suite
+        // was started with.
+        let defs = load_decided(&root);
         assert!(
             defs.is_empty(),
             "an untrusted project contributes no hooks: {defs:?}"
         );
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             !sentinel.exists(),
@@ -710,9 +628,9 @@ mod tests {
         crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
             .expect("record the approval");
 
-        let defs = load(&root);
+        let defs = load_decided(&root);
         assert_eq!(defs.len(), 1, "the project hook is loaded: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             sentinel.exists(),
@@ -727,8 +645,8 @@ mod tests {
         // The other half of the gate, and the one that was unreachable while
         // no caller declared a console: a project the user says yes to runs its
         // hooks. The answer travels the real path: the gate reads the surface,
-        // records the decision, and writes the store that `load` reads back
-        // through `status`, with only the human scripted.
+        // records the decision, and writes the store that `load_specs` reads
+        // back through `status`, with only the human scripted.
         let (root, sentinel) = project_with_session_start_hook();
         assert!(
             matches!(
@@ -742,9 +660,9 @@ mod tests {
             crate::platform::trust::Status::Trusted
         );
 
-        let defs = load(&root);
+        let defs = load_decided(&root);
         assert_eq!(defs.len(), 1, "the approved project's hook loads: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(
             sentinel.exists(),
@@ -768,9 +686,9 @@ mod tests {
             crate::platform::trust::Status::Denied
         );
 
-        let defs = load(&root);
+        let defs = load_decided(&root);
         assert!(defs.is_empty(), "a refused project loads nothing: {defs:?}");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
 
@@ -783,7 +701,7 @@ mod tests {
         crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
             .expect("record the refusal");
 
-        // `load` runs again on every agent rebuild (`/model`, a provider
+        // `load_specs` runs again on every agent rebuild (`/model`, a provider
         // switch, `/fusion`, crash recovery), and each of those must be silent
         // about everything except the one report. Reaching the end of this
         // loop at all is half the assertion: a gate that prompted here would
@@ -791,7 +709,7 @@ mod tests {
         let reported = std::cell::RefCell::new(Vec::new());
         let report = |why: &str| reported.borrow_mut().push(why.to_string());
         for _ in 0..3 {
-            let defs = load_project(&root, false, &report);
+            let defs = own_hooks(&root, load_specs_with(&root, false, &report));
             assert!(
                 defs.is_empty(),
                 "a refused project contributes no hooks, ever: {defs:?}"
@@ -818,7 +736,8 @@ mod tests {
         // rebuild, and nothing a unit test can observe in-process tells "wrote
         // to fd 2" from "wrote to the log" without hijacking fd 2 for every
         // other test in the binary. So assert on this module's own source: it
-        // prints nowhere, and the reporter it hands `load_project` is the log.
+        // prints nowhere, and the reporter it hands `load_specs_with` is the
+        // log.
         let source = include_str!("mod.rs");
         // Everything above this module's own tests. Tests may print; the
         // module may not, and this assertion has to be able to name what it
@@ -837,8 +756,8 @@ mod tests {
         }
         assert_eq!(
             production.matches("&log_refusal").count(),
-            2,
-            "one reporter, wired at the two entry points (load, load_specs)"
+            1,
+            "one reporter, wired at the one entry point (load_specs)"
         );
     }
 
@@ -850,7 +769,7 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         let defs = load_undecided(&root);
         assert!(defs.is_empty(), "no decision on record means no hooks");
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
         assert_eq!(
@@ -867,7 +786,7 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
             .expect("record the approval");
-        assert_eq!(load(&root).len(), 1, "approved as it stands");
+        assert_eq!(load_decided(&root).len(), 1, "approved as it stands");
 
         // Same path, edited command: the approval covered the old content
         // only. It still touches the sentinel, so a gate that let the edit
@@ -885,7 +804,7 @@ mod tests {
             defs.is_empty(),
             "the edited file is a new question: {defs:?}"
         );
-        let engine = HookEngine::new(defs, root.clone(), "test-session".to_string());
+        let engine = HookEngine::from_specs(defs, root.clone(), "test-session".to_string());
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
 

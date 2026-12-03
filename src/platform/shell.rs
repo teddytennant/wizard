@@ -22,8 +22,25 @@ pub fn command(command_line: &str) -> std::process::Command {
     let (program, flag) = invocation();
     let mut command = std::process::Command::new(program);
     command.arg(flag).arg(command_line);
+    for name in hidden_env() {
+        command.env_remove(name);
+    }
     command.envs(session_env().iter().map(|(k, v)| (k, v)));
     command
+}
+
+/// Variables the command lines do not inherit from the process environment:
+/// the ones this run's own flags published (`ClaudeFlags::publish`). Set once,
+/// before the first command.
+static HIDDEN_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+/// Keep `names` out of every command line's environment (see [`HIDDEN_ENV`]).
+pub fn hide_env(names: Vec<&'static str>) {
+    let _ = HIDDEN_ENV.set(names);
+}
+
+fn hidden_env() -> &'static [&'static str] {
+    HIDDEN_ENV.get().map_or(&[], Vec::as_slice)
 }
 
 /// Variables every command line inherits on top of the process environment:
@@ -48,6 +65,9 @@ pub fn tokio_command(command_line: &str) -> tokio::process::Command {
     let (program, flag) = invocation();
     let mut command = tokio::process::Command::new(program);
     command.arg(flag).arg(command_line);
+    for name in hidden_env() {
+        command.env_remove(name);
+    }
     command.envs(session_env().iter().map(|(k, v)| (k, v)));
     command
 }
@@ -76,6 +96,9 @@ pub fn tokio_command_pipefail(command_line: &str) -> tokio::process::Command {
                 .arg("pipefail")
                 .arg("-c")
                 .arg(command_line);
+            for name in hidden_env() {
+                command.env_remove(name);
+            }
             command.envs(session_env().iter().map(|(k, v)| (k, v)));
             command
         }

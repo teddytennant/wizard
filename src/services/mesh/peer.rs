@@ -1,19 +1,19 @@
 //! The peer store: who this machine has been told about, what it decided
 //! about them, and how long ago it last heard from them.
 //!
-//! Three properties the graph explorer depends on, in the order they matter:
+//! Three properties every reader of the store depends on, in the order they
+//! matter:
 //!
 //! 1. **The decision is a human's and it is on disk.** Trust is three-state
 //!    ([`Trust`]), it is never inferred from behaviour, and a peer that was
 //!    added is *not* thereby trusted. Re-adding a blocked peer does not
 //!    un-block it; nothing a peer says about itself moves the dial.
-//! 2. **Staleness is reported, never rounded off.** The plan asks the graph to
-//!    render from cached state with the network down, and "a graph that is
-//!    beautiful and lies about who is online is worse than a plain one that
-//!    does not". So [`Peer::presence`] takes the current time as an argument
-//!    and can answer [`Presence::Unseen`]: a pasted address that has never
-//!    answered renders as never-seen, not as offline and not as a dot like
-//!    every other dot.
+//! 2. **Staleness is reported, never rounded off.** `wizard peers list` reads
+//!    cached state and has to work with the network down, and a table that
+//!    lies about who is online is worse than one that says it does not know.
+//!    So [`Peer::presence`] takes the current time as an argument and can
+//!    answer [`Presence::Unseen`]: a pasted address that has never answered
+//!    reads as never-seen, not as offline and not as online.
 //! 3. **The file is the record.** It survives restarts, it is written the same
 //!    way a secret is (see [`PeerStore::save`]), and it holds nothing a peer
 //!    can grow without bound.
@@ -43,7 +43,7 @@ const STORE_VERSION: u32 = 1;
 ///
 /// Presence is a claim about *now*, so the window is short: a node that
 /// announced two minutes ago may have been powered off one minute ago, and
-/// drawing it as online would be the exact lie the plan calls out.
+/// listing it as online would be the exact lie the module docs rule out.
 pub const FRESH_SECS: i64 = 90;
 
 /// How far into the future a `last_seen` may sit before it is treated as
@@ -123,7 +123,7 @@ impl Trust {
         !matches!(self, Trust::Blocked)
     }
 
-    /// Lower-case label, for the graph explorer's legend.
+    /// Lower-case label, as `wizard peers` prints it.
     pub fn label(self) -> &'static str {
         match self {
             Trust::Blocked => "blocked",
@@ -143,15 +143,15 @@ impl Trust {
 pub enum Presence {
     /// Heard from within [`FRESH_SECS`].
     Online,
-    /// Heard from once, but not recently. Carries how long ago, so the
-    /// explorer can render "3h" rather than a colour.
+    /// Heard from once, but not recently. How long ago is
+    /// [`Peer::staleness`].
     Stale,
     /// Never heard from. A pasted address that has not answered yet.
     Unseen,
 }
 
 impl Presence {
-    /// Lower-case label, for the graph explorer's legend.
+    /// Lower-case label, as `wizard peers` prints it.
     pub fn label(self) -> &'static str {
         match self {
             Presence::Online => "online",
@@ -259,9 +259,9 @@ struct StoreFile {
 
 /// The local peer store.
 ///
-/// Ordered by [`NodeId`] so the file, the iteration order, and the graph's
-/// layout are all stable across runs: a graph whose nodes jump every time it
-/// is opened is a graph nobody can read.
+/// Ordered by [`NodeId`] so the file, the iteration order, and the rows of
+/// `wizard peers list` are all stable across runs: a table whose rows move
+/// every time it is printed is a table nobody can read.
 pub struct PeerStore {
     /// Where [`PeerStore::save`] writes. `None` for an ephemeral store (the
     /// synthetic mesh, tests), whose `save` refuses loudly instead of silently
@@ -459,15 +459,15 @@ impl PeerStore {
         Ok(())
     }
 
-    /// Count one delegation to this peer; the weight on the graph's delegation
-    /// edge. Saturating, so a long-lived store cannot wrap the counter.
+    /// Count one delegation to this peer. Saturating, so a long-lived store
+    /// cannot wrap the counter.
     pub fn record_delegation(&mut self, id: &NodeId) {
         if let Some(peer) = self.peers.get_mut(id) {
             peer.delegations = peer.delegations.saturating_add(1);
         }
     }
 
-    /// Record that `id` was learned from `via`, for the graph's observed edge.
+    /// Record that `id` was learned from `via`.
     pub fn record_observed_via(&mut self, id: &NodeId, via: NodeId) {
         if let Some(peer) = self.peers.get_mut(id) {
             peer.observed_via = Some(via);
@@ -514,8 +514,8 @@ impl PeerStore {
         self.peers.is_empty()
     }
 
-    /// How many peers are in each presence state right now. The counts the
-    /// explorer puts in its header, computed once rather than per frame.
+    /// How many peers are in each presence state right now, as
+    /// `(online, stale, unseen)`: the summary line under `wizard peers list`.
     pub fn presence_counts(&self, now: DateTime<Utc>) -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for peer in self.peers.values() {
@@ -761,12 +761,12 @@ mod tests {
 
     #[test]
     fn a_peers_own_clock_never_becomes_this_machines_observation() {
-        // Presence is the one thing on a peer record that the graph promises
+        // Presence is the one thing on a peer record that the store promises
         // is true *now*, and a peer that could write its own `last_seen` could
         // write itself online. `SKEW_GRACE_SECS` tolerates a future timestamp
         // rather than rejecting it, so a claim of `now + 300` would sit inside
         // the grace window and then inside `FRESH_SECS` on top of it: 390
-        // seconds of a machine rendering as up after it went dark.
+        // seconds of a machine listed as up after it went dark.
         let mut store = PeerStore::ephemeral();
         let id = node(16).id;
         let now = at(1_000);
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(store.presence(&fresh, now), Some(Presence::Stale));
 
         // The clock moving forward ages a peer out without anything being
-        // written: this is exactly the offline-render path.
+        // written: this is exactly the offline path.
         assert_eq!(
             store.presence(&old, now + TimeDelta::days(3)),
             Some(Presence::Stale)
@@ -991,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn the_synthetic_mesh_covers_every_state_the_explorer_draws() {
+    fn the_synthetic_mesh_covers_every_state_a_peer_can_be_in() {
         let now = at(0);
         let peers = synthetic_peers(50, 7, now);
         assert_eq!(peers.len(), 50);

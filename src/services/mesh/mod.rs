@@ -141,7 +141,7 @@ pub use turn::PeerTurn;
 ///
 /// Not a `String`, and the difference is the point. A node name, a model name
 /// and an event summary are all written by a machine this one does not
-/// control, and they end up in a terminal, in a log, and in a graph label. So
+/// control, and they end up in a terminal, in a log, and in the peer table. So
 /// the only way to build one is [`PeerText::sanitize`], which happens at the
 /// boundary (including inside `Deserialize`, so nothing can be smuggled in by
 /// decoding a record instead of constructing one).
@@ -250,10 +250,9 @@ impl PeerText {
 /// ellipsis.
 ///
 /// What [`PeerText`] is built out of, and what a member name inside a peer's
-/// event is cleaned with. The policy fits a thing that gets drawn on one row of
-/// a table or one vertex of a graph: alignment cannot be forged, a name cannot
-/// be padded off the side, and a run of newlines cannot turn one row into
-/// twelve.
+/// event is cleaned with. The policy fits a thing that gets printed on one row
+/// of a table: alignment cannot be forged, a name cannot be padded off the
+/// side, and a run of newlines cannot turn one row into twelve.
 ///
 /// One pass, and it stops at `max_chars` rather than cleaning the whole input
 /// and trimming afterwards: `raw` is attacker-sized, and a sanitiser that
@@ -464,10 +463,12 @@ impl Admission {
 
 /// This node, its peers, and the way it reaches them.
 ///
-/// The one object the GUI holds. Every mutation that has a security
-/// consequence goes through here rather than through [`PeerStore`] directly,
-/// because some of them are two steps that must not come apart: revoking trust
-/// also drops subscriptions, and admitting work also meters it.
+/// The one object a surface holds: `wizard peers` opens one per command and
+/// the session tee keeps one for the life of a session. Every mutation that
+/// has a security consequence goes through here rather than through
+/// [`PeerStore`] directly, because some of them are two steps that must not
+/// come apart: revoking trust also drops subscriptions, and admitting work
+/// also meters it.
 pub struct Mesh {
     identity: Identity,
     name: PeerText,
@@ -959,7 +960,8 @@ mod tests {
 
     /// [`announce`] for a peer that calls itself something in particular. The
     /// name is the far end's own choice, which is the whole reason it is
-    /// [`PeerText`] and the whole reason the graph cannot take it on trust.
+    /// [`PeerText`] and the whole reason nothing that prints it can take it on
+    /// trust.
     async fn announce_as(
         transport: &LoopbackTransport,
         seed: u8,
@@ -1063,8 +1065,8 @@ mod tests {
                 *invisible as u32
             );
             // A name that is nothing but invisible characters is nothing, so
-            // `Node::label` falls back to the address instead of drawing an
-            // unlabelled dot.
+            // `Node::label` falls back to the address instead of printing a
+            // blank label.
             assert!(
                 PeerText::sanitize(&invisible.to_string().repeat(8)).is_empty(),
                 "{class} (U+{:04X})",
@@ -1160,8 +1162,8 @@ mod tests {
         assert!(!mesh.admit(&id, at(0)).is_allowed());
         assert!(mesh.subscribe(&id).await.is_err());
 
-        // Adding this node to its own peer list would put a self-loop in the
-        // graph and let the local node be treated as a peer.
+        // Adding this node to its own peer list would show this machine as
+        // its own peer and let the local node be treated as one.
         let err = mesh
             .add_peer(&mesh.local_id().address(), at(0))
             .expect_err("self");
@@ -1499,7 +1501,7 @@ mod tests {
             mesh.store().get(&id).expect("peer").node.label(),
             "workshop",
             "the name is announced, not pasted, so this is the only path it has \
-             into the store and into the graph's label"
+             into the store and into the peer table"
         );
         assert_eq!(mesh.store().presence(&id, at(100)), Some(Presence::Online));
         assert_eq!(
@@ -1549,8 +1551,8 @@ mod tests {
         // back somebody else's announcement (a lookup keyed on the wrong
         // thing, a peer answering for its neighbour, a cache serving the
         // previous request) would rewrite this peer's label with another
-        // node's claim: the impersonation the graph exists to defeat, arriving
-        // through the seam rather than through a name.
+        // node's claim: the impersonation keying peers by address exists to
+        // defeat, arriving through the seam rather than through a name.
         let peer = Identity::from_seed([36u8; 32]);
         let other = Identity::from_seed([37u8; 32]);
         let transport = Arc::new(ConfusedTransport(other.announce(
@@ -1678,7 +1680,7 @@ mod tests {
         // it can be hand-edited, restored from another machine's backup, or
         // written by a transport that folds an observed set into it. The
         // record would otherwise be consulted by `admit` (a planted trust
-        // decision about the local node) and drawn as a self-loop.
+        // decision about the local node) and listed as its own peer.
         let dir = tempfile::tempdir().expect("tempdir");
         let identity = Identity::from_seed([35u8; 32]);
         std::fs::create_dir_all(peer::mesh_dir(dir.path())).expect("mkdir");

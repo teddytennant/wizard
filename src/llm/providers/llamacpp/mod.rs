@@ -13,9 +13,10 @@
 //! core turned that into an edge between two plugins, which it does not.
 //!
 //! Three ways out were on the table: a kernel service the provider injects, a
-//! feature dependency in the shape of `graph = ["mesh"]`, or one feature over
-//! both. The third won because the first two both answer a question that turns
-//! out not to be asked: a dependency audit of what actually crossed found that
+//! feature dependency in the shape of `tool-json = ["plugin-js"]`, or one
+//! feature over both. The third won because the first two both answer a
+//! question that turns out not to be asked: a dependency audit of what actually
+//! crossed found that
 //! *nothing* in the process manager is about local servers in general. It
 //! probes `llama-server`'s own `/health`, whose 503 means the GGUF is still
 //! loading; it spawns with `--ctx-size` and `--n-gpu-layers`; it downloads

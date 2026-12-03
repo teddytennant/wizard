@@ -43,8 +43,7 @@
 //! `docs/plugins.md`'s second rule is that deleting any one plugin must leave a
 //! tree that compiles. An integration test naming `wizard::services::mesh`
 //! cannot compile without it, so the file compiles to nothing on a build
-//! without the feature — the same shape `tests/graph_explorer.rs` has for
-//! `graph` and `native`.
+//! without the feature.
 
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -623,7 +622,7 @@ async fn a_peers_instructions_never_become_this_machines_instructions() {
 /// Terminal escapes and bidi overrides do not survive the crossing.
 ///
 /// The other half of "everything inbound is untrusted": a peer's text lands in
-/// a TUI whose whole surface is escape sequences, and in a graph label a human
+/// a TUI whose whole surface is escape sequences, and in the peer table a human
 /// reads to tell two machines apart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peers_name_and_text_cannot_repaint_this_machines_terminal() {

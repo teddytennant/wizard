@@ -142,8 +142,8 @@ pub struct PeerOrigin {
     /// `wiz1AbCdEfG │`, from the peer's public key and from nothing it wrote.
     marker: String,
     /// The full address, for the banner. Full rather than short for the reason
-    /// the mesh's own graph prints it when two labels collide: a short form is
-    /// a prefix, and prefixes collide.
+    /// `wizard peers list` prints it beside every label: a short form is a
+    /// prefix, and prefixes collide.
     address: String,
     /// What the peer calls itself, already sanitised at the wire boundary by
     /// whoever supplied it — or its short address when it has announced no
@@ -200,8 +200,8 @@ impl TranscriptOrigin {
     /// The header a surface prints above a peer's transcript: the name, the
     /// **full** address, and both markers.
     ///
-    /// The full address rather than [`PeerAddress::short`], for the reason the
-    /// mesh's own graph prints it when two labels collide: a short form is a
+    /// The full address rather than [`PeerAddress::short`], for the reason
+    /// `wizard peers list` prints it beside every label: a short form is a
     /// prefix and prefixes collide, and this is the one line whose job is to
     /// say exactly which machine is about to write on this screen.
     pub fn banner(&self) -> Option<String> {

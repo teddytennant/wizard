@@ -6,13 +6,12 @@
 //! fetch a peer's announcement, subscribe to a peer's session events, publish
 //! this node's own, and drop everything live between this node and a peer.
 //! Five operations, deliberately: every one of them corresponds to something
-//! the graph explorer draws or something the trust model has to be able to
-//! undo.
+//! a surface shows (the peer table, a watched session) or something the trust
+//! model has to be able to undo.
 //!
 //! [`LoopbackTransport`] implements it in-process. It is what most of the mesh's
-//! tests drive and what the GUI's own node talks to when the only node in the
-//! mesh is this one. It opens no socket, speaks no wire format, and reaches no
-//! network.
+//! tests drive and what `wizard peers` falls back to when no socket can be
+//! opened. It opens no socket, speaks no wire format, and reaches no network.
 //!
 //! [`super::quic::QuicTransport`] is the other implementation: QUIC, with mutual
 //! TLS whose certificates are the node identities. It is the one that crosses a
@@ -117,9 +116,8 @@ use super::turn::PeerTurn;
 /// Events buffered per subscription before delivery starts being dropped.
 ///
 /// A subscriber that is this far behind is not going to catch up by being
-/// given more memory; the graph explorer only ever renders the latest state
-/// anyway, and a transcript that is 64 events behind a peer's turn has already
-/// lost the race it was watching.
+/// given more memory: a transcript that is 64 events behind a peer's turn has
+/// already lost the race it was watching.
 ///
 /// This is the bound, and it is a count rather than a rate: 64 events, each
 /// carrying at most [`PeerTurn::MAX_TEXT`] characters of text, is the whole of
@@ -149,17 +147,17 @@ pub enum PeerEventKind {
     /// The session ended. Not the same as an [`AgentEvent::Done`], which ends a
     /// turn: a session takes many turns and ends when the far end says so.
     SessionEnded,
-    /// The peer re-advertised itself; the capability graph needs refetching.
+    /// The peer re-advertised itself; its capabilities need refetching.
     CapabilityChanged,
 }
 
 impl PeerEventKind {
-    /// Lower-case label, for a log line or a graph legend.
+    /// Lower-case label, for a log line or an error message.
     ///
     /// Deliberately does not name the agent event inside a
     /// [`PeerEventKind::Turn`]. That would be a second match over a growing
-    /// enum, which is the thing this type stopped doing; a legend wants to know
-    /// that a turn is happening, and a transcript renders the event itself.
+    /// enum, which is the thing this type stopped doing; a log line wants to
+    /// know that a turn is happening, and a transcript renders the event itself.
     pub fn label(&self) -> &'static str {
         match self {
             PeerEventKind::SessionStarted => "session_started",
@@ -291,16 +289,15 @@ impl Subscription {
 
     /// The next event if one is already buffered, without waiting.
     ///
-    /// What a render loop wants: a frame at 60fps cannot await, and "nothing
-    /// new" and "the stream ended" look the same to a renderer that is about
-    /// to draw the cached state either way. Use [`Subscription::is_closed`]
-    /// when the difference matters.
+    /// For a caller that cannot await. "Nothing new" and "the stream ended"
+    /// both come back as `None`; use [`Subscription::is_closed`] when the
+    /// difference matters.
     pub fn try_recv(&mut self) -> Option<PeerEvent> {
         self.events.try_recv().ok()
     }
 
-    /// Whether the sending half is gone, without waiting for an event. The
-    /// explorer polls this to stop drawing a stream that has ended.
+    /// Whether the sending half is gone, without waiting for an event: what
+    /// tells a stream that has ended from one that is only quiet.
     pub fn is_closed(&self) -> bool {
         self.events.is_closed()
     }
@@ -348,9 +345,8 @@ pub trait Transport: Send + Sync {
     /// node's name is peer-supplied text as well and an announcement is the
     /// only thing that carries it: a pasted address is an identity with
     /// nothing attached ([`Node::from_address`]), so a transport that handed
-    /// back capabilities alone would leave every peer rendering as its own
-    /// address forever, and the graph's whole name-collision problem would be
-    /// one the explorer could never actually reach.
+    /// back capabilities alone would leave every peer listed under its own
+    /// address forever.
     ///
     /// An implementation must answer for the node it was asked about.
     /// [`super::Mesh::refresh`] checks rather than trusting it to, because a
@@ -435,11 +431,9 @@ struct Inner {
 /// An in-process [`Transport`]: announcements land in a map, events fan out
 /// over channels, nothing leaves the process.
 ///
-/// This is the whole of the mesh's networking in this release, and it is
-/// genuinely useful rather than a stub: the GUI's own node announces into it,
-/// the graph explorer reads its own capability back out of it, and a second
-/// [`super::Mesh`] sharing one of these is two nodes watching each other's
-/// sessions, which is what the tier 2 tests drive.
+/// More than a stub: it is what `wizard peers` runs against when no socket
+/// can be opened, and a second [`super::Mesh`] sharing one of these is two
+/// nodes watching each other's sessions, which is what the tier 2 tests drive.
 #[derive(Default)]
 pub struct LoopbackTransport {
     state: Mutex<Inner>,
@@ -907,7 +901,7 @@ mod tests {
     #[tokio::test]
     async fn peer_supplied_event_text_is_sanitised_at_construction() {
         // The session id and the turn's text are both whatever the far end
-        // typed. Neither may repaint a terminal or reorder a graph label.
+        // typed. Neither may repaint a terminal or reorder the text beside it.
         let event = delta(
             identity(8).id(),
             "sess\u{0007}ion",

@@ -319,11 +319,10 @@ pub async fn run(cmd: PeersCmd) -> Result<i32> {
 /// commands that actually need a socket ask for one through [`reachable`] and
 /// get the reason it is missing.
 ///
-/// `pub(crate)` because the graph explorer opens a mesh too, and the ledger
-/// rule above is exactly the kind of thing a second call site gets wrong once
-/// and then cannot see: a second implementation that used `Mesh::new` would
-/// draw an explorer that serves nobody and looks like an explorer with no
-/// peers.
+/// `pub(crate)` so a second caller reuses this rather than rebuilding it: the
+/// ledger rule above is exactly the kind of thing a second call site gets
+/// wrong once and then cannot see. A mesh opened with `Mesh::new` serves
+/// nobody and looks like a mesh with no peers.
 pub(crate) fn open(
     identity: Identity,
     store: PeerStore,

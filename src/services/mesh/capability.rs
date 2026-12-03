@@ -27,13 +27,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::PeerText;
 
 /// Most entries kept per capability list. A peer with more models than this
-/// is either unusual or hostile, and the graph explorer has to draw whatever
-/// arrives, so the cap is what stops one announcement from being a rendering
-/// denial of service.
+/// is either unusual or hostile, and `wizard peers refresh` prints whatever
+/// arrives, so the cap is what stops one announcement from flooding a
+/// terminal.
 pub const MAX_ENTRIES: usize = 64;
 
-/// Which list an entry came from. The graph explorer draws one capability
-/// vertex per (kind, name), so the kind travels with the name.
+/// Which list an entry came from: the key [`Capability::entries`] takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityKind {
@@ -44,7 +43,7 @@ pub enum CapabilityKind {
 }
 
 impl CapabilityKind {
-    /// Every kind, in the order the explorer groups them.
+    /// Every kind, in the order `wizard peers refresh` lists them.
     pub const ALL: [CapabilityKind; 4] = [
         CapabilityKind::Model,
         CapabilityKind::Tool,
@@ -52,7 +51,7 @@ impl CapabilityKind {
         CapabilityKind::Subagent,
     ];
 
-    /// Singular label, for a graph legend.
+    /// Singular label: the row heading `wizard peers refresh` prints.
     pub fn label(self) -> &'static str {
         match self {
             CapabilityKind::Model => "model",
@@ -139,7 +138,7 @@ impl Capability {
         }
     }
 
-    /// Total advertised entries across every list, for a graph label.
+    /// Total advertised entries across every list.
     pub fn len(&self) -> usize {
         CapabilityKind::ALL
             .iter()
