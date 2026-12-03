@@ -42,7 +42,7 @@ use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
     COMPACT_SUMMARY_HEADING, CONTEXT_PRESSURE_HEADING, CompactOutcome, ContextPressure,
-    PressureLevel,
+    PressureLevel, note_summary,
 };
 #[cfg(test)]
 pub(crate) use context::{KEEP_RECENT, PRESSURE_ELEVATED_FRACTION};
@@ -2203,11 +2203,12 @@ impl Agent {
     /// needs an [`Agent`]: persisting the note, and invalidating the reading
     /// that triggered the pass.
     ///
-    /// On success the progress note is appended to the session as a system note
-    /// so resume and the model both see that stewardship happened (the full
-    /// pre-compact transcript remains earlier in the JSONL).
+    /// The note is appended to the session with the number of messages kept
+    /// after it, so a resume starts from the note
+    /// ([`Session::load_history`]). Nothing is removed from the file: the full
+    /// pre-compact transcript remains earlier in the JSONL.
     pub async fn compact_now(&mut self) -> CompactOutcome {
-        self.compact_with(&|_, _| {}, "auto").await
+        self.compact_with(&|_, _| {}, "auto", None).await
     }
 
     /// [`compact_now`] with a chunk counter. `report(done, total)` runs before
@@ -2217,16 +2218,18 @@ impl Agent {
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
     ) -> CompactOutcome {
-        self.compact_with(report, "manual").await
+        self.compact_with(report, "manual", None).await
     }
 
     /// The shared core: `PreCompact` hooks may cancel the pass, and
     /// `PostCompact` hooks hear about one that cut something. `trigger` is
-    /// Claude Code's `manual` or `auto`.
+    /// Claude Code's `manual` or `auto`. `refused` is
+    /// [`context::Pass::refused`].
     async fn compact_with(
         &mut self,
         report: &(dyn Fn(u32, u32) + Sync),
         trigger: &str,
+        refused: Option<u64>,
     ) -> CompactOutcome {
         if let Some(reason) = self.hooks.pre_compact(trigger, None, self.mode, None).await {
             tracing::info!("compaction cancelled by a PreCompact hook: {reason}");
@@ -2239,21 +2242,30 @@ impl Agent {
             ),
             byte_threshold: self.config.compact_threshold_bytes,
         };
-        let compacted = context::compact_reporting(
+        let todos = self.todos();
+        let compacted = context::compact(
             &mut self.history,
-            context::Anchor::Conversation,
-            budget,
-            &self.client,
-            &self.model,
-            report,
+            context::Pass {
+                anchor: context::Anchor::Conversation,
+                budget,
+                client: &self.client,
+                model: &self.model,
+                backoff: (self.config.retry_base_secs, self.config.retry_max_secs),
+                pinned: self.mission.as_deref(),
+                todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
+                refused,
+                report,
+            },
         )
         .await;
         self.record_compaction_usage(&compacted.usage);
-        // Persist the note so resume replays the stewardship breadcrumb; the
-        // in-memory middle span is already replaced (the full transcript stays
-        // earlier in the append-only JSONL).
+        // Persist the note with how much of the history is still behind it, so
+        // a resume starts here. The note sits at index 1, and everything after
+        // it is the kept tail.
         if let Some(note) = &compacted.note
-            && let Err(err) = self.session.append_system_note(note)
+            && let Err(err) = self
+                .session
+                .append_compaction(note, self.history.len().saturating_sub(2))
         {
             tracing::warn!("session append failed for compact note: {err}");
         }

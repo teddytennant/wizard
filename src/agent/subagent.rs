@@ -744,6 +744,9 @@ struct SubRun<'a> {
     /// Cap on the window this run compacts against, from the same config key
     /// the parent reads ([`crate::config::Config::max_context_tokens`]).
     max_context_tokens: u32,
+    /// `retry_base_secs` and `retry_max_secs`, for a compaction summary that
+    /// has to be asked for again.
+    backoff: (u64, u64),
     /// The sub-loop's own last reported prompt size, which is what decides
     /// when it compacts.
     ///
@@ -868,7 +871,7 @@ impl Host for SubRun<'_> {
     /// subagent's own words would put a sentence it never said into the
     /// transcript the council reads back — which is exactly what [`Sink`] does
     /// with a notice on this arm.
-    async fn compact(&mut self, sink: &Sink) {
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
         let budget = context::Budget {
             window: context::effective_window(
                 self.client.context_window(&self.model).await,
@@ -876,12 +879,25 @@ impl Host for SubRun<'_> {
             ),
             byte_threshold: self.byte_threshold,
         };
+        let todos = self
+            .ctx
+            .todos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let compacted = context::compact(
             &mut self.history,
-            context::Anchor::SubLoop,
-            budget,
-            self.client,
-            &self.model,
+            context::Pass {
+                anchor: context::Anchor::SubLoop,
+                budget,
+                client: self.client,
+                model: &self.model,
+                backoff: self.backoff,
+                pinned: None,
+                todos: (!todos.is_empty()).then(|| crate::tools::todo::render(&todos)),
+                refused,
+                report: &|_, _| {},
+            },
         )
         .await;
         // The summarizer's tokens are the parent's, like every other token a
@@ -1095,6 +1111,7 @@ async fn run_loop(
         hooks: Arc::clone(hooks),
         byte_threshold: loaded.compact_threshold_bytes,
         max_context_tokens: loaded.max_context_tokens,
+        backoff: (loaded.retry_base_secs, loaded.retry_max_secs),
         last_prompt: std::sync::Mutex::new(None),
     };
 
@@ -3389,6 +3406,74 @@ mod tests {
                 .map(|message| message.role),
             Some(Role::User),
             "and the request still opens on a user message"
+        );
+    }
+
+    /// A sub-run whose prompt the provider refuses as too long compacts and
+    /// asks again, as a turn does: the recovery is in the loop they share.
+    /// The error used to come back to the parent as a failed `spawn_subagent`.
+    #[tokio::test]
+    async fn a_sub_run_whose_prompt_is_refused_compacts_and_asks_again() {
+        let tmp = TempDir::new();
+        let mut inherited = vec![
+            ChatMessage::system("you are the parent"),
+            ChatMessage::user("the original request"),
+        ];
+        for step in 0..9 {
+            let call = ToolCall::new("probe", json!({}));
+            let output = format!("output {step} {}", "x".repeat(2_000));
+            let result = ChatMessage::tool_result(&call.id, "probe", output);
+            let mut assistant = ChatMessage::assistant(format!("parent step {step}"));
+            assistant.push_tool_call(call);
+            inherited.push(assistant);
+            inherited.push(result);
+        }
+        // The first request is refused with a 413; then the summary, then the
+        // report.
+        let provider = ScriptedProvider::flaky(
+            413,
+            1,
+            vec![
+                vec![chunk("a terse progress note", false, true)],
+                vec![chunk("the report", false, true)],
+            ],
+        );
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let options = SpawnOptions {
+            inherited_history: Some(inherited),
+            ..Default::default()
+        };
+
+        let result = spawn(
+            next_run_id(),
+            &worker(),
+            "carry on",
+            &options,
+            &client,
+            &ToolRegistry::new(),
+            &test_hooks(&tmp),
+            &ToolContext::new(&tmp.0),
+        )
+        .await
+        .expect("a refused prompt is compacted, not handed back as an error");
+        assert!(result.completed);
+        assert_eq!(result.output, "the report");
+
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "the refused step, the summary, the step");
+        let size = |request: &ChatRequest| crate::llm::estimate_history_tokens(&request.messages);
+        assert!(
+            size(&requests[2]) < size(&requests[0]) / 2,
+            "the retry is half the size or less: {} -> {}",
+            size(&requests[0]),
+            size(&requests[2])
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| message.text().contains("the original request")),
+            "and still carries the request"
         );
     }
 

@@ -642,7 +642,12 @@ impl TranscriptModel {
     /// whole file) still reports usable per-message changes.
     pub fn fold_message(&mut self, message: &ChatMessage) {
         self.group();
-        let text = message.text();
+        // A compaction note also repeats what the user said, for the model. A
+        // reader has those messages above it, so only the summary is shown.
+        let text = match crate::agent::note_summary(message) {
+            Some(summary) => summary.to_string(),
+            None => message.text(),
+        };
         match message.role {
             // Only flagged system notes are persisted mid-conversation:
             // background-task reports, subagent reports, hook output, and the

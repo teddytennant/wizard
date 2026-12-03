@@ -592,8 +592,10 @@ pub(super) trait Host: Send {
 
     /// Cut the history down, unconditionally — the loop has already decided
     /// that it is time. The anchor, the note, and who is told all belong to
-    /// the owner (see [`context::Anchor`]).
-    async fn compact(&mut self, sink: &Sink);
+    /// the owner (see [`context::Anchor`]). `refused` is the estimated size of
+    /// a prompt the provider just refused as too long
+    /// ([`context::Pass::refused`]).
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
     /// Run one tool call through [`Dispatcher::dispatch`] — the same pipeline
     /// for both hosts, under the [`Pipeline`](crate::dispatch) each was built
@@ -695,6 +697,9 @@ impl Ran {
 const PROMISE_NUDGE: &str = "You stopped on what you are about to do, not on a result. Nobody \
     is watching to say go on. Do it now, or if the work is finished, say what was done.";
 
+/// Opens the note [`still_running`] writes.
+const STILL_RUNNING_PREFIX: &str = "Still running in the background: ";
+
 /// The note for a reply that finishes while background commands or subagents
 /// are still running, or `None` when nothing is.
 fn still_running(ctx: &ToolContext) -> Option<String> {
@@ -716,12 +721,47 @@ fn still_running(ctx: &ToolContext) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Still running in the background: {}. This run ends when you finish, and they are \
+        "{STILL_RUNNING_PREFIX}{}. This run ends when you finish, and they are \
          killed with it. If you need a result, wait for it (task_output with wait_secs) before \
          you finish. A service that has to outlive the run must be started with \
          `nohup <cmd> > log 2>&1 &` instead. If none of that applies, finish again.",
         running.join(", ")
     ))
+}
+
+const SKIP_NOTICE: &str = "Operator control: skip the current sub-task and move on to the next \
+    part of the task.";
+
+/// Opens the user message a `Stop` hook's feedback rides on.
+const STOP_HOOK_PREFIX: &str = "Stop hook feedback: ";
+
+/// Opens each tool result under the JSON tool protocol ([`tool_feedback`]).
+const TOOL_RESULT_PREFIX: &str = "Tool result for `";
+
+/// Opens the user message a tool's images ride back on.
+const TOOL_IMAGES_PREFIX: &str = "Image(s) returned by `";
+
+/// Whether `text`, found on a user-role message, is something this loop wrote
+/// rather than something the user said: a nudge, or tool output riding the
+/// user role. Compaction repeats the user's words in its note
+/// ([`context::compact`]) and must not take these for them.
+pub(super) fn is_loop_text(text: &str) -> bool {
+    [
+        PROMISE_NUDGE,
+        CUT_OFF_NUDGE,
+        NO_CALL_NUDGE,
+        LAST_STEP_NOTICE,
+        SKIP_NOTICE,
+    ]
+    .contains(&text)
+        || [
+            STOP_HOOK_PREFIX,
+            TOOL_RESULT_PREFIX,
+            TOOL_IMAGES_PREFIX,
+            STILL_RUNNING_PREFIX,
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 /// Times one turn is told to go on after stopping on a promise.
@@ -823,7 +863,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // parent history is cut before it sends anything.
         let mut reading = measure(host, policy).await;
         if reading.level == PressureLevel::Critical && policy.auto_compact {
-            host.compact(sink).await;
+            host.compact(sink, None).await;
             reading = measure(host, policy).await;
         } else if policy.prune_after_tokens > 0 && reading.tokens >= policy.prune_after_tokens {
             // Long before the window is full, and for free: the oldest tool
@@ -844,6 +884,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
 
         let completion = completion(host, policy, sink).await;
         detach_notes(host, notes);
+        let completion = match completion {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => {
+                recover_overflow(host, policy, sink, err).await
+            }
+            other => other,
+        };
 
         let streamed = match completion {
             // Cancelled mid-stream: the partial completion is discarded (it
@@ -1000,7 +1046,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                     .await
             {
                 stop_continuations += 1;
-                host.push(ChatMessage::user(format!("Stop hook feedback: {feedback}")));
+                host.push(ChatMessage::user(format!("{STOP_HOOK_PREFIX}{feedback}")));
                 continue;
             }
             return Ok(Ran::ended(DoneReason::Completed, steps_used, content));
@@ -1124,7 +1170,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
                 .await;
             if !announced.is_empty() {
                 host.push(ChatMessage::user_with_images(
-                    format!("Image(s) returned by `{tool}`:"),
+                    format!("{TOOL_IMAGES_PREFIX}{tool}`:"),
                     announced,
                 ));
             }
@@ -1229,10 +1275,7 @@ pub(super) async fn honor_loop_control(
             }
             Some(LoopControl::Skip) => {
                 clear_loop_control(&root);
-                host.push(ChatMessage::user(
-                    "Operator control: skip the current sub-task and move on to the next \
-                     part of the task.",
-                ));
+                host.push(ChatMessage::user(SKIP_NOTICE));
                 return None;
             }
             None => return None,
@@ -1434,7 +1477,7 @@ async fn recover_truncated(
     // Compact before the reading is taken, so the pressure note the retry
     // carries describes the history it is actually being sent with.
     if overflowed {
-        host.compact(sink).await;
+        host.compact(sink, None).await;
     }
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
@@ -1451,6 +1494,57 @@ async fn recover_truncated(
         retry::Climbed::Done(streamed) => Some(streamed),
         retry::Climbed::Cancelled => None,
     })
+}
+
+/// Times one step compacts and asks again after the provider refuses its
+/// prompt as too long.
+const OVERFLOW_RETRIES: u32 = 3;
+
+/// The provider refused the prompt as too long
+/// ([`ProviderError::is_context_overflow`](crate::llm::ProviderError::is_context_overflow)):
+/// compact, and send the step again.
+///
+/// This used to end the run, and `--resume` then sent the same history into
+/// the same refusal. It is reached when the reading that triggers compaction
+/// ahead of a request was wrong: the window is a guess from the model's name,
+/// the session was resumed or forked with no reported size yet, or one step
+/// added more than the headroom.
+///
+/// Each pass is told the size that was refused and aims for half of it
+/// ([`context::Pass::refused`]), so [`OVERFLOW_RETRIES`] passes get down to an
+/// eighth of the first refusal. The estimate is compared before and after
+/// every pass, and a pass that did not make the prompt smaller ends the climb
+/// at once with the provider's refusal: sending the same prompt again cannot
+/// work, and the session file still loads for a resume on a larger model or
+/// with a shorter request. Nothing here is a nudge, because the refused
+/// request produced no reply for the model to be told about.
+async fn recover_overflow(
+    host: &mut impl Host,
+    policy: &Policy,
+    sink: &Sink,
+    mut refusal: anyhow::Error,
+) -> Result<retry::Climbed<Streamed>> {
+    for _ in 0..OVERFLOW_RETRIES {
+        let before = crate::llm::estimate_history_tokens(host.history());
+        host.compact(sink, Some(before)).await;
+        if crate::llm::estimate_history_tokens(host.history()) >= before {
+            return Err(refusal.context(format!(
+                "the provider refused the prompt as too long and compaction could not make it \
+                 smaller (about {before} tokens)"
+            )));
+        }
+        let reading = measure(host, policy).await;
+        let notes = attach_notes(host, policy, &reading);
+        let retried = completion(host, policy, sink).await;
+        detach_notes(host, notes);
+        match retried {
+            Err(err) if crate::llm::error_is_context_overflow(&err) => refusal = err,
+            other => return other,
+        }
+    }
+    Err(refusal.context(format!(
+        "the prompt is still too long for the provider after {OVERFLOW_RETRIES} compactions"
+    )))
 }
 
 /// The request one step sends.
@@ -1872,7 +1966,7 @@ pub(super) fn tool_feedback(native_tools: bool, results: Vec<ToolResultBlock>) -
     // same way the calls themselves arrived as JSON in the model's text.
     let text = results
         .iter()
-        .map(|result| format!("Tool result for `{}`:\n{}", result.name, result.content))
+        .map(|result| format!("{TOOL_RESULT_PREFIX}{}`:\n{}", result.name, result.content))
         .collect::<Vec<_>>()
         .join("\n\n");
     ChatMessage::user(text)
@@ -1947,8 +2041,8 @@ impl Host for TurnHost<'_> {
             .await;
     }
 
-    async fn compact(&mut self, sink: &Sink) {
-        let outcome = self.agent.compact_now().await;
+    async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
+        let outcome = self.agent.compact_with(&|_, _| {}, "auto", refused).await;
         match &outcome {
             super::CompactOutcome::Nothing => return,
             // Success is informational; only a truncation (the summary LLM
@@ -2785,6 +2879,42 @@ mod tests {
                 .any(|message| message.text().contains("output-token limit")),
             "nor into history"
         );
+    }
+
+    /// What compaction must not mistake for the user's words: every user-role
+    /// message the loop writes itself, tool output under the JSON protocol
+    /// included.
+    #[test]
+    fn the_loop_recognizes_its_own_user_messages() {
+        let feedback = tool_feedback(
+            false,
+            vec![ToolResultBlock {
+                tool_use_id: "id".to_string(),
+                name: "execute".to_string(),
+                content: "a build log".to_string(),
+                is_error: None,
+            }],
+        );
+        assert_eq!(feedback.role, Role::User);
+        for text in [
+            feedback.text(),
+            format!("{STOP_HOOK_PREFIX}the tests fail"),
+            format!("{TOOL_IMAGES_PREFIX}read_file`:"),
+            PROMISE_NUDGE.to_string(),
+            CUT_OFF_NUDGE.to_string(),
+            NO_CALL_NUDGE.to_string(),
+            LAST_STEP_NOTICE.to_string(),
+            SKIP_NOTICE.to_string(),
+        ] {
+            assert!(is_loop_text(&text), "{text}");
+        }
+        for text in [
+            "fix the parser",
+            "Tool results are wrong, look again",
+            "Stop. hook feedback later",
+        ] {
+            assert!(!is_loop_text(text), "{text}");
+        }
     }
 
     /// The other cutoff, which has the opposite remedy.

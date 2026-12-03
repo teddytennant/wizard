@@ -30,7 +30,8 @@ use serde_json::Value;
 
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
-    CacheTokens, ChatMessage, ChatOptions, ChatRequest, Role, ToolCall, ToolResultBlock,
+    CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, ProviderError, RetryAfter,
+    Role, ToolCall, ToolResultBlock, error_is_context_overflow, retry_delay,
 };
 
 /// Most-recent messages a compaction pass keeps at the outside.
@@ -111,6 +112,14 @@ const RECLAIM_TAIL_DIVISOR: usize = 10;
 /// it briefs a candidate.
 pub const COMPACT_SUMMARY_HEADING: &str = "[Compacted progress summary]";
 
+/// The summary block of a compaction note, or `None` when `message` is not
+/// one. This is what a surface replaying a transcript shows: the rest of the
+/// note repeats, for the model, messages the reader already has above it.
+pub fn note_summary(message: &ChatMessage) -> Option<&str> {
+    let first = message.content.first()?.as_text()?;
+    first.starts_with(COMPACT_SUMMARY_HEADING).then_some(first)
+}
+
 /// Prefix of the ephemeral per-step pressure line injected (in memory only)
 /// before each model completion. Surfaces and compaction can recognize it; it
 /// is never persisted to the session file.
@@ -180,8 +189,41 @@ pub(crate) const PRESSURE_ELEVATED_FRACTION: f64 = 0.5;
 /// Strong pressure band: the model is told to compact *before* more tool work.
 const PRESSURE_HIGH_FRACTION: f64 = 0.7;
 
-/// Chunk size (chars) fed to one rolling-summary pass during compaction.
-const COMPACT_CHUNK_CHARS: usize = 20_000;
+/// Times one summary call is tried again after a failure a retry can fix
+/// (429, 5xx, a dropped connection), with the run's own backoff between tries.
+///
+/// Small on purpose. A summary that cannot be written is survivable, since the
+/// pass falls back to a note saying what was dropped, and the run's next model
+/// call is where an outage gets waited out.
+const SUMMARY_RETRIES: u32 = 3;
+
+/// Times a pass halves its chunks after the summarizer itself answered that
+/// the prompt was too long. Two halvings cover a window a quarter the size of
+/// the one the pass was told about.
+const SUMMARY_SHRINKS: u32 = 2;
+
+/// Opens each block of a note that repeats something the user said.
+///
+/// A note is one message of several text blocks: the summary, then one block
+/// per kept user message, then the todo list. The next pass reads the kept
+/// messages back off those blocks, so they are carried from note to note
+/// without going through the model and without being parsed out of prose.
+const REQUEST_TAG: &str = "\n\n[User message, word for word]\n";
+
+/// The block that stands in for user messages a note had no room for.
+const REQUESTS_LEFT_OUT: &str = "\n\n[Some earlier user messages are not repeated here, to save \
+     context. They are in this session's transcript.]";
+
+/// Opens the block that restates the todo list.
+const TODO_TAG: &str = "\n\n[Todo list when this note was written]\n";
+
+/// Characters of user messages a note always has room for, however small the
+/// window: enough for a task and its constraints.
+const MIN_REQUEST_CHARS: usize = 2_000;
+
+/// Smallest head/tail excerpt a tool result is cut to when a provider has
+/// refused the prompt and cutting whole messages was not enough.
+const MIN_RESULT_CHARS: usize = 1_000;
 
 /// How long a compaction summary's stream may produce nothing before it is
 /// abandoned.
@@ -433,6 +475,20 @@ impl Budget {
             }
         }
     }
+
+    /// Characters of transcript one summary call is given.
+    ///
+    /// Half the window at four characters a token, so the span a pass cuts
+    /// (about 40% of the window) is normally one call. It used to be a flat
+    /// 20,000 characters, which made one pass over nine large messages 23
+    /// calls in series, each rewriting the summary of the one before. With no
+    /// window named it is the byte ceiling, the only size there is.
+    fn summary_chunk_chars(self) -> usize {
+        match self.window {
+            Some(window) if window > 0 => window as usize * 2,
+            _ => self.byte_threshold,
+        }
+    }
 }
 
 /// What a compaction pass did, reported back so callers (auto-compaction
@@ -456,7 +512,8 @@ pub enum CompactOutcome {
     /// which is the outcome worth having, because the reclaimed context is
     /// free.
     Evicted(usize),
-    /// The summary LLM failed, so `count` middle messages were dropped.
+    /// The summary LLM failed, so `count` middle messages were dropped. The
+    /// note that replaced them says so.
     Truncated { count: usize, error: String },
 }
 
@@ -543,8 +600,8 @@ impl Anchor {
 
 /// What the summarization calls of one compaction pass were billed for.
 ///
-/// A pass is one model call per [`COMPACT_CHUNK_CHARS`] of span, and for a
-/// long time nobody was told about any of them: [`summarize_transcript`] holds
+/// A pass is one model call per chunk of span ([`Budget::summary_chunk_chars`]),
+/// and for a long time nobody was told about any of them: [`summarize_once`] holds
 /// a provider, not an [`Agent`](super::Agent), so its tokens reached no
 /// counter and no line of `~/.wizard/usage.jsonl`. On a run that compacted
 /// every few steps that is not a rounding error, and the number it hid was
@@ -609,8 +666,7 @@ impl CompactUsage {
 pub struct Compacted {
     pub outcome: CompactOutcome,
     /// The note that replaced the span, for a caller that persists one. `None`
-    /// when nothing was cut, or when the summary failed and the span was
-    /// dropped outright.
+    /// when no message was cut.
     pub note: Option<ChatMessage>,
     /// Tokens the pass spent summarizing. Non-zero even on the truncation
     /// path: a summary that failed halfway still billed for what it read.
@@ -634,8 +690,45 @@ impl Compacted {
     }
 }
 
-/// Cut `history` down to `budget`'s low-water mark: everything between the
-/// system prompt and the kept tail becomes one progress note, unconditionally.
+/// Everything one pass needs from whoever owns the history.
+pub struct Pass<'a> {
+    /// Where the kept tail may begin.
+    pub anchor: Anchor,
+    pub budget: Budget,
+    pub client: &'a Arc<dyn LlmProvider>,
+    pub model: &'a str,
+    /// `retry_base_secs` and `retry_max_secs`: the wait between tries of a
+    /// summary call that failed in a way a retry can fix.
+    pub backoff: (u64, u64),
+    /// A user message the system prompt already holds word for word (a
+    /// continuous run's pinned mission), which the note does not repeat.
+    pub pinned: Option<&'a str>,
+    /// The owner's todo list as it stands, rendered, when it has one. The
+    /// note restates it, because the calls that wrote it are in the span.
+    pub todos: Option<String>,
+    /// Estimated size of the prompt the provider just refused as too long.
+    /// The pass then aims for half of it, and cuts tool results in the recent
+    /// tail if cutting whole messages does not get there.
+    pub refused: Option<u64>,
+    /// `report(done, total)` fires before the first summary call and after
+    /// each one, so a bar can fill without inventing a percent.
+    pub report: &'a (dyn Fn(u32, u32) + Sync),
+}
+
+impl Pass<'_> {
+    /// Tokens the kept tail may carry. `fixed` is what no pass can cut (the
+    /// system prompt), which a refused prompt's half has to leave room for.
+    fn low_water(&self, fixed: u64) -> u64 {
+        let normal = self.budget.low_water_tokens();
+        match self.refused {
+            Some(refused) => normal.min((refused / 2).saturating_sub(fixed)),
+            None => normal,
+        }
+    }
+}
+
+/// Cut `history` down to `pass.budget`'s low-water mark: everything between
+/// the system prompt and the kept tail becomes one note, unconditionally.
 /// Callers decide *when* by consulting [`pressure`]; this decides *what*.
 ///
 /// The tail is the newest messages that fit [`Budget::low_water_tokens`], and
@@ -643,9 +736,14 @@ impl Compacted {
 /// window is full leaves the window half empty and the next step has no reason
 /// to run another one.
 ///
-/// A summarization failure falls back to dropping the middle span, so this
-/// never fails and never aborts a run: history that cannot be summarized is
-/// still history that has to fit.
+/// # What the note keeps
+///
+/// The summary is the model's and can leave anything out, so three things do
+/// not depend on it. What the user said is repeated word for word, within a
+/// size limit, with a mark where something was cut or left out. The todo list
+/// is restated from the owner's copy. And when the summary call fails, the
+/// span still goes (history that cannot be summarized is still history that
+/// has to fit) but the note says how many messages were dropped and why.
 ///
 /// The note's role follows the message the tail now starts with: a system note
 /// when that is a user message (the conversation case, where the note is
@@ -661,27 +759,7 @@ impl Compacted {
 /// the call it is billed for is cheaper; and when the two of them alone bring
 /// the history to the low-water mark this pass was aiming for, there is
 /// nothing left for a summary to reclaim and the call is skipped outright.
-pub async fn compact(
-    history: &mut Vec<ChatMessage>,
-    anchor: Anchor,
-    budget: Budget,
-    client: &Arc<dyn LlmProvider>,
-    model: &str,
-) -> Compacted {
-    compact_reporting(history, anchor, budget, client, model, &|_, _| {}).await
-}
-
-/// [`compact`] plus a chunk counter. `report(done, total)` fires before the
-/// first summary call and after each chunk, so a bar can fill without
-/// inventing a percent.
-pub async fn compact_reporting(
-    history: &mut Vec<ChatMessage>,
-    anchor: Anchor,
-    budget: Budget,
-    client: &Arc<dyn LlmProvider>,
-    model: &str,
-    report: &(dyn Fn(u32, u32) + Sync),
-) -> Compacted {
+pub async fn compact(history: &mut Vec<ChatMessage>, pass: Pass<'_>) -> Compacted {
     // First, for free: results the transcript itself proves are out of date.
     // Done before the boundary is chosen so the tail is measured at the size
     // it will actually be sent at, and so the summarizer is not paid to read
@@ -690,6 +768,7 @@ pub async fn compact_reporting(
     // Then, still for free: the middles of tool results too large to be worth
     // carrying whole.
     let pruned = shrink_old_results(history, KEEP_WHOLE_RESULTS, 0);
+    let low_water = pass.low_water(history.first().map_or(0, ChatMessage::estimated_tokens));
 
     // The payoff. Pruning is gated on a per-result size and knows nothing
     // about the window, so it is perfectly capable of reclaiming more than
@@ -698,45 +777,207 @@ pub async fn compact_reporting(
     // the mechanical passes generally, because eviction has always run ahead
     // of an unconditional cut and a forced `/compact` still means "cut
     // something".
-    if pruned > 0 && crate::llm::estimate_history_tokens(history) <= budget.low_water_tokens() {
+    if pruned > 0 && crate::llm::estimate_history_tokens(history) <= low_water {
         return Compacted::no_summary(evicted + pruned);
     }
 
-    let start = 1;
-    let Some(end) = cut_boundary(history, anchor, budget.low_water_tokens()) else {
-        return Compacted::no_summary(evicted + pruned);
+    let folded = match cut_boundary(history, pass.anchor, low_water) {
+        Some(end) => Some(fold(history, end, low_water, &pass).await),
+        None => None,
     };
-    let count = end - start;
+    // A refused prompt has to come back smaller, and a tail that is one batch
+    // of large results is not something cutting whole messages can shrink.
+    let capped = if pass.refused.is_some() {
+        cap_results(history, low_water)
+    } else {
+        0
+    };
+    folded.unwrap_or_else(|| Compacted::no_summary(evicted + pruned + capped))
+}
 
+/// Replace `history[1..end]` with one note: the summary (or a line saying it
+/// could not be written), then what [`carried`] keeps.
+async fn fold(
+    history: &mut Vec<ChatMessage>,
+    end: usize,
+    low_water: u64,
+    pass: &Pass<'_>,
+) -> Compacted {
+    const START: usize = 1;
+    let span = &history[START..end];
+    let count = span.len();
     let mut usage = CompactUsage::default();
-    match summarize_span(&history[start..end], client, model, &mut usage, report).await {
-        Ok(summary) => {
-            let text = format!("{COMPACT_SUMMARY_HEADING}\n{summary}");
-            let note = if history[end].role == Role::User {
-                ChatMessage::system(text)
-            } else {
-                ChatMessage::user(text)
-            };
-            history.splice(start..end, std::iter::once(note.clone()));
-            Compacted {
-                outcome: CompactOutcome::Summarized(count),
-                note: Some(note),
-                usage,
-            }
-        }
+    let (head, outcome) = match summarize_span(span, pass, &mut usage).await {
+        Ok(summary) => (summary, CompactOutcome::Summarized(count)),
         Err(err) => {
-            // Fall back to truncation: drop the middle span outright.
-            history.drain(start..end);
-            Compacted {
-                outcome: CompactOutcome::Truncated {
-                    count,
-                    error: format!("{err:#}"),
-                },
-                note: None,
-                usage,
+            let error = format!("{err:#}");
+            let reason: String = error
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect();
+            let dropped = if count == 1 {
+                "1 earlier message was dropped".to_string()
+            } else {
+                format!("{count} earlier messages were dropped")
+            };
+            (
+                format!(
+                    "[No summary could be written ({reason}). {dropped} from this context; \
+                     they are in this session's transcript.]"
+                ),
+                CompactOutcome::Truncated { count, error },
+            )
+        }
+    };
+    let mut blocks = vec![ContentBlock::text(format!(
+        "{COMPACT_SUMMARY_HEADING}\n{head}"
+    ))];
+    // A quarter of the low-water mark, in characters.
+    let request_chars = (low_water as usize).max(MIN_REQUEST_CHARS);
+    blocks.extend(carried(
+        span,
+        pass.pinned,
+        request_chars,
+        pass.todos.as_deref(),
+    ));
+    let role = if history[end].role == Role::User {
+        Role::System
+    } else {
+        Role::User
+    };
+    let note = ChatMessage::new(role, blocks);
+    history.splice(START..end, std::iter::once(note.clone()));
+    Compacted {
+        outcome,
+        note: Some(note),
+        usage,
+    }
+}
+
+/// The blocks a note carries after its summary: what the user said in `span`,
+/// word for word within `budget` characters, and the todo list.
+///
+/// The user's messages are the ones with the user role that the loop did not
+/// write itself ([`turn::is_loop_text`](super::turn::is_loop_text): nudges, and
+/// tool output under the JSON tool protocol), plus the ones an earlier note in
+/// the span was already carrying. `pinned` (the mission a continuous run keeps
+/// in its system prompt) is skipped, and so is a repeat.
+///
+/// The first is the task and always stays. After it the newest that fit stay,
+/// and [`REQUESTS_LEFT_OUT`] marks the gap when some do not. No single message
+/// gets more than half the budget: a pasted log is cut to its head and tail
+/// with a line saying how long it was.
+///
+/// `todos` is the owner's list when it has one. A resumed session starts with
+/// an empty list, so the list an earlier note carried stands in until the
+/// model writes a new one.
+fn carried(
+    span: &[ChatMessage],
+    pinned: Option<&str>,
+    budget: usize,
+    todos: Option<&str>,
+) -> Vec<ContentBlock> {
+    let mut requests: Vec<String> = Vec::new();
+    let mut left_out = false;
+    let mut carried_todos = None;
+    let mut add = |text: &str| {
+        let repeat = requests.iter().any(|kept| kept == text);
+        if !text.trim().is_empty() && !repeat && pinned != Some(text) {
+            requests.push(text.to_string());
+        }
+    };
+    for message in span {
+        if message.text().starts_with(COMPACT_SUMMARY_HEADING) {
+            for block in message.content.iter().filter_map(ContentBlock::as_text) {
+                if let Some(request) = block.strip_prefix(REQUEST_TAG) {
+                    add(request);
+                } else if block == REQUESTS_LEFT_OUT {
+                    left_out = true;
+                } else if let Some(list) = block.strip_prefix(TODO_TAG) {
+                    carried_todos = Some(list.to_string());
+                }
+            }
+        } else if message.role == Role::User {
+            let mut text = message.text();
+            if !super::turn::is_loop_text(&text) {
+                let images = message.images().len();
+                if images > 0 {
+                    text.push_str(&format!("\n[{images} attached image(s) not repeated here]"));
+                }
+                add(&text);
             }
         }
     }
+
+    let cap = budget / 2;
+    let requests: Vec<String> = requests
+        .into_iter()
+        .map(|request| {
+            let marker = format!(
+                "\n\n[... cut to save context. This message was {} characters long; all of \
+                 it is in this session's transcript ...]\n\n",
+                request.chars().count()
+            );
+            excerpt(&request, cap, &marker).unwrap_or(request)
+        })
+        .collect();
+    // The first always stays. After it, count how many of the newest fit.
+    let sizes: Vec<usize> = requests.iter().map(|r| r.chars().count()).collect();
+    let mut used = sizes.first().copied().unwrap_or(0);
+    let mut newest = 0;
+    for size in sizes.iter().skip(1).rev() {
+        used += size;
+        if used > budget {
+            left_out = true;
+            break;
+        }
+        newest += 1;
+    }
+    let newest_from = requests.len() - newest;
+
+    let mut blocks = Vec::new();
+    for (index, request) in requests.into_iter().enumerate() {
+        if index == 0 || index >= newest_from {
+            blocks.push(ContentBlock::text(format!("{REQUEST_TAG}{request}")));
+        }
+        if index == 0 && left_out {
+            blocks.push(ContentBlock::text(REQUESTS_LEFT_OUT));
+        }
+    }
+    if let Some(list) = todos.map(str::to_string).or(carried_todos) {
+        blocks.push(ContentBlock::text(format!("{TODO_TAG}{list}")));
+    }
+    blocks
+}
+
+/// Cut the tool results after the system prompt to head/tail excerpts until
+/// they fit `low_water`, and report how many were cut. Only for a pass that
+/// answers a refused prompt: these are the newest results, which every other
+/// pass leaves whole.
+fn cap_results(history: &mut [ChatMessage], low_water: u64) -> usize {
+    let Some(rest) = history.get_mut(1..) else {
+        return 0;
+    };
+    if crate::llm::estimate_history_tokens(rest) <= low_water {
+        return 0;
+    }
+    let results: usize = rest.iter().map(|m| m.tool_results().len()).sum();
+    let cap = ((low_water as usize).saturating_mul(4) / results.max(1)).max(MIN_RESULT_CHARS);
+    let mut capped = 0;
+    for message in rest {
+        for block in &mut message.content {
+            if let ContentBlock::ToolResult(result) = block
+                && let Some(short) = excerpt(&result.content, cap, PRUNE_OMISSION_MARKER)
+            {
+                result.content = short;
+                capped += 1;
+            }
+        }
+    }
+    capped
 }
 
 /// Exclusive end of the span [`compact`] replaces, or `None` when there is
@@ -758,8 +999,8 @@ pub async fn compact_reporting(
 /// summarize one note and leave the tool tail (and the pressure) untouched.
 fn cut_boundary(history: &[ChatMessage], anchor: Anchor, low_water: u64) -> Option<usize> {
     const START: usize = 1;
-    // Need history[0] (system prompt) + a non-empty middle + the recent tail.
-    if history.len() <= KEEP_RECENT + START {
+    // Need history[0] (system prompt), a non-empty middle and a tail.
+    if history.len() < START + 2 {
         return None;
     }
 
@@ -777,7 +1018,11 @@ fn cut_boundary(history: &[ChatMessage], anchor: Anchor, low_water: u64) -> Opti
     // At least one message stays behind whatever the budget says: a single
     // message larger than the whole low-water mark would otherwise leave the
     // note standing alone, and the anchor walk below indexes `history[end]`.
-    let mut end = fits.max(history.len() - KEEP_RECENT).min(history.len() - 1);
+    // A history shorter than [`KEEP_RECENT`] is cut only by the budget: ten
+    // messages of large tool output are a full window all the same.
+    let mut end = fits
+        .max(history.len().saturating_sub(KEEP_RECENT))
+        .min(history.len() - 1);
     while end > START && !anchor.may_begin_tail(&history[end]) {
         end -= 1;
     }
@@ -1172,17 +1417,23 @@ fn call_subject(call: &ToolCall) -> Option<String> {
 
 /// `content` cut to a bounded head, [`PRUNE_OMISSION_MARKER`], and a bounded
 /// tail, or `None` when it already fits [`PRUNE_RESULT_MAX_CHARS`].
+fn prune_excerpt(content: &str) -> Option<String> {
+    excerpt(content, PRUNE_RESULT_MAX_CHARS, PRUNE_OMISSION_MARKER)
+}
+
+/// `content` cut to a head, `marker`, and a tail of `max_chars` characters in
+/// all, or `None` when it already fits.
 ///
 /// Two properties this has to hold, because a compaction pass may run over the
 /// same history any number of times and each trip through here is
 /// unrecoverable:
 ///
-/// * an excerpt is *exactly* [`PRUNE_RESULT_MAX_CHARS`] characters, so a
-///   second pass over it takes the `None` branch and changes nothing. That is
-///   what the fixed marker buys: the head and the tail are budgeted against
-///   its known length rather than against a count of what they omitted.
+/// * an excerpt is *exactly* `max_chars` characters, so a second pass over it
+///   with the same limit takes the `None` branch and changes nothing. That is
+///   what a marker of known length buys: the head and the tail are budgeted
+///   against it rather than against a count of what they omitted.
 /// * an excerpt is strictly smaller than the content that produced it, since
-///   this only runs on content strictly over the threshold. A pruning pass
+///   this only runs on content strictly over the limit. A pruning pass
 ///   therefore always terminates and never grows a result.
 ///
 /// Counted and cut in `char`s, never bytes, so a multibyte result cannot be
@@ -1191,26 +1442,20 @@ fn call_subject(call: &ToolCall) -> Option<String> {
 /// same reason. The tail gets three quarters of the budget because a tool
 /// result ends in its conclusion: the failing assertion, the exit status, the
 /// summary line.
-fn prune_excerpt(content: &str) -> Option<String> {
+fn excerpt(content: &str, max_chars: usize, marker: &str) -> Option<String> {
     let total = content.chars().count();
-    if total <= PRUNE_RESULT_MAX_CHARS {
+    if total <= max_chars {
         return None;
     }
-    let marker = PRUNE_OMISSION_MARKER.chars().count();
     // A marker wider than the budget it is being fitted into would make the
-    // "excerpt" longer than the threshold, which breaks both properties above.
-    // Unreachable at the constants this file ships, and cheaper to rule out
-    // than to reason about if either of them ever moves.
-    if marker >= PRUNE_RESULT_MAX_CHARS {
-        return None;
-    }
-    let budget = PRUNE_RESULT_MAX_CHARS - marker;
+    // "excerpt" longer than the limit, which breaks both properties above.
+    let budget = max_chars.checked_sub(marker.chars().count())?;
     let head = budget / 4;
     let tail = budget - head;
 
     // Byte offsets of char boundaries, so the slices below cannot land inside
-    // a code point. `total > PRUNE_RESULT_MAX_CHARS` guarantees the tail
-    // starts after the head ends, so the two never overlap.
+    // a code point. `total > max_chars` guarantees the tail starts after the
+    // head ends, so the two never overlap.
     let boundary = |index: usize| {
         content
             .char_indices()
@@ -1220,87 +1465,163 @@ fn prune_excerpt(content: &str) -> Option<String> {
     let head_end = boundary(head);
     let tail_start = boundary(total - tail);
     Some(format!(
-        "{}{PRUNE_OMISSION_MARKER}{}",
+        "{}{marker}{}",
         &content[..head_end],
         &content[tail_start..]
     ))
 }
 
-/// Summarize `span` with a rolling per-chunk pass, so an arbitrarily large
-/// span is fully represented instead of hard-truncated: each chunk is
-/// summarized together with the summary of everything before it.
+/// `span` as the text the summarizer reads: one `role: text` entry per
+/// message.
+///
+/// An assistant message's tool calls are named (`[execute `cargo test`]`),
+/// because [`ChatMessage::text`] leaves them out and a result with no command
+/// in front of it says little. A tool result is cut to the head and tail a
+/// result outside the recent window is carried at anyway ([`prune_excerpt`]):
+/// the summarizer is billed for every character and the middle of a build log
+/// is not what a progress note is made of.
+fn render(span: &[ChatMessage]) -> String {
+    let mut out = String::new();
+    for message in span {
+        out.push_str(match message.role {
+            Role::System => "system: ",
+            Role::User => "user: ",
+            Role::Assistant => "assistant: ",
+            Role::Tool => "tool: ",
+        });
+        for block in &message.content {
+            match block {
+                ContentBlock::Text(text) => out.push_str(&text.text),
+                ContentBlock::ToolResult(result) => match prune_excerpt(&result.content) {
+                    Some(short) => out.push_str(&short),
+                    None => out.push_str(&result.content),
+                },
+                ContentBlock::ToolUse(call) => {
+                    let subject = call_subject(call).unwrap_or_default();
+                    out.push_str(&format!("[{}{subject}]", call.function.name));
+                }
+                ContentBlock::Image(_) | ContentBlock::Thinking(_) => {}
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `text` in pieces of at most `max_bytes`, cut on character boundaries.
+/// Never empty: an empty transcript is one empty piece.
+fn chunks(text: &str, max_bytes: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while rest.len() > max_bytes {
+        let mut cut = max_bytes;
+        while cut > 0 && !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            // A limit smaller than one character: take that character whole.
+            cut = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        let (piece, tail) = rest.split_at(cut);
+        pieces.push(piece);
+        rest = tail;
+    }
+    if !rest.is_empty() || pieces.is_empty() {
+        pieces.push(rest);
+    }
+    pieces
+}
+
+/// Summarize `span`, in one call when it fits
+/// [`Budget::summary_chunk_chars`] and as a rolling summary when it does not:
+/// each further chunk is summarized together with the summary of everything
+/// before it, so a span of any size is fully represented.
+///
+/// The window a pass is told about can be wrong (it is often a guess from the
+/// model's name), so when the summarizer itself answers that the prompt is too
+/// long the chunks are halved and the summary starts again, up to
+/// [`SUMMARY_SHRINKS`] times.
 async fn summarize_span(
     span: &[ChatMessage],
-    client: &Arc<dyn LlmProvider>,
-    model: &str,
+    pass: &Pass<'_>,
     usage: &mut CompactUsage,
-    report: &(dyn Fn(u32, u32) + Sync),
 ) -> Result<String> {
-    // Render each message and pack into ~20k-char chunks, splitting oversized
-    // messages at char boundaries.
-    let mut chunks: Vec<String> = vec![String::new()];
-    for msg in span {
-        let role = match msg.role {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-        };
-        let rendered = format!("{role}: {}\n", msg.text());
-        let mut rest = rendered.as_str();
-        while !rest.is_empty() {
-            let chunk = chunks.last_mut().expect("at least one chunk");
-            let room = COMPACT_CHUNK_CHARS.saturating_sub(chunk.len());
-            if rest.len() <= room {
-                chunk.push_str(rest);
-                break;
+    let transcript = render(span);
+    let mut chunk_chars = pass.budget.summary_chunk_chars();
+    let mut shrinks = 0;
+    loop {
+        match summarize_chunks(&transcript, chunk_chars, pass, usage).await {
+            Err(err) if shrinks < SUMMARY_SHRINKS && error_is_context_overflow(&err) => {
+                shrinks += 1;
+                chunk_chars /= 2;
             }
-            if room == 0 {
-                chunks.push(String::new());
-                continue;
-            }
-            let mut cut = room;
-            while cut > 0 && !rest.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            if cut == 0 {
-                chunks.push(String::new());
-                continue;
-            }
-            chunk.push_str(&rest[..cut]);
-            rest = &rest[cut..];
-            chunks.push(String::new());
+            done => return done,
         }
     }
+}
 
+/// One rolling summary of `transcript` in chunks of `chunk_chars`.
+async fn summarize_chunks(
+    transcript: &str,
+    chunk_chars: usize,
+    pass: &Pass<'_>,
+    usage: &mut CompactUsage,
+) -> Result<String> {
+    let chunks = chunks(transcript, chunk_chars);
     let total = chunks.len() as u32;
-    report(0, total.max(1));
+    (pass.report)(0, total);
     let mut summary: Option<String> = None;
     for (index, chunk) in chunks.iter().enumerate() {
         let blob = match &summary {
-            None => chunk.clone(),
+            None => chunk.to_string(),
             Some(prev) => format!(
                 "[Progress summary of the transcript so far]\n{prev}\n\n\
                  [Transcript continues]\n{chunk}"
             ),
         };
-        summary = Some(summarize_transcript(&blob, client, model, usage).await?);
-        report(index as u32 + 1, total.max(1));
+        summary = Some(summarize_transcript(&blob, pass, usage).await?);
+        (pass.report)(index as u32 + 1, total);
     }
     summary.ok_or_else(|| anyhow::anyhow!("nothing to summarize"))
 }
 
-/// Summarize a transcript blob into a terse progress note via the model.
-/// Deltas are not forwarded to any UI; the token counts the backend reports
-/// are folded into `usage` so the caller can bill them.
+/// Summarize a transcript blob into a terse progress note via the model,
+/// trying again up to [`SUMMARY_RETRIES`] times when the provider fails in a
+/// way it classifies as transient. The token counts the backend reports are
+/// folded into `usage` so the caller can bill them.
+///
+/// Only a typed [`ProviderError`] is retried. An empty summary or a stream
+/// that went silent for [`SUMMARY_IDLE_TIMEOUT`] is not: the first is the
+/// model's answer, and waiting out the second four times would park a run for
+/// eight minutes inside a pass that has a fallback.
 async fn summarize_transcript(
     blob: &str,
-    client: &Arc<dyn LlmProvider>,
-    model: &str,
+    pass: &Pass<'_>,
     usage: &mut CompactUsage,
 ) -> Result<String> {
+    let mut attempt = 0;
+    loop {
+        let err = match summarize_once(blob, pass, usage).await {
+            Ok(summary) => return Ok(summary),
+            Err(err) => err,
+        };
+        let transient = err
+            .downcast_ref::<ProviderError>()
+            .is_some_and(ProviderError::is_transient);
+        if !transient || attempt >= SUMMARY_RETRIES {
+            return Err(err);
+        }
+        let stated = err.downcast_ref::<RetryAfter>().map(|hint| hint.0);
+        let (base_secs, max_secs) = pass.backoff;
+        tokio::time::sleep(retry_delay(attempt, base_secs, max_secs, stated)).await;
+        attempt += 1;
+    }
+}
+
+/// One summary call. Deltas are not forwarded to any UI.
+async fn summarize_once(blob: &str, pass: &Pass<'_>, usage: &mut CompactUsage) -> Result<String> {
     let request = ChatRequest {
-        model: model.to_string(),
+        model: pass.model.to_string(),
         messages: vec![
             ChatMessage::system(
                 "Summarize the following Wizard agent transcript into a compact progress \
@@ -1323,7 +1644,8 @@ async fn summarize_transcript(
         }),
     };
 
-    let mut stream = client
+    let mut stream = pass
+        .client
         .chat_stream(request)
         .await
         .context("starting compaction summary")?;
@@ -1431,6 +1753,36 @@ mod tests {
             window: Some(WINDOW),
             byte_threshold: 48_000,
         }
+    }
+
+    /// A pass with no backoff, no todo list and no refused prompt.
+    fn pass<'a>(
+        anchor: Anchor,
+        budget: Budget,
+        client: &'a Arc<dyn LlmProvider>,
+        model: &'a str,
+    ) -> Pass<'a> {
+        Pass {
+            anchor,
+            budget,
+            client,
+            model,
+            backoff: (0, 0),
+            pinned: None,
+            todos: None,
+            refused: None,
+            report: &|_, _| {},
+        }
+    }
+
+    async fn compact(
+        history: &mut Vec<ChatMessage>,
+        anchor: Anchor,
+        budget: Budget,
+        client: &Arc<dyn LlmProvider>,
+        model: &str,
+    ) -> Compacted {
+        super::compact(history, pass(anchor, budget, client, model)).await
     }
 
     /// A history of `count` user messages of `tokens` each, behind a system
@@ -1549,8 +1901,8 @@ mod tests {
         )
         .await;
 
-        // One call per chunk of span; the span here is far past
-        // `COMPACT_CHUNK_CHARS`, so the count is what the rolling pass made.
+        // One call per chunk of span; the span here is past half the window,
+        // so the count is what the rolling pass made.
         let calls = compacted.usage.prompt / STUB_PROMPT;
         assert!(calls >= 2, "a large span is summarized in chunks: {calls}");
         assert_eq!(compacted.usage.completion, calls * STUB_COMPLETION);
@@ -2475,5 +2827,504 @@ mod tests {
             measure(&history, None, None, 48_000).level,
             PressureLevel::Critical
         );
+    }
+
+    /// Provider that records every summary request and answers from a script:
+    /// `Err(status)` fails the call, `Ok(())` summarizes. Requests over
+    /// `limit` characters are refused as a context overflow.
+    struct Counting {
+        script: std::sync::Mutex<std::collections::VecDeque<Result<(), u16>>>,
+        limit: usize,
+        seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Counting {
+        fn new(limit: usize, script: Vec<Result<(), u16>>) -> Arc<Self> {
+            Arc::new(Self {
+                script: std::sync::Mutex::new(script.into()),
+                limit,
+                seen: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for Counting {
+        async fn health(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn supports_native_tools(&self, _model: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn list_models(&self) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
+            let blob = request.messages[1].text();
+            let size = blob.len();
+            self.seen.lock().unwrap().push(blob);
+            if size > self.limit {
+                return Err(ProviderError::http(400, "prompt is too long").into());
+            }
+            if let Some(Err(status)) = self.script.lock().unwrap().pop_front() {
+                return Err(ProviderError::http(status, "scripted failure").into());
+            }
+            let chunk = ChatChunk {
+                message: Some(ChatMessage::assistant("a terse note")),
+                images: Vec::new(),
+                thinking: false,
+                done: true,
+                done_reason: None,
+                eval_count: None,
+                prompt_eval_count: None,
+                cache: CacheTokens::NONE,
+                reasoning_eval_count: None,
+                billed_ticks: None,
+            };
+            Ok(Box::pin(futures_util::stream::once(
+                async move { Ok(chunk) },
+            )))
+        }
+
+        fn label(&self) -> String {
+            "counting".to_string()
+        }
+    }
+
+    /// The history a few steps of parallel calls leave: `per` results of
+    /// `chars` characters on one tool message per step, behind a request.
+    fn batches(steps: usize, per: usize, chars: usize) -> Vec<ChatMessage> {
+        let mut history = vec![
+            ChatMessage::system("you are wizard"),
+            ChatMessage::user("do it"),
+        ];
+        for step in 0..steps {
+            let mut assistant = ChatMessage::assistant("");
+            let mut results = Vec::new();
+            for part in 0..per {
+                let call = ToolCall::new(
+                    "execute",
+                    json!({ "command": format!("make s{step}p{part}") }),
+                );
+                results.push(ContentBlock::tool_result(
+                    &call.id,
+                    "execute",
+                    "x".repeat(chars),
+                ));
+                assistant.push_tool_call(call);
+            }
+            history.push(assistant);
+            history.push(ChatMessage::new(Role::Tool, results));
+        }
+        history
+    }
+
+    /// A working history with a real request in front of it.
+    fn requested(request: &str, steps: usize, chars: usize) -> Vec<ChatMessage> {
+        let mut history =
+            worked_history(steps, &|step| format!("step {step} {}", "x".repeat(chars)));
+        history.insert(1, ChatMessage::user(request));
+        history
+    }
+
+    fn block_texts(note: &ChatMessage) -> Vec<&str> {
+        note.content
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .collect()
+    }
+
+    /// Item 15: the span of a full 128k window is one summary call, where
+    /// 20,000-character chunks made it a couple of dozen.
+    #[tokio::test]
+    async fn a_span_that_fits_half_the_window_is_one_call() {
+        let provider = Counting::new(usize::MAX, Vec::new());
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let budget = Budget {
+            window: Some(128_000),
+            byte_threshold: 48_000,
+        };
+        // Five steps of four 28k results: 140k tokens in eleven messages, the
+        // shape that took 23 calls.
+        let mut history = batches(5, 4, 28_000);
+
+        let compacted = compact(&mut history, Anchor::Conversation, budget, &client, "m").await;
+
+        assert_eq!(compacted.outcome, CompactOutcome::Summarized(9));
+        assert_eq!(provider.calls(), 1);
+        let seen = provider.seen.lock().unwrap();
+        assert!(
+            seen[0].contains("[execute `make s0p0`]"),
+            "the summarizer is shown the calls, not only their output"
+        );
+        assert!(
+            seen[0].len() < 16 * (PRUNE_RESULT_MAX_CHARS + 200),
+            "and each result at its head and tail, not whole: {}",
+            seen[0].len()
+        );
+    }
+
+    /// A span larger than one call is still summarized whole, as a rolling
+    /// summary, and the bar is told how many calls that is.
+    #[tokio::test]
+    async fn a_span_larger_than_one_call_rolls() {
+        let provider = Counting::new(usize::MAX, Vec::new());
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let budget = Budget {
+            window: Some(10_000),
+            byte_threshold: 48_000,
+        };
+        let mut history = requested("do it", 20, 6_000);
+        let reports = std::sync::Mutex::new(Vec::new());
+        let report = |done: u32, total: u32| reports.lock().unwrap().push((done, total));
+
+        let compacted = super::compact(
+            &mut history,
+            Pass {
+                report: &report,
+                ..pass(Anchor::Conversation, budget, &client, "m")
+            },
+        )
+        .await;
+
+        assert!(matches!(compacted.outcome, CompactOutcome::Summarized(_)));
+        let calls = provider.calls();
+        assert!(calls > 1, "{calls}");
+        let seen = provider.seen.lock().unwrap();
+        assert!(seen[1].starts_with("[Progress summary of the transcript so far]\na terse note"));
+        let reports = reports.lock().unwrap();
+        assert_eq!(reports.first(), Some(&(0, calls as u32)));
+        assert_eq!(reports.last(), Some(&(calls as u32, calls as u32)));
+    }
+
+    /// The window a pass is told about can be wrong. When the summarizer
+    /// itself says the prompt is too long, the chunks are halved and the
+    /// summary starts again, a bounded number of times.
+    #[tokio::test]
+    async fn a_summary_refused_as_too_long_is_retried_in_smaller_chunks() {
+        let budget = Budget {
+            window: Some(128_000),
+            byte_threshold: 48_000,
+        };
+        // The span renders to about 131k characters; the summarizer takes 100k.
+        let provider = Counting::new(100_000, Vec::new());
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let mut history = batches(5, 4, 28_000);
+        let compacted = compact(&mut history, Anchor::Conversation, budget, &client, "m").await;
+        assert!(
+            matches!(compacted.outcome, CompactOutcome::Summarized(_)),
+            "{:?}",
+            compacted.outcome
+        );
+        assert!(
+            provider
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|blob| blob.len() > 100_000)
+        );
+
+        // A summarizer that takes nothing ends the pass after three sizes.
+        let provider = Counting::new(10, Vec::new());
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        let mut history = batches(5, 4, 28_000);
+        let compacted = compact(&mut history, Anchor::Conversation, budget, &client, "m").await;
+        assert!(matches!(
+            compacted.outcome,
+            CompactOutcome::Truncated { .. }
+        ));
+        assert_eq!(provider.calls(), 1 + SUMMARY_SHRINKS as usize);
+    }
+
+    /// A 429 or a 500 on the summary call is tried again. A 400 is not, and
+    /// neither is a reply with nothing in it.
+    #[tokio::test]
+    async fn a_summary_is_retried_only_when_a_retry_can_help() {
+        let run = |script: Vec<Result<(), u16>>| async move {
+            let provider = Counting::new(usize::MAX, script);
+            let client: Arc<dyn LlmProvider> = provider.clone();
+            let mut history = requested("do it", 12, 2_000);
+            let compacted =
+                compact(&mut history, Anchor::Conversation, budget(), &client, "m").await;
+            (compacted, provider.calls(), history)
+        };
+
+        let (compacted, calls, _) = run(vec![Err(429), Err(500), Ok(())]).await;
+        assert!(matches!(compacted.outcome, CompactOutcome::Summarized(_)));
+        assert_eq!(calls, 3);
+
+        let (compacted, calls, _) = run(vec![Err(400)]).await;
+        assert!(matches!(
+            compacted.outcome,
+            CompactOutcome::Truncated { .. }
+        ));
+        assert_eq!(calls, 1, "a bad request is not retried");
+
+        let (compacted, calls, history) = run(vec![Err(503); 10]).await;
+        assert_eq!(calls, 1 + SUMMARY_RETRIES as usize);
+        let CompactOutcome::Truncated { count, .. } = compacted.outcome else {
+            panic!("{:?}", compacted.outcome);
+        };
+        // The span is gone, and the note that replaced it says so.
+        let note = compacted
+            .note
+            .expect("a failed summary still leaves a note");
+        assert_eq!(history[1].text(), note.text());
+        assert!(note.text().starts_with(COMPACT_SUMMARY_HEADING));
+        assert!(
+            note.text()
+                .contains(&format!("{count} earlier messages were dropped")),
+            "{}",
+            note.text()
+        );
+        assert!(note.text().contains("scripted failure"), "{}", note.text());
+        assert!(note.text().contains("do it"), "the request is still there");
+    }
+
+    /// What a note keeps besides the summary: the first user message always,
+    /// then the newest that fit, with a mark where some did not; each block
+    /// carried into the next note as it stands.
+    #[test]
+    fn a_note_repeats_what_the_user_said_within_a_budget() {
+        let text = |blocks: &[ContentBlock]| -> Vec<String> {
+            blocks
+                .iter()
+                .filter_map(ContentBlock::as_text)
+                .map(str::to_string)
+                .collect()
+        };
+        let span = vec![
+            ChatMessage::user("the task: never touch protected.txt"),
+            ChatMessage::assistant("on it"),
+            ChatMessage::user(format!("Tool result for `execute`:\n{}", "o".repeat(900))),
+            ChatMessage::user("b".repeat(300)),
+            ChatMessage::user("the mission"),
+            ChatMessage::user("c".repeat(300)),
+            ChatMessage::user("also keep the API stable"),
+            ChatMessage::user("also keep the API stable"),
+        ];
+        let blocks = text(&carried(&span, Some("the mission"), 600, None));
+        assert_eq!(
+            blocks,
+            [
+                format!("{REQUEST_TAG}the task: never touch protected.txt"),
+                REQUESTS_LEFT_OUT.to_string(),
+                format!("{REQUEST_TAG}{}", "c".repeat(300)),
+                format!("{REQUEST_TAG}also keep the API stable"),
+            ],
+            "first, a mark for the gap, then the newest that fit; no tool output, no repeat, \
+             not the pinned mission"
+        );
+
+        // The next pass reads them back off the note and adds what is new.
+        let mut note_blocks = vec![ContentBlock::text(format!(
+            "{COMPACT_SUMMARY_HEADING}\nsummary"
+        ))];
+        note_blocks.extend(carried(&span, None, 600, Some("▸ port it")));
+        let next = vec![
+            ChatMessage::new(Role::System, note_blocks),
+            ChatMessage::user("one more thing"),
+        ];
+        let blocks = text(&carried(&next, None, 600, None));
+        assert_eq!(
+            blocks[0],
+            format!("{REQUEST_TAG}the task: never touch protected.txt")
+        );
+        assert_eq!(blocks[1], REQUESTS_LEFT_OUT);
+        assert_eq!(
+            blocks[blocks.len() - 2],
+            format!("{REQUEST_TAG}one more thing")
+        );
+        assert_eq!(
+            blocks[blocks.len() - 1],
+            format!("{TODO_TAG}▸ port it"),
+            "with no list of the owner's, the one the last note carried stands"
+        );
+        let fresh = text(&carried(&next, None, 600, Some("✓ port it")));
+        assert_eq!(fresh.last().unwrap(), &format!("{TODO_TAG}✓ port it"));
+    }
+
+    /// One pasted log must not fill the new context: it is cut to its head
+    /// and tail, and the cut says how long the message was.
+    #[test]
+    fn a_huge_user_message_is_cut_to_half_the_budget() {
+        let paste = format!("HEAD {} TAIL", "é".repeat(50_000));
+        let span = vec![ChatMessage::user(paste.clone())];
+        let blocks = carried(&span, None, 4_000, None);
+        let kept = blocks[0]
+            .as_text()
+            .unwrap()
+            .strip_prefix(REQUEST_TAG)
+            .unwrap();
+        assert_eq!(kept.chars().count(), 2_000);
+        assert!(kept.starts_with("HEAD ") && kept.ends_with(" TAIL"));
+        assert!(
+            kept.contains(&format!(
+                "This message was {} characters long",
+                paste.chars().count()
+            )),
+            "{kept}"
+        );
+        // Carried again under the same budget, it is left as it is.
+        let again = carried(
+            &[ChatMessage::new(
+                Role::System,
+                vec![
+                    ContentBlock::text(format!("{COMPACT_SUMMARY_HEADING}\ns")),
+                    blocks[0].clone(),
+                ],
+            )],
+            None,
+            4_000,
+            None,
+        );
+        assert_eq!(again[0].as_text(), blocks[0].as_text());
+    }
+
+    /// A history of a few messages can be a full window: four parallel reads
+    /// are one message. It used to be left alone for having ten messages or
+    /// fewer, whatever its size.
+    #[tokio::test]
+    async fn a_short_history_over_the_budget_is_still_cut() {
+        let mut history = requested("do it", 4, 60_000);
+        assert!(history.len() <= KEEP_RECENT);
+        let before = crate::llm::estimate_history_tokens(&history);
+        let compacted = compact(
+            &mut history,
+            Anchor::Conversation,
+            budget(),
+            &stub(),
+            "model",
+        )
+        .await;
+        assert!(
+            matches!(compacted.outcome, CompactOutcome::Summarized(_)),
+            "{:?}",
+            compacted.outcome
+        );
+        assert!(crate::llm::estimate_history_tokens(&history) < before * 2 / 3);
+        assert_eq!(
+            history[2].role,
+            Role::Assistant,
+            "the tail opens on the call"
+        );
+        assert_eq!(history[3].role, Role::Tool, "with its result behind it");
+    }
+
+    /// A pass that answers a refused prompt aims for half of what was refused
+    /// and, when the tail is one batch of large results that no cut by message
+    /// can shrink, cuts those results. Every result keeps its call.
+    #[tokio::test]
+    async fn a_refused_pass_cuts_into_the_newest_results() {
+        let mut assistant = ChatMessage::assistant("");
+        let mut results = Vec::new();
+        for part in 0..4 {
+            let call = ToolCall::new("read_file", json!({ "path": format!("f{part}.rs") }));
+            results.push(ContentBlock::tool_result(
+                &call.id,
+                "read_file",
+                "y".repeat(29_000),
+            ));
+            assistant.push_tool_call(call);
+        }
+        let mut history = vec![
+            ChatMessage::system("you are wizard"),
+            ChatMessage::user("read them"),
+            assistant,
+            ChatMessage::new(Role::Tool, results),
+        ];
+        let before = crate::llm::estimate_history_tokens(&history);
+        let client = stub();
+
+        // Not refused: the newest results are left whole.
+        let mut untouched = history.clone();
+        compact(&mut untouched, Anchor::Conversation, budget(), &client, "m").await;
+        assert!(untouched[3].text().len() >= 4 * 29_000);
+
+        let compacted = super::compact(
+            &mut history,
+            Pass {
+                refused: Some(before),
+                ..pass(Anchor::Conversation, budget(), &client, "m")
+            },
+        )
+        .await;
+
+        assert_ne!(compacted.outcome, CompactOutcome::Nothing);
+        let after = crate::llm::estimate_history_tokens(&history);
+        assert!(after <= before / 2 + 1_000, "{before} -> {after}");
+        let calls = history
+            .iter()
+            .flat_map(ChatMessage::tool_calls)
+            .map(|call| call.id.clone())
+            .collect::<Vec<_>>();
+        let answered = history
+            .iter()
+            .flat_map(ChatMessage::tool_results)
+            .map(|result| result.tool_use_id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(calls, answered, "every call still has its result");
+        assert!(
+            history
+                .iter()
+                .any(|m| m.text().contains(PRUNE_OMISSION_MARKER))
+        );
+
+        // A second refusal of the smaller prompt halves it again.
+        let compacted = super::compact(
+            &mut history,
+            Pass {
+                refused: Some(after),
+                ..pass(Anchor::Conversation, budget(), &client, "m")
+            },
+        )
+        .await;
+        assert_ne!(compacted.outcome, CompactOutcome::Nothing);
+        assert!(crate::llm::estimate_history_tokens(&history) < after);
+    }
+
+    /// The whole note, as the model reads it after a pass.
+    #[tokio::test]
+    async fn a_note_is_the_summary_then_the_request_then_the_todo_list() {
+        let client = stub();
+        let mut history = requested("port the parser; never touch protected.txt", 12, 2_000);
+        let compacted = super::compact(
+            &mut history,
+            Pass {
+                todos: Some("▸ port the lexer\n☐ write the report".to_string()),
+                ..pass(Anchor::Conversation, budget(), &client, "m")
+            },
+        )
+        .await;
+        let note = compacted.note.expect("a note");
+        assert_eq!(
+            block_texts(&note),
+            [
+                "[Compacted progress summary]\neverything so far",
+                "\n\n[User message, word for word]\nport the parser; never touch protected.txt",
+                "\n\n[Todo list when this note was written]\n▸ port the lexer\n☐ write the report",
+            ]
+        );
+        assert_eq!(
+            note_summary(&note),
+            Some("[Compacted progress summary]\neverything so far")
+        );
+        assert_eq!(note_summary(&ChatMessage::user("hello")), None);
+    }
+
+    #[test]
+    fn chunks_cut_on_character_boundaries_and_are_never_empty() {
+        assert_eq!(chunks("", 10), [""]);
+        assert_eq!(chunks("abcdef", 4), ["abcd", "ef"]);
+        assert_eq!(chunks("ééé", 3), ["é", "é", "é"]);
+        assert_eq!(chunks("ééé", 1), ["é", "é", "é"]);
     }
 }
