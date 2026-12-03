@@ -63,6 +63,12 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             ),
         ]));
     }
+    for row in agent_core::subagents::lines(&app.subagents, cols.saturating_sub(INDENT)) {
+        bottom.push(Line::new(vec![
+            plain(" ".repeat(INDENT)),
+            span(row, style::dim()),
+        ]));
+    }
     for (i, q) in app.queue.iter().enumerate().take(crate::app::QUEUE_SHOWN) {
         let lead = if i == 0 { "↳ " } else { "  " };
         bottom.push(

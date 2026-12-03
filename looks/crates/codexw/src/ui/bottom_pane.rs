@@ -77,10 +77,7 @@ impl BottomPane {
     }
 
     fn subagent_rows(&self, width: u16) -> Vec<String> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        agent_core::subagents::rows(&self.subagents, now, (width as usize).saturating_sub(2))
+        agent_core::subagents::lines(&self.subagents, (width as usize).saturating_sub(2))
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {

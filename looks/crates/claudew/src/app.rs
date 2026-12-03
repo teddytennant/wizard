@@ -299,7 +299,7 @@ pub struct App {
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
     pub todos: Vec<Todo>,
-    subagents: Vec<agent_core::Subagent>,
+    pub subagents: Vec<agent_core::Subagent>,
     /// Keeps what was being typed from answering a permission prompt that opens under it.
     pub quiet: agent_core::quiet::Quiet,
     pub show_todos: bool,
@@ -1142,13 +1142,8 @@ impl App {
                 }
                 self.no_session = true;
             }
-            Event::Subagents(runs) => {
-                for text in agent_core::subagents::changes(&self.subagents, &runs) {
-                    let level = NoticeLevel::Info;
-                    self.blocks.push(Block::Notice { level, text });
-                }
-                self.subagents = runs;
-            }
+            // drawn above the prompt, not in the transcript
+            Event::Subagents(runs) => self.subagents = runs,
             Event::Steered { text, read } => self.blocks.push(Block::Notice {
                 level: NoticeLevel::Info,
                 text: agent_core::subagents::steer_note(&text, read),

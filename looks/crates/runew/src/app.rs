@@ -362,7 +362,7 @@ pub struct App {
     pub payout: Option<Payout>,
     pub calls: HashMap<String, ToolCall>,
     pub todos: Vec<Todo>,
-    subagents: Vec<agent_core::Subagent>,
+    pub subagents: Vec<agent_core::Subagent>,
     pub usage: Usage,
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
@@ -940,12 +940,8 @@ impl App {
             Event::Usage(u) => self.on_usage(u),
             Event::TurnEnd(stop) => self.end_turn(stop),
             Event::Notice { level, text } => self.on_notice(level, text),
-            Event::Subagents(runs) => {
-                for line in agent_core::subagents::changes(&self.subagents, &runs) {
-                    self.on_notice(NoticeLevel::Info, line);
-                }
-                self.subagents = runs;
-            }
+            // drawn above the composer, not in the transcript
+            Event::Subagents(runs) => self.subagents = runs,
             Event::Steered { text, read } => self.on_notice(
                 NoticeLevel::Info,
                 agent_core::subagents::steer_note(&text, read),

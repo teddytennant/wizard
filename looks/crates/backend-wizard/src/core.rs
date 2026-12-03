@@ -581,7 +581,7 @@ impl Core {
 
     /// Whether a subagent row is still changing; see [`Event::Subagents`].
     pub fn subagents_live(&self) -> bool {
-        agent_core::subagents::live(&self.subagents, wire::now())
+        agent_core::subagents::live(&self.subagents, agent_core::subagents::now())
     }
 
     /// The subagent rows again, so the looks redraw their clocks.

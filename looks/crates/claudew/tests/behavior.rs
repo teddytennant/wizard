@@ -1333,3 +1333,17 @@ fn config_is_answered_here_like_settings() {
     assert!(hn.sent().is_empty());
     assert!(hn.render().plain().contains("no settings view"));
 }
+
+/// Each subagent run has a live row above the prompt: its name, what it is doing and for how
+/// long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_prompt() {
+    let mut hn = Harness::new("turn-120x40.jsonl", 120, 40);
+    hn.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = hn.render().plain();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    hn.event(Event::Subagents(Vec::new()));
+    assert!(!hn.render().plain().contains("worker ·"));
+}

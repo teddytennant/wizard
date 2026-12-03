@@ -1190,3 +1190,18 @@ fn the_ok_and_confirm_buttons_take_clicks() {
     assert_eq!(h.app.toasts.current().unwrap().message, "done");
     assert!(!h.app.dialogs.is_open());
 }
+
+/// Each subagent run has a live row above the composer: its name, what it is doing and for
+/// how long, then how it ended. The rows go when the runs do.
+#[test]
+fn subagents_have_live_rows_above_the_composer() {
+    let mut h = Harness::new(120, 36);
+    session(&mut h);
+    h.event(Event::Subagents(agent_core::subagents::sample()));
+    let text = h.text();
+    for row in agent_core::subagents::SAMPLE_ROWS {
+        assert!(text.contains(row), "{row} is missing from:\n{text}");
+    }
+    h.event(Event::Subagents(Vec::new()));
+    assert!(!h.text().contains("worker ·"));
+}

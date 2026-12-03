@@ -119,8 +119,6 @@ pub struct Todo {
 /// One subagent run, as the backend reports it. [`subagents::rows`] words it for the screen.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Subagent {
-    /// Tells one run from another between two [`Event::Subagents`].
-    pub id: u64,
     pub name: String,
     /// What it is doing now: the tool it runs, or `thinking`.
     pub activity: String,

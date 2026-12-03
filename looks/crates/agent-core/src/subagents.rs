@@ -1,5 +1,7 @@
-//! Subagent runs as the rows every look draws: who is running, what it is doing, for how
-//! long, and how it ended. One place for the wording, so the looks only pick a spot and a color.
+//! Subagent runs as the rows every look draws above its composer: who is running, what it is
+//! doing, for how long, and how it ended. One place for the wording, so a look only picks a
+//! spot and a color: it keeps the newest [`Event::Subagents`](crate::Event) and paints
+//! [`lines`] of it, one per row.
 
 use crate::Subagent;
 
@@ -24,26 +26,48 @@ pub fn rows(runs: &[Subagent], now: u64, width: usize) -> Vec<String> {
     rows.into_iter().map(|row| clip(&row, width)).collect()
 }
 
+/// [`rows`] by the wall clock, which is what wizard stamps a run with.
+pub fn lines(runs: &[Subagent], width: usize) -> Vec<String> {
+    rows(runs, now(), width)
+}
+
+/// Unix seconds.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Two runs for a look's tests to draw: a worker 65 seconds into a command, and a background
+/// reviewer that has just failed. Their rows are [`SAMPLE_ROWS`], but for the worker's seconds.
+pub fn sample() -> Vec<Subagent> {
+    let now = now();
+    let run = |name: &str, activity: &str, ago: u64| Subagent {
+        name: name.into(),
+        activity: activity.into(),
+        started: now - ago,
+        ..Default::default()
+    };
+    vec![
+        run("worker", "execute: cargo test", 65),
+        Subagent {
+            background: true,
+            ended: Some(now),
+            failed: Some("401 Unauthorized".into()),
+            ..run("reviewer", "thinking", 3)
+        },
+    ]
+}
+
+pub const SAMPLE_ROWS: [&str; 2] = [
+    "worker · execute: cargo test · 1:0",
+    "reviewer (background) · failed after 0:03: 401 Unauthorized",
+];
+
 /// Whether [`rows`] can change by itself as time passes, so a look has to keep redrawing.
 pub fn live(runs: &[Subagent], now: u64) -> bool {
     runs.iter()
         .any(|run| run.ended.is_none_or(|at| at + SHOW_ENDED_SECS > now))
-}
-
-/// What happened between two lists, one line per run that started or ended, for a look
-/// with no place for live rows: it says these in its transcript.
-pub fn changes(before: &[Subagent], after: &[Subagent]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for run in after {
-        let was = before.iter().find(|old| old.id == run.id);
-        match (was, run.ended) {
-            (None, None) => lines.push(format!("{} started", name(run))),
-            (Some(old), Some(at)) if old.ended.is_none() => lines.push(row(run, at)),
-            (None, Some(at)) => lines.push(row(run, at)),
-            _ => {}
-        }
-    }
-    lines
 }
 
 fn name(run: &Subagent) -> String {
@@ -144,41 +168,6 @@ mod tests {
         assert_eq!(got.len(), MAX_ROWS);
         assert_eq!(got[2], "and 3 more subagents");
         assert_eq!(rows(&runs[..1], 10, 12), ["worker · th…"]);
-    }
-
-    #[test]
-    fn changes_say_each_start_and_each_end_once() {
-        let a = Subagent {
-            id: 1,
-            ..run("worker", "thinking", 100)
-        };
-        let b = Subagent {
-            id: 2,
-            background: true,
-            ..run("reviewer", "thinking", 100)
-        };
-        let both = [a.clone(), b.clone()];
-        assert_eq!(
-            changes(&[], &both),
-            ["worker started", "reviewer (background) started"]
-        );
-        assert!(
-            changes(&both, &both).is_empty(),
-            "a repeated list says nothing"
-        );
-        let ended = [
-            a,
-            Subagent {
-                ended: Some(105),
-                failed: Some("killed".into()),
-                ..b
-            },
-        ];
-        assert_eq!(
-            changes(&both, &ended),
-            ["reviewer (background) · failed after 0:05: killed"]
-        );
-        assert!(changes(&ended, &ended).is_empty());
     }
 
     #[test]

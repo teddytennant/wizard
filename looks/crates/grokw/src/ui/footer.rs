@@ -281,9 +281,16 @@ pub fn draw_strips(buf: &mut Buffer, app: &mut App, lay: &Layout) {
     }
 }
 
-fn draw_dock(buf: &mut Buffer, app: &App, y0: u16, _h: u16, lay: &Layout) {
+fn draw_dock(buf: &mut Buffer, app: &App, mut y0: u16, _h: u16, lay: &Layout) {
     let th = &app.theme;
+    for row in subagent_rows(app) {
+        put(buf, lay.hpad + 1, y0, &row, st(th.gray));
+        y0 += 1;
+    }
     let n = app.queue.len();
+    if n == 0 {
+        return;
+    }
     let x = lay.hpad + 1;
     let right = lay.w.saturating_sub(lay.hpad);
     let nx = put(buf, x, y0, "▾ ", st(th.gray));
@@ -373,11 +380,15 @@ pub fn draw_todo(buf: &mut Buffer, app: &App, lay: &Layout) {
 }
 
 pub fn dock_rows(app: &App) -> u16 {
-    if app.queue.is_empty() {
-        0
-    } else {
-        1 + app.queue.len().min(3) as u16
-    }
+    let queue = match app.queue.len() {
+        0 => 0,
+        n => 1 + n.min(3) as u16,
+    };
+    subagent_rows(app).len() as u16 + queue
+}
+
+fn subagent_rows(app: &App) -> Vec<String> {
+    agent_core::subagents::lines(&app.tr.subagents, app.size.0.saturating_sub(6) as usize)
 }
 
 pub fn banner_text(app: &App) -> Option<()> {

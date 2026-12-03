@@ -170,14 +170,7 @@ impl Transcript {
                 }
             }
             Event::Todos(t) => self.todos = t.clone(),
-            Event::Subagents(runs) => {
-                for line in crate::subagents::changes(&self.subagents, runs) {
-                    let mut m = Message::new(Role::Notice(NoticeLevel::Info), "");
-                    m.parts.push(Part::Text(line));
-                    self.messages.push(m);
-                }
-                self.subagents = runs.clone();
-            }
+            Event::Subagents(runs) => self.subagents = runs.clone(),
             Event::Steered { text, read } => {
                 let mut m = Message::new(Role::Notice(NoticeLevel::Info), "");
                 m.parts

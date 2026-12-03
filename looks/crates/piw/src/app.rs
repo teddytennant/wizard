@@ -997,7 +997,7 @@ impl App {
                 self.sync_items();
             }
             Event::Todos(_) | Event::Permission(_) | Event::RewindPreview(_) => {}
-            // said in the transcript: when a subagent starts and ends, when a steer is read
+            // subagent rows are drawn in the dock; a steer is said in the transcript
             Event::Subagents(_) | Event::Steered { .. } => {
                 self.transcript.apply(&ev);
                 self.sync_items();
