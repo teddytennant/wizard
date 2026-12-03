@@ -682,10 +682,15 @@ mod tests {
         assert!(notice.contains("the server asked for 2s"), "{notice}");
         assert!(!notice.contains("server-stated"), "{notice}");
         // One short line: the status, not the response body or the error chain.
-        assert!(
-            notice.starts_with("LLM unavailable (HTTP 429); sleeping 5."),
-            "{notice}"
-        );
+        // The sleep is the 5s ladder plus up to a second of random jitter, so
+        // one draw in twenty prints as "6.0s": a range, not "5." (it failed
+        // that way about once in twenty runs).
+        let slept: f64 = notice
+            .strip_prefix("LLM unavailable (HTTP 429); sleeping ")
+            .and_then(|rest| rest.split_once('s'))
+            .and_then(|(secs, _)| secs.parse().ok())
+            .unwrap_or_else(|| panic!("{notice}"));
+        assert!((5.0..=6.0).contains(&slept), "{notice}");
         assert!(
             notice.ends_with("s (the server asked for 2s) then retrying (attempt 1)"),
             "{notice}"
