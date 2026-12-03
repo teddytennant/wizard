@@ -622,6 +622,7 @@ pub(crate) async fn wait_awake(
     tick: Duration,
     shutdown: &AtomicBool,
 ) -> Wake {
+    let _timed = crate::logging::timing::scope(crate::logging::timing::Kind::Backoff, "");
     let until = Instant::now() + total;
     loop {
         let now = Instant::now();

@@ -299,6 +299,7 @@ impl Gates {
     async fn run_one(&self, command: &str, budget: Duration) -> GateOutcome {
         let mut process = crate::platform::shell::tokio_command(command);
         process.current_dir(&self.root);
+        let _timed = crate::logging::timing::scope(crate::logging::timing::Kind::Gate, "");
         match crate::tools::shell::run_command("gate", process, budget).await {
             Ok(result) => {
                 let timed_out = result.timed_out.is_some();

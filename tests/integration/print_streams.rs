@@ -32,6 +32,8 @@ enum Reply {
     Cut(&'static str),
     /// An HTTP error with a JSON body.
     Status(u16),
+    /// Nothing at all, for a minute.
+    Hang,
 }
 
 struct Mock {
@@ -86,6 +88,7 @@ fn respond(mut stream: TcpStream, script: &[Reply], next: &AtomicUsize, log: &Mu
         .cloned()
         .unwrap_or(Reply::Text("done"));
     let (status, payload, cut) = match reply {
+        Reply::Hang => return std::thread::sleep(std::time::Duration::from_secs(60)),
         Reply::Status(code) => (
             code,
             r#"{"error":{"message":"scripted failure","type":"server_error"}}"#.to_string(),
@@ -557,4 +560,123 @@ fn project_mcp_servers_that_are_skipped_are_named_and_never_started() {
         first["mcp_servers"],
         json!([{"name": "crit", "status": "pending"}])
     );
+}
+
+/// Text that must never reach a timing record: the prompt, the model's
+/// reasoning and words, a command line, and two keys.
+const MARKS: [&str; 6] = [
+    "prompt-mark-51c7",
+    "sk-ant-key-mark-7f3b",
+    "thought-mark-2e9a",
+    "said-mark-a40e",
+    "arg-mark-88d2",
+    "sk-env-mark-90ab",
+];
+
+fn timing_summaries(home: &Home) -> Vec<PathBuf> {
+    std::fs::read_dir(home.0.join(".wizard").join("logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".timing.json"))
+        .collect()
+}
+
+#[test]
+fn timing_shows_where_the_time_went_and_never_what_was_said() {
+    let mock = Mock::start(vec![
+        Reply::ToolCall {
+            thinking: "thought-mark-2e9a",
+            text: "said-mark-a40e",
+            command: "echo arg-mark-88d2",
+        },
+        Reply::Text("finished"),
+    ]);
+    let home = Home::new(&mock);
+    let out = home
+        .command(&["--timing", "-p", "prompt-mark-51c7 sk-ant-key-mark-7f3b"])
+        .env("WIZARD_LOG", "trace")
+        .env("OPENAI_API_KEY", "sk-env-mark-90ab")
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+    // Everything timing wrote: the summary, its lines in the session log at
+    // the most verbose filter, and both reports.
+    let summaries = timing_summaries(&home);
+    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    let mut written = std::fs::read_to_string(&summaries[0]).expect("summary");
+    let log = summaries[0].with_extension("").with_extension("jsonl");
+    let lines: Vec<String> = std::fs::read_to_string(&log)
+        .expect("session log")
+        .lines()
+        .filter(|line| line.contains(r#""target":"wizard::timing""#))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(r#""detail":"execute""#)),
+        "{lines:?}"
+    );
+    written.push_str(&lines.join("\n"));
+    let report = text(&home.run(&["doctor", "--timing"]).stdout);
+    written.push_str(&text(&home.run(&["doctor", "--timing", "--json"]).stdout));
+    written.push_str(&report);
+
+    for needle in [
+        "finished, exit 0",
+        "model.first_byte",
+        "execute",
+        "completion-review",
+    ] {
+        assert!(report.contains(needle), "{needle} missing from:\n{report}");
+    }
+    for mark in MARKS {
+        assert!(
+            !written.contains(mark),
+            "{mark} reached a timing record:\n{written}"
+        );
+    }
+}
+
+#[test]
+fn timing_is_off_unless_asked() {
+    let mock = Mock::start(vec![Reply::Text("hi")]);
+    let home = Home::new(&mock);
+    assert_eq!(home.run(&["-p", "say hi"]).status.code(), Some(0));
+    assert!(timing_summaries(&home).is_empty());
+    let out = home.run(&["doctor", "--timing"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("run with --timing"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_hung_request_shows_in_the_report_while_it_waits() {
+    let mock = Mock::start(vec![Reply::Hang]);
+    let home = Home::new(&mock);
+    let mut child = home
+        .command(&["--timing", "-p", "say hi"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawns");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let report = loop {
+        let report = text(&home.run(&["doctor", "--timing"]).stdout);
+        if report.contains("model.first_byte") || std::time::Instant::now() > deadline {
+            break report;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(report.contains("did not finish"), "{report}");
+    let running = report.split("\nrunning\n").nth(1).unwrap_or_default();
+    assert!(running.contains("model.first_byte"), "{report}");
 }

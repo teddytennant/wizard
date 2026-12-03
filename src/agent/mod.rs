@@ -2044,6 +2044,7 @@ impl Agent {
     /// notes that replay on resume; the system prompt itself is never
     /// pushed (it lives at history[0] and is recomposed fresh).
     fn push(&mut self, message: ChatMessage) {
+        let _timed = crate::logging::timing::scope(crate::logging::timing::Kind::SessionWrite, "");
         let result = if message.role == Role::System {
             self.session.append_system_note(&message)
         } else {
@@ -2685,6 +2686,8 @@ async fn build_headless_agent_inner(
     session: Option<Session>,
     mcp: Option<&McpManager>,
 ) -> Result<Agent> {
+    use crate::logging::timing::{Kind, scope};
+    let mut boot = scope(Kind::Startup, "health");
     let active = config.active();
     let model = active.model.clone();
     let client = active
@@ -2701,6 +2704,7 @@ async fn build_headless_agent_inner(
         .await
         .with_context(|| format!("LLM health check failed for {}", client.label()))?;
 
+    boot.advance(Kind::Startup, "probe");
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
     if !native_tools {
         // Never `println!`. Every surface reaches this path, and two of them
@@ -2738,6 +2742,7 @@ async fn build_headless_agent_inner(
     crate::hooks::set_ambient(&hooks);
 
     // Tools: natives + scripted + MCP, then the subagent spawner on top.
+    boot.advance(Kind::Startup, "mcp");
     let connected;
     let manager = match mcp {
         Some(manager) => manager,
@@ -2746,6 +2751,7 @@ async fn build_headless_agent_inner(
             &connected
         }
     };
+    boot.advance(Kind::Startup, "tools");
     let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, manager).await?;
     hooks.set_backend(Arc::new(crate::hooks::backend::SessionBackend::new(
         Arc::clone(&client),
