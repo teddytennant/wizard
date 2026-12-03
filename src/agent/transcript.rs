@@ -67,9 +67,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::agent::images::ImageRef;
 use crate::agent::session::SessionEntry;
 use crate::agent::{AgentEvent, ImageSource, SESSION_START_HOOK_NOTE};
-use crate::images::ImageRef;
 use crate::llm::{ChatMessage, Image, Role};
 
 /// How the agent labels the user-role message it rides a tool's images back to
@@ -195,7 +195,7 @@ impl ToolItemOutput {
     /// How the row reads when permission was refused and the call never
     /// ran: `denied`, with the person's note if they left one.
     pub fn denial(&self) -> Option<String> {
-        crate::permissions::denial(&self.content)
+        crate::agent::permissions::denial(&self.content)
     }
 }
 
@@ -1024,7 +1024,7 @@ pub fn looks_like_failure(content: &str) -> bool {
 /// A message's images as the references a surface renders from.
 ///
 /// The image store tagged each one with where it wrote it
-/// ([`ImageStore::save_all`](crate::images::ImageStore::save_all)), so a
+/// ([`ImageStore::save_all`](crate::agent::images::ImageStore::save_all)), so a
 /// transcript replayed from disk names the same files the live
 /// [`AgentEvent::Images`] frames did, and the byte count comes off the base64
 /// rather than a stat of every file. An image that never landed on disk carries

@@ -705,7 +705,7 @@ async fn refresh(
 ///
 /// The receiving end of [`super::MeshTee`]. What arrives is
 /// [`crate::agent::AgentEvent`], so it renders through the same
-/// [`crate::transcript::TranscriptModel`] the TUI uses rather than a second
+/// [`crate::agent::transcript::TranscriptModel`] the TUI uses rather than a second
 /// reducer written for peers — see [`PeerStream`], which is that model plus the
 /// attribution a line-oriented surface needs.
 async fn watch(

@@ -1,6 +1,6 @@
 //! Drawing an [`ImageRef`] inside the ratatui transcript.
 //!
-//! The agent already wrote every image to disk ([`crate::images::ImageStore`]),
+//! The agent already wrote every image to disk ([`crate::agent::images::ImageStore`]),
 //! so this module never sees base64 — it opens a file, scales it into the cells
 //! the transcript gave it, and paints those cells.
 //!
@@ -47,7 +47,7 @@ use ratatui_image::protocol::Protocol;
 use ratatui_image::protocol::halfblocks::Halfblocks;
 use ratatui_image::{FontSize, Image as ImageWidget, Resize};
 
-use crate::images::ImageRef;
+use crate::agent::images::ImageRef;
 
 /// Widest an image block gets, however wide the terminal is: a thumbnail in the
 /// text column, not a wallpaper.

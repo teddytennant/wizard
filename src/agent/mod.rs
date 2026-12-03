@@ -5,20 +5,35 @@
 //! The loop is UI-agnostic: it emits [`AgentEvent`]s over a channel that the
 //! Ratatui TUI (genie) or the headless runner (sovereign) consumes.
 
+pub mod advisor;
 pub mod breaker;
 pub mod budget;
+pub mod checkpoint;
 pub mod context;
 pub mod critic;
+pub mod decisions;
+pub mod dispatch;
 pub mod drafts;
 mod event;
+pub mod gates;
+pub mod images;
+pub mod instructions;
+pub mod memory;
 pub mod mission;
+pub mod permissions;
 pub mod prompts;
 mod retry;
 pub mod routing;
 pub mod session;
+pub mod session_registry;
+pub mod skills;
 pub mod subagent;
+pub mod token_profile;
+pub mod transcript;
+pub mod turing;
 pub(crate) mod turn;
 pub mod ultra;
+pub mod workflow;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,14 +45,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::agent::dispatch::Dispatcher;
+use crate::agent::images::{ImageRef, ImageStore};
+use crate::agent::skills::Skill;
 use crate::config::{Config, Mode};
-use crate::dispatch::Dispatcher;
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::{McpConfig, McpManager};
-use crate::images::{ImageRef, ImageStore};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, ChatOptions, ChatRequest, FunctionCall, Image, Role, ToolCall};
-use crate::skills::Skill;
 use crate::tools::{CommandDispatch, ToolContext, registry::ToolRegistry};
 
 pub use context::{
@@ -621,9 +636,9 @@ pub(crate) async fn absorb_images(
     if images.is_empty() {
         return images;
     }
-    let (kept, dropped) = crate::images::split_oversized(images);
+    let (kept, dropped) = crate::agent::images::split_oversized(images);
     if !dropped.is_empty() {
-        let notice = crate::images::oversized_notice(&dropped);
+        let notice = crate::agent::images::oversized_notice(&dropped);
         tracing::warn!("{notice}");
         if let Some(events) = events {
             emit(events, AgentEvent::Notice(notice)).await;
@@ -833,7 +848,7 @@ pub struct Agent {
     skills: Vec<Skill>,
     /// Assembled instruction hierarchy (`WIZARD.md` / `AGENTS.md` /
     /// `CLAUDE.md` from the project root up, plus `~/.wizard/WIZARD.md` —
-    /// see [`crate::instructions`]), if any file exists.
+    /// see [`crate::agent::instructions`]), if any file exists.
     agents_md: Option<String>,
     /// Persistent memory index (MEMORY.md) for this project, if any
     /// memories are saved. Re-read on every system prompt refresh so
@@ -881,7 +896,7 @@ pub struct Agent {
     /// Shared with the tool context so the dispatcher and subagents snapshot
     /// `Edit`-class targets into it; `/rewind` and perpetual rollback
     /// restore from it.
-    checkpoints: Arc<crate::checkpoint::CheckpointStore>,
+    checkpoints: Arc<crate::agent::checkpoint::CheckpointStore>,
     /// Cooperative cancellation of the running turn (see
     /// [`Agent::cancel_handle`]). Cleared at the start of every turn.
     cancel: CancelHandle,
@@ -900,7 +915,7 @@ pub struct Agent {
     ultra: Option<Arc<ultra::UltraEngine>>,
     /// The decision model behind [`routing`], when `[decisions]` names one and
     /// its key resolves. `None` is an agent that never asks.
-    decisions: Option<Arc<dyn crate::decisions::DecisionProvider>>,
+    decisions: Option<Arc<dyn crate::agent::decisions::DecisionProvider>>,
     /// What routing put in the system prompt at the session's first prompt.
     routing: Option<routing::Routing>,
     /// This turn's routing notice, for the usage log.
@@ -1031,7 +1046,7 @@ impl Agent {
         native_tools: bool,
         hooks: Arc<HookEngine>,
     ) -> Result<Self> {
-        let agents_md = crate::instructions::load_with_style(&project_root);
+        let agents_md = crate::agent::instructions::load_with_style(&project_root);
         let memory_index = read_memory_index(&project_root);
         let model = config.active().model;
         let mut load_warning = None;
@@ -1057,7 +1072,7 @@ impl Agent {
 
         // Checkpoints: per-file snapshots of everything this agent edits.
         // Old turns are garbage-collected once per session, here.
-        let checkpoints = Arc::new(crate::checkpoint::CheckpointStore::open(
+        let checkpoints = Arc::new(crate::agent::checkpoint::CheckpointStore::open(
             &project_root,
             config.checkpoints.keep_turns,
         ));
@@ -1140,7 +1155,7 @@ impl Agent {
             hooks,
             mcp_servers: Vec::new(),
             mode: config.mode,
-            decisions: crate::decisions::from_config(config.decisions.as_ref()),
+            decisions: crate::agent::decisions::from_config(config.decisions.as_ref()),
             routing: None,
             turn_routing: None,
             config,
@@ -1339,7 +1354,7 @@ impl Agent {
 
     /// The per-file checkpoint store (snapshots powering `/rewind` and
     /// perpetual rollback).
-    pub fn checkpoints(&self) -> &Arc<crate::checkpoint::CheckpointStore> {
+    pub fn checkpoints(&self) -> &Arc<crate::agent::checkpoint::CheckpointStore> {
         &self.checkpoints
     }
 
@@ -1802,7 +1817,10 @@ impl Agent {
     }
 
     /// Replace the decision model [`routing`] asks. `None` turns routing off.
-    pub fn set_decisions(&mut self, provider: Option<Arc<dyn crate::decisions::DecisionProvider>>) {
+    pub fn set_decisions(
+        &mut self,
+        provider: Option<Arc<dyn crate::agent::decisions::DecisionProvider>>,
+    ) {
         self.decisions = provider;
     }
 
@@ -1980,7 +1998,7 @@ impl Agent {
             prompt.push_str(&deferrable.join(", "));
             prompt.push('.');
         }
-        let min = crate::token_profile::current().min();
+        let min = crate::agent::token_profile::current().min();
         if !min
             && self
                 .dispatcher
@@ -2389,7 +2407,7 @@ fn open_draft_store(id: &str) -> Option<Arc<drafts::DraftStore>> {
 /// memories are saved. Failures are logged, not fatal — memory is an
 /// enhancement, never a reason a session cannot start.
 fn read_memory_index(project_root: &Path) -> Option<String> {
-    let store = match crate::memory::MemoryStore::open_auto(project_root) {
+    let store = match crate::agent::memory::MemoryStore::open_auto(project_root) {
         Ok(store) => store,
         Err(err) => {
             tracing::info!("memory index not loaded: {err:#}");
@@ -2534,7 +2552,7 @@ pub async fn build_tool_registry(
     // workflows. Deferred behind `tool_search`, so under `stock` (which defers
     // nothing) it is left out rather than paid for in full on every request.
     #[cfg(feature = "plugin-js")]
-    if crate::token_profile::current().safe()
+    if crate::agent::token_profile::current().safe()
         && !crate::tools::workflow::disabled_by_env(&|name| std::env::var(name).ok())
         && !workflows_disabled_in_settings()
     {
@@ -2612,7 +2630,7 @@ fn apply_tool_deferral(
     existing: Option<Arc<crate::tools::registry::Deferral>>,
 ) {
     use crate::tools::tool_search::{self, ToolSearchTool};
-    let profile = crate::token_profile::current();
+    let profile = crate::agent::token_profile::current();
     if !profile.safe() {
         return;
     }
@@ -2642,8 +2660,8 @@ fn apply_tool_deferral(
 /// Skills from the repo/bundled roots plus `~/.wizard/skills` (user shadowing).
 /// A skill tree that will not load costs its skills, never the session.
 pub fn load_skills() -> Vec<Skill> {
-    let roots = crate::skills::default_roots();
-    let skills = crate::skills::load_skills(&roots).unwrap_or_else(|err| {
+    let roots = crate::agent::skills::default_roots();
+    let skills = crate::agent::skills::load_skills(&roots).unwrap_or_else(|err| {
         tracing::warn!("loading skills failed: {err}");
         Vec::new()
     });

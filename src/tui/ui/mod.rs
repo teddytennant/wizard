@@ -52,10 +52,10 @@ use syntect::util::LinesWithEndings;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::agent::ImageSource;
+use crate::agent::images::ImageRef;
+use crate::agent::session_registry::SessionState;
+use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::config::Mode;
-use crate::images::ImageRef;
-use crate::session_registry::SessionState;
-use crate::transcript::{ToolItem, TranscriptItem};
 use crate::tui::app::{App, InputMode, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
 use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
@@ -1252,7 +1252,7 @@ fn tool_activity(name: &str, args: &serde_json::Value) -> String {
 /// Render a conversation to lines, tagging each row with what it belongs to
 /// and reserving the rows an image block will be painted into.
 ///
-/// The rows come straight off [`crate::transcript::TranscriptItem`]s — there
+/// The rows come straight off [`crate::agent::transcript::TranscriptItem`]s — there
 /// is no intermediate per-surface entry type any more, so a live turn and its
 /// replay cannot be drawn from two different readings of the same events.
 /// What the *view* contributes is one thing: which tool rows are folded
@@ -1527,7 +1527,7 @@ fn label_for(base: &str, grammar: ToolLabel) -> String {
 ///
 /// `running` is the call not having landed yet, which is *not* the same as
 /// `output` being `None`: a foreground command streams its output into the card
-/// while it runs (see [`crate::transcript::ToolItem::progress`]), so a card can
+/// while it runs (see [`crate::agent::transcript::ToolItem::progress`]), so a card can
 /// have a body and still be waiting.
 /// Returns the card's *content* rows, already wrapped to `width` — the block's
 /// own decoration (accent column, pads, slab) goes on afterwards, in
@@ -1545,7 +1545,7 @@ fn tool_card_lines(
     let result = tool.output.as_ref();
     // A call with no result yet is still running — but it may already have a
     // body, because a foreground command streams its output into the card while
-    // it works (see [`crate::transcript::ToolItem::progress`]). The spinner
+    // it works (see [`crate::agent::transcript::ToolItem::progress`]). The spinner
     // keeps turning either way: a ✓ over a half-written prompt would be a lie.
     let running = result.is_none();
     // A refused call never ran. It reads `denied`, not as a failure, and an

@@ -13,9 +13,9 @@ use std::io::Write;
 use serde_json::{Map, Value, json};
 
 use super::{EventSink, image_json, reason_str};
+use crate::agent::images::ImageRef;
 use crate::agent::{AgentEvent, CancelHandle, DoneReason, PlanVerdict};
 use crate::claude::stream::{ClaudeRun, RunInfo};
-use crate::images::ImageRef;
 
 /// Per-tool aggregation for the final `json` summary.
 #[derive(Debug)]

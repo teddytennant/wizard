@@ -57,8 +57,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent::dispatch::{DispatchOutcome, Dispatcher};
 use crate::config::{Config, StepBudget};
-use crate::dispatch::{DispatchOutcome, Dispatcher};
 use crate::ext::hooks::HookEngine;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{ChatMessage, Role, ToolCall, ToolSpec};
@@ -1223,7 +1223,7 @@ impl SpawnSubagentTool {
         registry: Arc<ToolRegistry>,
         hooks: Arc<HookEngine>,
     ) -> Self {
-        let short = crate::token_profile::current().safe();
+        let short = crate::agent::token_profile::current().safe();
         let roster = configs
             .iter()
             .map(|c| {
@@ -1330,7 +1330,7 @@ impl Tool for SpawnSubagentTool {
             tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
             message: err.to_string(),
         })?;
-        if crate::token_profile::current().safe() && args.task.trim() == "describe" {
+        if crate::agent::token_profile::current().safe() && args.task.trim() == "describe" {
             return Ok(
                 match self.configs.iter().find(|c| c.name == args.subagent) {
                     Some(c) => ToolOutput::ok(format!(
@@ -1967,7 +1967,7 @@ mod tests {
         ));
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let ctx = ToolContext::new(&tmp.0)
-            .with_images(Arc::new(crate::images::ImageStore::in_dir(
+            .with_images(Arc::new(crate::agent::images::ImageStore::in_dir(
                 tmp.0.join("images"),
             )))
             .with_events(tx);
@@ -2217,7 +2217,7 @@ mod tests {
             "test".to_string(),
         ));
         let ctx = ToolContext::new(&tmp.0).with_images(Arc::new(
-            crate::images::ImageStore::in_dir(tmp.0.join("images")),
+            crate::agent::images::ImageStore::in_dir(tmp.0.join("images")),
         ));
         let client: Arc<dyn LlmProvider> = provider.clone();
         let mut registry = ToolRegistry::new();

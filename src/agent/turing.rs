@@ -2,7 +2,7 @@
 //!
 //! Same on-disk JSONL as the standalone `turing` CLI (`SCHEMA.md` in
 //! github.com/teddytennant/turing). Compile is offline (keyword overlap, then
-//! recency). This is not a persona and not [`crate::memory`].
+//! recency). This is not a persona and not [`crate::agent::memory`].
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};

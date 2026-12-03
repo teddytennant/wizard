@@ -21,9 +21,9 @@ use super::{
     HookDef, HookOutcome, PreToolUse, PromptSubmit, cap_tool_output, exit_warning,
     parse_updated_args,
 };
+use crate::agent::permissions::{Decision, Policy, Rule};
 use crate::agent::{AgentEvent, PermissionAnswer, PermissionGate};
 use crate::config::Mode;
-use crate::permissions::{Decision, Policy, Rule};
 use crate::tools::ToolAccess;
 
 /// Services a hook handler may need that the engine does not own: a model for
@@ -320,7 +320,7 @@ impl HookEngine {
     }
 
     /// Change only the permission mode (`--permission-mode`, Shift+Tab).
-    pub fn set_mode(&self, mode: crate::permissions::PermissionMode) {
+    pub fn set_mode(&self, mode: crate::agent::permissions::PermissionMode) {
         self.policy.write().unwrap().mode = mode;
     }
 
@@ -504,7 +504,7 @@ impl HookEngine {
             Decision::Judge(message) | Decision::Ask(message) => {
                 self.notification("permission_prompt", None, &message, mode, events)
                     .await;
-                let offer = crate::permissions::offer(tool, &args, &policy.cwd);
+                let offer = crate::agent::permissions::offer(tool, &args, &policy.cwd);
                 let fire = Fire::new(HookEvent::PermissionRequest, mode, events)
                     .tool(tool, &args)
                     .extra(json!({
@@ -566,7 +566,8 @@ impl HookEngine {
                                 Before::Proceed { args, context }
                             }
                             PermissionAnswer::Deny { feedback } => {
-                                let text = crate::permissions::rejection(feedback.as_deref());
+                                let text =
+                                    crate::agent::permissions::rejection(feedback.as_deref());
                                 self.denied(tool, &args, &text, mode, events).await;
                                 Before::Blocked(text)
                             }
@@ -592,7 +593,7 @@ impl HookEngine {
     /// Auto mode: have the model judge one call against the user's request.
     /// A judge that cannot answer leaves the call to be asked about.
     async fn judge(&self, tool: &str, args: &Value, asking: &str) -> Decision {
-        use crate::permissions::judge::{self, Verdict as Judged};
+        use crate::agent::permissions::judge::{self, Verdict as Judged};
         let backend = self.backend();
         let verdict = judge::judge(backend.as_deref(), &self.request(), tool, args).await;
         match verdict {
@@ -645,7 +646,7 @@ impl HookEngine {
         tool: &str,
         args: &Value,
         reason: &str,
-        offer: Option<crate::permissions::Offer>,
+        offer: Option<crate::agent::permissions::Offer>,
         events: Option<&mpsc::Sender<AgentEvent>>,
         cancel: Option<&crate::agent::CancelHandle>,
     ) -> PermissionAnswer {
@@ -684,10 +685,10 @@ impl HookEngine {
     async fn remember(
         &self,
         tool: &str,
-        offer: &crate::permissions::Offer,
+        offer: &crate::agent::permissions::Offer,
         events: Option<&mpsc::Sender<AgentEvent>>,
     ) {
-        use crate::permissions::{PermissionMode, Scope};
+        use crate::agent::permissions::{PermissionMode, Scope};
         let cwd = {
             let mut policy = self.policy.write().unwrap();
             if offer.rules.is_empty() {
@@ -704,7 +705,7 @@ impl HookEngine {
         if offer.scope != Scope::Project || offer.rules.is_empty() {
             return;
         }
-        let note = match crate::permissions::persist_allow(&cwd, &offer.rules) {
+        let note = match crate::agent::permissions::persist_allow(&cwd, &offer.rules) {
             Ok(path) => format!("{} saved to {}", offer.rules.join(", "), path.display()),
             Err(err) => format!(
                 "allowed {} for this session; could not save it: {err}",
@@ -806,7 +807,7 @@ impl HookEngine {
             && self.listens(HookEvent::FileChanged)
         {
             for path in toolmap::paths(tool, args) {
-                let abs = crate::permissions::absolutize(&path, &self.cwd);
+                let abs = crate::agent::permissions::absolutize(&path, &self.cwd);
                 let base = abs
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -1066,8 +1067,8 @@ impl HookEngine {
         // The same hook reached through two configs (user and project both
         // pointing at one script) prints the same text twice; the model
         // needs it once.
-        let repeat =
-            crate::token_profile::current().safe() && out.context.iter().any(|s| s == stdout);
+        let repeat = crate::agent::token_profile::current().safe()
+            && out.context.iter().any(|s| s == stdout);
         if fire.capture && !stdout.is_empty() && !repeat {
             out.context.push(stdout.to_string());
             self.report(fire.events, event, hook, HookOutcome::AppendedContext)

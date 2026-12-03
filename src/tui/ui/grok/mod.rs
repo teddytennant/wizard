@@ -50,7 +50,7 @@
 //! `  h:mm AM/PM` on the right of a user or agent message's first content row,
 //! reserving 10 columns off the wrap width for it
 //! (`P/src/scrollback/wrappers/entry_renderer.rs:371-388`, `:931-958`).
-//! [`crate::transcript::TranscriptItem`] records no creation time, and the only
+//! [`crate::agent::transcript::TranscriptItem`] records no creation time, and the only
 //! clock a renderer can reach is "now" — which would stamp every message of a
 //! resumed session with the moment it was redrawn. So the gutter is not
 //! reserved and nothing is overlaid: a wrong timestamp is worse than none, and
@@ -67,9 +67,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use unicode_width::UnicodeWidthStr;
 
+use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::tools::tasks::{Task, TaskStatus};
 use crate::tools::todo::{TodoItem, TodoStatus};
-use crate::transcript::{ToolItem, TranscriptItem};
 use crate::tui::app::{App, PaneStatus, SubagentPane, TranscriptView};
 use crate::tui::image_view::{ImageBlock, ImageCache};
 use crate::tui::skin::blend::{self, Tint};

@@ -459,7 +459,7 @@ impl ClaudeFlags {
             set(env::BETAS, self.betas.join(",").into());
         }
         if let Some(model) = &self.advisor {
-            set(crate::advisor::ENV, model.into());
+            set(crate::agent::advisor::ENV, model.into());
         }
         if let Some(tool) = &self.permission_prompt_tool {
             set(env::PERMISSION_PROMPT_TOOL, tool.into());

@@ -16,7 +16,7 @@ use ratatui::widgets::Paragraph;
 use super::{
     accent, dim, format_cwd, git_branch, mode_span, model_span, muted, truncate_line, warning,
 };
-use crate::transcript::TranscriptItem;
+use crate::agent::transcript::TranscriptItem;
 use crate::tui::app::App;
 use crate::tui::skin::{self, WelcomeStyle};
 use crate::tui::theme::{self, Token};

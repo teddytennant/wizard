@@ -86,8 +86,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::config::Mode;
-use crate::transcript::{ToolItem, TranscriptItem};
 use crate::tui::app::{App, InputMode, PaneStatus};
 use crate::tui::image_view::{ImageBlock, ImageBox, ImageCache};
 use crate::tui::skin::blend::{Tint, terminal_bg};
@@ -2875,12 +2875,12 @@ mod tests {
             name: name.to_string(),
             args,
             call_id: String::new(),
-            output: output.map(|content| crate::transcript::ToolItemOutput {
+            output: output.map(|content| crate::agent::transcript::ToolItemOutput {
                 content: content.to_string(),
                 is_error: false,
             }),
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         }
     }
 

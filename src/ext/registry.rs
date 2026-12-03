@@ -538,7 +538,7 @@ pub fn reserved_names(kind: EntryKind) -> Vec<String> {
             // skills to the bundled root. The user's own `~/.wizard/skills` is
             // excluded: shadowing it is what installing is.
             let user = Config::skills_dir().ok();
-            for root in crate::skills::default_roots() {
+            for root in crate::agent::skills::default_roots() {
                 if user.as_ref().is_some_and(|dir| dir == &root) {
                     continue;
                 }
@@ -2335,7 +2335,7 @@ type = "string"
         // which globs `*/SKILL.md`, never sees it.
         assert!(roots.dir.join("skills/commits/.registry.json").is_file());
 
-        let skills = crate::skills::load_skills(&[roots.dir.join("skills")]).expect("load");
+        let skills = crate::agent::skills::load_skills(&[roots.dir.join("skills")]).expect("load");
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "commits");
 

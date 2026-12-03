@@ -29,8 +29,8 @@ use agent_client_protocol::schema::v1::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::permissions::PermissionMode;
 use crate::config::{Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort};
-use crate::permissions::PermissionMode;
 
 /// Config option id for the model select (category `model`).
 pub(super) const MODEL_OPTION: &str = "model";

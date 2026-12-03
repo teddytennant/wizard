@@ -129,7 +129,7 @@ pub fn background(session: Option<&str>, task: &str, root: &Path) -> Result<Stri
 /// `/stop [id]`: list the background sessions, or stop one.
 pub fn stop(which: &str) -> Result<String, String> {
     let me = std::process::id();
-    let live: Vec<_> = crate::session_registry::list()
+    let live: Vec<_> = crate::agent::session_registry::list()
         .into_iter()
         .filter(|row| !row.state.is_terminal() && row.pid != me)
         .collect();
@@ -161,7 +161,7 @@ pub fn stop(which: &str) -> Result<String, String> {
                     libc::kill(pid, libc::SIGTERM);
                 }
             }
-            crate::session_registry::remove(&row.id);
+            crate::agent::session_registry::remove(&row.id);
             Ok(format!("stopped {} ({})", row.id, row.name))
         }
         many => Err(format!(

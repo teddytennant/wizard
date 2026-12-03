@@ -467,7 +467,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Top-level `key: value` pairs of a `---` frontmatter block, raw. Used for
-/// the Pi-only keys [`crate::skills::SkillMeta`] doesn't carry.
+/// the Pi-only keys [`crate::agent::skills::SkillMeta`] doesn't carry.
 pub fn frontmatter_pairs(raw: &str) -> Vec<(String, String)> {
     let mut lines = raw.lines();
     if lines.next().map(str::trim_end) != Some("---") {
@@ -498,7 +498,7 @@ pub fn plan_skill(root: &Path, file: &Path) -> Planned {
     let from = posix(file.strip_prefix(root).unwrap_or(file));
     let standalone = file.file_name().is_none_or(|n| n != "SKILL.md");
     let raw = std::fs::read_to_string(file).unwrap_or_default();
-    let (meta, _body) = crate::skills::split_frontmatter(&raw);
+    let (meta, _body) = crate::agent::skills::split_frontmatter(&raw);
     let fallback = if standalone {
         file.file_stem()
     } else {
@@ -620,7 +620,7 @@ pub fn plan_prompt(root: &Path, file: &Path) -> Planned {
 /// (or Pi's fallback, the first line) and `syntax: pi` so the command expands
 /// Pi's placeholders.
 pub fn to_command(raw: &str) -> String {
-    let (meta, body) = crate::skills::split_frontmatter(raw);
+    let (meta, body) = crate::agent::skills::split_frontmatter(raw);
     let description = meta
         .description
         .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))

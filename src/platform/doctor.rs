@@ -168,7 +168,7 @@ pub fn check_checkpoints(project_root: &Path) -> Check {
     let mut records = 0usize;
     let mut corrupt = 0usize;
     for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-        match serde_json::from_str::<crate::checkpoint::SnapshotRecord>(line) {
+        match serde_json::from_str::<crate::agent::checkpoint::SnapshotRecord>(line) {
             Ok(record) => {
                 turns.insert(record.turn);
                 records += 1;

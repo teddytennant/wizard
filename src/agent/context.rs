@@ -1184,12 +1184,12 @@ pub(crate) fn shrink_old_results(
         history,
         keep_whole,
         min_reclaim,
-        crate::token_profile::current().safe(),
+        crate::agent::token_profile::current().safe(),
     )
 }
 
 /// [`shrink_old_results`] with argument digest chosen by the caller, so a
-/// test can exercise both. On for [`crate::token_profile::TokenProfile::safe`]
+/// test can exercise both. On for [`crate::agent::token_profile::TokenProfile::safe`]
 /// and above; `stock` leaves arguments whole.
 fn shrink_old_results_with(
     history: &mut [ChatMessage],
@@ -2272,7 +2272,7 @@ mod tests {
         // The production path follows the process profile, which defaults to
         // `safe` and therefore digests. A profile already chosen for this
         // process (the flag is process-global) is honored instead.
-        if crate::token_profile::current().safe() {
+        if crate::agent::token_profile::current().safe() {
             let mut via_profile = stock;
             assert_eq!(
                 shrink_old_results(&mut via_profile, KEEP_WHOLE_RESULTS, 0),

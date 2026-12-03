@@ -132,7 +132,7 @@ pub(crate) fn read_resume_rows(
         let unix = modified
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(now, |since| since.as_secs());
-        crate::session_registry::relative_age(unix, now)
+        crate::agent::session_registry::relative_age(unix, now)
     };
     let wizard = sessions.map(crate::agent::session::files_newest_first);
     for (id, path) in wizard.unwrap_or_default() {

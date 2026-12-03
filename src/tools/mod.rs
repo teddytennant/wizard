@@ -171,13 +171,13 @@ pub struct ToolContext {
     /// dispatcher and the subagent loop snapshot `Edit`-class targets into
     /// it before execution. `None` outside an agent (direct registry
     /// execution in tests).
-    pub checkpoints: Option<Arc<crate::checkpoint::CheckpointStore>>,
+    pub checkpoints: Option<Arc<crate::agent::checkpoint::CheckpointStore>>,
     /// Where images produced during this session are written, set by the agent
     /// at construction (`~/.wizard/images/<session>/`). The agent loop and the
     /// subagent loop persist through it before announcing an image to the
     /// surfaces. `None` outside an agent (direct registry execution in tests),
     /// in which case images still reach the model but land nowhere on disk.
-    pub images: Option<Arc<crate::images::ImageStore>>,
+    pub images: Option<Arc<crate::agent::images::ImageStore>>,
     /// Where code the model drafts in its reasoning is saved
     /// (`~/.wizard/drafts/<session>/`), set by the agent at construction. The
     /// turn loop writes through it; no tool reads it. `None` outside an agent.
@@ -276,14 +276,17 @@ impl ToolContext {
     }
 
     /// This context with the checkpoint store attached (agent construction).
-    pub fn with_checkpoints(mut self, store: Arc<crate::checkpoint::CheckpointStore>) -> Self {
+    pub fn with_checkpoints(
+        mut self,
+        store: Arc<crate::agent::checkpoint::CheckpointStore>,
+    ) -> Self {
         self.checkpoints = Some(store);
         self
     }
 
     /// This context with the session's image store attached (agent
     /// construction).
-    pub fn with_images(mut self, store: Arc<crate::images::ImageStore>) -> Self {
+    pub fn with_images(mut self, store: Arc<crate::agent::images::ImageStore>) -> Self {
         self.images = Some(store);
         self
     }

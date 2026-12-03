@@ -168,7 +168,7 @@ pub(crate) fn brief(detail: &str, max_chars: usize) -> String {
 /// text again: a months-long run otherwise carried one copy per cycle until
 /// the next compaction, 47 of them in one Prometheus session.
 fn mission_ref(goal: &str) -> String {
-    if crate::token_profile::current().safe() {
+    if crate::agent::token_profile::current().safe() {
         "the standing mission in your system prompt.".to_string()
     } else {
         goal.to_string()
@@ -838,9 +838,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     );
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
-    // default and must cost nothing. See [`crate::gates`] for why a run that
+    // default and must cost nothing. See [`crate::agent::gates`] for why a run that
     // finishes is not the same thing as a run that succeeded.
-    let mut gates = crate::gates::Gates::for_run(&config, &cli, &project_root);
+    let mut gates = crate::agent::gates::Gates::for_run(&config, &cli, &project_root);
     // `--plan` / `plan_first = true`: the first turn starts in plan mode.
     // The model investigates read-only, presents a plan via exit_plan, the
     // printer below auto-approves it, and the same turn proceeds to execute
@@ -871,7 +871,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // registry and keep a heartbeat ticking so `/dashboard` shows it as a live
     // "Working" row. The terminal state is written once the run ends, below.
     let bg_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut bg_record: Option<crate::session_registry::SessionRecord> = None;
+    let mut bg_record: Option<crate::agent::session_registry::SessionRecord> = None;
     let mut bg_ticker: Option<tokio::task::JoinHandle<()>> = None;
     if cli.bg {
         let headline = goal
@@ -881,7 +881,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             .chars()
             .take(48)
             .collect::<String>();
-        let record = crate::session_registry::SessionRecord {
+        let record = crate::agent::session_registry::SessionRecord {
             id: agent.session().id.clone(),
             name: if headline.is_empty() {
                 "background run".to_string()
@@ -891,7 +891,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             cwd: project_root.display().to_string(),
             model: model.clone(),
             mode: "sovereign".to_string(),
-            state: crate::session_registry::SessionState::Working,
+            state: crate::agent::session_registry::SessionState::Working,
             activity: format!("working: {headline}"),
             pid: std::process::id(),
             started_unix: std::time::SystemTime::now()
@@ -900,7 +900,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 .unwrap_or(0),
             updated_unix: 0,
         };
-        crate::session_registry::write(&record);
+        crate::agent::session_registry::write(&record);
         let stop = Arc::clone(&bg_stop);
         let ticker_record = record.clone();
         bg_ticker = Some(tokio::spawn(async move {
@@ -909,7 +909,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
-                crate::session_registry::write(&ticker_record);
+                crate::agent::session_registry::write(&ticker_record);
             }
         }));
         bg_record = Some(record);
@@ -1228,14 +1228,14 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 tokio::select! {
                                     decision = gates.check(deadline, &tx) => decision,
                                     () = cancel.cancelled() => {
-                                        crate::gates::GateDecision::GiveUp
+                                        crate::agent::gates::GateDecision::GiveUp
                                     }
                                 }
                             }
-                            None => crate::gates::GateDecision::Finish,
+                            None => crate::agent::gates::GateDecision::Finish,
                         };
                         match decision {
-                            crate::gates::GateDecision::Retry(prompt) => {
+                            crate::agent::gates::GateDecision::Retry(prompt) => {
                                 gate_iterations = gate_iterations.saturating_add(1);
                                 stamp(
                                     mission_state.as_mut(),
@@ -1244,7 +1244,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 );
                                 input = prompt;
                             }
-                            crate::gates::GateDecision::GiveUp => {
+                            crate::agent::gates::GateDecision::GiveUp => {
                                 // The gates are still failing and there is no
                                 // budget left to fix them. Reaching a limit is
                                 // not success: the reported reason stays the
@@ -1257,7 +1257,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                                 }
                                 break;
                             }
-                            crate::gates::GateDecision::Finish => {
+                            crate::agent::gates::GateDecision::Finish => {
                                 // Gates, when there are any, say the commands
                                 // the operator named still pass. They cannot
                                 // say the agent did the thing it was asked
@@ -1748,13 +1748,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             ticker.abort();
         }
         if run_error.is_some() {
-            record.state = crate::session_registry::SessionState::Failed;
+            record.state = crate::agent::session_registry::SessionState::Failed;
             record.activity = "failed".to_string();
         } else {
-            record.state = crate::session_registry::SessionState::Completed;
+            record.state = crate::agent::session_registry::SessionState::Completed;
             record.activity = "completed".to_string();
         }
-        crate::session_registry::write(&record);
+        crate::agent::session_registry::write(&record);
     }
 
     if reexec_after {
@@ -1832,7 +1832,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // `wizard … && deploy` is asking whether the work is verified, not why the
     // loop exited. A review that still fails is the same answer for a run
     // that would otherwise report success.
-    match crate::gates::exit_code(final_reason, gates.as_ref()) {
+    match crate::agent::gates::exit_code(final_reason, gates.as_ref()) {
         0 if review_failed.is_some() => Ok(critic::EXIT_REVIEW_FAILED),
         code => Ok(code),
     }
@@ -1940,7 +1940,7 @@ mod tests {
             "a built gate set that is never checked is worse than none"
         );
         assert!(
-            production.contains("crate::gates::exit_code(final_reason, gates.as_ref())"),
+            production.contains("crate::agent::gates::exit_code(final_reason, gates.as_ref())"),
             "a failing gate has to reach the process exit code"
         );
         assert!(
@@ -2002,7 +2002,7 @@ mod tests {
             DoneReason::CircuitBreaker,
         ] {
             assert_eq!(
-                crate::gates::exit_code(reason, None),
+                crate::agent::gates::exit_code(reason, None),
                 crate::headless::output::exit_code(reason),
                 "{reason:?} must not change for the runs that configured no gate"
             );

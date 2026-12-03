@@ -10,6 +10,8 @@ use futures_util::FutureExt;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 
+use crate::agent::session_registry;
+use crate::agent::skills::Skill;
 use crate::agent::{
     Agent, AgentEvent, CancelHandle, DoneReason, FinishedNotification, ForkContext,
     SideQuestionContext,
@@ -18,8 +20,6 @@ use crate::commands::SlashCommand;
 use crate::config::{Config, Credentials, StepBudget};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
-use crate::session_registry;
-use crate::skills::Skill;
 use crate::tui::event::{Event, EventLoop};
 use crate::tui::skin::handoff::Handoff;
 
@@ -241,7 +241,7 @@ pub async fn run_tui(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // Register this session so other sessions' /dashboard can see it.
-    crate::session_registry::write(&app.session_record());
+    crate::agent::session_registry::write(&app.session_record());
 
     // Open this session's tee, if some plugin registered one and it is
     // configured to listen.
@@ -1348,7 +1348,7 @@ pub async fn run_tui(
     let talked = app
         .transcript
         .iter()
-        .any(|item| matches!(item, crate::transcript::TranscriptItem::User { .. }));
+        .any(|item| matches!(item, crate::agent::transcript::TranscriptItem::User { .. }));
     if talked && app.look.is_none() {
         println!("wizard --resume continues this conversation");
     }

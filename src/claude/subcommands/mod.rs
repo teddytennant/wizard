@@ -330,7 +330,7 @@ pub enum AuthCmd {
 
 /// `wizard agents --json`: the running sessions, like `claude agents --json`.
 fn agents_json(all: bool, under: Option<&std::path::Path>) -> Result<i32> {
-    let rows: Vec<_> = crate::session_registry::list()
+    let rows: Vec<_> = crate::agent::session_registry::list()
         .into_iter()
         .filter(|row| all || !row.state.is_terminal())
         .filter(|row| under.is_none_or(|dir| std::path::Path::new(&row.cwd).starts_with(dir)))

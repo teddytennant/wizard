@@ -8,7 +8,7 @@
 //! subject comes up* does not have to be resident to be known: the always-on
 //! prompt carries the index, the ladder's rung names, and the handful of rules
 //! that govern every reply, while [`manual_page`] serves any section in full to
-//! the `manual` tool. Skills already work this way (see [`crate::skills`]):
+//! the `manual` tool. Skills already work this way (see [`crate::agent::skills`]):
 //! the prompt carries the name, the description, and the path, and the body
 //! is read from disk when the skill matches. So the shape is not new here.
 //!
@@ -33,9 +33,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::skills::Skill;
 use crate::config::{Config, Mode};
 use crate::llm::ToolSpec;
-use crate::skills::Skill;
 
 /// The behavioral charter bundled into the binary at compile time.
 /// It governs agent behavior in both modes and is inherited by every fork.
@@ -727,7 +727,7 @@ pub(super) fn base_system_prompt(mode: Mode) -> String {
         Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
         Mode::Chat => CHAT_SYSTEM_PROMPT,
     };
-    let default = if crate::token_profile::current().min() {
+    let default = if crate::agent::token_profile::current().min() {
         min_personality(mode)
     } else {
         default.to_string()
@@ -829,7 +829,7 @@ fn sections_from_base(
     agents_md: Option<&str>,
     memory_index: Option<&str>,
 ) -> Vec<PromptSection> {
-    if crate::token_profile::current().min() {
+    if crate::agent::token_profile::current().min() {
         return min_sections(base, skills, agents_md, memory_index);
     }
     let mut sections = vec![
@@ -850,7 +850,7 @@ fn sections_from_base(
         },
     ];
 
-    let skills_section = crate::skills::render_for_prompt(skills);
+    let skills_section = crate::agent::skills::render_for_prompt(skills);
     if !skills_section.is_empty() {
         sections.push(PromptSection {
             name: "skills",
@@ -894,7 +894,10 @@ fn sections_from_base(
 fn min_skills_line(skills: &[Skill]) -> String {
     let mut roots: Vec<(String, Vec<&str>)> = Vec::new();
     let mut loose: Vec<String> = Vec::new();
-    for skill in skills.iter().filter(|s| crate::skills::skill_visible(s)) {
+    for skill in skills
+        .iter()
+        .filter(|s| crate::agent::skills::skill_visible(s))
+    {
         let dir = skill.path.parent();
         let conventional = skill.path.file_name().is_some_and(|f| f == "SKILL.md")
             && dir
@@ -982,7 +985,7 @@ fn min_sections(
 /// Compose the full system prompt for `mode`: the personality prompt, the
 /// bundled charter's digest, this machine's environment, a rendered skills
 /// section, the project's instruction hierarchy (`agents_md`, assembled by
-/// [`crate::instructions`] from WIZARD.md/AGENTS.md/CLAUDE.md files), and the
+/// [`crate::agent::instructions`] from WIZARD.md/AGENTS.md/CLAUDE.md files), and the
 /// persistent memory section (`memory_index` is the project's MEMORY.md, when
 /// any memories are saved).
 ///
@@ -1546,7 +1549,7 @@ mod tests {
     fn memory_types_stay_resident_and_the_rules_become_a_lookup() {
         for index in [None, Some("- [x](x.md) [user] — y\n")] {
             let prompt = build_system_prompt(Mode::Genie, &[], None, index);
-            for kind in crate::memory::MemoryType::ALL {
+            for kind in crate::agent::memory::MemoryType::ALL {
                 assert!(
                     prompt.contains(&format!("`{kind}`")),
                     "the {kind} type is named (index: {index:?})"

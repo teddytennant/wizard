@@ -1,12 +1,12 @@
 use super::*;
 
+use crate::agent::images::ImageRef;
 use crate::agent::{ImageSource, InterviewQuestion};
 use crate::commands::{FusionAction, ServerAction};
-use crate::images::ImageRef;
 
 use super::command::{git_diff_text, is_wizard_state_path};
 use super::transcript::{collapse_long, scroll_step};
-use crate::transcript::TranscriptItem;
+use crate::agent::transcript::TranscriptItem;
 
 /// Replay `messages` into `app` the way `/resume` does — through session
 /// records, which is the only shape the replay door takes.
@@ -1227,7 +1227,7 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
         .transcript
         .iter()
         .filter_map(|item| match item {
-            crate::transcript::TranscriptItem::Notice(text) => Some(text.as_str()),
+            crate::agent::transcript::TranscriptItem::Notice(text) => Some(text.as_str()),
             _ => None,
         })
         .next_back()
@@ -1529,10 +1529,12 @@ fn the_tuis_live_turn_and_its_replay_agree() {
             .iter()
             .cloned()
             .map(|item| match item {
-                TranscriptItem::Tool(tool) => TranscriptItem::Tool(crate::transcript::ToolItem {
-                    call_id: String::new(),
-                    ..tool
-                }),
+                TranscriptItem::Tool(tool) => {
+                    TranscriptItem::Tool(crate::agent::transcript::ToolItem {
+                        call_id: String::new(),
+                        ..tool
+                    })
+                }
                 other => other,
             })
             .collect()
@@ -1751,7 +1753,7 @@ fn any_other_key_disarms_ctrl_c() {
 
 #[test]
 fn dashboard_navigates_and_esc_closes() {
-    use crate::session_registry::{SessionRecord, SessionState};
+    use crate::agent::session_registry::{SessionRecord, SessionState};
     let mut app = app();
     let make = |id: &str, state: SessionState| SessionRecord {
         id: id.to_string(),
@@ -5598,10 +5600,10 @@ fn open_permission(
         tool: "execute".to_string(),
         args: serde_json::json!({"command": "git commit -m x"}),
         reason: "Bash needs approval.".to_string(),
-        offer: Some(crate::permissions::Offer {
+        offer: Some(crate::agent::permissions::Offer {
             label: "Yes, and don't ask again for git commit:* commands".to_string(),
             rules: vec!["Bash(git commit:*)".to_string()],
-            scope: crate::permissions::Scope::Project,
+            scope: crate::agent::permissions::Scope::Project,
         }),
         gate,
     });
@@ -5617,7 +5619,7 @@ fn a_permission_request_opens_a_prompt_that_takes_the_keys() {
     assert!(
         matches!(
             app.session_state(),
-            crate::session_registry::SessionState::NeedsInput
+            crate::agent::session_registry::SessionState::NeedsInput
         ),
         "the session is waiting on the user"
     );

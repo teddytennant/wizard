@@ -24,8 +24,8 @@ use tokio::sync::oneshot;
 
 use super::{accent, diff, dim, muted, wrap_lines};
 use crate::agent::PermissionAnswer;
+use crate::agent::permissions::Offer;
 use crate::ext::hooks::toolmap::{self, ToolClass};
-use crate::permissions::Offer;
 use crate::tui::theme::{self, Token};
 
 /// How long the prompt must be on screen with no keys arriving before a key
@@ -436,7 +436,7 @@ mod tests {
         let offer = offer.then(|| Offer {
             label: "Yes, and don't ask again for git commit:* commands".to_string(),
             rules: vec!["Bash(git commit:*)".to_string()],
-            scope: crate::permissions::Scope::Project,
+            scope: crate::agent::permissions::Scope::Project,
         });
         let mut prompt = PermissionPrompt::new(
             "execute".to_string(),

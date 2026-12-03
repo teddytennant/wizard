@@ -253,7 +253,7 @@ pub fn stop_session(id: &str) -> Result<i32> {
 
 /// `wizard rm <id>`: forget a finished background session's record.
 pub fn remove_session(id: &str) -> Result<i32> {
-    let records = crate::session_registry::list();
+    let records = crate::agent::session_registry::list();
     let matches: Vec<_> = records.iter().filter(|r| r.id.starts_with(id)).collect();
     match matches.as_slice() {
         [] => {
@@ -268,7 +268,7 @@ pub fn remove_session(id: &str) -> Result<i32> {
             Ok(1)
         }
         [record] => {
-            crate::session_registry::remove(&record.id);
+            crate::agent::session_registry::remove(&record.id);
             println!("removed {}", record.id);
             Ok(0)
         }

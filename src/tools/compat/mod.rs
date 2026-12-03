@@ -62,7 +62,7 @@ pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 /// Does nothing under the `stock` token profile, which defers no tool and so
 /// would pay a full schema for each of these on every request.
 pub fn install(registry: &mut ToolRegistry, plan_mode: Arc<AtomicBool>) {
-    if !crate::token_profile::current().safe() {
+    if !crate::agent::token_profile::current().safe() {
         return;
     }
     install_all(registry, plan_mode);

@@ -87,7 +87,7 @@ mod command;
 mod models;
 mod subagents;
 
-use crate::permissions::PermissionMode;
+use crate::agent::permissions::PermissionMode;
 use crate::tui::skin::handoff::Handoff;
 use models::{Catalog, Selection};
 
@@ -1544,7 +1544,7 @@ impl Translator {
         &mut self,
         tool: String,
         args: Value,
-        offer: Option<crate::permissions::Offer>,
+        offer: Option<crate::agent::permissions::Offer>,
         gate: PermissionGate,
     ) {
         let id = self.alloc_call_id();

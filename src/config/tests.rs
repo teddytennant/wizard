@@ -347,7 +347,7 @@ fn full_file_round_trips() {
             },
         },
         permissions: PermissionsConfig {
-            mode: Some(crate::permissions::PermissionMode::AcceptEdits),
+            mode: Some(crate::agent::permissions::PermissionMode::AcceptEdits),
             allow: vec!["Bash(ls:*)".to_string()],
             ask: Vec::new(),
             deny: vec!["Read(.env)".to_string()],
@@ -1821,7 +1821,7 @@ fn computer_use_is_off_until_configured() {
 
 #[test]
 fn dangerously_skip_permissions_runs_in_bypass_mode_unless_a_mode_is_named() {
-    use crate::permissions::PermissionMode;
+    use crate::agent::permissions::PermissionMode;
     let mut config = Config::default();
     config.apply_permission_flags(&cli(&["--dangerously-skip-permissions", "-p", "x"]));
     assert_eq!(

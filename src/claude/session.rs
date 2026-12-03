@@ -1229,7 +1229,7 @@ pub fn list_sessions_for_cwd(cwd: &str) -> Vec<SessionPreview> {
 /// *callers*.
 ///
 /// `~/.claude` is read from more than one place now — [`list_sessions`] here,
-/// [`crate::session_registry::claude_chats_in`] above it, and
+/// [`crate::agent::session_registry::claude_chats_in`] above it, and
 /// [`crate::claude::resume::import`] beside it — and every one of them owes the
 /// same proof: the tree it read is byte-for-byte the tree it found. One
 /// snapshot function, so the three guards cannot drift into checking different
@@ -2018,10 +2018,10 @@ mod tests {
         // clicking it would. The import writes — into Wizard's sessions
         // directory, which under `cfg(test)` is a temp dir of its own.
         let workspace = tempfile::tempdir().expect("workspace");
-        let rows = crate::session_registry::claude_chats_in(root.path(), cwd);
+        let rows = crate::agent::session_registry::claude_chats_in(root.path(), cwd);
         assert_eq!(rows.len(), 2);
         for row in &rows {
-            let crate::session_registry::Origin::Claude { path } = &row.origin else {
+            let crate::agent::session_registry::Origin::Claude { path } = &row.origin else {
                 panic!("a Claude row is a Claude row");
             };
             crate::claude::resume::import(path, None, workspace.path()).expect("import the row");

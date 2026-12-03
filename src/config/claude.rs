@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::claude_policy::{self, PolicyKeys};
+use crate::agent::permissions::{PermissionMode, Rule};
 use crate::ext::hooks::spec::{self, HookSpec};
-use crate::permissions::{PermissionMode, Rule};
 use crate::platform::trust::Surface;
 
 /// Keys that make a project settings file executable. A file with none of
@@ -562,8 +562,8 @@ impl ClaudeSettings {
     /// `name-only` drops its description.
     pub fn apply_skill_overrides(
         &self,
-        skills: Vec<crate::skills::Skill>,
-    ) -> Vec<crate::skills::Skill> {
+        skills: Vec<crate::agent::skills::Skill>,
+    ) -> Vec<crate::agent::skills::Skill> {
         skills
             .into_iter()
             .filter_map(|mut skill| {
@@ -996,10 +996,10 @@ mod tests {
         );
         let s = run(&d, Trust::Approved(&Surface::default()));
         assert!(s.plugin_trust_message.is_none(), "managed settings only");
-        let skill = |name: &str| crate::skills::Skill {
+        let skill = |name: &str| crate::agent::skills::Skill {
             name: name.to_string(),
             path: PathBuf::from(name),
-            meta: crate::skills::SkillMeta {
+            meta: crate::agent::skills::SkillMeta {
                 description: Some("d".into()),
                 ..Default::default()
             },

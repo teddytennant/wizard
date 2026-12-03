@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::event::HookEvent;
 use super::spec::{Handler, HookSpec, Origin};
 use super::*;
-use crate::permissions::{PermissionMode, Policy, Rule};
+use crate::agent::permissions::{PermissionMode, Policy, Rule};
 use crate::tools::ToolAccess;
 
 fn claude(event: HookEvent, matcher: Option<&str>, command: &str) -> HookSpec {

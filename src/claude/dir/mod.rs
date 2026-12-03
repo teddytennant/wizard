@@ -8,7 +8,7 @@
 //!
 //! This module only resolves paths and parses the shared file formats. What a
 //! loader does with them stays in the loader (`crate::commands::load`,
-//! `crate::skills::default_roots`, `crate::instructions`).
+//! `crate::agent::skills::default_roots`, `crate::agent::instructions`).
 
 pub mod agents;
 pub mod mcp;

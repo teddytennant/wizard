@@ -9,12 +9,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::sync::{Mutex, mpsc};
 
+use crate::agent::skills::Skill;
 use crate::agent::{Agent, session::Session, subagent};
 use crate::config::{Config, ProviderConfig, ProviderKind};
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::LlmProvider;
-use crate::skills::Skill;
 use crate::tools::CommandDispatch;
 use crate::tools::registry::ToolRegistry;
 use crate::tui::event::Event;
@@ -24,8 +24,8 @@ use super::{AgentRebuild, App};
 /// Load skills from the canonical roots (repo checkout, bundled beside the
 /// binary, `~/.wizard/skills/`; later roots shadow earlier ones).
 pub(super) fn load_skill_roots() -> Vec<Skill> {
-    let roots = crate::skills::default_roots();
-    match crate::skills::load_skills(&roots) {
+    let roots = crate::agent::skills::default_roots();
+    match crate::agent::skills::load_skills(&roots) {
         Ok(skills) => skills,
         Err(err) => {
             tracing::warn!("loading skills: {err:#}");

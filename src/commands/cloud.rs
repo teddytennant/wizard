@@ -41,7 +41,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
     let args = args.trim();
     let outcome = match name {
         "artifacts" => artifacts(args),
-        "advisor" => crate::advisor::command(args),
+        "advisor" => crate::agent::advisor::command(args),
         "voice" => return voice(args, surface).await,
         "teleport" => return teleport(args, surface).await,
         "remote-control" => Triggers::standard().and_then(|s| remote_control(&s, args)),

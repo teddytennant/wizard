@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::surface::SessionSnapshot;
+use crate::agent::permissions::{PermissionMode, Policy, Rule};
 use crate::config::Config;
 use crate::ext::hooks::{Handler, HookSpec};
-use crate::permissions::{PermissionMode, Policy, Rule};
 
 fn trust_line(root: &Path) -> &'static str {
     match crate::platform::trust::status(root) {
@@ -56,7 +56,7 @@ fn current_policy(root: &Path) -> (Policy, Vec<PathBuf>, Vec<String>) {
     // The same loader a session uses, so a project's rules count once it is
     // trusted and not before.
     let (_, settings) = crate::ext::hooks::load_specs(root);
-    let policy = crate::permissions::build(&config, &settings, root);
+    let policy = crate::agent::permissions::build(&config, &settings, root);
     (policy, settings.sources, settings.warnings)
 }
 

@@ -205,7 +205,11 @@ pub fn engine_for(config: &Config, project_root: &Path, session_id: String) -> H
             .collect(),
     );
     let engine = HookEngine::from_specs(specs, project_root.to_path_buf(), session_id);
-    engine.set_policy(crate::permissions::build(config, &settings, project_root));
+    engine.set_policy(crate::agent::permissions::build(
+        config,
+        &settings,
+        project_root,
+    ));
     engine
 }
 

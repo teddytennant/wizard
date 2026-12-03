@@ -463,7 +463,8 @@ impl Tool for SubagentStatusTool {
                 run.describe(),
                 run.task
             );
-            let delivered = run.reported && crate::token_profile::current().safe() && !args.full;
+            let delivered =
+                run.reported && crate::agent::token_profile::current().safe() && !args.full;
             if delivered && run.result.is_some() {
                 content.push_str(
                     "\n(report already delivered in its completion note; pass full: true to repeat it)",

@@ -289,7 +289,7 @@ pub(crate) fn split_frontmatter(raw: &str) -> (SkillMeta, String) {
 /// `description`, `always`, `when_env`). Unknown keys and malformed lines
 /// are ignored. `when_env` is a comma-separated list of env var names.
 fn parse_meta(lines: &[&str]) -> SkillMeta {
-    if crate::token_profile::current().safe() {
+    if crate::agent::token_profile::current().safe() {
         return parse_meta_yaml(lines);
     }
     parse_meta_trimmed(lines)

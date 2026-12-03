@@ -487,7 +487,8 @@ fn runnable_extensions(home: &Path, project: &Path) -> Vec<(String, PathBuf)> {
 pub fn list_wizard() -> Result<Vec<Plugin>> {
     let home = wizard_home()?;
     let mut plugins = Store::load(&home)?.plugins;
-    let skills = crate::skills::load_skills(&crate::skills::default_roots()).unwrap_or_default();
+    let skills = crate::agent::skills::load_skills(&crate::agent::skills::default_roots())
+        .unwrap_or_default();
     let commands = crate::commands::load_from_dirs(&[home.join("commands")]);
     mark_loaded(&mut plugins, &home, &skills, &commands);
     Ok(plugins)
@@ -496,7 +497,7 @@ pub fn list_wizard() -> Result<Vec<Plugin>> {
 pub(crate) fn mark_loaded(
     plugins: &mut [Plugin],
     home: &Path,
-    skills: &[crate::skills::Skill],
+    skills: &[crate::agent::skills::Skill],
     commands: &[crate::commands::CustomCommand],
 ) {
     let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {

@@ -676,11 +676,11 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             surface.notice(text);
         }
         SlashCommand::Memory(action) => {
-            let text = crate::memory::report(&surface.project_root(), &action);
+            let text = crate::agent::memory::report(&surface.project_root(), &action);
             surface.notice(text);
         }
         SlashCommand::Turing(action) => {
-            let text = crate::turing::report(&action);
+            let text = crate::agent::turing::report(&action);
             surface.notice(text);
         }
         SlashCommand::Doctor => {

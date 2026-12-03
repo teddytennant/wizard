@@ -1,5 +1,5 @@
 //! Decision-routed prompt loading. Before the first model call of a session,
-//! one [`crate::decisions`] call scores the user's prompt against the
+//! one [`crate::agent::decisions`] call scores the user's prompt against the
 //! conditional sections of the sovereign prompt and against every installed
 //! skill. Sections that clear `section_min` stay in the system prompt and the
 //! rest are left out; skills that clear `skill_min` have their bodies loaded
@@ -22,10 +22,10 @@ use tokio::sync::mpsc;
 
 use super::prompts::{self, PromptSection, SOVEREIGN_SYSTEM_PROMPT};
 use super::{Agent, AgentEvent, emit};
+use crate::agent::decisions::{Question, Scores};
+use crate::agent::skills::Skill;
 use crate::config::{DecisionsConfig, Mode};
-use crate::decisions::{Question, Scores};
 use crate::llm::ChatMessage;
-use crate::skills::Skill;
 
 /// A part of the sovereign prompt that only some tasks need.
 pub struct Section {
@@ -135,7 +135,9 @@ fn section_text(ids: &[&str]) -> String {
 /// A skill routing may load: listed in the prompt, with a body that is not
 /// already resident.
 fn loadable(skill: &Skill) -> bool {
-    crate::skills::skill_visible(skill) && !skill.meta.always && !skill.body.trim().is_empty()
+    crate::agent::skills::skill_visible(skill)
+        && !skill.meta.always
+        && !skill.body.trim().is_empty()
 }
 
 fn section_question(section: &Section) -> Question {
@@ -361,7 +363,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::SkillMeta;
+    use crate::agent::skills::SkillMeta;
 
     fn skill(name: &str, body: &str) -> Skill {
         Skill {
@@ -513,7 +515,7 @@ mod tests {
             name: "personality",
             text: SOVEREIGN_SYSTEM_PROMPT.to_string(),
         }];
-        let index = crate::skills::render_for_prompt(skills);
+        let index = crate::agent::skills::render_for_prompt(skills);
         if !index.is_empty() {
             sections.push(PromptSection {
                 name: "skills",

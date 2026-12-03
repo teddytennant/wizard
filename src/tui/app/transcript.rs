@@ -80,8 +80,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::agent::AgentEvent;
-use crate::images::ImageRef;
-use crate::transcript::{Change, ToolItem, ToolItemOutput, TranscriptItem, TranscriptModel};
+use crate::agent::images::ImageRef;
+use crate::agent::transcript::{Change, ToolItem, ToolItemOutput, TranscriptItem, TranscriptModel};
 
 /// The machine on the far end of a watched session, as much of it as a
 /// transcript is allowed to know.

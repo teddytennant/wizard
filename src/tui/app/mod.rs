@@ -45,19 +45,19 @@ use serde_json::Value;
 
 use crate::agent::{Agent, AgentEvent, DoneReason, PlanVerdict, ultra};
 // The built-in command table and its parser live in [`crate::commands`].
+use crate::agent::session_registry::{self, SessionRecord, SessionState};
 use crate::claude::import::{self, ImportSelection};
 use crate::claude::keybindings::{Keymap, Resolved, Stroke};
 use crate::commands::CustomCommand;
 use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
-use crate::session_registry::{self, SessionRecord, SessionState};
 use crate::tools::todo::TodoItem;
 use crate::tui::event::Event;
 use crate::tui::image_view::ImageCache;
 use crate::tui::theme;
 use crate::tui::vim::{Out as VimOut, VimKey, VimMode, VimState};
 
-use crate::transcript::{ToolItemOutput, TranscriptItem};
+use crate::agent::transcript::{ToolItemOutput, TranscriptItem};
 use paste::{
     clipboard_image_bytes, looks_like_image_path_token, parse_data_image_url,
     resolve_pasted_image_path, save_image_bytes, save_pasted_image_bytes, sniff_image_ext,
@@ -233,7 +233,7 @@ pub struct App {
     /// Claude's `statusLine`: a user command whose output is drawn under the composer.
     pub status_line: statusline::State,
     /// The conversation, its uncommitted streaming tail, this screen's fold
-    /// flags and its scroll position. One [`crate::transcript::TranscriptModel`]
+    /// flags and its scroll position. One [`crate::agent::transcript::TranscriptModel`]
     /// and no copy of it: see [`transcript`].
     pub transcript: TranscriptView,
     pub status: StatusLine,
@@ -1282,7 +1282,7 @@ impl App {
     /// Rebuild the transcript view from a session's persisted messages, so a
     /// resumed conversation reads back the way it was left.
     ///
-    /// What the messages *mean* is [`crate::transcript`]'s reading, the same
+    /// What the messages *mean* is [`crate::agent::transcript`]'s reading, the same
     /// one the GUI's replay and a live turn use; all this does is project it
     /// into the rows the TUI draws ([`transcript::replayed_entries`]). The
     /// three-way drift that used to live here is the reason that module
@@ -4302,7 +4302,7 @@ impl App {
     ///
     /// Attachments are deliberately not passed along. A staged image is a
     /// `PathBuf` at this point, not the
-    /// [`ImageRef`](crate::images::ImageRef) a rendered row needs, and the TUI
+    /// [`ImageRef`](crate::agent::images::ImageRef) a rendered row needs, and the TUI
     /// has never drawn a thumbnail of what the *user* sent — only of what the
     /// turn produced. Handing the model half a reference so the renderer could
     /// ignore it would put a difference between a live turn and its replay

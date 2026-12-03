@@ -37,9 +37,9 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::dispatch::DispatchOutcome;
+use crate::agent::dispatch::DispatchOutcome;
+use crate::agent::images::ImageStore;
 use crate::ext::hooks::PromptSubmit;
-use crate::images::ImageStore;
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
@@ -598,7 +598,7 @@ pub(super) trait Host: Send {
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
     /// Run one tool call through [`Dispatcher::dispatch`] — the same pipeline
-    /// for both hosts, under the [`Pipeline`](crate::dispatch) each was built
+    /// for both hosts, under the [`Pipeline`](crate::agent::dispatch) each was built
     /// with.
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome;
 
@@ -1118,7 +1118,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             };
             if call.function.name == "read_file"
                 && outcome.images.is_empty()
-                && crate::token_profile::current().safe()
+                && crate::agent::token_profile::current().safe()
                 && let Some(stub) = reread_stub(host.history(), &outcome.body)
             {
                 outcome.body = stub;

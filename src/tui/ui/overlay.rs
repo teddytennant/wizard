@@ -9,8 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::{dim, muted};
+use crate::agent::transcript::TranscriptItem;
 use crate::tools::tasks::TaskStatus;
-use crate::transcript::TranscriptItem;
 use crate::tui::app::App;
 use crate::tui::theme::{self, Token};
 

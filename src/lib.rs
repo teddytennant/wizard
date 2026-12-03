@@ -5,40 +5,25 @@
 //! (native + LuaJIT-scripted + MCP) and tiered self-extension.
 //! See `docs/architecture.md` for the full design.
 
-pub mod advisor;
 pub mod agent;
-pub mod checkpoint;
 pub mod claude;
 pub mod cli;
 pub mod commands;
 pub mod config;
-pub mod decisions;
-pub mod dispatch;
 pub mod entrypoint;
 pub mod ext;
-pub mod gates;
 pub mod headless;
-pub mod images;
-pub mod instructions;
 pub mod llm;
-pub mod memory;
-pub mod permissions;
 pub mod platform;
 pub mod services;
 pub mod tui;
-pub mod turing;
 // Compiled-in plugins and the process kernel they load into. The one module
 // core is allowed to name, because it is the table rather than a plugin.
 pub mod plugins;
 pub mod server;
-pub mod session_registry;
-pub mod skills;
 pub mod subscription_usage;
-pub mod token_profile;
 pub mod tools;
-pub mod transcript;
 pub mod usage;
-pub mod workflow;
 
 use std::io::IsTerminal;
 
@@ -527,7 +512,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
     config = apply_provider_flag(config, &cli).await?;
     config.apply_cli(&cli);
-    crate::token_profile::init(config.token_profile.as_deref());
+    crate::agent::token_profile::init(config.token_profile.as_deref());
 
     if let Some(dir) = &cli.cwd {
         std::env::set_current_dir(dir)?;

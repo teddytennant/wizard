@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::agent::images::ImageRef;
 use crate::agent::{AgentEvent, DoneReason, ImageSource, PlanVerdict};
 use crate::headless::progress::TurnSpinner;
-use crate::images::ImageRef;
 
 /// `--output-format` values for headless (`-p`) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]

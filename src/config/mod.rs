@@ -881,7 +881,7 @@ fn default_fusion_rounds() -> u32 {
 }
 
 /// Decision-model settings (`[decisions]` in `config.toml`); see
-/// [`crate::decisions`] and docs/decisions.md. Absent, or present with no key
+/// [`crate::agent::decisions`] and docs/decisions.md. Absent, or present with no key
 /// for its provider, nothing is asked and every request is what it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1306,7 +1306,7 @@ pub struct Config {
     /// Cap on the idle backoff ladder, in seconds. Default 900 (15 minutes).
     pub idle_backoff_max_secs: u64,
     /// Quality gates: commands that must exit zero before a sovereign or
-    /// continuous run is allowed to finish (see [`crate::gates`] and
+    /// continuous run is allowed to finish (see [`crate::agent::gates`] and
     /// `docs/modes.md`). Merged with `--gate` flags and the project's own
     /// `.wizard/gates.toml`; never applied in genie mode.
     ///
@@ -1482,7 +1482,7 @@ pub struct PermissionsConfig {
     /// `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions` or
     /// `auto`. Unset is `default`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<crate::permissions::PermissionMode>,
+    pub mode: Option<crate::agent::permissions::PermissionMode>,
     /// Rules that let a call run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
@@ -1621,7 +1621,7 @@ impl Config {
     }
 
     /// `~/.wizard/images/` — images produced during a session, one directory
-    /// per session id (`crate::images::ImageStore`).
+    /// per session id (`crate::agent::images::ImageStore`).
     pub fn images_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("images"))
     }
@@ -1662,7 +1662,7 @@ impl Config {
     }
 
     /// `~/.wizard/memory/` — persistent per-project memory
-    /// (`crate::memory::MemoryStore`).
+    /// (`crate::agent::memory::MemoryStore`).
     pub fn memory_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("memory"))
     }
@@ -2172,7 +2172,7 @@ impl Config {
         let flag_mode = cli.permission_mode.or(cli
             .claude
             .dangerously_skip_permissions
-            .then_some(crate::permissions::PermissionMode::BypassPermissions));
+            .then_some(crate::agent::permissions::PermissionMode::BypassPermissions));
         self.run_permissions.mode = flag_mode;
         let mut mode = flag_mode.or(self.permissions.mode);
         if mode.is_none()
@@ -2183,7 +2183,7 @@ impl Config {
                 mode = settings.default_mode;
             }
         }
-        if mode == Some(crate::permissions::PermissionMode::Plan) {
+        if mode == Some(crate::agent::permissions::PermissionMode::Plan) {
             self.plan_first = true;
         }
     }

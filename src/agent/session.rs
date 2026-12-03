@@ -76,7 +76,7 @@ pub struct SessionHeader {
 pub struct TurnMarker {
     pub timestamp: DateTime<Utc>,
     /// Checkpoint turn id (monotonic per project — see
-    /// [`crate::checkpoint::CheckpointStore::begin_turn`]).
+    /// [`crate::agent::checkpoint::CheckpointStore::begin_turn`]).
     pub turn: u64,
     /// First line of the user prompt that started the turn (truncated).
     #[serde(default)]

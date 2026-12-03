@@ -55,7 +55,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{DoneReason, ImageSource, InterviewQuestion, PlanVerdict};
-use crate::images::ImageRef;
+use crate::agent::images::ImageRef;
 use crate::tools::ToolOutput;
 
 /// Events emitted by the agent loop. The TUI renders them; the headless
@@ -167,7 +167,7 @@ pub enum AgentEvent {
         args: Value,
         /// Why it needs approval, e.g. `Bash with command ls needs approval.`
         reason: String,
-        offer: Option<crate::permissions::Offer>,
+        offer: Option<crate::agent::permissions::Offer>,
         gate: PermissionGate,
     },
     /// Omakase (chef's-choice) mode: the model finished planning and, because

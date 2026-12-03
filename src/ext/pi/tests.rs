@@ -208,7 +208,7 @@ fn wizard_loads_an_installed_skill_with_its_description() {
     let dir = conventional();
     let home = tempfile::tempdir().unwrap();
     install_from(&Source::Local(dir.path().into()), dir.path(), home.path()).unwrap();
-    let skills = crate::skills::load_skills(&[home.path().join("skills")]).unwrap();
+    let skills = crate::agent::skills::load_skills(&[home.path().join("skills")]).unwrap();
     let deep = skills.iter().find(|s| s.name == "deep").unwrap();
     assert_eq!(
         deep.meta.description.as_deref(),
@@ -370,7 +370,8 @@ fn list_marks_what_the_loaders_actually_resolve() {
     let shadow = tempfile::tempdir().unwrap();
     write(shadow.path(), "deep/SKILL.md", "---\nname: deep\n---\n");
     let skills =
-        crate::skills::load_skills(&[home.path().join("skills"), shadow.path().into()]).unwrap();
+        crate::agent::skills::load_skills(&[home.path().join("skills"), shadow.path().into()])
+            .unwrap();
     let commands = crate::commands::load_from_dirs(&[home.path().join("commands")]);
     mark_loaded(&mut plugins, home.path(), &skills, &commands);
     let loaded = |name: &str| {

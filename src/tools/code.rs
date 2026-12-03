@@ -31,7 +31,7 @@
 //! checkpoint stage snapshots `Edit`-class targets under the *parent's* turn,
 //! and post-tool hooks still run. No second dispatch path appeared; `dispatch`
 //! is entered through [`Dispatcher::sub_run`], which is the same door
-//! `spawn_subagent` already uses, and `src/dispatch.rs` grew no stage.
+//! `spawn_subagent` already uses, and `src/agent/dispatch.rs` grew no stage.
 //!
 //! [`Dispatcher::dispatch`] is async and mlua is not, and the bridge between
 //! them is a request-reply channel rather than mlua's `async` feature. That
@@ -48,7 +48,7 @@
 //! # Persistence
 //!
 //! None. `crate::agent::context` has no hook for state outside the message
-//! list, `crate::checkpoint` restores files and cannot restore a Lua heap,
+//! list, `crate::agent::checkpoint` restores files and cannot restore a Lua heap,
 //! `Session::load` replays JSONL and closures have no representation there, and
 //! `/fork` clones the registry as a shallow `Arc` snapshot, so a persistent
 //! state behind an `Arc` would be N candidates racing on one mutable heap.
@@ -66,8 +66,8 @@ use mlua::{Lua, LuaOptions, StdLib, Value as LuaValue};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::agent::dispatch::{Dispatcher, Grade};
 use crate::agent::turn::Sink;
-use crate::dispatch::{Dispatcher, Grade};
 use crate::ext::hooks::HookEngine;
 use crate::llm::ToolCall;
 use crate::tools::lua::{self as luahost, BoundsHandle, Stdlib, StopReason};
@@ -698,7 +698,7 @@ fn install_host_surface(
                     )])),
                     // The tool ran and the news is unwelcome. `nil, message`,
                     // never a raise: a failing build is diagnostic signal, and
-                    // `src/dispatch.rs` spends forty lines arguing it must not
+                    // `src/agent/dispatch.rs` spends forty lines arguing it must not
                     // be treated as a malfunction.
                     Reply::Ran {
                         content,
@@ -1095,8 +1095,8 @@ mod tests {
 
     use super::*;
     use crate::agent::CancelHandle;
+    use crate::agent::dispatch::{IDENTICAL_FAULT_TRIP, TOOL_FAILURE_TRIP};
     use crate::config::Mode;
-    use crate::dispatch::{IDENTICAL_FAULT_TRIP, TOOL_FAILURE_TRIP};
     use crate::ext::hooks::{HookDef, HookEvent};
     use crate::tools::file::{EditFileTool, ReadFileTool, WriteFileTool};
 
@@ -1323,7 +1323,7 @@ mod tests {
     async fn an_inner_edit_is_snapshotted_for_rewind() {
         let tmp = TempDir::new("rewind");
         std::fs::write(tmp.path("subject.txt"), "before\n").unwrap();
-        let store = Arc::new(crate::checkpoint::CheckpointStore::open(&tmp.0, 10));
+        let store = Arc::new(crate::agent::checkpoint::CheckpointStore::open(&tmp.0, 10));
         let turn = store.begin_turn();
         let ctx = ToolContext::new(&tmp.0).with_checkpoints(Arc::clone(&store));
         let tool = RunCodeTool::new(registry(Vec::new()), hooks(&tmp.0, Vec::new()));
@@ -1592,7 +1592,7 @@ mod tests {
 
     /// `error()` is a model's `exit 1`. Three deliberate throws must not walk a
     /// sovereign run toward ending on a circuit breaker, which is exactly the
-    /// bug `src/dispatch.rs` exists to prevent for `execute`.
+    /// bug `src/agent/dispatch.rs` exists to prevent for `execute`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_thrown_error_is_reported_not_faulted() {
         let ended = repeat_program("error('deliberate')", IDENTICAL_FAULT_TRIP).await;

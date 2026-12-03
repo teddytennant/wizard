@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use super::*;
-use crate::workflow::engine::{AgentOutcome, AgentRunner, Limits, Quiet};
-use crate::workflow::live::Cancel;
-use crate::workflow::store::JournalEntry;
+use crate::agent::workflow::engine::{AgentOutcome, AgentRunner, Limits, Quiet};
+use crate::agent::workflow::live::Cancel;
+use crate::agent::workflow::store::JournalEntry;
 
 /// Answers `echo:<prompt>`, or the schema's `{ok: true}`, and remembers requests.
 #[derive(Default)]
@@ -334,7 +334,7 @@ async fn resume_through_the_script_runs_only_what_changed() {
         .iter()
         .map(|r| JournalEntry {
             i: r.index,
-            key: crate::workflow::store::call_key(
+            key: crate::agent::workflow::store::call_key(
                 &r.prompt,
                 &json!({"schema": null, "model": null, "agentType": null, "worktree": false, "disallowedTools": []}),
             ),

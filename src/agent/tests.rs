@@ -4038,7 +4038,7 @@ fn agent_events_round_trip_through_serde() {
         },
         AgentEvent::Images {
             source: ImageSource::Tool("render_chart".to_string()),
-            images: vec![crate::images::ImageRef {
+            images: vec![crate::agent::images::ImageRef {
                 path: PathBuf::from("/tmp/chart.png"),
                 mime: "image/png".to_string(),
                 bytes: 4096,
@@ -4735,7 +4735,7 @@ async fn switching_to_chat_and_back_restores_the_project_tools() {
 struct FakeDecisions {
     scores: Option<Vec<(&'static str, f64)>>,
     delay: std::time::Duration,
-    asked: Mutex<Vec<(String, Vec<crate::decisions::Question>)>>,
+    asked: Mutex<Vec<(String, Vec<crate::agent::decisions::Question>)>>,
 }
 
 impl FakeDecisions {
@@ -4749,7 +4749,7 @@ impl FakeDecisions {
 }
 
 #[async_trait::async_trait]
-impl crate::decisions::DecisionProvider for FakeDecisions {
+impl crate::agent::decisions::DecisionProvider for FakeDecisions {
     fn id(&self) -> &str {
         "fake"
     }
@@ -4757,8 +4757,8 @@ impl crate::decisions::DecisionProvider for FakeDecisions {
     async fn decide(
         &self,
         input: &str,
-        questions: &[crate::decisions::Question],
-    ) -> Result<crate::decisions::Scores> {
+        questions: &[crate::agent::decisions::Question],
+    ) -> Result<crate::agent::decisions::Scores> {
         self.asked
             .lock()
             .unwrap()
@@ -4781,7 +4781,7 @@ fn routing_skill(name: &str, body: &str) -> Skill {
     Skill {
         name: name.to_string(),
         path: format!("/skills/{name}/SKILL.md").into(),
-        meta: crate::skills::SkillMeta {
+        meta: crate::agent::skills::SkillMeta {
             description: Some(format!("{name} work.")),
             ..Default::default()
         },
@@ -4811,7 +4811,7 @@ fn routed_agent(
         routing_skill("frontend", "- Use the design tokens."),
         routing_skill("release", "- Tag after the changelog."),
     ]);
-    agent.set_decisions(decisions.map(|d| d as Arc<dyn crate::decisions::DecisionProvider>));
+    agent.set_decisions(decisions.map(|d| d as Arc<dyn crate::agent::decisions::DecisionProvider>));
     (agent, provider)
 }
 
@@ -4903,7 +4903,7 @@ async fn the_first_prompt_routes_the_system_prompt_and_later_ones_only_append() 
     // user message; what is already loaded is not asked about again.
     let later = FakeDecisions::new(Some(vec![("section_services", 0.99), ("skill_0", 0.8)]));
     agent.set_decisions(Some(
-        Arc::clone(&later) as Arc<dyn crate::decisions::DecisionProvider>
+        Arc::clone(&later) as Arc<dyn crate::agent::decisions::DecisionProvider>
     ));
     let notices = routed_turn(&mut agent, "serve it on port 8099 and leave it up").await;
     assert!(

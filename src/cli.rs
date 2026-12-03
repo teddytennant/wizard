@@ -175,7 +175,7 @@ pub struct Cli {
     /// Code; see docs/permissions.md. `plan` starts the session in plan mode,
     /// like `--plan`.
     #[arg(long = "permission-mode", value_name = "MODE")]
-    pub permission_mode: Option<crate::permissions::PermissionMode>,
+    pub permission_mode: Option<crate::agent::permissions::PermissionMode>,
 
     /// Permission rules that let matching tool calls run, such as
     /// `"Bash(git diff:*)" Read`. Space or comma separated, repeatable.

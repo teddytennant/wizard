@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
 
-use crate::session_registry::SessionState;
-use crate::transcript::TranscriptItem;
+use crate::agent::session_registry::SessionState;
+use crate::agent::transcript::TranscriptItem;
 
 use super::App;
 

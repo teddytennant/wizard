@@ -1006,7 +1006,7 @@ fn execute_cap() -> usize {
     );
     if let Some(chars) = asked {
         chars
-    } else if crate::token_profile::current().lean() {
+    } else if crate::agent::token_profile::current().lean() {
         12_000
     } else {
         MAX_OUTPUT_BYTES

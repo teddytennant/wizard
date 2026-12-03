@@ -3,7 +3,7 @@
 //! Laid out the way Claude Code's is: the run's name and progress on top, its
 //! phases on the left and the agents of the selected phase on the right, one
 //! level deeper for a single agent's prompt and outcome. It reads the run
-//! records and boards [`crate::workflow`] keeps on disk, so it shows runs this
+//! records and boards [`crate::agent::workflow`] keeps on disk, so it shows runs this
 //! process started and runs another process did.
 
 use std::time::{Duration, Instant};
@@ -16,10 +16,10 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::Value;
 
 use super::{accent, dim, muted};
+use crate::agent::workflow::board::{self, AgentRow, AgentState, Board};
+use crate::agent::workflow::store::{self, RunRecord};
+use crate::agent::workflow::{live, script};
 use crate::tui::theme::{self, Token};
-use crate::workflow::board::{self, AgentRow, AgentState, Board};
-use crate::workflow::store::{self, RunRecord};
-use crate::workflow::{live, script};
 
 /// Runs listed, newest first.
 const SHOWN_RUNS: usize = 12;
@@ -442,7 +442,7 @@ pub fn draw(frame: &mut Frame, panel: &WorkflowPanel, area: Rect) {
         )));
         top.push(spread(
             vec![Span::styled(
-                crate::workflow::command::one_line(&run.record.description, width / 2),
+                crate::agent::workflow::command::one_line(&run.record.description, width / 2),
                 muted(),
             )],
             format!("{done}/{all} agents · {}", took(run)),
@@ -599,7 +599,7 @@ mod tests {
     use ratatui::buffer::Buffer;
 
     use super::*;
-    use crate::workflow::store::Status;
+    use crate::agent::workflow::store::Status;
 
     fn row(i: u32, label: &str, phase: &str, state: AgentState) -> AgentRow {
         AgentRow {

@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
+use crate::agent::skills::Skill;
 use crate::agent::{Agent, RewindCandidate};
 use crate::claude::import::{self, ImportSelection};
 use crate::commands::surface::{
@@ -28,7 +29,6 @@ use crate::ext::evolve::{EvolveRequest, EvolveTier, Evolver};
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
 use crate::server;
-use crate::skills::Skill;
 use crate::tools::tasks::Task;
 use crate::tui::event::{Event, EventLoop};
 use crate::tui::skin;
@@ -694,7 +694,7 @@ impl CommandContext<'_> {
             .transcript
             .iter()
             .filter_map(|item| match item {
-                crate::transcript::TranscriptItem::User { text, .. } => Some(text.as_str()),
+                crate::agent::transcript::TranscriptItem::User { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -709,10 +709,10 @@ impl CommandContext<'_> {
 
         // Hand this session's identity over to the new one: drop the old
         // heartbeat, adopt the resumed id, and re-register.
-        crate::session_registry::remove(&self.app.session_id);
+        crate::agent::session_registry::remove(&self.app.session_id);
         self.app.session_id = resumed_id.clone();
         self.app.session_name = name;
-        crate::session_registry::write(&self.app.session_record());
+        crate::agent::session_registry::write(&self.app.session_record());
         self.app
             .notice(format!("resumed session {resumed_id} · {turns} turns"));
     }
@@ -740,7 +740,7 @@ impl CommandContext<'_> {
             return;
         }
         let cwd = self.app.project_root.display().to_string();
-        let path = match crate::session_registry::claude_transcript(&cwd, &id) {
+        let path = match crate::agent::session_registry::claude_transcript(&cwd, &id) {
             Ok(path) => path,
             Err(why) => {
                 self.app.notice(why);

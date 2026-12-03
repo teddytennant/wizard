@@ -158,7 +158,7 @@ fn runs_read_only_command(name: &str, args: &Value) -> bool {
         && args
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(crate::permissions::is_read_only_command)
+            .is_some_and(crate::agent::permissions::is_read_only_command)
 }
 
 /// What the model reads when plan mode refuses a call. A file write says what
@@ -171,7 +171,7 @@ fn plan_block_message(name: &str, args: &Value, cwd: &std::path::Path) -> String
         return format!(
             "Cannot write to {} while in plan mode: only read-only tools are allowed; finish \
              your plan and call exit_plan",
-            crate::permissions::absolutize(path, cwd).display()
+            crate::agent::permissions::absolutize(path, cwd).display()
         );
     }
     "blocked by plan mode: only read-only tools are allowed; finish your plan and call exit_plan"
@@ -476,7 +476,7 @@ impl Dispatcher {
         // rewritten the path) and never fails the call. A sub-run's edits are
         // snapshotted under the parent's current turn — the context carries
         // the parent's store — so `/rewind` undoes delegated work too.
-        crate::checkpoint::snapshot_edit_target(&self.registry, &name, &args, ctx);
+        crate::agent::checkpoint::snapshot_edit_target(&self.registry, &name, &args, ctx);
 
         let Some((mut output, grade)) = self.execute(&name, args.clone(), ctx, sink).await else {
             return DispatchOutcome::stopped();

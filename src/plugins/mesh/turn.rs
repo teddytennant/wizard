@@ -199,7 +199,7 @@ impl<'de> Deserialize<'de> for PeerTurn {
 /// somebody remembers this file.
 ///
 /// - `images` becomes an empty array. An image on an event is a *file on the
-///   sender's disk* ([`crate::images::ImageRef`]) plus, one level down, the
+///   sender's disk* ([`crate::agent::images::ImageRef`]) plus, one level down, the
 ///   base64 of its bytes. The path is the dangerous half: the TUI prints it and
 ///   the GUI links to it for "open full size", so carrying it through turns a
 ///   peer's event into an instruction for this machine's renderer to open a
@@ -300,8 +300,8 @@ fn scrub(encoded: &mut Value, budget: &mut usize, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::images::ImageRef;
     use crate::agent::{DoneReason, ImageSource, PlanGate};
-    use crate::images::ImageRef;
     use crate::llm::Image;
     use crate::tools::ToolOutput;
 

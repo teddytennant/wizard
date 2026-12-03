@@ -30,7 +30,7 @@ fn main() {
     // processes and inherit the profile through the environment.
     // SAFETY: no other threads have been spawned yet.
     if let Some(profile) = &cli.token_profile {
-        unsafe { std::env::set_var(wizard::token_profile::ENV, profile) };
+        unsafe { std::env::set_var(wizard::agent::token_profile::ENV, profile) };
     }
 
     // Claude Code's flags that other subsystems read (`--append-system-prompt`,

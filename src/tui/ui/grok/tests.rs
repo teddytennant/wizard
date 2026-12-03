@@ -154,7 +154,7 @@ fn a_running_tool_paints_a_bar_and_a_collapsed_one_drops_it() {
             call_id: String::new(),
             output: None,
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         },
         &app(),
         false,
@@ -168,12 +168,12 @@ fn a_running_tool_paints_a_bar_and_a_collapsed_one_drops_it() {
             name: "read_file".into(),
             args: serde_json::json!({ "path": "src/main.rs" }),
             call_id: String::new(),
-            output: Some(crate::transcript::ToolItemOutput {
+            output: Some(crate::agent::transcript::ToolItemOutput {
                 content: "fn main() {}".into(),
                 is_error: false,
             }),
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         },
         &app(),
         true,
@@ -209,7 +209,7 @@ fn a_finished_subagent_drops_the_rail_a_running_one_keeps_it() {
             call_id: String::new(),
             output: None,
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         },
         &app(),
         0,
@@ -223,12 +223,12 @@ fn a_finished_subagent_drops_the_rail_a_running_one_keeps_it() {
             name: "spawn_subagent".into(),
             args: serde_json::json!({ "subagent": "worker", "task": "look" }),
             call_id: String::new(),
-            output: Some(crate::transcript::ToolItemOutput {
+            output: Some(crate::agent::transcript::ToolItemOutput {
                 content: "ok".into(),
                 is_error: false,
             }),
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         },
         &app(),
         0,
@@ -294,12 +294,12 @@ fn a_commands_output_sits_on_its_own_band_and_the_rest_of_the_block_does_not() {
             name: "execute".into(),
             args: serde_json::json!({ "command": "cargo test" }),
             call_id: String::new(),
-            output: Some(crate::transcript::ToolItemOutput {
+            output: Some(crate::agent::transcript::ToolItemOutput {
                 content: "ok".into(),
                 is_error: false,
             }),
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         },
         &app(),
         false,
@@ -491,7 +491,7 @@ fn a_tool_header_reads_as_verb_operand_detail() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &read,
@@ -505,12 +505,12 @@ fn a_tool_header_reads_as_verb_operand_detail() {
         name: "search_files".into(),
         args: serde_json::json!({ "pattern": "todo", "path": "src" }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: "src/a.rs:1:todo\nsrc/a.rs:9:todo\nsrc/b.rs:2:todo".into(),
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &search,
@@ -527,7 +527,7 @@ fn a_tool_header_reads_as_verb_operand_detail() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &mcp,
@@ -543,7 +543,7 @@ fn a_tool_header_reads_as_verb_operand_detail() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &empty,
@@ -567,7 +567,7 @@ fn read_header_collapses_the_path_and_names_the_range() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = text(&Line::from(tool_header(
         &read,
@@ -585,7 +585,7 @@ fn read_header_collapses_the_path_and_names_the_range() {
     )));
     assert_eq!(expanded, "Read src/app/cli.rs (1-120)");
 
-    read.output = Some(crate::transcript::ToolItemOutput {
+    read.output = Some(crate::agent::transcript::ToolItemOutput {
         content: "... [showing 2000 of 120 requested lines; total 400 lines — use start_line/end_line to read more]".into(),
         is_error: false,
     });
@@ -611,7 +611,7 @@ fn read_header_paints_the_path_as_link() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&read, ToolKind::Read, Mode::Collapsed, cwd);
     assert_eq!(collapsed[0].style, theme::style(Token::Muted).bold());
@@ -632,7 +632,7 @@ fn edit_and_listdir_headers_paint_the_path_as_link() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&edit, ToolKind::Edit, Mode::Collapsed, cwd);
     assert_eq!(collapsed[1].content.as_ref(), "src/ui/grok.rs");
@@ -646,7 +646,7 @@ fn edit_and_listdir_headers_paint_the_path_as_link() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&list, ToolKind::ListDir, Mode::Collapsed, cwd);
     assert_eq!(collapsed[1].style.fg, theme::style(Token::Muted).fg);
@@ -664,7 +664,7 @@ fn search_header_paints_accent_pattern_primary_in_and_link_path() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&search, ToolKind::Search, Mode::Collapsed, cwd);
     assert_eq!(collapsed[0].content.as_ref(), "Search ");
@@ -693,7 +693,7 @@ fn search_header_paints_glob_as_term_when_pattern_is_trivial() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &search,
@@ -721,7 +721,7 @@ fn search_header_paints_in_glob_before_path_when_pattern_is_real() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &search,
@@ -753,12 +753,12 @@ fn read_header_paints_skill_title_instead_of_path() {
             "end_line": 80
         }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: String::new(),
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     for mode in [Mode::Collapsed, Mode::Truncated] {
         let header = text(&Line::from(tool_header(&read, ToolKind::Read, mode, cwd)));
@@ -771,7 +771,7 @@ fn read_header_paints_skill_title_instead_of_path() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &not_skill,
@@ -793,7 +793,7 @@ fn read_header_paints_skill_title_as_link() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&read, ToolKind::Read, Mode::Collapsed, cwd);
     assert_eq!(collapsed[1].content.as_ref(), "deploy");
@@ -813,7 +813,7 @@ fn mcp_header_paints_bold_server_and_command_action() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let collapsed = tool_header(&mcp, ToolKind::Other, Mode::Collapsed, cwd);
     assert_eq!(collapsed[0].content.as_ref(), "Linear ");
@@ -836,12 +836,12 @@ fn read_header_appends_empty_image_and_pdf_suffix() {
             name: "read_file".into(),
             args: serde_json::json!({ "path": path }),
             call_id: String::new(),
-            output: output.map(|c| crate::transcript::ToolItemOutput {
+            output: output.map(|c| crate::agent::transcript::ToolItemOutput {
                 content: c.into(),
                 is_error: false,
             }),
             progress: String::new(),
-            timing: crate::transcript::ToolTiming::default(),
+            timing: crate::agent::transcript::ToolTiming::default(),
         };
         text(&Line::from(tool_header(
             &read,
@@ -876,12 +876,12 @@ fn read_header_appends_empty_image_and_pdf_suffix() {
             "end_line": 10
         }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: "(empty file)".into(),
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let header = text(&Line::from(tool_header(
         &ranged_empty,
@@ -901,7 +901,7 @@ fn execute_header_hang_wraps_under_run() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let entry = tool_entry(&tool, &app(), false, 0, 24);
     let headers: Vec<String> = entry
@@ -939,7 +939,7 @@ fn execute_header_soft_wraps_at_bash_operators() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = execute_header_rows(&tool, Mode::Truncated, 40);
     let texts: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1011,7 +1011,7 @@ fn execute_header_keeps_physical_command_lines() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = execute_header_rows(&tool, Mode::Truncated, 80);
     let texts: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1041,7 +1041,7 @@ fn a_commands_output_is_windowed_with_a_count_and_a_files_is_not() {
         name: "execute".into(),
         args: serde_json::json!({ "command": "cargo test" }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: (1..=12)
                 .map(|n| format!("line {n}"))
                 .collect::<Vec<_>>()
@@ -1049,7 +1049,7 @@ fn a_commands_output_is_windowed_with_a_count_and_a_files_is_not() {
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = tool_output(&command, ToolKind::Execute, false, 60, Mode::Truncated);
     let joined: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1075,7 +1075,7 @@ fn a_commands_output_is_windowed_with_a_count_and_a_files_is_not() {
         name: "read_file".into(),
         args: serde_json::json!({ "path": "a.rs" }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: (1..=12)
                 .map(|n| format!("line {n}"))
                 .collect::<Vec<_>>()
@@ -1083,7 +1083,7 @@ fn a_commands_output_is_windowed_with_a_count_and_a_files_is_not() {
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = tool_output(&file, ToolKind::Read, false, 60, Mode::Truncated);
     let joined: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1111,12 +1111,12 @@ fn a_commands_output_is_windowed_with_a_count_and_a_files_is_not() {
         name: "read_file".into(),
         args: serde_json::json!({ "path": "a.rs", "start_line": 50 }),
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: "fn foo() {}\nfn bar() {}\nfn baz() {}".into(),
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = tool_output(&ranged, ToolKind::Read, false, 60, Mode::Truncated);
     let joined: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1136,7 +1136,7 @@ fn a_running_command_uses_the_first_last_window() {
             .map(|n| format!("line {n}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = tool_output(&streaming, ToolKind::Execute, true, 60, Mode::Truncated);
     let joined: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();
@@ -1302,12 +1302,12 @@ fn sample_tool(name: &str, args: serde_json::Value, content: &str) -> ToolItem {
         name: name.into(),
         args,
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: content.into(),
             is_error: false,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     }
 }
 
@@ -1529,7 +1529,7 @@ fn mcp_shows_key_val_input_rows_before_the_output_panel() {
         call_id: String::new(),
         output: None,
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     };
     let rows = tool_output(&pending, ToolKind::Other, false, 60, Mode::Truncated);
     let joined: Vec<String> = rows.iter().map(|row| text(&row.line)).collect();

@@ -203,7 +203,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::workflow::store::Status;
+    use crate::agent::workflow::store::Status;
 
     fn record(status: Status, pid: u32) -> RunRecord {
         RunRecord {

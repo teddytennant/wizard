@@ -1,7 +1,7 @@
 //! Plan mode's exit hatch: the `exit_plan` tool.
 //!
 //! While plan mode is active the dispatcher blocks every non-read-only tool
-//! (see `crate::dispatch`); `exit_plan` is the one sanctioned way out. The
+//! (see `crate::agent::dispatch`); `exit_plan` is the one sanctioned way out. The
 //! model calls it with the finished plan, the plan is persisted to
 //! `<project>/.wizard/plan.md`, and an [`AgentEvent::PlanReady`] asks the
 //! surface for a verdict: the TUI renders a review, headless runners and the

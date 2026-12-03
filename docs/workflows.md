@@ -151,7 +151,7 @@ Invoke: Workflow(...)"), so the model calls the tool with your text as `args`.
 code-review workflow". A file named `deep-research.js` (and so on) in a
 `workflows/` directory replaces the bundled one, and
 `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` hides all of them. The scripts are
-`src/workflow/bundled/*.js`; they are written for Wizard's tools (`WebSearch`,
+`src/agent/workflow/bundled/*.js`; they are written for Wizard's tools (`WebSearch`,
 `WebFetch`, `git`) and are not copies of Claude Code's.
 
 ## `/workflows`

@@ -249,10 +249,10 @@ const WORKFLOW_COMMANDS: &[(&str, &str, &str)] = &[
 /// `/<name> <args>` for a bundled workflow: the prompt Claude Code's workflow
 /// commands send, which tells the model to call `Workflow` with the arguments.
 fn workflow_command(name: &str, noun: &str, ask: &str) -> Option<CustomCommand> {
-    let (_, text) = crate::workflow::store::BUNDLED
+    let (_, text) = crate::agent::workflow::store::BUNDLED
         .iter()
         .find(|(file, _)| *file == name)?;
-    let meta = crate::workflow::script::parse(text).ok()?.meta;
+    let meta = crate::agent::workflow::script::parse(text).ok()?.meta;
     let mut body = format!("Run the \"{name}\" workflow.\n{}\n", meta.description);
     if let Some(when) = &meta.when_to_use {
         body.push_str(when);
@@ -283,14 +283,14 @@ fn workflow_command(name: &str, noun: &str, ask: &str) -> Option<CustomCommand> 
 pub fn bundled() -> Vec<CustomCommand> {
     if crate::config::claude_env::truthy(
         &|n| std::env::var(n).ok(),
-        crate::workflow::store::BUNDLED_OFF,
+        crate::agent::workflow::store::BUNDLED_OFF,
     ) {
         return Vec::new();
     }
     let mut commands: Vec<CustomCommand> = BUNDLED
         .iter()
         .map(|(name, raw)| {
-            let (meta, body) = crate::skills::split_frontmatter(raw);
+            let (meta, body) = crate::agent::skills::split_frontmatter(raw);
             CustomCommand {
                 name: (*name).to_string(),
                 description: meta.description,
@@ -309,7 +309,7 @@ pub fn bundled() -> Vec<CustomCommand> {
     commands.push(CustomCommand {
         name: "workflow-authoring".to_string(),
         description: Some("load the reference for writing Workflow tool scripts".to_string()),
-        template: crate::workflow::AUTHORING.to_string(),
+        template: crate::agent::workflow::AUTHORING.to_string(),
         path: std::path::PathBuf::from("bundled/workflow-authoring.md"),
         pi_syntax: false,
     });
@@ -358,7 +358,7 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
             if args.is_empty() && surface.open(super::surface::Chooser::Workflows).await {
                 return;
             }
-            reply(surface, crate::workflow::command::run(args, &root));
+            reply(surface, crate::agent::workflow::command::run(args, &root));
         }
         "statusline" => reply(surface, super::misc::statusline(args, &root)),
         "autocompact" => reply(surface, super::misc::autocompact(args)),
@@ -437,7 +437,7 @@ fn reply<S: CommandSurface + Send + ?Sized>(surface: &mut S, outcome: Result<Str
 }
 
 fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> String {
-    let instructions = crate::instructions::load(root).map_or(0, |text| text.len());
+    let instructions = crate::agent::instructions::load(root).map_or(0, |text| text.len());
     let skills = crate::agent::load_skills().len();
     let commands = super::load(root).len();
     let servers = crate::config::Config::mcp_config_path()

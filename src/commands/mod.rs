@@ -2232,7 +2232,7 @@ fn read_command(name: &str, path: PathBuf) -> Option<CustomCommand> {
             return None;
         }
     };
-    let (meta, body) = crate::skills::split_frontmatter(&raw);
+    let (meta, body) = crate::agent::skills::split_frontmatter(&raw);
     Some(CustomCommand {
         name: name.to_string(),
         description: meta.description,

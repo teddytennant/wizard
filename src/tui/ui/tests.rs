@@ -1598,13 +1598,13 @@ fn no_overlay_panics_at_any_terminal_size() {
         }),
         ("dashboard", |app, nasty| {
             app.show_dashboard = true;
-            app.sessions = vec![crate::session_registry::SessionRecord {
+            app.sessions = vec![crate::agent::session_registry::SessionRecord {
                 id: nasty[3].clone(),
                 name: nasty[4].clone(),
                 cwd: nasty[9].clone(),
                 model: nasty[7].clone(),
                 mode: "sovereign".to_string(),
-                state: crate::session_registry::SessionState::Working,
+                state: crate::agent::session_registry::SessionState::Working,
                 activity: nasty[12].clone(),
                 pid: 1,
                 started_unix: 0,
@@ -1645,14 +1645,14 @@ fn no_overlay_panics_at_any_terminal_size() {
     }
 }
 
-fn card(tool: &crate::transcript::ToolItem) -> Vec<String> {
+fn card(tool: &crate::agent::transcript::ToolItem) -> Vec<String> {
     let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
     flats(&tool_card_lines(tool, false, 0, 80))
 }
 
 #[test]
 fn a_finished_tool_card_carries_its_exit_code_and_elapsed_time() {
-    use crate::transcript::{ToolItem, ToolItemOutput, ToolTiming};
+    use crate::agent::transcript::{ToolItem, ToolItemOutput, ToolTiming};
     let tool = ToolItem {
         name: "execute".to_string(),
         args: serde_json::json!({ "command": "make" }),
@@ -1680,7 +1680,7 @@ fn a_finished_tool_card_carries_its_exit_code_and_elapsed_time() {
 
 #[test]
 fn a_patch_card_shows_its_hunks_as_a_diff() {
-    use crate::transcript::{ToolItem, ToolItemOutput, ToolTiming};
+    use crate::agent::transcript::{ToolItem, ToolItemOutput, ToolTiming};
     let tool = ToolItem {
         name: "apply_patch".to_string(),
         args: serde_json::json!({
@@ -1709,7 +1709,7 @@ fn a_patch_card_shows_its_hunks_as_a_diff() {
 
 #[test]
 fn an_edit_card_shows_the_change_as_a_diff() {
-    use crate::transcript::{ToolItem, ToolItemOutput, ToolTiming};
+    use crate::agent::transcript::{ToolItem, ToolItemOutput, ToolTiming};
     let tool = ToolItem {
         name: "edit_file".to_string(),
         args: serde_json::json!({
@@ -2088,7 +2088,7 @@ fn a_refused_call_reads_as_denied_not_failed() {
             });
             app.handle_agent_event(AgentEvent::ToolFinished {
                 name: name.to_string(),
-                output: ToolOutput::error(crate::permissions::rejection(said)),
+                output: ToolOutput::error(crate::agent::permissions::rejection(said)),
             });
         }
         app.handle_agent_event(AgentEvent::TextDelta("done".to_string()));
@@ -3124,7 +3124,7 @@ fn harness_boilerplate_renders_as_one_human_line() {
 /// A small word change is bold and underlined, and the row itself is not filled.
 #[test]
 fn a_diff_marks_the_changed_word_without_a_fill() {
-    use crate::transcript::{ToolItem, ToolItemOutput, ToolTiming};
+    use crate::agent::transcript::{ToolItem, ToolItemOutput, ToolTiming};
     use ratatui::style::Modifier;
     let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
     let tool = ToolItem {
@@ -3399,12 +3399,12 @@ fn tool_item(name: &str, args: serde_json::Value, output: &str, is_error: bool) 
         name: name.to_string(),
         args,
         call_id: String::new(),
-        output: Some(crate::transcript::ToolItemOutput {
+        output: Some(crate::agent::transcript::ToolItemOutput {
             content: output.to_string(),
             is_error,
         }),
         progress: String::new(),
-        timing: crate::transcript::ToolTiming::default(),
+        timing: crate::agent::transcript::ToolTiming::default(),
     }
 }
 

@@ -7,9 +7,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::engine::{Before, HookEngine};
+use crate::agent::permissions::judge_tests::Fake;
+use crate::agent::permissions::{PermissionMode, Policy};
 use crate::config::Mode;
-use crate::permissions::judge_tests::Fake;
-use crate::permissions::{PermissionMode, Policy};
 use crate::tools::ToolAccess;
 
 fn engine_with(reply: &str) -> (HookEngine, Arc<Fake>) {
