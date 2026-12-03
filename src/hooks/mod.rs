@@ -24,7 +24,7 @@ pub use engine::{Before, Fire, HookBackend, HookEngine, Outcome};
 pub use spec::{Handler, HookSpec, Origin};
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -84,40 +84,6 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
     toml::from_str::<HooksFile>(raw).map(|file| file.hooks)
 }
 
-/// Load hook definitions for a project: global `~/.wizard/hooks.toml` first,
-/// then `<project>/.wizard/hooks.toml` appended after it, the latter only
-/// when the project is trusted ([`crate::trust`]).
-///
-/// This is the single funnel every surface goes through (TUI, sovereign,
-/// gateway, GUI, fleet), so the trust gate lives here rather than at the four
-/// call sites: a hook that is never loaded can never fire, on any surface,
-/// for any event.
-///
-/// Never prompts, on any surface, ever. This runs again on every agent rebuild
-/// (`/model`, a provider switch, `/fusion`, crash recovery), by which time the
-/// TUI owns the terminal in raw mode behind the alternate screen and a blocking
-/// stdin read would freeze the whole app, so an undecided project is refused
-/// rather than asked about. The question is settled once, earlier, by the
-/// surface that still owns its terminal (`crate::trust::preflight`); by the
-/// time anything gets here the answer is on record and this only reads it.
-pub fn load(project_root: &Path) -> Vec<HookDef> {
-    let mut paths = Vec::new();
-    match Config::wizard_dir() {
-        Ok(dir) => paths.push(dir.join("hooks.toml")),
-        Err(err) => tracing::warn!("could not resolve ~/.wizard for hooks: {err}"),
-    }
-    // The global file lives in the user's own ~/.wizard and is theirs by
-    // construction; only the project file arrives with a `git clone`, so only
-    // the project file is gated.
-    let mut defs = load_files(&paths);
-    defs.extend(load_project(
-        project_root,
-        crate::trust::env_trust(),
-        &log_refusal,
-    ));
-    defs
-}
-
 /// Every hook for a project, from every source: `~/.wizard/hooks.toml`,
 /// `<project>/.wizard/hooks.toml`, and the hooks in Claude-format settings
 /// files (`~/.claude/settings.json`, `.claude/settings.json`,
@@ -125,9 +91,15 @@ pub fn load(project_root: &Path) -> Vec<HookDef> {
 /// The settings that were read come back with them, for the rules, `env`
 /// and other keys.
 ///
-/// This is the funnel production code uses; [`load`] is the same thing for
-/// `hooks.toml` alone. Project-owned files go through the trust gate once,
-/// here, and the bytes it approved are the bytes that are read.
+/// Project-owned files go through the trust gate once, here, and the bytes it
+/// approved are the bytes that are read.
+///
+/// Never prompts, on any surface. This runs again on every agent rebuild
+/// (`/model`, a provider switch, `/fusion`, crash recovery), by which time the
+/// TUI owns the terminal in raw mode and a blocking stdin read would freeze
+/// it, so an undecided project is refused rather than asked about. The
+/// question is settled once, earlier, by the surface that still owns its
+/// terminal (`crate::trust::preflight`).
 pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
     load_specs_with(project_root, crate::trust::env_trust(), &log_refusal)
 }
@@ -242,7 +214,7 @@ pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
 /// Where a trust refusal goes from *here*. One seam, one destination: the log.
 ///
 /// The refusal used to be written to stderr as well, on the theory that a log
-/// file is nobody's idea of a notification. But [`load_project`] runs again on
+/// file is nobody's idea of a notification. But [`load_specs`] runs again on
 /// every agent rebuild (`/model`, a provider switch, `/fusion`, crash
 /// recovery), and under the TUI that put a multi-line message straight onto
 /// the alternate screen with the terminal in raw mode, where a bare `\n`
@@ -265,81 +237,6 @@ fn log_refusal(why: &str) {
 /// How a refusal is surfaced, injected so a test can count the reports without
 /// depending on a global tracing subscriber.
 type Report<'a> = &'a dyn Fn(&str);
-
-/// `<project>/.wizard/hooks.toml`, behind the per-project trust gate.
-///
-/// Cloning a repository must not be enough to run its shell commands, and
-/// `session_start` fires before the model has said a word, so an untrusted
-/// project contributes no hooks at all.
-///
-/// The approved bytes come back from the gate and are parsed here rather than
-/// read again: between the read the trust decision was made on and a second
-/// read at load time sits a `git pull`, a branch switch, or Wizard's own edit
-/// of the project it is working in, and what runs must be what was approved.
-///
-/// The console declaration is hard-coded to
-/// [`crate::trust::Console::Unavailable`] and not a parameter, because there is
-/// no caller for which it could be anything else: this is the funnel every
-/// surface shares, including the mid-turn rebuilds that run underneath a live
-/// TUI. `env_trusted` *is* a parameter so a test can say which side of the
-/// opt-in it is testing instead of inheriting the shell's.
-fn load_project(project_root: &Path, env_trusted: bool, report: Report<'_>) -> Vec<HookDef> {
-    match crate::trust::gate_with_console_env(
-        project_root,
-        crate::trust::Console::Unavailable,
-        env_trusted,
-    ) {
-        crate::trust::Gate::Allowed(surface) => {
-            match surface.contents_of(crate::trust::PROJECT_HOOKS_FILE) {
-                Some(raw) => parse_bytes(&project_root.join(crate::trust::PROJECT_HOOKS_FILE), raw),
-                // No project hooks file at all: the common case.
-                None => Vec::new(),
-            }
-        }
-        crate::trust::Gate::Refused(why) => {
-            report(&why);
-            Vec::new()
-        }
-    }
-}
-
-/// Read and parse each path in order, concatenating the results. Missing
-/// files mean no hooks; unreadable or invalid files are skipped with a
-/// warning so a bad hook file can never prevent startup.
-fn load_files(paths: &[PathBuf]) -> Vec<HookDef> {
-    let mut defs = Vec::new();
-    for path in paths {
-        let raw = match std::fs::read(path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                tracing::warn!("could not read {}: {err}", path.display());
-                continue;
-            }
-        };
-        defs.append(&mut parse_bytes(path, &raw));
-    }
-    defs
-}
-
-/// Parse one hooks file's bytes. Invalid UTF-8 or invalid TOML costs that
-/// file's hooks and nothing else: a bad hook file can never prevent startup.
-fn parse_bytes(path: &Path, raw: &[u8]) -> Vec<HookDef> {
-    let raw = match std::str::from_utf8(raw) {
-        Ok(raw) => raw,
-        Err(err) => {
-            tracing::warn!("skipping {}: not valid UTF-8: {err}", path.display());
-            return Vec::new();
-        }
-    };
-    match parse(raw) {
-        Ok(hooks) => hooks,
-        Err(err) => {
-            tracing::warn!("skipping invalid {}: {err}", path.display());
-            Vec::new()
-        }
-    }
-}
 
 /// What one hook execution did, surfaced via `AgentEvent::HookFired`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -422,6 +319,7 @@ mod auto_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use serde_json::json;
@@ -796,8 +694,8 @@ mod tests {
         }
         assert_eq!(
             production.matches("&log_refusal").count(),
-            2,
-            "one reporter, wired at the two entry points (load, load_specs)"
+            1,
+            "one reporter, wired at the one entry point (load_specs)"
         );
     }
 

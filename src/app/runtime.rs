@@ -101,7 +101,7 @@ pub async fn run_tui(
     //
     // Everything downstream keeps declaring nothing: `build_agent` below and
     // every mid-session rebuild (`/model`, a provider switch, `/fusion`, crash
-    // recovery) go through `hooks::load`, which refuses rather than asks. They
+    // recovery) go through `hooks::load_specs`, which refuses rather than asks. They
     // find the answer this call recorded and ask nothing.
     //
     // The refusal is *not* printed. The alternate screen wipes the terminal a
