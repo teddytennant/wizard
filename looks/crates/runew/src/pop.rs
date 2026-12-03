@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use crossterm::event::{KeyCode, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -351,8 +351,8 @@ pub async fn follow(socket: &Path) -> Result<()> {
                 state = apply(&mut view, &u, updates);
             }
             Some(TermEvent::Key(k)) if k.kind != KeyEventKind::Release => {
-                let dropped = view.select.clear();
-                if !(dropped && k.code == KeyCode::Esc) && !view.key(k, height) {
+                let open = pressed(&mut view, k, height);
+                if !open {
                     break;
                 }
             }
@@ -371,9 +371,70 @@ pub async fn follow(socket: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A key in the viewer. False when it closes. Any key drops the selection, and an Esc that
+/// dropped one does only that: the view does not get it, so it does not also close.
+fn pressed(view: &mut View, k: KeyEvent, height: usize) -> bool {
+    let dropped = view.select.clear();
+    (dropped && k.code == KeyCode::Esc) || view.key(k, height)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view of three rows with the first four cells of the top one selected.
+    fn selecting() -> View {
+        use crossterm::event::{KeyModifiers, MouseButton::Left, MouseEvent, MouseEventKind};
+        let row = |t: &str| Line::new(vec![crate::text::plain(t)]);
+        let mut view = View::default();
+        let rows = [row("first row"), row("second row"), row("third row")];
+        view.set(0, rows.to_vec(), ((1, 0, 0), 20));
+        view.draw(20, 4, true, State::default());
+        let mut at = |kind, column| {
+            view.mouse(MouseEvent {
+                kind,
+                column,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        at(MouseEventKind::Down(Left), 0);
+        at(MouseEventKind::Drag(Left), 4);
+        assert!(at(MouseEventKind::Up(Left), 4).is_some());
+        assert!(view.select.active());
+        view
+    }
+
+    #[test]
+    fn esc_that_drops_a_selection_is_not_given_to_the_view() {
+        use crossterm::event::KeyModifiers;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        // `View::key` clears the note and takes Esc as the end of a search or of the view,
+        // so all three stay as they were when it is not called
+        let mut view = selecting();
+        view.note = "copied".into();
+        view.typing = Some("fir".into());
+        assert!(pressed(&mut view, key(KeyCode::Esc), 4));
+        assert!(!view.select.active());
+        assert_eq!(view.typing.as_deref(), Some("fir"));
+        view.typing = None;
+        view.select = selecting().select;
+        assert!(pressed(&mut view, key(KeyCode::Esc), 4));
+        assert!(!view.select.active());
+        assert_eq!(view.note, "copied");
+        // with nothing left to drop, the next Esc is the view's, and closes it
+        assert!(!pressed(&mut view, key(KeyCode::Esc), 4));
+        assert_eq!(view.note, "");
+        // any other key drops the selection and is the view's as well
+        let mut view = selecting();
+        view.note = "copied".into();
+        assert!(pressed(&mut view, key(KeyCode::Up), 4));
+        assert!(!view.select.active());
+        assert_eq!((view.up, view.note.as_str()), (1, ""));
+        let mut view = selecting();
+        assert!(!pressed(&mut view, key(KeyCode::Char('q')), 4));
+        assert!(!view.select.active());
+    }
 
     #[test]
     fn rows_are_the_same_on_the_other_side() {
