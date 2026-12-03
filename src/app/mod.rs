@@ -4,6 +4,7 @@
 
 mod command;
 mod goal;
+mod link;
 mod paste;
 mod picker;
 mod program_status;
