@@ -70,7 +70,7 @@ fn daemon_note() -> &'static str {
     if schedule::daemon_running() {
         ""
     } else {
-        "\nthe scheduler is not running, so nothing fires until you start it with `wizard scheduler`"
+        "\nthe scheduler is not running, so nothing fires until you start it with `wizard schedule daemon`"
     }
 }
 

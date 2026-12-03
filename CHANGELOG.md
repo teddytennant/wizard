@@ -8,6 +8,19 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Changed
+
+- `wizard plugin` holds Pi packages (`plugin pi`) and the report on what this binary was built with (`plugin builtins`). `wizard plugins` and `wizard builtins` still work, and are no longer listed.
+- `wizard schedule` holds the daemon (`schedule daemon`), its background service (`schedule service`) and webhook triggers (`schedule trigger`). `wizard scheduler` and `wizard trigger` still work, and are no longer listed.
+- `wizard --help` wraps to the terminal's width, and each command gets one line.
+- `wizard doctor` checks every MCP server `wizard mcp list` shows, and counts the hooks `/hooks` lists, instead of reading `mcp.toml` and two `hooks.toml` files alone.
+- `/help` lists the commands. `?` lists the keys, in as many columns as fit without cutting any.
+- Every look takes Wizard's flags (`--model`, `--continue`, `--resume`, `--cwd`, `--print`), answers `--version` as `wizard-ui-<look>` with Wizard's version, and writes the same `--help`. The flags each look copied from the program it imitates still work.
+
+### Fixed
+
+- The codex look drew the rows after a table a second time when the answer ended.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Added

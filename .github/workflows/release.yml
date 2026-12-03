@@ -286,8 +286,8 @@ jobs:
       # cargo workspace in this tree.
       #
       # The looks print their own crate version in the header, the footer and
-      # --version, and looks/Cargo.toml stays at 0.1.0. They ship as Wizard, so
-      # they are built as this release. `cargo update --workspace` rewrites only the
+      # --version, and looks/Cargo.toml holds the last release's number. They
+      # ship as Wizard, so they are built as this release. `cargo update --workspace` rewrites only the
       # members' own lockfile entries, which keeps --locked honest below.
       - name: Give the looks this release's version
         working-directory: looks

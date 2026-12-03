@@ -80,7 +80,7 @@
 #                                  default  every backend and every tool,
 #                                           which is what a release
 #                                           binary is
-#                                `wizard builtins profiles` prints this list off
+#                                `wizard plugin builtins profiles` prints this list off
 #                                an installed binary. See docs/plugins.md.
 #                                NOTE: unrelated to WIZARD_MINIMAL, which is
 #                                about what the installer sets up, not about

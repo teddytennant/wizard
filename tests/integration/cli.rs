@@ -81,6 +81,23 @@ fn help_prints_usage_and_documented_flags() {
     );
 }
 
+/// The same output from the old spelling of a command and the new one.
+fn assert_same_output(home: &Path, new: &[&str], old: &[&str]) {
+    let (new, old) = (run_wizard(home, new, &[]), run_wizard(home, old, &[]));
+    assert!(new.status.success() && old.status.success());
+    assert_eq!(new.stdout, old.stdout, "{old:?}");
+}
+
+#[test]
+fn the_old_plugin_names_answer_like_the_new_ones() {
+    let home = TempDir::new();
+    for verb in ["missing", "profiles"] {
+        assert_same_output(&home.0, &["plugin", "builtins", verb], &["builtins", verb]);
+    }
+    let output = run_wizard(&home.0, &["plugin", "pi", "--help"], &[]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inspect"));
+}
+
 #[test]
 fn short_help_is_a_screen_and_points_to_the_long_one() {
     let home = TempDir::new();
@@ -90,6 +107,16 @@ fn short_help_is_a_screen_and_points_to_the_long_one() {
     assert!(stdout.lines().count() <= 35, "-h is too long:\n{stdout}");
     assert!(stdout.contains("wizard --help"), "{stdout}");
     assert!(!stdout.contains("--evolve"), "{stdout}");
+}
+
+#[test]
+fn the_old_trigger_name_answers_like_the_new_one() {
+    let home = TempDir::new();
+    assert_same_output(
+        &home.0,
+        &["schedule", "trigger", "list"],
+        &["trigger", "list"],
+    );
 }
 
 #[test]
@@ -126,6 +153,22 @@ fn version_prints_name_and_version() {
 }
 
 #[cfg(feature = "provider-ollama")]
+#[test]
+fn help_wraps_where_there_is_no_terminal_to_ask() {
+    let home = TempDir::new();
+    for args in [
+        &["--help"][..],
+        &["schedule", "--help"],
+        &["doctor", "--help"],
+    ] {
+        let output = run_wizard(&home.0, args, &[]);
+        assert!(output.status.success(), "{args:?} must exit 0");
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            assert!(line.chars().count() <= 100, "{args:?}: {line}");
+        }
+    }
+}
+
 #[test]
 fn unreachable_ollama_provider_fails_with_actionable_error() {
     let home = TempDir::new();
@@ -1029,4 +1072,29 @@ fn help_lists_a_plugin_subcommand_exactly_when_this_build_has_it() {
         assert!(!absent.status.success(), "{stderr}");
         assert!(stderr.contains("--features acp"), "{stderr}");
     }
+}
+
+#[test]
+fn doctor_reads_the_mcp_servers_and_hooks_the_listings_read() {
+    let home = TempDir::new();
+    std::fs::write(
+        home.0.join(".mcp.json"),
+        r#"{"mcpServers":{"probe-me":{"command":"/nonexistent/mcp-server"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+    std::fs::write(
+        home.0.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    let trusted = [("WIZARD_TRUST_PROJECT", "1")];
+    let doctor =
+        String::from_utf8_lossy(&run_wizard(&home.0, &["doctor"], &trusted).stdout).into_owned();
+    let list = String::from_utf8_lossy(&run_wizard(&home.0, &["mcp", "list"], &trusted).stdout)
+        .into_owned();
+    assert!(list.contains("probe-me"), "{list}");
+    assert!(doctor.contains("mcp probe-me"), "{doctor}");
+    assert!(!doctor.contains("no MCP servers configured"), "{doctor}");
+    assert!(doctor.contains("hook(s) from"), "{doctor}");
 }

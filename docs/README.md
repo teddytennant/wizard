@@ -64,8 +64,8 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Self-extension](evolve.md) | `/evolve`: skills, MCP servers, scripted tools and subagents, or a rebuilt binary |
 | [Code mode](code-mode.md) | `run_code`: one Lua program per call that calls Wizard's tools |
-| [Plugins](plugins.md) | Lua and JavaScript plugins, `wizard builtins`, build profiles |
-| [Pi packages](pi-plugins.md) | `wizard plugins`: Pi packages in Wizard (beta) |
+| [Plugins](plugins.md) | Lua and JavaScript plugins, `wizard plugin builtins`, build profiles |
+| [Pi packages](pi-plugins.md) | `wizard plugin pi`: Pi packages in Wizard (beta) |
 | [Registry and forks](market.md) | `wizard skills`, and `/publish` for your own fork |
 | [Default loadout](loadout.md) | The browser MCP server and subagents the installer sets up |
 | [Computer use](computer-use.md) | Desktop control in a VM or on your own desktop, off until set up |

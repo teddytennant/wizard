@@ -38,6 +38,37 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).to_string()
 }
 
+/// An answer streamed in pieces with a table in it, drawn between pieces as a real run does.
+/// The cell that closes the stream used to draw its rows again under the whole answer.
+#[test]
+fn an_answer_with_a_table_is_drawn_once() {
+    let mut h = harness_owned(100, 40, 6);
+    ready(&mut h);
+    h.app.submit_prompt("show me md".into());
+    h.app.on_backend(Event::TurnStart);
+    for piece in [
+        "Here is the summary.\n\n",
+        "| file | lines |\n|------|-------|\n",
+        "| a.rs | 3 |\n| b.rs | 120 |\n\n",
+        "Use `cargo build` to build.\n\n",
+        "```rust\nfn main() { println!(\"hi\"); }\n```\n",
+    ] {
+        h.app.on_backend(Event::TextDelta(piece.into()));
+        h.draw();
+    }
+    h.app.on_backend(Event::TurnEnd(StopReason::EndTurn));
+    h.draw();
+    let text = h.screen.text();
+    for once in [
+        "Here is the summary.",
+        "a.rs",
+        "Use cargo build",
+        "fn main()",
+    ] {
+        assert_eq!(text.matches(once).count(), 1, "{once}:\n{text}");
+    }
+}
+
 #[test]
 fn the_owned_chat_enters_the_alternate_screen_on_its_first_frame() {
     let mut h = harness_owned(120, 36, 6);

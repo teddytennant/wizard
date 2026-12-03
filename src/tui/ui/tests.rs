@@ -3487,6 +3487,27 @@ fn a_status_line_sits_on_its_own_rows_above_the_status_bar() {
 }
 
 #[test]
+fn the_shortcuts_panel_cuts_nothing_at_any_width() {
+    let app = App::new(crate::config::Config::default());
+    for width in [30, 60, 80, 100, 120] {
+        let lines = flats(&overlay::keys_lines(&app, width));
+        let text = lines.join("\n");
+        for key in [
+            "ctrl + c to interrupt, twice to quit",
+            "ctrl + f to search the transcript",
+        ] {
+            assert!(text.contains(key), "{key} cut at {width}:\n{text}");
+        }
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.trim_end().chars().count() <= width.max(40)),
+            "{width}: {lines:?}"
+        );
+    }
+}
+
+#[test]
 fn the_shortcuts_panel_is_three_columns_and_shows_a_rebound_key() {
     let mut app = App::new(crate::config::Config::default());
     let lines = flats(&overlay::keys_lines(&app, 120));

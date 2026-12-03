@@ -419,7 +419,7 @@ pub fn manual_pages() -> Vec<ManualPage> {
 
 /// The `pi` manual page.
 const PI_RULES: &str = "\
-Wizard installs pi (pi.dev) packages: `wizard plugins search|inspect|install|list|remove \
+Wizard installs pi (pi.dev) packages: `wizard plugin pi search|inspect|install|list|remove \
 <spec>`, where a spec is an npm name, `git:github.com/owner/repo`, or a local directory. \
 Skills and prompt templates map to Wizard skills and commands. Extensions run in Node \
 22.18+, one process each, started with the session: their tools are your tools, their \

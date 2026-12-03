@@ -290,9 +290,9 @@ impl Cli {
 /// Top-level subcommands. Absent for the classic flag-driven modes.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Command {
-    /// Diagnose the environment: config, providers, MCP servers, tools,
-    /// hooks, writable state dirs, checkpoints. Exits 0 when no check
-    /// failed.
+    /// Check the setup: config, providers, MCP servers, tools, hooks, state.
+    ///
+    /// Exits 0 when no check failed.
     Doctor {
         /// Also write a redacted bug-report bundle under
         /// ~/.wizard/bundles/doctor-<timestamp>/: the check report, the
@@ -312,52 +312,56 @@ pub enum Command {
         json: bool,
     },
 
-    /// Manage scheduled runs (~/.wizard/schedule.toml): cron entries the
-    /// `wizard scheduler` daemon fires as headless wizard runs.
+    /// Run prompts on a cron schedule, and by webhook.
+    ///
+    /// Entries live in ~/.wizard/schedule.toml. `wizard schedule daemon` fires
+    /// the due ones as headless wizard runs, `service` keeps that daemon
+    /// running in the background, and `trigger` adds webhooks to entries.
     Schedule {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
 
-    /// Local artifacts: list the pages the `Artifact` tool published, or serve
-    /// them on localhost. Self-contained: no config, no model. See
-    /// docs/cloud-equivalents.md.
+    /// List or serve the pages the `Artifact` tool published.
+    ///
+    /// Self-contained: no config, no model. See docs/cloud-equivalents.md.
     Artifact {
         #[command(subcommand)]
         cmd: crate::claude::artifact::serve::ArtifactCmd,
     },
 
-    /// Continue a session on another of your machines: `pack` one into a
-    /// file, or `pull` one from a file, URL or ssh host. Self-contained: no
-    /// model. See docs/cloud-equivalents.md.
+    /// Move a session to another machine: `pack` it, or `pull` one in.
+    ///
+    /// `pull` takes a file, URL or ssh host. Self-contained: no model. See
+    /// docs/cloud-equivalents.md.
     Teleport {
         #[command(subcommand)]
         cmd: crate::services::teleport::TeleportCmd,
     },
 
-    /// Local triggers: prompts that run headlessly on a schedule or on an
-    /// authenticated HTTP call (`wizard trigger serve`). Self-contained: no
-    /// config, no model of its own. See docs/cloud-equivalents.md.
+    /// Same as `wizard schedule trigger`: prompts that run headlessly on a
+    /// schedule or on an authenticated HTTP call. See docs/cloud-equivalents.md.
+    #[command(hide = true)]
     Trigger {
         #[command(subcommand)]
         cmd: crate::services::trigger::serve::TriggerCmd,
     },
 
-    /// Run the scheduler daemon in the foreground: reload
-    /// ~/.wizard/schedule.toml each pass and fire due entries as headless
-    /// wizard child processes. With a subcommand, manage that daemon as a
-    /// background service instead (`wizard scheduler install`); see
+    /// Same as `wizard schedule daemon`, and `wizard schedule service` with a
+    /// subcommand: the scheduler daemon and its background service. See
     /// docs/services.md.
+    #[command(hide = true)]
     Scheduler {
         #[command(subcommand)]
         cmd: Option<crate::platform::service::ServiceCmd>,
     },
 
-    /// Set the messaging gateway up (`setup`), or manage it as a background
-    /// service (`install`, `start`, `stop`, `restart`, `status`, `logs`,
-    /// `uninstall`). The gateway itself still runs in the foreground as
-    /// `wizard --gateway`; the service verbs are how you keep it running
-    /// without a terminal.
+    /// Set up the messaging gateway, or run it as a background service.
+    ///
+    /// The service verbs are `install`, `start`, `stop`, `restart`, `status`,
+    /// `logs` and `uninstall`. The gateway itself still runs in the foreground
+    /// as `wizard --gateway`; the verbs are how you keep it running without a
+    /// terminal.
     ///
     /// `install` captures the current directory as the gateway's project root
     /// and the absolute path of this binary as ExecStart, and moves a bot
@@ -377,7 +381,8 @@ pub enum Command {
         cmd: FleetCmd,
     },
 
-    /// Open the agent dashboard: every running Wizard session on the machine.
+    /// Open the dashboard of every running Wizard session on this machine.
+    ///
     /// Dispatch background sessions, watch their state, peek their output, and
     /// stop them. Same view as `/dashboard` inside a session.
     ///
@@ -395,9 +400,10 @@ pub enum Command {
         under: Option<PathBuf>,
     },
 
-    /// Harness bundle tooling: export the compiled harness defaults
-    /// (system prompt, tool descriptions, skills, subagents) as an editable
-    /// bundle for external harness-evolution loops. Load one with
+    /// Export the compiled harness defaults as an editable bundle.
+    ///
+    /// The bundle holds the system prompt, tool descriptions, skills and
+    /// subagents, for external harness-evolution loops. Load one with
     /// `--harness-dir` / `$WIZARD_HARNESS_DIR`.
     Harness {
         #[command(subcommand)]
@@ -429,8 +435,9 @@ pub enum Command {
         native: bool,
     },
 
-    /// Roll up ~/.wizard/usage.jsonl: turns, tokens, and estimated cost per
-    /// project and per provider. Self-contained; never loads config.
+    /// Turns, tokens and estimated cost per project and provider.
+    ///
+    /// Rolls up ~/.wizard/usage.jsonl. Self-contained; never loads config.
     ///
     /// With `--subscriptions`, show the plan limits of each signed-in
     /// subscription instead (xAI, ChatGPT), the same as `/usage`.
@@ -461,12 +468,13 @@ pub enum Command {
         cmd: EvolveCmd,
     },
 
-    /// Update Wizard in place: download the latest release binary from GitHub,
-    /// verify its checksum against `checksums.txt`, and swap it in atomically
-    /// (the previous binary is kept as `<name>.bak`). A binary that Homebrew,
-    /// pacman or Nix installed is left alone; this prints that manager's
-    /// upgrade command instead. Self-contained: never loads config or
-    /// triggers onboarding.
+    /// Update Wizard in place from the latest GitHub release.
+    ///
+    /// Downloads the release binary, verifies its checksum against
+    /// `checksums.txt`, and swaps it in atomically (the previous binary is
+    /// kept as `<name>.bak`). A binary that Homebrew, pacman or Nix installed
+    /// is left alone; this prints that manager's upgrade command instead.
+    /// Self-contained: never loads config or triggers onboarding.
     #[command(alias = "upgrade")]
     Update {
         /// Report whether a newer release exists without installing anything.
@@ -487,18 +495,20 @@ pub enum Command {
         rollback: bool,
     },
 
-    /// Sync config and skills across machines: pack the portable parts of
-    /// ~/.wizard into a signed bundle, pull and verify one from a file or
-    /// URL. Self-contained: never loads config or triggers onboarding.
+    /// Sync config and skills across machines with a signed bundle.
+    ///
+    /// `pack` the portable parts of ~/.wizard, `pull` and verify one from a
+    /// file or URL. Self-contained: never loads config or triggers onboarding.
     Sync {
         #[command(subcommand)]
         cmd: SyncCmd,
     },
 
-    /// Install skills and Lua tools from the Wizard registry: search the
-    /// published index, install an entry once its checksum verifies, and
-    /// bring installed entries up to the published version. Self-contained:
-    /// no config load, no onboarding, no LLM.
+    /// Search and install skills and Lua tools from the Wizard registry.
+    ///
+    /// An entry installs once its checksum verifies, and installed entries
+    /// can be brought up to the published version. Self-contained: no config
+    /// load, no onboarding, no LLM.
     ///
     /// Installs land beside the skills that ship inside the binary
     /// (~/.wizard/skills/<name>/SKILL.md, ~/.wizard/tools/<name>.lua), each
@@ -509,7 +519,7 @@ pub enum Command {
         cmd: SkillsCmd,
     },
 
-    /// Install Pi packages as Wizard plugins (beta), for Pi, or for both.
+    /// Same as `wizard plugin pi`: install Pi packages as Wizard plugins (beta).
     ///
     /// A Pi package bundles skills, prompt templates, extensions and themes.
     /// For Wizard, skills are copied to ~/.wizard/skills and prompts become
@@ -517,16 +527,18 @@ pub enum Command {
     /// ~/.wizard/extensions, and themes are listed as not supported yet. `--for
     /// pi` runs `pi install`. Self-contained: no config load, no onboarding, no
     /// LLM. See docs/pi-plugins.md.
+    #[command(hide = true)]
     Plugins {
         #[command(subcommand)]
         cmd: PluginsCmd,
     },
 
-    /// Resume a conversation. Bare, this is the subcommand spelling of
-    /// `wizard --resume`: reopen the most recent Wizard session recorded
-    /// against this project. With `--claude` it takes the conversation from
-    /// Claude Code instead, converting the chosen history into a Wizard
-    /// session and continuing it here.
+    /// Reopen a conversation; with `--claude`, continue one from Claude Code.
+    ///
+    /// Bare, this is the subcommand spelling of `wizard --resume`: reopen the
+    /// most recent Wizard session recorded against this project. With
+    /// `--claude` it converts the chosen Claude Code history into a Wizard
+    /// session and continues it here.
     ///
     /// The Claude Code side is strictly read-only: ~/.claude is another
     /// program's live state and nothing here writes a byte of it.
@@ -572,15 +584,14 @@ pub enum Command {
         args: Vec<String>,
     },
 
-    /// Report the plugin set this binary was built with: what is compiled in,
-    /// which backend each plugin runs on, what it registered, what it was
-    /// granted, and what a rebuild would add.
+    /// Same as `wizard plugin builtins`: the plugin set this binary was built
+    /// with.
     ///
     /// Read-only and self-contained: no config, no LLM, no network. See
     /// docs/plugins.md.
-    // Spelled `builtins` so it can't be mistaken for `wizard plugins`, which
-    // installs Pi packages. `plugin` stays as a hidden alias for old scripts.
-    #[command(name = "builtins")]
+    // Spelled `builtins` so it can't be mistaken for the Claude-format `plugin`
+    // verbs; the visible spelling is `wizard plugin builtins`.
+    #[command(name = "builtins", hide = true)]
     Plugin {
         #[command(subcommand)]
         cmd: Option<PluginCmd>,
@@ -598,30 +609,34 @@ pub enum Command {
     #[command(hide = true)]
     DesktopSetup,
 
-    /// Computer use: set it up, check it, and run its VM. Off until
-    /// `wizard computer setup` has checked a backend works. See
+    /// Computer use: set it up, check it, and run its VM.
+    ///
+    /// Off until `wizard computer setup` has checked a backend works. See
     /// docs/computer-use.md.
     Computer {
         #[command(subcommand)]
         cmd: Option<ComputerCmd>,
     },
 
-    /// Run the full setup wizard (provider, gateway, mode, interface, web
-    /// search, Claude import), then start Wizard. The same as `--onboard`;
-    /// the first run asks one question and `/setup` in the TUI has the rest.
+    /// Run the full setup wizard, then start Wizard.
+    ///
+    /// It covers provider, gateway, mode, interface, web search and Claude
+    /// import. The same as `--onboard`; the first run asks one question and
+    /// `/setup` in the TUI has the rest.
     Setup,
 
-    /// Configure and manage MCP servers: `add`, `add-json`, `get`, `list`,
-    /// `remove`, `serve`, as in Claude Code. Servers go in `~/.wizard/mcp.toml`
-    /// (user), `.mcp.json` (project) or a per-project private file (local).
+    /// Add and manage MCP servers, as in Claude Code.
+    ///
+    /// The verbs are `add`, `add-json`, `get`, `list`, `remove` and `serve`.
+    /// Servers go in `~/.wizard/mcp.toml` (user), `.mcp.json` (project) or a
+    /// per-project private file (local).
     Mcp {
         #[command(subcommand)]
         cmd: crate::claude::subcommands::McpCmd,
     },
 
-    /// Manage Claude-format plugins and marketplaces, as `claude plugin` does.
-    /// (`wizard plugins` installs Pi packages; `wizard builtins` reports the
-    /// plugins compiled into this binary.)
+    /// Manage plugins: Claude-format ones as `claude plugin` does, Pi packages
+    /// (`pi`), and the plugins compiled into this binary (`builtins`).
     #[command(name = "plugin")]
     ClaudePlugin {
         #[command(subcommand)]
@@ -1157,6 +1172,26 @@ pub enum ScheduleCmd {
         /// Entry name as shown by `wizard schedule list`.
         name: String,
     },
+
+    /// Run the scheduler daemon in the foreground.
+    ///
+    /// Reloads ~/.wizard/schedule.toml each pass and fires due entries as
+    /// headless wizard child processes.
+    Daemon,
+
+    /// Keep the daemon running in the background: install, start, stop,
+    /// restart, status, logs, uninstall. See docs/services.md.
+    Service {
+        #[command(subcommand)]
+        cmd: crate::platform::service::ServiceCmd,
+    },
+
+    /// Triggers: prompts that run on a schedule or on an authenticated HTTP
+    /// call (`wizard schedule trigger serve`). See docs/cloud-equivalents.md.
+    Trigger {
+        #[command(subcommand)]
+        cmd: crate::services::trigger::serve::TriggerCmd,
+    },
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1382,6 +1417,24 @@ mod tests {
     #[test]
     fn clap_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// `--help` wraps to the terminal; with none it wraps at 100. Subcommands too.
+    #[test]
+    fn help_lines_fit_the_terminal() {
+        let top = command().render_long_help().to_string();
+        let mut shown = vec![("wizard".to_string(), top)];
+        for name in ["schedule", "plugin", "doctor", "gateway"] {
+            let err = command()
+                .try_get_matches_from(["wizard", name, "--help"])
+                .expect_err("help is an error to clap");
+            shown.push((name.to_string(), err.to_string()));
+        }
+        for (name, text) in shown {
+            for line in text.lines() {
+                assert!(line.chars().count() <= 100, "{name}: {line}");
+            }
+        }
     }
 
     #[test]
@@ -1661,6 +1714,62 @@ mod tests {
         assert!(message.contains("serves editors"), "{message}");
     }
 
+    /// What `wizard --help` lists: every name in `shown`, none in `hidden`.
+    fn assert_listed(shown: &[&str], hidden: &[&str]) {
+        let listed: Vec<String> = command()
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| sub.get_name().to_string())
+            .collect();
+        for name in shown {
+            assert!(listed.iter().any(|l| l == name), "{name} is not listed");
+        }
+        for name in hidden {
+            assert!(!listed.iter().any(|l| l == name), "{name} is still listed");
+        }
+    }
+
+    /// `plugin` carries Pi packages and the built-in report, and the old
+    /// names still parse, hidden, for scripts and docs written against them.
+    #[test]
+    fn plugin_holds_what_plugins_and_builtins_did() {
+        use crate::claude::subcommands::PluginCmd as Claude;
+
+        assert!(matches!(
+            parse(&["plugin", "pi", "list"]).unwrap().command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Pi {
+                    cmd: PluginsCmd::List { .. }
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugin", "builtins"]).unwrap().command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Builtins { cmd: None }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugin", "builtins", "show", "mesh"])
+                .unwrap()
+                .command,
+            Some(Command::ClaudePlugin {
+                cmd: Claude::Builtins {
+                    cmd: Some(PluginCmd::Show { .. })
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["plugins", "list"]).unwrap().command,
+            Some(Command::Plugins { .. })
+        ));
+        assert!(matches!(
+            parse(&["builtins", "list"]).unwrap().command,
+            Some(Command::Plugin { .. })
+        ));
+        assert_listed(&["plugin"], &["plugins", "builtins"]);
+    }
+
     #[test]
     fn plugin_subcommands_parse_and_the_bare_form_is_allowed() {
         let cli = parse(&["builtins"]).expect("bare `builtins` parses");
@@ -1824,6 +1933,47 @@ mod tests {
             cli.command,
             Some(Command::Scheduler { cmd: None })
         ));
+    }
+
+    /// `schedule` carries the daemon, its service and triggers; `scheduler`
+    /// and `trigger` still parse, hidden.
+    #[test]
+    fn schedule_holds_what_scheduler_and_trigger_did() {
+        use crate::platform::service::ServiceCmd;
+
+        assert!(matches!(
+            parse(&["schedule", "daemon"]).unwrap().command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Daemon
+            })
+        ));
+        assert!(matches!(
+            parse(&["schedule", "service", "logs", "-f"])
+                .unwrap()
+                .command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Service {
+                    cmd: ServiceCmd::Logs { follow: true, .. }
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["schedule", "trigger", "list"]).unwrap().command,
+            Some(Command::Schedule {
+                cmd: ScheduleCmd::Trigger { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["trigger", "list"]).unwrap().command,
+            Some(Command::Trigger { .. })
+        ));
+        assert!(matches!(
+            parse(&["scheduler", "restart"]).unwrap().command,
+            Some(Command::Scheduler {
+                cmd: Some(ServiceCmd::Restart)
+            })
+        ));
+        assert_listed(&["schedule"], &["scheduler", "trigger"]);
     }
 
     /// A surface that can be managed as a service answers the same seven

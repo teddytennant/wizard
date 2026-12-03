@@ -5,41 +5,48 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_core::flags::{self, Extra, Look};
 use agent_core::Request;
 use anyhow::{Context, Result};
-use piw::app::{self, App, AppOpts, Msg, VERSION};
+use piw::app::{self, App, AppOpts, Msg};
 use piw::theme::COLOR_QUERY_TIMEOUT;
 use tokio::sync::mpsc::unbounded_channel;
 use tuikit::input::Input;
 use tuikit::term::{TermGuard, TermOptions};
 
-const HELP: &str = "Wizard (pi look)
-
-Usage:
-  wizard-ui-pi [options] [messages...]
-  piw [options] [messages...]
-
-Options:
-  --continue, -c          Continue the latest session in this directory
-  --resume, -r            Select a session to resume
-  --session <id>          Open a session by id
-  --model <pattern>       Model id or name, e.g. xai-oauth/grok-4.6
-  --thinking <level>      Set the thinking level (the backend's own list)
-  --name, -n <name>       Set the session display name
-  --print, -p             Non-interactive: send the messages, print the answer, exit
-  --use-theme <name>      Theme for this run: dark, light or system
-  --theme <path>          Load a Pi theme file and use it
-  --verbose               Accepted for Pi compatibility
-  --                      End option parsing; treat the rest as messages
-  --help, -h              Show this help
-  --version, -v           Show the version
-
-Environment:
-  PIW_BACKEND=mock        Scripted backend, no model calls
-  PIW_STATE_DIR           Where prompt history is kept
-  PIW_CONFIG_DIR          Where settings.json is kept
-  PIW_WIZARD_BIN          Path to the wizard binary
-";
+const LOOK: Look = Look {
+    name: "pi",
+    takes: &[
+        "--print",
+        "--continue",
+        "--resume",
+        "--model",
+        "--effort",
+        "--cwd",
+        "--name",
+    ],
+    extras: &[
+        Extra {
+            flag: "--theme",
+            value: Some("NAME|PATH"),
+            help: "Theme for this run: dark, light, system, or a Pi theme file",
+        },
+        Extra {
+            flag: "--verbose",
+            value: None,
+            help: "Accepted for Pi compatibility",
+        },
+    ],
+    aliases: &[("--use-theme", "--theme")],
+    ignored: &[],
+    ignored_value: &[],
+    refused: &[],
+    env: "  PIW_BACKEND=mock   Scripted backend, no model calls
+  PIW_STATE_DIR      Where prompt history is kept
+  PIW_CONFIG_DIR     Where settings.json is kept
+  PIW_WIZARD_BIN     Path to the wizard binary
+",
+};
 
 enum Parsed {
     Run(Box<AppOpts>, bool),
@@ -47,54 +54,37 @@ enum Parsed {
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let mut o = AppOpts::default();
-    let mut print = false;
-    let mut it = args.into_iter();
-    let mut rest_is_messages = false;
-    while let Some(a) = it.next() {
-        if rest_is_messages || !a.starts_with('-') || a == "-" {
-            o.prompts.push(a);
-            continue;
-        }
-        let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
-        match a.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Exit(HELP.to_string())),
-            "-v" | "--version" => return Ok(Parsed::Exit(format!("piw {VERSION}"))),
-            "-c" | "--continue" => o.continue_latest = true,
-            "-r" | "--resume" => o.pick_session = true,
-            "--session" => o.resume = Some(value("--session")?),
-            "--model" => o.model = Some(value("--model")?),
-            "--thinking" => o.thinking = Some(value("--thinking")?),
-            "-n" | "--name" => o.name = Some(value("--name")?),
-            "-p" | "--print" => print = true,
-            "--use-theme" | "--theme" => o.theme = Some(value(&a)?),
-            "--verbose" => o.verbose = true,
-            "--" => rest_is_messages = true,
-            s => return Err(format!("unknown option {s}\n\n{HELP}")),
-        }
-    }
+    let f = match flags::parse(&LOOK, args)? {
+        flags::Parsed::Run(f) => f,
+        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
+    };
+    let mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
+    let o = AppOpts {
+        cwd: f.cwd()?,
+        continue_latest: f.continue_latest,
+        pick_session: f.resume_bare,
+        resume: f.resume.clone(),
+        model: f.model.clone(),
+        thinking: f.effort.clone(),
+        // Pi sends each message as its own turn
+        prompts: f.prompt.iter().chain(&f.words).cloned().collect(),
+        theme: f.extra("--theme").map(str::to_string),
+        name: f.name.clone(),
+        mock,
+        state_dir: flags::state_dir("PIW_STATE_DIR", "piw", mock),
+        config_dir: match std::env::var_os("PIW_CONFIG_DIR") {
+            Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+            _ if mock => None,
+            _ => piw::settings::default_dir(),
+        },
+        verbose: f.has("--verbose"),
+        guard_exe: std::env::current_exe().ok(),
+        ..AppOpts::default()
+    };
     if let Some(t) = &o.theme {
         app::check_theme(t)?;
     }
-    o.cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    o.mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
-    o.guard_exe = std::env::current_exe().ok();
-    o.state_dir = match std::env::var_os("PIW_STATE_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => std::env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(|s| PathBuf::from(s).join("piw"))
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/piw"))
-            }),
-    };
-    o.config_dir = match std::env::var_os("PIW_CONFIG_DIR") {
-        Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ if o.mock => None,
-        _ => piw::settings::default_dir(),
-    };
-    Ok(Parsed::Run(Box::new(o), print))
+    Ok(Parsed::Run(Box::new(o), f.print))
 }
 
 /// The answer goes to the terminal as the model wrote it only when it is piped; on a terminal it
@@ -256,7 +246,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("piw: {e}");
+            eprintln!("wizard-ui-pi: {e}");
             return ExitCode::from(2);
         }
     };
@@ -267,7 +257,7 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("piw: {e}");
+            eprintln!("wizard-ui-pi: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -279,7 +269,7 @@ fn main() -> ExitCode {
     match res {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("piw: {e:#}");
+            eprintln!("wizard-ui-pi: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -328,7 +318,7 @@ mod tests {
     #[test]
     fn version_help_and_errors() {
         assert!(
-            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("piw "))
+            matches!(parse_args(args(&["--version"])), Ok(Parsed::Exit(s)) if s.starts_with("wizard-ui-pi "))
         );
         assert!(matches!(parse_args(args(&["--help"])), Ok(Parsed::Exit(_))));
         assert!(parse_args(args(&["--bogus"])).is_err());

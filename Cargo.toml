@@ -337,7 +337,7 @@ tempfile = "3"
 shellexpand = "3"
 
 # CLI
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
 
 # TUI (crossterm pinned to the version ratatui re-exports)
 ratatui = "0.30"

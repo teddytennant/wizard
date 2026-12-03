@@ -10,7 +10,7 @@ any one can be left out of a build. `wizard acp`, `fleet`, `gateway`,
 `mcp-serve` and `peers` call their module directly; on a build without it they
 say which feature to add.
 
-Unrelated: `wizard plugins` installs Pi packages ([pi-plugins.md](pi-plugins.md)),
+Unrelated: `wizard plugin pi` installs Pi packages ([pi-plugins.md](pi-plugins.md)),
 and `wizard plugin` manages Claude-format plugins, as `claude plugin` does.
 
 ## Writing a script plugin
@@ -38,7 +38,7 @@ capabilities = []
 | --- | --- | --- |
 | `name` | yes | ASCII letters, digits, `_` and `-`. The key for everything the plugin registers. |
 | `version` | yes | Any non-empty string. |
-| `description` | no | Shown by `wizard builtins show`. |
+| `description` | no | Shown by `wizard plugin builtins show`. |
 | `capabilities` | no | Grants, from the table below. Default: none. |
 | `optional_deps` | no | Services this plugin will `inject` but can run without. Advisory only. |
 | `profiles` | no | Build profiles the plugin belongs to. Only checked for plugins shipped in the binary. |
@@ -75,7 +75,7 @@ Where a plugin came from decides its bounds:
 
 An installed plugin gets the capabilities its manifest declares without asking
 you, so read the manifest before you drop a plugin in, and check what it holds
-with `wizard builtins show <name>`. The install-time grant prompt
+with `wizard plugin builtins show <name>`. The install-time grant prompt
 (`decide_trust` and `grant_prompt` in `src/ext/registry.rs`, skipped with
 `--grant-full-stdlib`) belongs to `wizard skills install`, which installs
 registry skills and Lua tools, not kernel plugins; see [market.md](market.md).
@@ -118,7 +118,7 @@ return {
 ```
 
 As `plugin.js`, the same plugin default-exports `{ name, apply(ctx) { ... } }`
-and calls `ctx.tool({...})` with the same fields. `wizard builtins list` then
+and calls `ctx.tool({...})` with the same fields. `wizard plugin builtins list` then
 shows `todos` with backend `lua` and source `installed`. For longer real plugins
 read `src/ext/plugins/lua/git/plugin.lua` and `src/ext/plugins/js/json/plugin.js`.
 
@@ -170,17 +170,17 @@ These ship inside the binary as first-party plugins, loaded by `bundled()` in
 | `publish` | `tool-publish` | Lua | the `publish` tool, used by `/publish` and `wizard --publish` | `process`, `filesystem` | `server`, `default` |
 | `json` | `tool-json` | JS | `json_query` | none | `server`, `default` |
 
-## `wizard builtins`
+## `wizard plugin builtins`
 
 Reports the plugin set of the binary you run, with no config, model or network.
 Every subcommand takes `--json`.
 
 | Command | Shows |
 | --- | --- |
-| `wizard builtins` or `wizard builtins list` | One row per loaded plugin: backend (`rust`, `lua`, `js`), source (`first-party`, `installed`), what it registered, and the plugin directory |
-| `wizard builtins show <name>` | Version, backend, bounds, feature, each capability and what it grants, every tool, command, provider and entrypoint. Exits 1 if the plugin is not in this build |
-| `wizard builtins missing` | Plugin features this build lacks, and the flag that brings each back |
-| `wizard builtins profiles` | The build profiles, the cargo command and `install.sh` setting for each, and which one this binary is |
+| `wizard plugin builtins` or `wizard plugin builtins list` | One row per loaded plugin: backend (`rust`, `lua`, `js`), source (`first-party`, `installed`), what it registered, and the plugin directory |
+| `wizard plugin builtins show <name>` | Version, backend, bounds, feature, each capability and what it grants, every tool, command, provider and entrypoint. Exits 1 if the plugin is not in this build |
+| `wizard plugin builtins missing` | Plugin features this build lacks, and the flag that brings each back |
+| `wizard plugin builtins profiles` | The build profiles, the cargo command and `install.sh` setting for each, and which one this binary is |
 
 ## Profiles
 
@@ -193,7 +193,7 @@ curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh
 
 Unset or `default` downloads the release binary. Any other profile is built from
 source with `cargo build --release --no-default-features --features <list>`, the
-line `wizard builtins profiles` prints. An unknown name is an error.
+line `wizard plugin builtins profiles` prints. An unknown name is an error.
 
 | Profile | For | Features |
 | --- | --- | --- |
@@ -256,5 +256,5 @@ A Rust plugin implements `kernel::Plugin` (`manifest()` and `apply(ctx)`) and
 gets a row in `compiled_in()` in `src/ext/plugins/mod.rs`; a bundled script gets a
 row in `bundled()` in `src/ext/plugins/bundled/mod.rs`. Either needs a feature in
 `Cargo.toml`'s `default` list, a row in `src/ext/plugins/catalogue.rs` (what
-`wizard builtins missing` prints) and a place in the profile tables. Tests fail
+`wizard plugin builtins missing` prints) and a place in the profile tables. Tests fail
 if those disagree with each other or with a manifest's `profiles`.

@@ -391,8 +391,7 @@ pub trait CommandSurface {
 
     // --- what it does to its own window ---
 
-    /// `/help`: the commands this surface runs, as text. A surface with a
-    /// screen of its own shows a panel instead of writing into the conversation.
+    /// `/help`: the commands this surface runs, as text.
     async fn help(&mut self) {
         let text = help_text(self.surface());
         self.notice(text);
@@ -982,6 +981,9 @@ pub fn help_text(surface: Surface) -> String {
     }
     text.push_str("\n\nplus any custom command in .wizard/commands/*.md, and @path to");
     text.push_str(" reference a file.");
+    if surface == Surface::Tui {
+        text.push_str("\n? at an empty prompt lists the shortcut keys.");
+    }
     text
 }
 
@@ -1453,9 +1455,7 @@ mod tests {
         }
     }
 
-    /// `/help` is the surface's to show. The dispatcher writes nothing itself,
-    /// so the terminal can open a panel instead of printing the whole table
-    /// into the conversation.
+    /// `/help` is the surface's to show. The dispatcher writes nothing itself.
     #[tokio::test]
     async fn help_is_shown_by_the_surface() {
         let mut recorder = Recorder::new(Surface::Tui);
@@ -1586,6 +1586,14 @@ mod tests {
         }
         // The one the hand-written list dropped.
         assert!(help_text(Surface::Tui).contains("/exit"));
+    }
+
+    /// The terminal's list is read in 100 columns, a notice in the conversation.
+    #[test]
+    fn the_terminal_help_fits_a_hundred_columns() {
+        for line in help_text(Surface::Tui).lines() {
+            assert!(line.chars().count() <= 100, "{line}");
+        }
     }
 
     /// `/help` says which commands are terminal-only rather than leaving them

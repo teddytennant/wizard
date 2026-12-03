@@ -337,6 +337,7 @@ impl<W: Write> App<W> {
     fn queue_cell_lines(&mut self, cell: &dyn HistoryCell) {
         if self.term.is_owned() {
             // The owned transcript lays the cell out itself on the next frame.
+            cell.placed();
             return;
         }
         let lines = self.separated_lines(cell);

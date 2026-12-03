@@ -198,6 +198,9 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
             Ok(0)
         }
         ScheduleCmd::Run { name } => run_foreground(&path, &name).await,
+        ScheduleCmd::Daemon => run_daemon().await,
+        ScheduleCmd::Service { cmd } => run_service(cmd),
+        ScheduleCmd::Trigger { cmd } => crate::services::trigger::serve::run(cmd).await,
     }
 }
 
@@ -750,7 +753,7 @@ fn acquire_daemon_lock(wizard_dir: &Path) -> Result<std::fs::File> {
         let holder = std::fs::read_to_string(&path).unwrap_or_default();
         let holder = holder.trim();
         bail!(
-            "another `wizard scheduler` is already running{} — lock held on {}",
+            "another `wizard schedule daemon` is already running{} — lock held on {}",
             if holder.is_empty() {
                 String::new()
             } else {
@@ -791,7 +794,7 @@ pub fn service_spec() -> Result<crate::platform::service::ServiceSpec> {
         SERVICE_NAME,
         "Wizard scheduled runs",
         "https://github.com/teddytennant/wizard/blob/main/docs/services.md",
-        "wizard scheduler",
+        "wizard schedule service",
         &["scheduler"],
         Some(home),
     )

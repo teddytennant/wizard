@@ -947,7 +947,7 @@ async fn run(cmd: PluginsCmd) -> Result<i32> {
                     }
                 }
                 println!(
-                    "\ninstall one with: wizard plugins install <name> [--for wizard|pi|both]"
+                    "\ninstall one with: wizard plugin pi install <name> [--for wizard|pi|both]"
                 );
             }
             Ok(0)

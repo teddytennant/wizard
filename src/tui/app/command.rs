@@ -1841,12 +1841,6 @@ impl CommandSurface for CommandContext<'_> {
         self.project_root.to_path_buf()
     }
 
-    /// The panel `?` opens, over the conversation instead of in it. Its first
-    /// entry points at `/` for the commands.
-    async fn help(&mut self) {
-        self.app.keys_help = true;
-    }
-
     /// One channel: a refusal reads like any other line of the transcript.
     fn notice(&mut self, text: String) {
         let text = crate::tui::mux::rewrite(&text);

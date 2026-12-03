@@ -603,8 +603,8 @@ fn schedule_report() -> String {
     }
     out.push_str(
         "\nManage them with `wizard schedule` (docs/scheduler.md). Entries named trigger-<id> are \
-         routines made by RemoteTrigger or `wizard trigger`; those can also fire on an HTTP call \
-         (docs/cloud-equivalents.md). Nothing fires unless `wizard scheduler` is running.",
+         routines made by RemoteTrigger or `wizard schedule trigger`; those can also fire on an HTTP call \
+         (docs/cloud-equivalents.md). Nothing fires unless `wizard schedule daemon` is running.",
     );
     out
 }

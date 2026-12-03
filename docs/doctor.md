@@ -17,9 +17,8 @@ Diagnoses the environment and prints one line per check:
 ✓ native tools      22 tools registered
 ✓ platform          linux/x86_64
 ✓ color depth       truecolor (COLORTERM=truecolor, TERM=xterm-256color)
-– hooks (global)    /home/you/.wizard/hooks.toml absent (no hooks)
+✓ hooks             2 hook(s) from /home/you/proj/.wizard/hooks.toml
 ✓ ~/.wizard         /home/you/.wizard writable
-✓ hooks (project)   2 hook(s) in .wizard/hooks.toml
 ✓ project .wizard   .wizard writable
 ✓ sessions          /home/you/.wizard/sessions writable
 ✓ checkpoints       12 snapshot(s) across 4 turn(s)
@@ -37,11 +36,12 @@ Checks, in the order they run:
 - **credentials**: `~/.wizard/credentials.toml` parses strictly (a corrupt file otherwise degrades silently to "no stored keys") and is not readable by other local users. An absent file is a skip, and so is the whole check on a filesystem that cannot answer the permission question
 - **secret storage**: the paths beside it that are just as sensitive and have no check of their own are owner-only too: `~/.wizard` itself, `logs/`, `sessions/`, and the two OAuth token files. Absent paths are skipped, not failed. A loose path is a failure only when the filesystem could carry the fix, which doctor establishes by creating a private probe directory and reading its mode back: where it cannot (exFAT, FAT32, WSL DrvFs, a share without POSIX modes, all of which `WIZARD_HOME` is allowed to point at) the same finding is reported as a skip, because failing the exit code forever over a `chmod` the filesystem cannot honour would break the preflight idiom below. A path that exists but cannot be stat'd at all is a failure rather than a silent pass; a platform that has no answer to the question is a skip
 - **cloud route**: shown when the Claude Code provider is configured or `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX` or `_FOUNDRY` is on, in the shell or in the `env` block of `~/.wizard/settings.json` (`/setup-bedrock` and `/setup-vertex` write it). Names the cloud and what it still lacks (region, project, resource, credentials), reading variables and credential files without calling anything. A route that is on and incomplete fails; no route is a skip. See [cloud equivalents](cloud-equivalents.md#bedrock-vertex-and-foundry)
-- **mcp \<name\>**: each `[[server]]` in `~/.wizard/mcp.toml` spawns and completes the MCP handshake (with tool count)
+- **mcp \<name\>**: each server `wizard mcp list` shows (`~/.wizard/mcp.toml`, the project's `.mcp.json`, the local file, Claude Code's own) spawns and completes the MCP handshake (with tool count). A server still waiting for the project to be approved is a skip
 - **native tools**: the compiled-in tool set is registered
 - **platform**: host notes (Termux source-build expectations, NixOS flake preference, or plain OS/arch)
 - **color depth**: the depth the UI will paint at (`no color` / `16 colors` / `256 colors` / `truecolor`) and the environment variables that decided it (`NO_COLOR`, `WIZARD_COLOR`, `COLORTERM`, `TERM`). Never a failure: it answers "why is Wizard monochrome on this box", which is always one of those four
-- **hooks (global)** then **~/.wizard**, then **hooks (project)** then **project .wizard**, then **sessions**: each `hooks.toml` parses, and each of those directories accepts writes. The two pairs interleave, which is why the sample above reads in that order
+- **hooks**: how many hooks `/hooks` lists, and the files they come from (`hooks.toml`, Claude-format settings, plugins). A `hooks.toml` that does not parse is its own line, **hooks (global)** or **hooks (project)**, and fails
+- **~/.wizard**, **project .wizard**, **sessions**: each directory accepts writes
 - **checkpoints**: the snapshot index parses; stale snapshot directories are counted
 
 Every network probe is bounded, so doctor never hangs: provider health probes are capped at 5 seconds, and each MCP handshake gets the runtime's own 20-second connect budget, the same one the agent allows, so a slow-starting `npx`/`uvx` server that works in a session does not fail here. Exit code: 0 when no check failed (`–` skips are not failures), 1 otherwise. Use it as a preflight in scripts:

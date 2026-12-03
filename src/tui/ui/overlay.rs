@@ -51,7 +51,7 @@ fn draw_text(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
-/// The shortcuts panel: what `?` opens, in three columns. A key the user has rebound in
+/// The shortcuts panel: what `?` opens, in up to three columns. A key the user has rebound in
 /// `keybindings.json` shows as rebound.
 pub(super) fn keys_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let hint = |action: &str, default: &str, what: &str| -> String {
@@ -61,40 +61,34 @@ pub(super) fn keys_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             .unwrap_or_else(|| default.to_string());
         format!("{} {what}", key.replace('+', " + "))
     };
-    let columns: [Vec<String>; 3] = [
-        vec![
-            "/ for commands".into(),
-            "@ for file paths".into(),
-            hint("chat:cycleMode", "shift+tab", "to cycle modes"),
-            "tab to accept a completion".into(),
-            hint("chat:modelPicker", "ctrl+p", "to switch model"),
-        ],
-        vec![
-            hint("chat:cancel", "esc", "to close or interrupt"),
-            "ctrl + c to interrupt, twice to quit".into(),
-            hint("app:toggleTranscript", "ctrl+o", "for compact or full view"),
-            hint("app:toggleTodos", "ctrl+t", "to open every turn"),
-            "ctrl + y to copy the last reply".into(),
-        ],
-        vec![
-            hint("history:search", "ctrl+r", "to search history"),
-            "ctrl + f to search the transcript".into(),
-            "ctrl + b for background output".into(),
-            hint("chat:externalEditor", "ctrl+g", "to edit in $EDITOR"),
-            "pgup / pgdn to scroll".into(),
-        ],
+    // Read down the columns: five entries a column when all three fit.
+    let entries: [String; 15] = [
+        "/ for commands".into(),
+        "@ for file paths".into(),
+        hint("chat:cycleMode", "shift+tab", "to cycle modes"),
+        "tab to accept a completion".into(),
+        hint("chat:modelPicker", "ctrl+p", "to switch model"),
+        hint("chat:cancel", "esc", "to close or interrupt"),
+        "ctrl + c to interrupt, twice to quit".into(),
+        hint("app:toggleTranscript", "ctrl+o", "for compact or full view"),
+        hint("app:toggleTodos", "ctrl+t", "to open every turn"),
+        "ctrl + y to copy the last reply".into(),
+        hint("history:search", "ctrl+r", "to search history"),
+        "ctrl + f to search the transcript".into(),
+        "ctrl + b for background output".into(),
+        hint("chat:externalEditor", "ctrl+g", "to edit in $EDITOR"),
+        "pgup / pgdn to scroll".into(),
     ];
-    let col_w = (width.saturating_sub(2) / 3).max(12);
-    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+    // As many columns as fit with nothing cut: three on a wide terminal, one on a phone.
+    let cell = entries.iter().map(|e| e.chars().count()).max().unwrap_or(0) + 2;
+    let cols = (1..=3).rev().find(|n| cell * n + 2 <= width).unwrap_or(1);
+    let rows = entries.len().div_ceil(cols);
     (0..rows)
         .map(|r| {
             let mut spans = vec![Span::raw("  ")];
-            for col in &columns {
-                let mut text = col.get(r).cloned().unwrap_or_default();
-                if text.chars().count() >= col_w {
-                    text = text.chars().take(col_w - 1).collect();
-                }
-                let pad = col_w.saturating_sub(text.chars().count());
+            for c in 0..cols {
+                let text = entries.get(c * rows + r).cloned().unwrap_or_default();
+                let pad = cell.saturating_sub(text.chars().count());
                 spans.push(Span::styled(text, dim()));
                 spans.push(Span::raw(" ".repeat(pad)));
             }

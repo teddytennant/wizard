@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use crate::claude::subcommands::mcp_cmd::{Health, Row, Store, probe_all};
 use crate::config::{Config, ProviderConfig};
 use crate::tools::registry::ToolRegistry;
 
@@ -811,34 +812,84 @@ fn check_cloud_route() -> Check {
     }
 }
 
-/// Every `[[server]]` in `mcp.toml` completes the MCP handshake, at the same
-/// budget a session connects under — so a server that works in the app never
-/// fails doctor on startup time alone.
+/// Every server `wizard mcp list` shows completes the MCP handshake, at the
+/// same budget a session connects under, so a server that works in the app
+/// never fails doctor on startup time alone. That is `mcp.toml`, the project's
+/// `.mcp.json`, the private local file and Claude Code's own files.
 ///
-/// The connect is [`crate::ext::mcp::probe`]'s and so is every word of the detail:
-/// the protocol, the timeout and what is worth saying about a server that
-/// answered all belong to whatever implements the client. What doctor keeps is
-/// the row, the label, and the decision that a failed handshake is a failed
-/// *check* — which is the [`crate::llm::server`] split one diagnostic further
-/// along. On a build with no MCP client the failure names the feature, because
-/// somebody who wrote a `[[server]]` entry meant it.
-async fn check_mcp_servers(path: &Path) -> Vec<Check> {
-    let config = match crate::ext::mcp::McpConfig::load(path) {
-        Ok(config) => config,
-        Err(err) => return vec![Check::fail("mcp", format!("{err:#}"))],
+/// The connect is [`crate::claude::subcommands::mcp_cmd::probe_all`]'s and so is every
+/// word of the detail. What doctor keeps is the row, the label, and the
+/// decision that a failed handshake is a failed *check*, while a server still
+/// waiting for the project to be approved is a skipped one. A broken
+/// `mcp.toml` is its own failure: the listing would just leave it out.
+async fn check_mcp_servers(path: &Path, project_root: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    if let Err(err) = crate::ext::mcp::McpConfig::load(path) {
+        checks.push(Check::fail("mcp", format!("{err:#}")));
+    }
+    let Some(wizard_dir) = path.parent() else {
+        return checks;
     };
-    if config.servers.is_empty() {
+    let store = Store::new(wizard_dir.to_path_buf(), project_root.to_path_buf());
+    let rows = probe_all(&store).await;
+    if rows.is_empty() && checks.is_empty() {
         return vec![Check::skip("mcp", "no MCP servers configured")];
     }
-    let mut checks = Vec::new();
-    for server in config.servers {
-        let label = format!("mcp {}", server.name);
-        checks.push(match crate::ext::mcp::probe(&server).await {
-            Ok(detail) => Check::pass(label, detail),
-            Err(err) => Check::fail(label, format!("{err:#}")),
-        });
-    }
+    checks.extend(rows.into_iter().map(mcp_check));
     checks
+}
+
+fn mcp_check(row: Row) -> Check {
+    let label = format!("mcp {}", row.name);
+    match row.health {
+        Health::Connected(detail) => Check::pass(label, detail),
+        Health::Pending => Check::skip(label, row.state),
+        Health::Failed(_) | Health::Unsupported(_) => Check::fail(label, row.state),
+    }
+}
+
+/// The hooks `/hooks` lists: both `hooks.toml` files, Claude-format settings
+/// and enabled plugins. A `hooks.toml` that does not parse is reported on its
+/// own, since the listing would skip it without a word.
+fn check_hooks(project_root: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let files = [
+        ("hooks (global)", Config::wizard_dir().ok()),
+        ("hooks (project)", Some(project_root.join(".wizard"))),
+    ];
+    for (label, dir) in files {
+        if let Some(dir) = dir {
+            let check = check_hooks_file(label, &dir.join("hooks.toml"));
+            if check.status == Status::Fail {
+                checks.push(check);
+            }
+        }
+    }
+    let refused = match crate::platform::trust::gate(project_root) {
+        crate::platform::trust::Gate::Refused(why) => Some(why),
+        crate::platform::trust::Gate::Allowed(_) => None,
+    };
+    checks.push(hooks_summary(
+        &crate::ext::hooks::load_specs(project_root).0,
+        refused.as_deref(),
+    ));
+    checks
+}
+
+/// `refused` is why the project's own files were left out, as the trust gate says it.
+fn hooks_summary(specs: &[crate::ext::hooks::HookSpec], refused: Option<&str>) -> Check {
+    let waiting = refused.map(|why| format!("the project's own are not loaded: {why}"));
+    if specs.is_empty() {
+        return Check::skip("hooks", waiting.unwrap_or_else(|| "none configured".into()));
+    }
+    let mut sources: Vec<&str> = specs.iter().map(|spec| spec.source.as_str()).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    let mut detail = format!("{} hook(s) from {}", specs.len(), sources.join(", "));
+    if let Some(waiting) = waiting {
+        detail.push_str(&format!("; {waiting}"));
+    }
+    Check::pass("hooks", detail)
 }
 
 // ---------------------------------------------------------------------------
@@ -897,21 +948,17 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
     }
 
     if let Ok(path) = Config::mcp_config_path() {
-        checks.extend(check_mcp_servers(&path).await);
+        checks.extend(check_mcp_servers(&path, project_root).await);
     }
 
     checks.push(check_native_tools());
     checks.push(check_platform());
     checks.push(check_color_depth());
 
+    checks.extend(check_hooks(project_root));
     if let Ok(dir) = Config::wizard_dir() {
-        checks.push(check_hooks_file("hooks (global)", &dir.join("hooks.toml")));
         checks.push(check_writable("~/.wizard", &dir));
     }
-    checks.push(check_hooks_file(
-        "hooks (project)",
-        &project_root.join(".wizard").join("hooks.toml"),
-    ));
     checks.push(check_writable(
         "project .wizard",
         &project_root.join(".wizard"),
@@ -2366,6 +2413,50 @@ mod tests {
 
         std::fs::write(&path, "[[hooks]]\nevent = \"no_such_event\"\n").unwrap();
         assert_eq!(check_hooks_file("hooks", &path).status, Status::Fail);
+    }
+
+    #[test]
+    fn mcp_servers_pass_fail_or_wait_as_the_listing_says() {
+        let row = |health: Health, state: &str| Row {
+            name: "s".into(),
+            command: "cmd".into(),
+            health,
+            state: state.into(),
+        };
+        let connected = mcp_check(row(Health::Connected("2 tools".into()), "ok"));
+        assert_eq!(
+            (connected.status, connected.detail.as_str()),
+            (Status::Pass, "2 tools")
+        );
+        assert_eq!(connected.label, "mcp s");
+        let waiting = mcp_check(row(Health::Pending, "Pending approval"));
+        assert_eq!(waiting.status, Status::Skip);
+        assert_eq!(
+            mcp_check(row(Health::Failed("no".into()), "x")).status,
+            Status::Fail
+        );
+        assert_eq!(
+            mcp_check(row(Health::Unsupported("sse".into()), "x")).status,
+            Status::Fail
+        );
+    }
+
+    #[test]
+    fn hooks_are_counted_from_every_source_the_listing_reads() {
+        assert_eq!(hooks_summary(&[], None).status, Status::Skip);
+        let off = hooks_summary(&[], Some("not trusted yet"));
+        assert_eq!(off.status, Status::Skip);
+        assert!(off.detail.contains("not trusted yet"), "{}", off.detail);
+        let toml = "[[hooks]]\nevent = \"pre_tool_use\"\ncommand = \"true\"\n";
+        let mut specs = crate::ext::hooks::spec::parse_toml(toml, "~/.wizard/hooks.toml").unwrap();
+        specs.extend(crate::ext::hooks::spec::parse_toml(toml, ".claude/settings.json").unwrap());
+        specs.extend(crate::ext::hooks::spec::parse_toml(toml, ".claude/settings.json").unwrap());
+        let check = hooks_summary(&specs, None);
+        assert_eq!(check.status, Status::Pass);
+        assert_eq!(
+            check.detail,
+            "3 hook(s) from .claude/settings.json, ~/.wizard/hooks.toml"
+        );
     }
 
     #[test]
