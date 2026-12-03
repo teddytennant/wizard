@@ -51,7 +51,7 @@
 use async_trait::async_trait;
 
 use crate::config::ProviderConfig;
-use crate::progress::Progress;
+use crate::headless::progress::Progress;
 
 /// The name a plugin registers its process manager under, and the one
 /// [`installed`] looks up.

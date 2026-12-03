@@ -72,7 +72,7 @@ fn main() {
         }
     };
     // Headless runs encode their outcome in the exit code (see
-    // `wizard::output::exit_code`); flush before exiting so structured
+    // `wizard::headless::output::exit_code`); flush before exiting so structured
     // output is never cut off.
     let _ = std::io::stdout().flush();
     std::process::exit(code);

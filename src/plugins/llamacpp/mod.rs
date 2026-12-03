@@ -27,7 +27,7 @@
 //! which is the one degrade path `docs/plugins.md` does not have.
 //!
 //! What genuinely was shared went the other way, into core, where the other
-//! callers already were: [`crate::progress::Progress`] (the Ollama plugin
+//! callers already were: [`crate::headless::progress::Progress`] (the Ollama plugin
 //! reports a model pull through it, and three surfaces implement it),
 //! `platform::host::on_path` (onboarding asks it about `ollama`) and
 //! `platform::host::local_port` (Ollama asks it whether a `base_url` is this
@@ -275,7 +275,7 @@ pub fn descriptor() -> ProviderDescriptor {
         // The terminal is still in normal mode at startup, so spawn/load
         // progress shows on a plain-terminal spinner (plain stderr lines when
         // stderr is not a terminal).
-        let wait = crate::progress::ServerSpinner::start();
+        let wait = crate::headless::progress::ServerSpinner::start();
         let outcome = server::ensure_running(&config, &wait).await;
         wait.finish(outcome.is_ok());
         outcome

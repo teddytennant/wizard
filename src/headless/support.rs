@@ -110,17 +110,17 @@ impl Trip {
 
 /// Passes events through, counting them for a [`Trip`].
 pub(super) struct TripSink {
-    inner: Box<dyn crate::output::EventSink>,
+    inner: Box<dyn crate::headless::output::EventSink>,
     trip: Trip,
 }
 
 impl TripSink {
-    pub(super) fn new(inner: Box<dyn crate::output::EventSink>, trip: Trip) -> Self {
+    pub(super) fn new(inner: Box<dyn crate::headless::output::EventSink>, trip: Trip) -> Self {
         Self { inner, trip }
     }
 }
 
-impl crate::output::EventSink for TripSink {
+impl crate::headless::output::EventSink for TripSink {
     fn start(&mut self) {
         self.inner.start();
     }

@@ -29,7 +29,7 @@
 //!
 //! Nothing in core reaches in here. What it leans on going the other way is
 //! all core and stays there: [`crate::platform::git`] for worktree and ref
-//! plumbing, [`crate::progress::fleet_bars`] for the per-slot spinners, and
+//! plumbing, [`crate::headless::progress::fleet_bars`] for the per-slot spinners, and
 //! `[fleet]` in `config.toml` ([`crate::config::FleetConfig`]) for the
 //! watchdog budget and the synthesis switch. That last one follows `[web]`:
 //! a config section is a promise about what this process does, and a build
@@ -746,7 +746,7 @@ impl FleetReporter {
     fn new(slot_count: usize) -> Self {
         let bars = std::io::stderr()
             .is_terminal()
-            .then(|| crate::progress::fleet_bars(slot_count));
+            .then(|| crate::headless::progress::fleet_bars(slot_count));
         Self { bars }
     }
 

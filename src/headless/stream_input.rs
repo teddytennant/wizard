@@ -17,7 +17,7 @@ use super::support;
 use crate::agent::{Agent, AgentEvent, DoneReason};
 use crate::cli::Cli;
 use crate::config::Config;
-use crate::output::{EventSink, OutputFormat, StreamJsonSink};
+use crate::headless::output::{EventSink, OutputFormat, StreamJsonSink};
 
 /// The text of a `{"type":"user"}` line: a string, or its text blocks.
 fn user_text(message: &Value) -> Option<String> {

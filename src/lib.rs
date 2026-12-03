@@ -40,7 +40,6 @@ pub mod mcp;
 pub mod memory;
 pub mod mux;
 pub mod onboarding;
-pub mod output;
 pub mod permissions;
 pub mod pi_plugins;
 pub mod platform;
@@ -52,7 +51,6 @@ pub mod turing;
 // core is allowed to name, because it is the table rather than a plugin.
 pub mod keybindings;
 pub mod plugins;
-pub mod progress;
 pub mod registry_client;
 pub mod server;
 pub mod session_flags;
@@ -81,7 +79,7 @@ use crate::config::{Config, Mode};
 /// the selected run mode (genie TUI, sovereign headless loop, or `--evolve`).
 ///
 /// Returns the process exit code: headless runs map their outcome through
-/// [`output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
+/// [`headless::output::exit_code`] (0 completed, 2 max-steps, 3 circuit breaker, 4 time
 /// limit); every other mode exits 0 on success. Hard errors surface as `Err`
 /// and exit 1 from `main`.
 pub async fn run(mut cli: cli::Cli) -> Result<i32> {

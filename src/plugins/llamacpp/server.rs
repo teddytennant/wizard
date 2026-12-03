@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{Config, ProviderConfig};
+use crate::headless::progress::Progress;
 use crate::platform::host::{is_executable, local_port};
-use crate::progress::Progress;
 // RAM headroom beyond the raw weights (KV cache, compute buffers) demanded by
 // the preflight fit check in [`ensure_running`]. It lives with the tier table
 // because the two have to be sized against the same number.
@@ -708,7 +708,7 @@ impl crate::server::LocalServer for LlamaCppServer {
     async fn start(
         &self,
         provider: ProviderConfig,
-        progress: Box<dyn crate::progress::Progress>,
+        progress: Box<dyn crate::headless::progress::Progress>,
     ) -> Result<String, String> {
         if probe(&provider.base_url).await == Health::Ready {
             return Ok(format!(

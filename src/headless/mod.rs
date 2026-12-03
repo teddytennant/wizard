@@ -5,8 +5,8 @@
 //! `turn.rs` reaches for `config`, `hooks`, `llm` and `tools` and nothing
 //! else. This module is the opposite. It owns the CLI flags
 //! ([`crate::cli::Cli`]), the `/command` and `@file` preprocessing
-//! ([`crate::commands`]), the output sinks ([`crate::output`]) and the
-//! terminal spinner ([`crate::progress`]). Keeping the two apart is what stops
+//! ([`crate::commands`]), the output sinks ([`crate::headless::output`]) and the
+//! terminal spinner ([`crate::headless::progress`]). Keeping the two apart is what stops
 //! a stray `println!` written for a headless run from landing in the ACP
 //! server's JSON-RPC stream, which shares the same agent core and owns stdout.
 
@@ -24,8 +24,10 @@ use crate::agent::{
 };
 use crate::cli::Cli;
 use crate::config::Config;
-use crate::output::OutputFormat;
+use crate::headless::output::OutputFormat;
 
+pub mod output;
+pub mod progress;
 mod stream_input;
 mod support;
 
@@ -686,7 +688,7 @@ pub(crate) fn rollback_failed_cycle(
     first_turn: u64,
     why: &str,
     // `None` in the structured output formats, where stdout is JSON-only.
-    spinner: Option<&crate::progress::TurnSpinner>,
+    spinner: Option<&crate::headless::progress::TurnSpinner>,
 ) {
     if !config.rollback_failed_cycles {
         return;
@@ -729,8 +731,8 @@ pub(crate) fn rollback_failed_cycle(
 /// what went wrong. Otherwise it honors the `--loop N` bound, where a hard
 /// error still ends the run. Prints progress to
 /// stdout instead of the TUI (`--output-format` selects the
-/// [`crate::output::EventSink`]); the returned exit code encodes the
-/// outcome (see [`crate::output::exit_code`]).
+/// [`crate::headless::output::EventSink`]); the returned exit code encodes the
+/// outcome (see [`crate::headless::output::exit_code`]).
 pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let project_root = std::env::current_dir().context("determining project root")?;
 
@@ -775,17 +777,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // machine-readable stream and a prompt would be the first thing in it.
     // Those runs take the ordinary unattended path (refuse, say so on stderr,
     // and name WIZARD_TRUST_PROJECT as the way through).
-    let refusal = if cli.output_format == crate::output::OutputFormat::Text {
+    let refusal = if cli.output_format == crate::headless::output::OutputFormat::Text {
         crate::platform::trust::preflight(&project_root)
     } else {
         crate::platform::trust::unattended_refusal(&project_root)
     };
     // Before the spinner and the sink exist, so stderr is still plain.
     if let Some(why) = refusal {
-        crate::output::eprint_line(&format!("wizard: {why}"));
+        crate::headless::output::eprint_line(&format!("wizard: {why}"));
     }
     if let Some(line) = skipped_mcp_line(&crate::claude_dir::mcp::discover(&project_root).pending) {
-        crate::output::eprint_line(&line);
+        crate::headless::output::eprint_line(&line);
     }
 
     let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
@@ -917,8 +919,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // no-op when stderr is not a terminal. The structured formats never
     // show it and keep stdout pure JSON (`text_mode` gates every plain
     // stdout line below).
-    let spinner = Arc::new(crate::progress::TurnSpinner::new());
-    let text_mode = cli.output_format == crate::output::OutputFormat::Text;
+    let spinner = Arc::new(crate::headless::progress::TurnSpinner::new());
+    let text_mode = cli.output_format == crate::headless::output::OutputFormat::Text;
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     // The sink consumes every agent event off the run loop; it is returned
@@ -933,9 +935,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
             crate::claude_stream::info::StreamFlags::from_flags(&cli.claude),
         )
     };
-    let mut sink: Box<dyn crate::output::EventSink> = match cli.output_format {
-        crate::output::OutputFormat::Text => {
-            let text = Box::new(crate::output::TextSink::new(Arc::clone(&spinner)));
+    let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
+        crate::headless::output::OutputFormat::Text => {
+            let text = Box::new(crate::headless::output::TextSink::new(Arc::clone(&spinner)));
             match cli.claude.max_budget_usd {
                 Some(limit) => {
                     let info = run_info();
@@ -945,16 +947,17 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                         Some(limit),
                     );
                     meter.set_cancel(agent.cancel_handle());
-                    Box::new(crate::output::BudgetSink::new(text, meter))
+                    Box::new(crate::headless::output::BudgetSink::new(text, meter))
                 }
                 None => text,
             }
         }
-        crate::output::OutputFormat::Json => Box::new(
-            crate::output::JsonSink::stdout().with_info(run_info(), Some(agent.cancel_handle())),
+        crate::headless::output::OutputFormat::Json => Box::new(
+            crate::headless::output::JsonSink::stdout()
+                .with_info(run_info(), Some(agent.cancel_handle())),
         ),
-        crate::output::OutputFormat::StreamJson => Box::new(
-            crate::output::StreamJsonSink::stdout()
+        crate::headless::output::OutputFormat::StreamJson => Box::new(
+            crate::headless::output::StreamJsonSink::stdout()
                 .with_info(run_info(), Some(agent.cancel_handle())),
         ),
     };
@@ -971,12 +974,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     });
 
     if text_mode {
-        crate::output::eprint_line(&format!(
+        crate::headless::output::eprint_line(&format!(
             "wizard {} — model {model} @ {endpoint} — task: {goal}",
             config.mode
         ));
         if let Some(gates) = gates.as_ref() {
-            crate::output::eprint_line(&format!(
+            crate::headless::output::eprint_line(&format!(
                 "gates (all must exit 0 before this run may finish): {}",
                 gates
                     .commands()
@@ -1659,7 +1662,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         let line = format!("review still failing after its rework round: {why}");
         let _ = tx.send(AgentEvent::Notice(line.clone())).await;
         if !text_mode {
-            crate::output::eprint_line(&format!("wizard: {line}"));
+            crate::headless::output::eprint_line(&format!("wizard: {line}"));
         }
     }
 
@@ -1687,7 +1690,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     {
         let _ = tx.send(AgentEvent::Notice(summary.clone())).await;
         if !text_mode {
-            crate::output::eprint_line(&format!("wizard: {summary}"));
+            crate::headless::output::eprint_line(&format!("wizard: {summary}"));
         }
     }
 
@@ -1709,7 +1712,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 let _ = tx.send(AgentEvent::Error(line)).await;
             }
             Err(err) => {
-                crate::output::eprint_line(&format!("wizard: {err:#}"));
+                crate::headless::output::eprint_line(&format!("wizard: {err:#}"));
             }
         }
     }
@@ -1727,7 +1730,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let mut sink = match printer.await {
         Ok(sink) => Some(sink),
         Err(err) => {
-            crate::output::eprint_line(&format!(
+            crate::headless::output::eprint_line(&format!(
                 "wizard: output task ended abnormally ({err}); the run summary is missing"
             ));
             None
@@ -1764,7 +1767,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 let exe =
                     std::env::current_exe().context("locating current executable for re-exec")?;
                 if text_mode {
-                    crate::output::eprint_line(&format!(
+                    crate::headless::output::eprint_line(&format!(
                         "[re-exec into evolved binary {}]",
                         exe.display()
                     ));
@@ -1780,7 +1783,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
                 // the next launch picks it up. Relaunching now would only
                 // rebuild an agent for a deadline that has already passed.
                 if text_mode {
-                    crate::output::eprint_line(
+                    crate::headless::output::eprint_line(
                         "[skipping re-exec: the run's time limit has run out]",
                     );
                 }
@@ -1812,7 +1815,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
     support::discard_session(&agent);
     if over_budget {
-        crate::output::eprint_line(&format!(
+        crate::headless::output::eprint_line(&format!(
             "wizard: stopped, the estimated cost passed --max-budget-usd {}",
             cli.claude.max_budget_usd.unwrap_or_default()
         ));
@@ -1899,7 +1902,7 @@ mod tests {
     /// omakase.
     #[test]
     fn the_headless_runner_applies_omakase_and_not_only_plan_mode() {
-        let source = include_str!("headless.rs");
+        let source = include_str!("mod.rs");
         let (production, _) = source
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("this module ends with its test module");
@@ -1923,7 +1926,7 @@ mod tests {
     /// make impossible.
     #[test]
     fn the_headless_runner_actually_checks_its_gates() {
-        let source = include_str!("headless.rs");
+        let source = include_str!("mod.rs");
         let (production, _) = source
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("this module ends with its test module");
@@ -1952,7 +1955,7 @@ mod tests {
     /// this is here to stop.
     #[test]
     fn the_headless_runner_actually_reviews_its_claim_of_done() {
-        let source = include_str!("headless.rs");
+        let source = include_str!("mod.rs");
         let (production, _) = source
             .split_once("#[cfg(test)]\nmod tests {")
             .expect("this module ends with its test module");
@@ -1999,7 +2002,7 @@ mod tests {
         ] {
             assert_eq!(
                 crate::gates::exit_code(reason, None),
-                crate::output::exit_code(reason),
+                crate::headless::output::exit_code(reason),
                 "{reason:?} must not change for the runs that configured no gate"
             );
         }

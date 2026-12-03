@@ -490,7 +490,7 @@ impl CommandSurface for AcpSurface<'_> {
         let text = match action {
             ServerAction::Status => managed.status(&provider).await,
             ServerAction::Start => {
-                let wait = Arc::new(crate::progress::ServerSpinner::start());
+                let wait = Arc::new(crate::headless::progress::ServerSpinner::start());
                 let outcome = managed.start(provider, Box::new(Arc::clone(&wait))).await;
                 wait.finish(outcome.is_ok());
                 match outcome {

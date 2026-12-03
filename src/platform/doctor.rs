@@ -932,7 +932,7 @@ pub async fn run(bundle: bool) -> Result<i32> {
         return run_bundle().await;
     }
     let project_root = std::env::current_dir()?;
-    let spinner = crate::progress::Spinner::start("running checks…");
+    let spinner = crate::headless::progress::Spinner::start("running checks…");
     let checks = run_checks(&project_root).await;
     spinner.finish();
     println!("{}", render(&checks));
@@ -1177,7 +1177,7 @@ const SECRET_PREFIXES: &[&str] = &[
 /// failed) so scripting either mode behaves the same.
 pub async fn run_bundle() -> Result<i32> {
     let project_root = std::env::current_dir()?;
-    let spinner = crate::progress::Spinner::start("running checks…");
+    let spinner = crate::headless::progress::Spinner::start("running checks…");
     let checks = run_checks(&project_root).await;
     spinner.finish();
     let report = render(&checks);

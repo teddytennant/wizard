@@ -53,7 +53,7 @@ use crate::tools::truncate_output;
 ///
 /// Its own code rather than the [`DoneReason`]'s, because the two questions a
 /// scripted caller asks are different. "Why did the run stop?" is answered by
-/// [`crate::output::exit_code`] (2 = step budget, 3 = breaker, 4 = time limit).
+/// [`crate::headless::output::exit_code`] (2 = step budget, 3 = breaker, 4 = time limit).
 /// "Is the work verified?" has exactly one bad answer and it must not be
 /// confusable with a run that merely ran long: `wizard --gate 'cargo test' -p
 /// '…' && deploy` has to refuse to deploy on a failing gate whether the run
@@ -353,11 +353,11 @@ impl Gates {
             GateVerdict::Passed => None,
             GateVerdict::Unverified => Some(format!(
                 "gates were never checked: the run ended ({}) before it claimed to be finished",
-                crate::output::reason_str(reason)
+                crate::headless::output::reason_str(reason)
             )),
             GateVerdict::Failing(outcome) => Some(format!(
                 "GATE FAILING at the end of the run ({}): `{}` {} (exit {EXIT_GATES_FAILED})",
-                crate::output::reason_str(reason),
+                crate::headless::output::reason_str(reason),
                 outcome.command,
                 exit_note(outcome),
             )),
@@ -368,14 +368,14 @@ impl Gates {
 /// The process exit code for a finished run, gates included.
 ///
 /// A failing gate outranks the reason the loop stopped. Everything else falls
-/// through to [`crate::output::exit_code`], including [`GateVerdict::Unverified`]:
+/// through to [`crate::headless::output::exit_code`], including [`GateVerdict::Unverified`]:
 /// a run stopped by its operator before it ever claimed to be done has not
 /// failed its gates, it just never reached them, and reporting that as a gate
 /// failure would make the code mean two different things.
 pub fn exit_code(reason: DoneReason, gates: Option<&Gates>) -> i32 {
     match gates.map(Gates::verdict) {
         Some(GateVerdict::Failing(_)) => EXIT_GATES_FAILED,
-        _ => crate::output::exit_code(reason),
+        _ => crate::headless::output::exit_code(reason),
     }
 }
 
@@ -878,7 +878,7 @@ mod tests {
         );
         assert_eq!(
             exit_code(DoneReason::TimeLimit, Some(&gates)),
-            crate::output::exit_code(DoneReason::TimeLimit),
+            crate::headless::output::exit_code(DoneReason::TimeLimit),
             "nothing was verified, so the time limit is still the reason"
         );
     }

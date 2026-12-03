@@ -2110,7 +2110,7 @@ impl CommandSurface for CommandContext<'_> {
     }
 }
 
-/// [`crate::progress::Progress`] adapter for the TUI's `/server start`: relays
+/// [`crate::headless::progress::Progress`] adapter for the TUI's `/server start`: relays
 /// status lines and download milestones into the transcript as notices (the
 /// callback is sync, so each line is sent from its own task). Byte progress
 /// is throttled to whole-percent steps, the way the plain-terminal download
@@ -2128,12 +2128,16 @@ impl NoticeProgress {
     }
 }
 
-impl crate::progress::Progress for NoticeProgress {
+impl crate::headless::progress::Progress for NoticeProgress {
     fn status(&self, line: &str) {
         Self::notice(&self.notify, line.to_string());
     }
 
-    fn bytes(&self, label: &str, total: Option<u64>) -> Box<dyn crate::progress::ByteProgress> {
+    fn bytes(
+        &self,
+        label: &str,
+        total: Option<u64>,
+    ) -> Box<dyn crate::headless::progress::ByteProgress> {
         Box::new(NoticeBytes {
             notify: self.notify.clone(),
             label: label.to_string(),
@@ -2154,7 +2158,7 @@ struct NoticeBytes {
     last_percent: std::sync::atomic::AtomicU64,
 }
 
-impl crate::progress::ByteProgress for NoticeBytes {
+impl crate::headless::progress::ByteProgress for NoticeBytes {
     fn inc(&self, n: u64) {
         use std::sync::atomic::Ordering;
         let written = self.written.fetch_add(n, Ordering::Relaxed) + n;

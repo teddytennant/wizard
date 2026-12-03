@@ -1785,7 +1785,7 @@ mod tests {
             // The TUI, before `setup_terminal` and before `EventLoop`.
             Path::new("app/runtime.rs"),
             // The headless runner, before the spinner and the sink start.
-            Path::new("headless.rs"),
+            Path::new("headless/mod.rs"),
             // `wizard skills install`, which owns the terminal for the length
             // of the call: no raw mode, no alternate screen, no other reader on
             // stdin. It asks before running a registry author's code with the
@@ -1832,7 +1832,7 @@ mod tests {
             wired,
             vec![
                 "app/runtime.rs".to_string(),
-                "headless.rs".to_string(),
+                "headless/mod.rs".to_string(),
                 "plugins/gateway/setup.rs".to_string(),
                 "registry_client.rs".to_string(),
             ],

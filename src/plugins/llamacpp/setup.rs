@@ -13,7 +13,7 @@
 //!
 //! Both report through the same [`Progress`] callback the server lifecycle
 //! uses, so the work surfaces in the existing spinner. That callback is
-//! [`crate::progress`]'s and therefore core's; this file and the process
+//! [`crate::headless::progress`]'s and therefore core's; this file and the process
 //! manager beside it are the llama.cpp plugin's.
 
 use std::path::{Path, PathBuf};
@@ -22,8 +22,8 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 
 use crate::config::Config;
+use crate::headless::progress::Progress;
 use crate::platform::hardware::GgufModel;
-use crate::progress::Progress;
 
 /// GitHub repo serving prebuilt llama.cpp releases.
 const LLAMACPP_REPO: &str = "ggml-org/llama.cpp";
@@ -528,9 +528,9 @@ mod tests {
             &self,
             _label: &str,
             _total: Option<u64>,
-        ) -> Box<dyn crate::progress::ByteProgress> {
+        ) -> Box<dyn crate::headless::progress::ByteProgress> {
             struct Bar;
-            impl crate::progress::ByteProgress for Bar {
+            impl crate::headless::progress::ByteProgress for Bar {
                 fn inc(&self, _n: u64) {}
                 fn finish(self: Box<Self>, _msg: &str) {}
             }

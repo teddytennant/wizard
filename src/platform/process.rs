@@ -208,7 +208,7 @@ pub fn exec_replace(binary: &std::path::Path) -> Result<std::convert::Infallible
 /// The consequence is not theoretical and not confined to the failure being
 /// reported. From that point on, any write to a pipe whose reader has gone
 /// kills the process outright instead of returning `EPIPE` — the behaviour
-/// [`crate::output`] relies on to survive `wizard ... | head`. It reached CI
+/// [`crate::headless::output`] relies on to survive `wizard ... | head`. It reached CI
 /// as a suite that died mid-run with signal 13, in a different place each
 /// time, because which test wrote to a closed pipe first depends on how the
 /// harness scheduled them.

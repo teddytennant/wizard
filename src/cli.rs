@@ -116,7 +116,7 @@ pub struct Cli {
     /// object, `stream-json` emits one JSON object per line as events
     /// arrive. Ignored by the TUI and the gateway.
     #[arg(long, value_enum, default_value_t)]
-    pub output_format: crate::output::OutputFormat,
+    pub output_format: crate::headless::output::OutputFormat,
 
     /// Project root override (defaults to the current directory).
     #[arg(long)]
@@ -247,7 +247,7 @@ impl Cli {
         if self.bg {
             ignored.push("--bg");
         }
-        if self.output_format != crate::output::OutputFormat::Text {
+        if self.output_format != crate::headless::output::OutputFormat::Text {
             ignored.push("--output-format");
         }
         if self.resume {
@@ -1487,7 +1487,10 @@ mod tests {
         assert_eq!(cli.loop_limit, None);
         assert!(cli.gate.is_empty());
         assert!(!cli.continuous);
-        assert_eq!(cli.output_format, crate::output::OutputFormat::Text);
+        assert_eq!(
+            cli.output_format,
+            crate::headless::output::OutputFormat::Text
+        );
         assert_eq!(cli.cwd, None);
         assert!(!cli.resume);
         assert!(!cli.onboard);
@@ -1633,7 +1636,7 @@ mod tests {
 
     #[test]
     fn output_format_parses_all_values() {
-        use crate::output::OutputFormat;
+        use crate::headless::output::OutputFormat;
         for (raw, expected) in [
             ("text", OutputFormat::Text),
             ("json", OutputFormat::Json),

@@ -1705,7 +1705,7 @@ async fn rollback_failed_cycle_restores_files_and_notes_the_mission() {
     drain_events(&mut rx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "broken");
 
-    let spinner = crate::progress::TurnSpinner::new();
+    let spinner = crate::headless::progress::TurnSpinner::new();
     let mut mission = mission::Mission::new("keep the data good");
 
     // Disabled: a no-op.
@@ -2821,7 +2821,7 @@ async fn hook_timeout_does_not_hang_the_turn() {
 
 #[tokio::test]
 async fn stream_json_sink_renders_a_scripted_run_as_jsonl_ending_in_result() {
-    use crate::output::{EventSink, StreamJsonSink, tests::SharedBuf};
+    use crate::headless::output::{EventSink, StreamJsonSink, tests::SharedBuf};
 
     let tmp = TempDir::new();
     let (registry, _calls) = recording_registry();

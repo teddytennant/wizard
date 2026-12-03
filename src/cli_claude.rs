@@ -1287,7 +1287,10 @@ mod tests {
         let cli = parse(&["wizard", "-p", "--output-format", "json", "what is 2+2"]);
         assert!(cli.claude.print);
         assert_eq!(cli.claude.task_text().as_deref(), Some("what is 2+2"));
-        assert_eq!(cli.output_format, crate::output::OutputFormat::Json);
+        assert_eq!(
+            cli.output_format,
+            crate::headless::output::OutputFormat::Json
+        );
 
         let cli = parse(&["wizard", "-c", "--model", "m", "--max-turns", "3", "go"]);
         assert!(cli.claude.continue_session);
