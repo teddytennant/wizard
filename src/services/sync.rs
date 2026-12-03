@@ -338,7 +338,13 @@ fn check_trust(
     dry_run: bool,
 ) -> Result<Trust> {
     let path = trusted_keys_path(wizard_dir);
-    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    // Only a missing file means "nothing pinned yet". One that cannot be read
+    // must not read as empty, or the first bundle to arrive gets pinned.
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+    };
     let keys = parse_trusted_keys(&raw);
     if keys.iter().any(|key| key == public_key) {
         return Ok(Trust::AlreadyTrusted);
@@ -1822,6 +1828,23 @@ KEYBBB
         assert_eq!(parse_trusted_keys(raw), vec!["KEYAAA", "KEYBBB", "KEYCCC"]);
         assert!(parse_trusted_keys("").is_empty());
         assert!(parse_trusted_keys("# only comments\n").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_trusted_keys_file_pins_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = trusted_keys_path(home.path());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, "KEYPINNED\n").expect("write");
+        // Write-only: it can be appended to but not read.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).expect("chmod");
+        let err = check_trust(home.path(), "KEYAAA", "fp", "test", false)
+            .expect_err("an unreadable pin file must not read as empty");
+        assert!(format!("{err:#}").contains("trusted_keys"), "{err:#}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "KEYPINNED\n");
     }
 
     #[test]
