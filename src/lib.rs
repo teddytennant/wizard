@@ -790,10 +790,14 @@ fn startup_look(config: &Config, cli: &cli::Cli) -> Option<skin::Skin> {
     if asks_the_house {
         return None;
     }
-    let env = std::env::var(skin::ENV_SKIN)
-        .ok()
-        .and_then(|value| skin::Skin::from_key(&value));
-    full_look(env.or_else(|| config_skin(config)))
+    let env = std::env::var(skin::ENV_SKIN).ok();
+    full_look(chosen_skin(config, env.as_deref()))
+}
+
+/// The skin `[ui] skin` and `WIZARD_SKIN` pick between them, in the order
+/// [`skin::resolve_name`] documents: the config key (what `/ui` saves) first.
+fn chosen_skin(config: &Config, env: Option<&str>) -> Option<skin::Skin> {
+    skin::Skin::from_key(&skin::resolve_name(config.ui.skin.as_deref(), env))
 }
 
 fn config_skin(config: &Config) -> Option<skin::Skin> {
@@ -969,6 +973,16 @@ mod tests {
         ] {
             assert_eq!(startup_look(&config, &parse(args)), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn the_saved_skin_beats_the_environment() {
+        let mut config = Config::default();
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Pi));
+        config.ui.skin = Some("codex".to_string());
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Codex));
+        config.ui.skin = Some("  ".to_string());
+        assert_eq!(chosen_skin(&config, Some("pi")), Some(skin::Skin::Pi));
     }
 
     #[test]
