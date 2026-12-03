@@ -1446,8 +1446,8 @@ fn start_agent_turn(
             std::panic::AssertUnwindSafe(agent.run_turn_with_images(&prompt, images, agent_tx))
                 .catch_unwind()
                 .await;
-        // run_turn normally ends with Done itself; on a hard error — or a
-        // panic — make sure the UI unblocks.
+        // run_turn ends with its own Done, failed or not. A panic sends
+        // nothing, so make sure the UI unblocks.
         if let Some(message) = turn_failure(outcome) {
             let _ = fallback.send(AgentEvent::Error(message)).await;
             let _ = fallback

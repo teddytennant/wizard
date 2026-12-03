@@ -2205,6 +2205,30 @@ fn a_streaming_reply_keeps_its_caret_and_the_composer() {
     );
 }
 
+/// A provider that keeps failing is one line that changes, and the busy line
+/// under it does not claim the model is thinking while the turn waits.
+#[test]
+fn a_failing_provider_is_one_line_that_updates() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("say hello".to_string(), Vec::new());
+    app.status.busy = true;
+    for attempt in 1..=4 {
+        app.handle_agent_event(crate::agent::AgentEvent::StreamRetrying);
+        app.handle_agent_event(crate::agent::AgentEvent::Error(format!(
+            "LLM unavailable (HTTP 500); sleeping 5.0s then retrying (attempt {attempt})"
+        )));
+    }
+    let (rows, _) = screen_at(&app, 100, 30);
+    let screen = rows.join("\n");
+    assert_eq!(screen.matches("LLM unavailable").count(), 1, "{screen}");
+    assert!(screen.contains("(attempt 4)"), "{screen}");
+    // The busy line: "retrying", where it used to say "thinking" through the wait.
+    assert_eq!(screen.matches("retrying").count(), 2, "{screen}");
+    assert!(!screen.contains("thinking"), "{screen}");
+}
+
 /// A tool call is one header: glyph, name, argument. Not a panel.
 #[test]
 fn a_tool_call_is_a_single_header_row() {

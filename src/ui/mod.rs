@@ -1212,6 +1212,10 @@ fn waiting_on(app: &App) -> String {
     {
         return tool_activity(&tool.name, &tool.args);
     }
+    // Sleeping out a backoff is not thinking, and the row above says how long.
+    if app.transcript.model().retrying() {
+        return "retrying".to_string();
+    }
     "thinking".to_string()
 }
 

@@ -74,21 +74,21 @@ where
 /// Turn one finished turn task into the message the transcript should show,
 /// or `None` when the turn ended the ordinary way and has already said so.
 ///
-/// The three outcomes are deliberately not collapsed. A clean return means
-/// `run_turn` emitted its own `Done` and anything added here would be a second
-/// account of the same turn. An `Err` is the agent reporting a failure it
-/// understood, and its own text is the useful part. A panic is the case this
-/// function exists for: the turn task unwound, no `Done` was ever sent, and
-/// without a substitute the UI stays busy forever with a spinner over a turn
-/// that ended some time ago. The wording tells the user the conversation
-/// survived, because the agent is handed back to its slot rather than rebuilt
-/// — retrying is one keypress, and they should know that.
+/// A turn that returned, cleanly or with an error, has said so itself:
+/// `run_turn` emits the error and its own `Done` before it hands the `Err`
+/// back, and anything added here would be a second account of the same turn.
+/// (It used to be: a provider that stayed down ended with the same error
+/// twice and `turn stopped` twice.) A panic is the case this function exists
+/// for: the turn task unwound, no `Done` was ever sent, and without a
+/// substitute the UI stays busy forever with a spinner over a turn that ended
+/// some time ago. The wording tells the user the conversation survived,
+/// because the agent is handed back to its slot rather than rebuilt —
+/// retrying is one keypress, and they should know that.
 pub(super) fn turn_failure<T>(
     outcome: Result<Result<T, anyhow::Error>, Box<dyn Any + Send>>,
 ) -> Option<String> {
     match outcome {
-        Ok(Ok(_)) => None,
-        Ok(Err(err)) => Some(format!("turn failed: {err:#}")),
+        Ok(_) => None,
         Err(payload) => Some(format!(
             "the turn crashed: {} — the conversation is intact; send it again",
             panic_message(&*payload)
@@ -324,15 +324,10 @@ mod tests {
         // notice here would be the same turn told twice.
         assert!(turn_failure::<()>(Ok(Ok(()))).is_none());
 
-        // A reported failure keeps the agent's own words, with the full
-        // `anyhow` chain — the cause is usually the part that matters.
+        // Nor does a failure the agent reported: `run_turn` sent the error
+        // and its `Done` before returning it.
         let err = anyhow::anyhow!("provider is down").context("streaming completion");
-        let message = turn_failure::<()>(Ok(Err(err))).expect("a failure is reported");
-        assert!(
-            message.starts_with("turn failed: streaming completion"),
-            "{message}"
-        );
-        assert!(message.contains("provider is down"), "{message}");
+        assert!(turn_failure::<()>(Ok(Err(err))).is_none());
 
         // And the case that used to wedge the session: an unwind sends no
         // `Done`, so this message is the only thing that will ever unblock the
