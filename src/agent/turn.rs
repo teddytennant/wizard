@@ -3369,7 +3369,7 @@ mod tests {
     /// fixture that walks eight fake steps is not a second agent loop.
     fn without_tests(source: &str) -> &str {
         source
-            .split_once("#[cfg(test)]")
+            .split_once("#[cfg(test)]\nmod tests")
             .map_or(source, |(before, _)| before)
     }
 

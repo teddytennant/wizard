@@ -1820,7 +1820,7 @@ mod tests {
         // The test module builds throwaway trees in a tempdir; only the
         // module's own code is under audit.
         let module = source
-            .split_once("#[cfg(test)]")
+            .split_once("#[cfg(test)]\nmod tests")
             .map_or(source, |(before, _)| before);
         let offenders: Vec<&str> = forbidden
             .iter()
