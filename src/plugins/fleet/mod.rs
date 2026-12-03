@@ -1055,6 +1055,7 @@ impl TurnText {
             | AgentEvent::ContextSize { .. }
             | AgentEvent::UltraGuidance { .. }
             | AgentEvent::TodoUpdated(_)
+            | AgentEvent::UserMessageRead(_)
             | AgentEvent::TaskStarted { .. }
             | AgentEvent::TaskFinished { .. }
             | AgentEvent::SubagentStarted { .. }

@@ -2959,6 +2959,40 @@ fn editor_text_trims_at_most_one_line_ending() {
     assert_eq!(app.input, "crlf");
 }
 
+/// While a turn holds the agent, Enter hands it the message instead of
+/// holding it for the end: the agent reads it at its next step, and the screen
+/// says so both times. A pending approval never sees it: Enter goes to the
+/// dialog then, as before.
+#[test]
+fn a_message_typed_during_a_turn_goes_to_the_turn_and_is_marked_read() {
+    let mut app = app();
+    app.status.busy = true;
+    let inbox = Arc::new(crate::tools::subagent_tasks::Inbox::default());
+    app.steer = Some(Arc::clone(&inbox));
+    type_str(&mut app, "also update the docs");
+    assert!(press(&mut app, KeyCode::Enter).is_none());
+    assert!(app.message_queue.is_empty(), "not held for the turn's end");
+    assert!(
+        matches!(
+            app.transcript.last(),
+            Some(TranscriptItem::Notice(n)) if n.contains("queued") && n.contains("next step")
+        ),
+        "the screen says it waits, and until when"
+    );
+    assert_eq!(inbox.take_user(), ["also update the docs"]);
+
+    app.handle_agent_event(AgentEvent::UserMessageRead(
+        "also update the docs\nand the changelog".to_string(),
+    ));
+    assert!(
+        matches!(
+            app.transcript.last(),
+            Some(TranscriptItem::Notice(n)) if n == "read: also update the docs"
+        ),
+        "and says when the agent has read it"
+    );
+}
+
 #[test]
 fn busy_submit_queues_the_message() {
     let mut app = app();

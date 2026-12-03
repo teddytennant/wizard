@@ -3207,6 +3207,101 @@ async fn drain_finished_notifications_reports_and_persists_once() {
     );
 }
 
+/// A tool call during which the user types a message.
+struct TypedMeanwhile;
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for TypedMeanwhile {
+    fn name(&self) -> &str {
+        "slow_work"
+    }
+
+    fn description(&self) -> &str {
+        "Work the user types during (test tool)."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    async fn execute(
+        &self,
+        _args: Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        ctx.inbox.push(
+            crate::tools::subagent_tasks::FROM_USER,
+            "also update the docs",
+        );
+        Ok(ToolOutput::ok("the work's result"))
+    }
+}
+
+#[tokio::test]
+async fn a_message_typed_mid_turn_is_read_at_the_next_step_after_the_tool_result() {
+    let tmp = TempDir::new();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(TypedMeanwhile));
+    let (mut agent, provider) = test_agent_in(
+        &tmp,
+        vec![
+            vec![tool_call_chunk("slow_work", json!({}))],
+            vec![final_chunk("docs too, then")],
+        ],
+        Vec::new(),
+        registry,
+    );
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("fix the bug", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    let mut read = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UserMessageRead(text) = event {
+            read.push(text);
+        }
+    }
+    assert_eq!(
+        read,
+        ["also update the docs"],
+        "said once, when it was read"
+    );
+
+    // The second request carries the tool's result and then the message, as
+    // the user's own words rather than a note about them.
+    let requests = provider.requests.lock().unwrap();
+    let last: Vec<(Role, String)> = requests[1]
+        .messages
+        .iter()
+        .rev()
+        .take(2)
+        .map(|m| (m.role, m.text()))
+        .collect();
+    assert_eq!(last[0], (Role::User, "also update the docs".to_string()));
+    assert_eq!(last[1].0, Role::Tool);
+    assert!(last[1].1.contains("the work's result"), "{last:?}");
+    assert!(agent.inbox().take_user().is_empty(), "read exactly once");
+}
+
+#[tokio::test]
+async fn a_message_the_turn_ended_too_soon_to_read_waits_for_the_surface() {
+    let (mut agent, _provider, _tmp) = test_agent(vec![vec![final_chunk("done")]]);
+    let (tx, _rx) = mpsc::channel(64);
+    agent.run_turn("hello", tx).await.expect("turn ok");
+    // Typed while the last reply streamed: no step is left to read it.
+    agent
+        .inbox()
+        .push(crate::tools::subagent_tasks::FROM_USER, "one more thing");
+    let before = agent.history().len();
+    assert!(agent.drain_finished_notifications().is_empty());
+    assert_eq!(
+        agent.history().len(),
+        before,
+        "the idle drain must not file it as a note with no turn to answer it"
+    );
+    assert_eq!(agent.inbox().take_user(), ["one more thing"]);
+}
+
 #[tokio::test]
 async fn monitor_lines_and_agent_mail_reach_history_once() {
     let (mut agent, _provider, _tmp) = test_agent(vec![]);

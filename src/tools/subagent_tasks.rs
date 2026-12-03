@@ -12,10 +12,12 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args};
 
@@ -30,27 +32,68 @@ pub struct InboxMessage {
     pub text: String,
 }
 
-/// Messages addressed to one agent (`SendMessage`), read by its loop at the
-/// top of the next step, the way a finished background task is.
+/// [`InboxMessage::from`] of something the user typed while a turn ran. No
+/// tool sends under this name, so a model cannot forge one.
+pub const FROM_USER: &str = "user";
+
+/// Messages addressed to one agent (`SendMessage`, or the user typing while a
+/// turn runs), read by its loop at the top of the next step, the way a
+/// finished background task is.
 #[derive(Debug, Default)]
 pub struct Inbox {
     messages: Mutex<Vec<InboxMessage>>,
+    /// Wakes a `subagent_status` wait, so mail from the user is not left
+    /// unread behind it.
+    arrived: Notify,
 }
 
 impl Inbox {
     pub fn push(&self, from: impl Into<String>, text: impl Into<String>) {
-        self.messages
-            .lock()
-            .expect("inbox lock poisoned")
-            .push(InboxMessage {
-                from: from.into(),
-                text: text.into(),
-            });
+        self.lock().push(InboxMessage {
+            from: from.into(),
+            text: text.into(),
+        });
+        self.arrived.notify_waiters();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<InboxMessage>> {
+        self.messages.lock().expect("inbox lock poisoned")
     }
 
     /// Everything waiting, oldest first; each message is returned once.
     pub fn take(&self) -> Vec<InboxMessage> {
-        std::mem::take(&mut *self.messages.lock().expect("inbox lock poisoned"))
+        std::mem::take(&mut *self.lock())
+    }
+
+    /// The user's messages only, oldest first. A surface calls this when a
+    /// turn ends with some unread, and runs them as the next turn.
+    pub fn take_user(&self) -> Vec<String> {
+        self.lock()
+            .extract_if(.., |message| message.from == FROM_USER)
+            .map(|message| message.text)
+            .collect()
+    }
+
+    /// Mail between agents only; the user's stays for [`Self::take_user`].
+    pub fn take_agents(&self) -> Vec<InboxMessage> {
+        self.lock()
+            .extract_if(.., |message| message.from != FROM_USER)
+            .collect()
+    }
+
+    fn has_user(&self) -> bool {
+        self.lock().iter().any(|message| message.from == FROM_USER)
+    }
+
+    /// Resolves once the user has a message waiting.
+    async fn user_wrote(&self) {
+        loop {
+            let arrived = self.arrived.notified();
+            if self.has_user() {
+                return;
+            }
+            arrived.await;
+        }
     }
 }
 
@@ -158,6 +201,8 @@ impl Entry {
 pub struct SubagentTaskRegistry {
     entries: Mutex<HashMap<u32, Entry>>,
     next_id: AtomicU32,
+    /// Signalled whenever a run stops being in flight.
+    finished: Notify,
 }
 
 impl SubagentTaskRegistry {
@@ -242,6 +287,23 @@ impl SubagentTaskRegistry {
             }
             entry.handle = None;
         }
+        self.finished.notify_waiters();
+    }
+
+    /// Resolves once run `id` is no longer in flight, or with `None` once no
+    /// run is. Returns at once when that is already so.
+    pub async fn wait(&self, id: Option<u32>) {
+        loop {
+            let finished = self.finished.notified();
+            let running = match id {
+                Some(id) => self.get(id).is_some_and(|run| run.result.is_none()),
+                None => self.pending_count() > 0,
+            };
+            if !running {
+                return;
+            }
+            finished.await;
+        }
     }
 
     /// Count of runs still in flight (registered, no result yet). Read-only
@@ -283,6 +345,7 @@ impl SubagentTaskRegistry {
         }
         entry.result = Some(SubagentRunResult::killed());
         entry.reported = true;
+        self.finished.notify_waiters();
         true
     }
 
@@ -299,6 +362,7 @@ impl SubagentTaskRegistry {
             }
             entry.reported = true;
         }
+        self.finished.notify_waiters();
     }
 
     /// Finished subagent runs not yet reported, each returned exactly once,
@@ -336,7 +400,14 @@ struct SubagentStatusArgs {
     /// Return the report even when its completion note already delivered it.
     #[serde(default)]
     full: bool,
+    /// Block until the run (or, without an id, every run) has finished.
+    #[serde(default)]
+    wait: bool,
 }
+
+/// Longest one `wait` blocks. The model can wait again; a tool call that
+/// never returns cannot be told from a hang.
+const WAIT_CAP: Duration = Duration::from_secs(600);
 
 /// `subagent_status` — state (and report, once finished) of background
 /// subagents, mirroring `task_output` for background shell tasks.
@@ -351,7 +422,9 @@ impl Tool for SubagentStatusTool {
     fn description(&self) -> &str {
         "Check background subagents started with spawn_subagent background: true. \
          Without an id, lists them all with their state; with an id, returns that \
-         run's state and (once finished) its report."
+         run's state and (once finished) its report. Pass wait: true to block until \
+         it has finished (without an id, until they all have) instead of sleeping \
+         and checking again."
     }
 
     fn parameters(&self) -> Value {
@@ -359,7 +432,8 @@ impl Tool for SubagentStatusTool {
             "type": "object",
             "properties": {
                 "id": { "type": "integer", "description": "Background subagent id; omit to list all" },
-                "full": { "type": "boolean", "description": "Repeat a report the completion note already delivered" }
+                "full": { "type": "boolean", "description": "Repeat a report the completion note already delivered" },
+                "wait": { "type": "boolean", "description": "Block until finished, up to 10 minutes; returns early if the user writes" }
             }
         })
     }
@@ -370,6 +444,14 @@ impl Tool for SubagentStatusTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let args: SubagentStatusArgs = parse_args(self.name(), args)?;
+        if args.wait {
+            tokio::select! {
+                () = ctx.subagents.wait(args.id) => {}
+                () = ctx.inbox.user_wrote() => {}
+                () = crate::agent::cancelled(ctx.cancel.as_ref()) => {}
+                () = tokio::time::sleep(WAIT_CAP) => {}
+            }
+        }
         if let Some(id) = args.id {
             let Some(run) = ctx.subagents.get(id) else {
                 return Ok(ToolOutput::error(format!("no background subagent #{id}")));
@@ -605,6 +687,82 @@ mod tests {
             registry.get(running).unwrap().describe(),
             "failed: killed on request"
         );
+    }
+
+    #[tokio::test]
+    async fn wait_returns_when_the_run_stops_and_not_before() {
+        let registry = Arc::new(SubagentTaskRegistry::new());
+        let (go, gate) = tokio::sync::oneshot::channel::<()>();
+        let slow = registry.spawn("worker", "slow", async move {
+            let _ = gate.await;
+            done("late", 1)
+        });
+        let quick = registry.spawn("worker", "quick", async { done("soon", 1) });
+        let doomed = registry.spawn("worker", "doomed", std::future::pending());
+
+        registry.wait(Some(quick)).await;
+        registry.wait(Some(99)).await; // nothing by that id to wait for
+        let all = registry.wait(None);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), all)
+                .await
+                .is_err(),
+            "two runs are still going"
+        );
+
+        let waiter = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move { registry.wait(None).await })
+        };
+        registry.kill(doomed);
+        registry.wait(Some(doomed)).await;
+        go.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), waiter)
+            .await
+            .expect("a wait for every run ends with the last of them")
+            .unwrap();
+        assert_eq!(registry.get(slow).unwrap().describe(), "completed");
+    }
+
+    #[tokio::test]
+    async fn the_status_tool_waits_for_the_report_but_not_past_the_user() {
+        let registry = Arc::new(SubagentTaskRegistry::new());
+        let ctx = ToolContext {
+            subagents: Arc::clone(&registry),
+            ..ToolContext::new(std::env::temp_dir())
+        };
+        let id = registry.spawn("worker", "investigate", async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            done("the report", 2)
+        });
+        let out = SubagentStatusTool
+            .execute(json!({ "id": id, "wait": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(out.content.contains("[completed]"), "{}", out.content);
+        assert!(out.content.contains("the report"), "{}", out.content);
+
+        // A run that never ends: only the user's message lets the call return,
+        // and mail from another agent does not.
+        let stuck = registry.spawn("worker", "stuck", std::future::pending());
+        ctx.inbox.push("agent:1 worker", "progress note");
+        let inbox = Arc::clone(&ctx.inbox);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            inbox.push(FROM_USER, "stop, do this instead");
+        });
+        let started = std::time::Instant::now();
+        let out = SubagentStatusTool
+            .execute(json!({ "wait": true }), &ctx)
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(25));
+        assert!(out.content.contains("[running]: stuck"), "{}", out.content);
+        // The run was not stopped, and both messages are still there to be read.
+        assert_eq!(registry.pending_count(), 1);
+        assert_eq!(ctx.inbox.take_user(), ["stop, do this instead"]);
+        assert_eq!(ctx.inbox.take_agents().len(), 1);
+        registry.kill(stuck);
     }
 
     #[tokio::test]

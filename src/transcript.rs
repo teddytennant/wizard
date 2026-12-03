@@ -622,6 +622,7 @@ impl TranscriptModel {
             | AgentEvent::Usage { .. }
             | AgentEvent::ContextSize { .. }
             | AgentEvent::TodoUpdated(_)
+            | AgentEvent::UserMessageRead(_)
             | AgentEvent::TaskStarted { .. }
             | AgentEvent::SubagentStarted { .. }
             | AgentEvent::SubagentRunStarted { .. }

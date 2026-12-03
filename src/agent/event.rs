@@ -205,6 +205,10 @@ pub enum AgentEvent {
     /// the main agent is still working. Surfaces that only print the turn's
     /// answer ignore it — the drafts are advice, not the answer.
     UltraGuidance { label: String, guidance: String },
+    /// A message the user typed while the turn ran has just entered the
+    /// conversation, at the top of a step. A surface that showed it as waiting
+    /// can now show it as read.
+    UserMessageRead(String),
     /// The todo list was replaced via the `todo` tool. Carries the full new
     /// list; the TUI mirrors it in a compact overlay above the composer,
     /// headless prints a one-line summary, the gateway ignores it.
@@ -394,6 +398,7 @@ impl AgentEvent {
             | Self::ContextSize { .. }
             | Self::UltraGuidance { .. }
             | Self::TodoUpdated(_)
+            | Self::UserMessageRead(_)
             | Self::TaskStarted { .. }
             | Self::TaskFinished { .. }
             | Self::SubagentStarted { .. }

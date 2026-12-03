@@ -1129,6 +1129,13 @@ pub async fn run_tui(
         }
 
         if turn_done && let Some(handle) = agent_task.take() {
+            // What the turn ended too soon to read is sent as the next one.
+            if let Some(inbox) = app.steer.take() {
+                for text in inbox.take_user().into_iter().rev() {
+                    app.message_queue
+                        .push_front(crate::commands::Preprocessed::text_only(text));
+                }
+            }
             // Whatever ended it — a finished turn, or a cooperative interrupt
             // that landed — this turn is no longer interruptible.
             agent_cancel = None;
@@ -1239,6 +1246,7 @@ pub async fn run_tui(
             interrupt_at = None;
             agent_cancel = None;
             handle.abort();
+            app.steer = None;
             // Aborting drops every subagent loop the turn had in flight
             // mid-poll and whatever `execute` was parked on, so none of them
             // will ever close its own pane or announce that its console
@@ -1401,6 +1409,7 @@ fn start_agent_turn(
     // the agent) when the turn does not take the hint.
     *agent_cancel = Some(agent.cancel_handle());
     *interrupt_at = None;
+    app.steer = Some(agent.inbox());
 
     let prompt = prepared.text;
     let images = prepared.images;

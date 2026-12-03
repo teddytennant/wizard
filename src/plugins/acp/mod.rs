@@ -19,6 +19,14 @@
 //! runs, and a prompt that is one is dispatched rather than sent to the model;
 //! see [`command`].
 //!
+//! Two extensions, both off unless the client uses them. A client that asks
+//! is told about subagent runs; see [`subagents`]. And the notification
+//! [`STEER_METHOD`] (`{"sessionId", "text"}`) hands the running turn something
+//! the user typed: the agent reads it at the top of its next step, without
+//! stopping what is running, and it comes back as a `user_message_chunk` at
+//! the point it was read. A turn that ends first runs it as one more turn
+//! inside the same `session/prompt`.
+//!
 //! ACP 2.0's request handlers run inside the connection's dispatch loop, so a
 //! long `session/prompt` is spawned off the loop (see [`ConnectionTo::spawn`])
 //! so `session/cancel` can still be delivered mid-turn. Wizard runs tools
@@ -54,7 +62,7 @@ use agent_client_protocol::schema::v1::{
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{
-    self as acp, Agent as AcpRole, Client, ConnectionTo, Responder, Stdio,
+    self as acp, Agent as AcpRole, Client, ConnectionTo, Responder, Stdio, UntypedMessage,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -72,10 +80,12 @@ use crate::kernel::{Capability, Ctx, Plugin, PluginManifest, Service};
 use crate::llm::{self, ChatMessage, Role};
 use crate::mcp::McpManager;
 use crate::tools::CommandDispatch;
+use crate::tools::subagent_tasks::{FROM_USER, Inbox};
 
 mod auth;
 mod command;
 mod models;
+mod subagents;
 
 use crate::permissions::PermissionMode;
 use crate::skin::handoff::Handoff;
@@ -115,6 +125,7 @@ pub async fn run(config: Config) -> Result<()> {
         catalog: std::sync::Mutex::new(catalog),
         catalog_ready,
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
+        subagent_rows: std::sync::atomic::AtomicBool::new(false),
     });
     if refresh_due {
         let state = Arc::clone(&state);
@@ -134,6 +145,7 @@ pub async fn run(config: Config) -> Result<()> {
     let config_state = Arc::clone(&state);
     let prompt_state = Arc::clone(&state);
     let cancel_state = Arc::clone(&state);
+    let steer_state = Arc::clone(&state);
     let exit_state = Arc::clone(&state);
     let auth_state = Arc::clone(&state);
     let init_state = Arc::clone(&state);
@@ -143,14 +155,19 @@ pub async fn run(config: Config) -> Result<()> {
         .name("wizard")
         .on_receive_request(
             async move |args: InitializeRequest, responder: Responder<InitializeResponse>, _cx| {
-                let unknown = args
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta.get("wizard"))
-                    .and_then(|wizard| wizard.get("unknownCommands"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                init_state.answer_unknown.store(unknown, Ordering::Relaxed);
+                let wizard = args.meta.as_ref().and_then(|meta| meta.get("wizard"));
+                let asked = |key: &str| {
+                    wizard
+                        .and_then(|wizard| wizard.get(key))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                };
+                init_state
+                    .answer_unknown
+                    .store(asked("unknownCommands"), Ordering::Relaxed);
+                init_state
+                    .subagent_rows
+                    .store(asked("subagents"), Ordering::Relaxed);
                 // Echo the client's protocol version; advertise Wizard with
                 // text prompts, the sign-ins `auth` can run, no client-side
                 // fs/terminal needed (Wizard does its own I/O), `session/load`,
@@ -284,6 +301,22 @@ pub async fn run(config: Config) -> Result<()> {
             },
             acp::on_receive_notification!(),
         )
+        .on_receive_notification(
+            async move |message: UntypedMessage, _cx: ConnectionTo<Client>| {
+                // Anything else a client made up is ignored, as ACP asks.
+                if message.method == STEER_METHOD {
+                    let text = message.params.get("text").and_then(Value::as_str);
+                    let id = message.params.get("sessionId").and_then(Value::as_str);
+                    let sessions = steer_state.sessions.lock().await;
+                    let steer = id.and_then(|id| sessions.get(id)?.steer.as_ref());
+                    if let (Some(text), Some(inbox)) = (text, steer) {
+                        inbox.push(FROM_USER, text);
+                    }
+                }
+                Ok(())
+            },
+            acp::on_receive_notification!(),
+        )
         .connect_to(Stdio::new());
 
     // A client ends the server by closing stdin or, as Zeron and most process
@@ -390,6 +423,8 @@ struct State {
     /// The client asked, in `initialize`'s `_meta` (`wizard.unknownCommands`), for a `/name`
     /// nothing runs to be answered as unknown. Other clients send it to the model as before.
     answer_unknown: std::sync::atomic::AtomicBool,
+    /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
+    subagent_rows: std::sync::atomic::AtomicBool,
 }
 
 impl State {
@@ -468,6 +503,23 @@ struct SessionEntry {
     /// Turns run through the fusion panel (`/fusion`). A rebuild onto another
     /// model leaves it.
     fusion: bool,
+    /// Where [`STEER_METHOD`] leaves a message: the inbox of the agent the
+    /// newest prompt ran on.
+    steer: Option<Arc<Inbox>>,
+    board: Arc<subagents::Board>,
+}
+
+/// The notification a client sends with what the user typed while a turn runs.
+const STEER_METHOD: &str = "_wizard/steer";
+
+/// Send a session's subagent rows; see [`subagents`].
+fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value) {
+    let params = serde_json::json!({ "sessionId": session, "subagents": rows });
+    let sent = UntypedMessage::new(subagents::METHOD, params)
+        .and_then(|message| connection.send_notification(message));
+    if let Err(err) = sent {
+        tracing::warn!("acp: subagent update failed: {err}");
+    }
 }
 
 /// Tell the client which slash commands a session runs. Sent after the
@@ -518,6 +570,8 @@ async fn open_session(
             selection,
             unused_file: Some(unused_file),
             fusion: false,
+            steer: None,
+            board: Arc::default(),
         },
     );
     Ok(NewSessionResponse::new(session_id).config_options(options))
@@ -739,6 +793,8 @@ async fn load_session(
             selection,
             unused_file: None,
             fusion: false,
+            steer: None,
+            board: Arc::default(),
         },
     );
 
@@ -931,19 +987,32 @@ async fn run_prompt(
     }
     let prepared = crate::commands::preprocess(&text, &custom, &cwd);
 
-    let (agent_cell, cancel) = {
+    let (agent_cell, cancel, board) = {
         let mut sessions = state.sessions.lock().await;
         let entry = sessions
             .get_mut(session_id.0.as_ref())
             .ok_or_else(acp::Error::invalid_params)?;
         // Something is being said in it now: the file stays.
         entry.unused_file = None;
-        (Arc::clone(&entry.agent), entry.cancel.clone())
+        (
+            Arc::clone(&entry.agent),
+            entry.cancel.clone(),
+            Arc::clone(&entry.board),
+        )
     };
     // One turn at a time per session: a still-running turn keeps the lock.
     let mut agent = agent_cell
         .try_lock()
         .map_err(|_| acp::Error::internal_error())?;
+    let board = state.subagent_rows.load(Ordering::Relaxed).then_some(board);
+    let inbox = agent.inbox();
+    // A steer that reached no turn is still here. The client saw it go
+    // unread and has sent it again, as this prompt or one before it.
+    inbox.take_user();
+    if let Some(entry) = state.sessions.lock().await.get_mut(session_id.0.as_ref()) {
+        entry.steer = Some(Arc::clone(&inbox));
+    }
+    let registry = agent.subagent_registry();
 
     let (update_tx, mut update_rx) = mpsc::unbounded_channel();
     let mut translator = Translator {
@@ -1000,23 +1069,73 @@ async fn run_prompt(
                         tracing::warn!("acp: permission request failed: {err}");
                     }
                 }
+                Outgoing::Subagents(rows) => send_rows(connection, &session_id, rows),
             }
         }
     };
 
     let turn = async {
         let (events_tx, mut events_rx) = mpsc::channel::<AgentEvent>(256);
-        let collector = async {
-            while let Some(event) = events_rx.recv().await {
-                translator.handle(event);
+        let mut forward = |event: AgentEvent| {
+            if let Some(rows) = board.as_ref().and_then(|board| board.apply(&event)) {
+                let _ = translator.updates.send(Outgoing::Subagents(rows));
             }
+            translator.handle(event);
         };
-        // Stream while the turn runs — the bounded channel back-pressures, so
-        // draining concurrently is required, not optional.
-        let (result, ()) = tokio::join!(
-            agent.run_turn_with_images(&prepared.text, prepared.images, events_tx),
-            collector
-        );
+        let (mut text, mut images) = (prepared.text, prepared.images);
+        let result = loop {
+            let result = {
+                let run = agent.run_turn_with_images(&text, images, events_tx.clone());
+                tokio::pin!(run);
+                // Stream while the turn runs: the bounded channel back-pressures, so
+                // draining concurrently is required. The turn ending is what stops
+                // this, not the channel closing, because a background subagent keeps
+                // a sender for as long as it runs.
+                loop {
+                    tokio::select! {
+                        biased;
+                        Some(event) = events_rx.recv() => forward(event),
+                        result = &mut run => break result,
+                    }
+                }
+            };
+            while let Ok(event) = events_rx.try_recv() {
+                forward(event);
+            }
+            // What the user wrote too late for that turn to read is one more turn.
+            let unread = inbox.take_user();
+            if unread.is_empty() || result.is_err() || cancel.is_cancelled() {
+                break result;
+            }
+            for message in &unread {
+                forward(AgentEvent::UserMessageRead(message.clone()));
+            }
+            (text, images) = (unread.join("\n\n"), Vec::new());
+        };
+        // No turn runs now, so a row still open is a background run or stale.
+        if let Some(board) = &board {
+            if let Some(rows) = board.settle(&registry) {
+                let _ = translator.updates.send(Outgoing::Subagents(rows));
+            }
+            if board.running() {
+                // A background run outlives the turn: go on reporting it.
+                let (board, session, to) =
+                    (Arc::clone(board), session_id.clone(), connection.clone());
+                let tail = connection.spawn(async move {
+                    while board.running()
+                        && let Some(event) = events_rx.recv().await
+                    {
+                        if let Some(rows) = board.apply(&event) {
+                            send_rows(&to, &session, rows);
+                        }
+                    }
+                    Ok(())
+                });
+                if let Err(err) = tail {
+                    tracing::warn!("acp: could not follow the background subagents: {err}");
+                }
+            }
+        }
         drop(translator);
         result
     };
@@ -1196,6 +1315,8 @@ fn prompt_text(blocks: &[ContentBlock]) -> String {
 /// What a turn sends the client, in the order it happened.
 enum Outgoing {
     Update(SessionNotification),
+    /// A session's subagent rows; see [`subagents`].
+    Subagents(Value),
     /// A plan waiting for review, and the gate its verdict goes back through.
     Ask(RequestPermissionRequest, PlanGate),
     /// A tool call waiting for approval, and the gate its answer goes back
@@ -1479,6 +1600,11 @@ impl Translator {
             AgentEvent::TodoUpdated(items) => self.send(SessionUpdate::Plan(Plan::new(
                 items.into_iter().map(plan_entry).collect(),
             ))),
+            // Only a client that steers (`STEER_METHOD`) ever gets this: its own
+            // message, back at the point in the turn where the agent read it.
+            AgentEvent::UserMessageRead(text) => self.send(SessionUpdate::UserMessageChunk(
+                ContentChunk::new(ContentBlock::from(text)),
+            )),
             AgentEvent::PlanReady { plan, gate } if self.ask => self.ask_about_plan(plan, gate),
             AgentEvent::PlanReady { gate, .. } => {
                 gate.answer(PlanVerdict::approve());
@@ -1493,9 +1619,10 @@ impl Translator {
                 gate,
                 ..
             } => self.ask_about_tool(tool, args, offer, gate),
-            // v1 does not surface usage, context, images, background tasks, or
-            // subagent runs to the editor; the core text/thinking/tool stream is
-            // what an ACP client renders. Spelled out rather than caught by a
+            // v1 does not surface usage, context, images or background tasks to
+            // the editor; the core text/thinking/tool stream is what an ACP client
+            // renders. Subagent runs go to a client that asked, as rows, before an
+            // event gets here; see [`subagents`]. Spelled out rather than caught by a
             // wildcard: a new event must break this match, so somebody decides
             // what an editor does with it instead of it vanishing here.
             AgentEvent::ToolDenied { .. }

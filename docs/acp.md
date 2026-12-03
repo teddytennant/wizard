@@ -166,6 +166,38 @@ custom command, skill or path gets `Unknown slash command: <word>` as the
 answer, with no model call. The terminal UI and the full looks always answer
 that way.
 
+## Subagents and messages during a turn
+
+Two extensions, both off unless the client uses them. Other clients see
+nothing new.
+
+With `"_meta": {"wizard": {"subagents": true}}` in `initialize`, the server
+sends a `_wizard/subagents` notification whenever a subagent run starts,
+changes what it is doing, or ends, including background runs after their turn
+is over. Each one carries every row of the session, so a client keeps only the
+newest:
+
+```json
+{"sessionId": "…", "subagents": [
+  {"run": 7, "name": "worker", "task": "find the slow test", "background": true,
+   "activity": "execute: cargo test", "started": 1796000000, "ended": null, "failed": null}]}
+```
+
+`started` and `ended` are Unix seconds. `failed` says why a run that ended did
+not finish its task. A finished row is sent for a while longer, then dropped.
+
+A `_wizard/steer` notification, `{"sessionId": "…", "text": "…"}`, hands the
+running turn a message from the user. The agent reads it at the top of its
+next step, after the tool calls of the current one and without stopping a
+subagent, and the server sends the text back as a `user_message_chunk` at that
+point. If the turn ends first, the message runs as one more turn inside the
+same `session/prompt`. A steer sent while no turn runs, or after a cancel, is
+dropped, so a client that got no `user_message_chunk` for it sends it again as
+a prompt.
+
+A `session/prompt` no longer waits for background subagents: it is answered
+when the main agent's turn ends.
+
 ## Protocol and scope
 
 `agent-client-protocol` 2.0. Implemented: `initialize`, `authenticate` (see

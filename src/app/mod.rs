@@ -568,6 +568,9 @@ pub struct App {
     /// been written to the transcript + history on enqueue. Capped at
     /// [`MESSAGE_QUEUE_CAP`].
     pub message_queue: VecDeque<crate::commands::Preprocessed>,
+    /// The running turn's inbox. A message typed while it runs goes here and
+    /// the agent reads it at the top of its next step. `None` between turns.
+    pub steer: Option<Arc<crate::tools::subagent_tasks::Inbox>>,
     /// True while the background MCP connect is in flight (servers spawning,
     /// `initialize` round-trips). Drives a transient status-bar indicator so a
     /// message sent before the tools arrive isn't a silent surprise. Cleared on
@@ -742,6 +745,7 @@ impl App {
             mcp_merge_pending: false,
             pending_agent_commands: Vec::new(),
             message_queue: VecDeque::new(),
+            steer: None,
             mcp_connecting: false,
             provider_health_error: None,
             // Joined by `run_tui` once the session has an id to stamp events
@@ -4181,6 +4185,14 @@ impl App {
                 prepared.images.push(path);
             }
         }
+        if let Some(inbox) = self.steer.as_ref().filter(|_| prepared.images.is_empty()) {
+            inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
+            self.push_history(&input);
+            self.clear_input();
+            self.record_prompt(input);
+            self.notice("queued: the agent reads it at its next step");
+            return None;
+        }
         if self.status.busy {
             if self.message_queue.len() >= MESSAGE_QUEUE_CAP {
                 self.notice(format!(
@@ -4803,6 +4815,10 @@ impl App {
                 error,
                 ..
             } => self.finish_pane(run, completed, output, error),
+            AgentEvent::UserMessageRead(text) => {
+                let line = text.lines().next().unwrap_or_default();
+                self.notice(format!("read: {line}"));
+            }
             AgentEvent::TodoUpdated(items) => {
                 self.todos = items;
                 // Auto-show the overlay the first time the agent starts a

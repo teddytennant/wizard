@@ -1444,6 +1444,15 @@ impl Agent {
         self.cancel.clone()
     }
 
+    /// Where a surface leaves what the user typed while a turn holds the
+    /// agent (`push` with [`FROM_USER`](crate::tools::subagent_tasks::FROM_USER)).
+    /// The turn reads it at the top of its next step and says so with
+    /// [`AgentEvent::UserMessageRead`]; what it ended too soon to read stays
+    /// here for the surface to take back and send as the next turn.
+    pub fn inbox(&self) -> Arc<crate::tools::subagent_tasks::Inbox> {
+        Arc::clone(&self.ctx.inbox)
+    }
+
     /// Shared handle on the background-shell-task registry, so a surface can
     /// read it while a turn holds the agent — same pattern as
     /// [`Self::subagent_registry`], and taken by `App::tasks` so `/bashes`
@@ -2267,7 +2276,7 @@ impl Agent {
     /// finished (two mutex-guarded scans, no I/O).
     pub fn drain_finished_notifications(&mut self) -> Vec<FinishedNotification> {
         let mut notifications = Vec::new();
-        for message in self.ctx.inbox.take() {
+        for message in self.ctx.inbox.take_agents() {
             self.push(ChatMessage::system(format!(
                 "[message from {}] {}",
                 message.from, message.text
