@@ -122,12 +122,14 @@ pub struct Cli {
     #[arg(long)]
     pub cwd: Option<PathBuf>,
 
-    /// Resume the most recent session instead of starting fresh.
+    /// Resume the most recent session instead of starting fresh. Write
+    /// `--resume <id or name>` to reopen a particular one.
     #[arg(short = 'r', long)]
     pub resume: bool,
 
     /// Re-run the first-run onboarding wizard even if a config already exists.
-    #[arg(long)]
+    /// Same as `wizard setup`.
+    #[arg(long, hide = true)]
     pub onboard: bool,
 
     /// Run the messaging gateway (e.g. Telegram) instead of the TUI. Reads the
@@ -139,7 +141,7 @@ pub struct Cli {
     /// (SuperGrok) or `chatgpt` (Plus/Pro/Team). OAuth in the browser; tokens
     /// are stored under ~/.wizard/. A live xAI session is left alone; delete
     /// `~/.wizard/xai_oauth.json` (or run `/login xai force`) to replace it.
-    #[arg(long, value_name = "PROVIDER")]
+    #[arg(long, value_name = "PROVIDER", hide = true)]
     pub login: Option<String>,
 
     /// Use this provider for this run: `claude` (your Claude Pro or Max
@@ -618,6 +620,7 @@ pub enum Command {
     /// Accessibility and Screen Recording this binary still needs granted and
     /// how to grant them. It touches no config and starts no agent.
     /// See docs/computer-use.md.
+    #[command(hide = true)]
     DesktopSetup,
 
     /// Computer use: set it up, check it, and run its VM. Off until
@@ -658,10 +661,12 @@ pub enum Command {
 
     /// Set up a long-lived token. Wizard has none of its own; with Claude
     /// Code installed this runs `claude setup-token`.
+    #[command(hide = true)]
     SetupToken,
 
     /// Install or reinstall Wizard: the same as `wizard update`, with
     /// `stable`/`latest` or a version as the target.
+    #[command(hide = true)]
     Install {
         /// `stable`, `latest`, or a version such as `0.5.0`.
         target: Option<String>,
@@ -1259,6 +1264,61 @@ pub fn command() -> clap::Command {
     cmd
 }
 
+/// What `wizard -h` lists. Everything else is still there under `--help`;
+/// the short text is for a first look, so it names a dozen things, not eighty.
+const SHORT_COMMANDS: &[(&str, &str)] = &[
+    ("resume", "Reopen a conversation"),
+    ("agents", "See the sessions running on this machine"),
+    ("doctor", "Check the setup"),
+    ("update", "Update Wizard in place"),
+    ("mcp", "Add and manage MCP servers"),
+    ("auth", "Sign in or out of provider accounts"),
+    ("schedule", "Run prompts on a cron schedule"),
+];
+
+const SHORT_FLAGS: &[(&str, &str)] = &[
+    (
+        "task",
+        "The task as plain words: `wizard fix the failing test`",
+    ),
+    ("prompt", "The task, instead of typing it in the TUI"),
+    ("print", "Print the answer and exit"),
+    (
+        "mode",
+        "genie (interactive), sovereign (autonomous) or chat",
+    ),
+    ("model", "Model for this run"),
+    ("provider", "Provider for this run"),
+    (
+        "resume",
+        "Resume the last session, or `--resume <id or name>`",
+    ),
+    ("continue_session", "Continue the last conversation here"),
+    ("cwd", "Project directory"),
+    ("max_hours", "Time limit for a sovereign run"),
+];
+
+/// [`command`] cut down for `-h`: the lines in [`SHORT_COMMANDS`] and
+/// [`SHORT_FLAGS`], each on one line, and a pointer to `--help`.
+fn short_command() -> clap::Command {
+    let help_of = |table: &'static [(&str, &str)], key: &str| {
+        table
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, help)| *help)
+    };
+    command()
+        .mut_subcommands(|sub| match help_of(SHORT_COMMANDS, sub.get_name()) {
+            Some(about) => sub.about(about),
+            None => sub.hide(true),
+        })
+        .mut_args(|arg| match help_of(SHORT_FLAGS, arg.get_id().as_str()) {
+            Some(help) => arg.help(help),
+            None => arg.hide(true),
+        })
+        .after_help("Run `wizard --help` for every command and flag.")
+}
+
 /// Parse this process's arguments, with help that reflects the plugin set.
 ///
 /// # Why this is not just `Cli::parse()`
@@ -1314,6 +1374,9 @@ pub fn parse() -> Cli {
                 // cleanly (the flag is just another trailing argument) and
                 // reaches the plugin through the ordinary dispatch arm.
                 Some(rewritten) => from_matches(&command().get_matches_from(rewritten)),
+                None if argv.iter().skip(1).any(|arg| arg == "-h") => {
+                    from_matches(&short_command().get_matches_from(argv))
+                }
                 None => from_matches(&command().get_matches_from(argv)),
             }
         }
@@ -2027,6 +2090,48 @@ mod tests {
             panic!("expected schedule disable");
         };
         assert_eq!(name, "nightly");
+    }
+
+    #[test]
+    fn short_help_is_a_screen_and_long_help_still_has_everything() {
+        let short = short_command().render_help().to_string();
+        assert!(short.lines().count() <= 35, "{short}");
+        assert!(short.contains("--help"), "{short}");
+        for (name, _) in SHORT_COMMANDS {
+            assert!(short.contains(name), "-h lacks {name}\n{short}");
+        }
+        for hidden in ["peers", "teleport", "harness", "--evolve", "--betas"] {
+            assert!(!short.contains(hidden), "-h lists {hidden}\n{short}");
+        }
+        // Every name in the tables is a real command or flag, so a rename
+        // cannot quietly empty the summary.
+        let full = Cli::command();
+        for (name, _) in SHORT_COMMANDS {
+            assert!(full.find_subcommand(name).is_some(), "no command {name}");
+        }
+        for (id, _) in SHORT_FLAGS {
+            assert!(
+                full.get_arguments().any(|a| a.get_id().as_str() == *id),
+                "no flag {id}"
+            );
+        }
+        let long = full.clone().render_long_help().to_string();
+        assert!(long.contains("--betas") && long.contains("teleport"));
+    }
+
+    #[test]
+    fn second_spellings_parse_but_stay_out_of_help() {
+        let long = Cli::command().render_long_help().to_string();
+        for (args, listed) in [
+            (&["install"][..], "install  "),
+            (&["desktop-setup"], "desktop-setup"),
+            (&["setup-token"], "setup-token"),
+            (&["--onboard"], "      --onboard"),
+            (&["--login", "xai"], "      --login"),
+        ] {
+            assert!(parse(args).is_ok(), "{args:?} no longer parses");
+            assert!(!long.contains(listed), "--help still lists {listed}");
+        }
     }
 
     #[test]

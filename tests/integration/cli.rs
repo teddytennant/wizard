@@ -82,6 +82,17 @@ fn help_prints_usage_and_documented_flags() {
 }
 
 #[test]
+fn short_help_is_a_screen_and_points_to_the_long_one() {
+    let home = TempDir::new();
+    let output = run_wizard(&home.0, &["-h"], &[]);
+    assert!(output.status.success(), "-h must exit 0");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().count() <= 35, "-h is too long:\n{stdout}");
+    assert!(stdout.contains("wizard --help"), "{stdout}");
+    assert!(!stdout.contains("--evolve"), "{stdout}");
+}
+
+#[test]
 fn schedule_add_without_cwd_uses_the_current_directory() {
     let home = TempDir::new();
     let output = run_wizard(
