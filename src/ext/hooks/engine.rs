@@ -324,7 +324,7 @@ impl HookEngine {
         self.policy.write().unwrap().mode = mode;
     }
 
-    fn session_id(&self) -> String {
+    pub(crate) fn session_id(&self) -> String {
         self.session_id.lock().unwrap().clone()
     }
 
@@ -653,6 +653,10 @@ impl HookEngine {
         let Some(events) = events else {
             return PermissionAnswer::Unavailable;
         };
+        let _timed = crate::platform::logging::timing::scope(
+            crate::platform::logging::timing::Kind::Permission,
+            tool,
+        );
         let (gate, answer) = PermissionGate::open();
         let request = AgentEvent::PermissionRequest {
             tool: tool.to_string(),
@@ -944,7 +948,12 @@ impl HookEngine {
                 self.spawn_async(hook, payload);
                 continue;
             }
+            let timed = crate::platform::logging::timing::span(
+                crate::platform::logging::timing::Kind::Hook,
+                event.name(),
+            );
             let run = self.execute(hook, &payload).await;
+            timed.end(matches!(run, RunResult::Exited { code: 0, .. }));
             let before_args = args_now.clone();
             if self
                 .absorb(hook, &fire, tool_name, run, &mut out, &mut args_now)

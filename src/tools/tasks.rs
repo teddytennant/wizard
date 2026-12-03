@@ -611,11 +611,10 @@ impl Tool for TaskOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Return the status and buffered output (stdout+stderr tail) of a background \
-         task — one you started with execute run_in_background, or one execute moved \
-         to the background when it outran its foreground timeout. Pass wait_secs to \
-         block until it finishes instead of answering immediately. For services that \
-         must outlive the agent, use `nohup ... &` and ordinary shell log checks."
+        "Return the status and the tail of stdout and stderr of a background task: \
+         one started with execute run_in_background, or one execute moved to the \
+         background when it outran its foreground wait. Pass wait_secs to wait for \
+         it to finish instead of answering at once."
     }
 
     fn parameters(&self) -> Value {

@@ -335,6 +335,7 @@ fn full_file_round_trips() {
             section_min: 0.3,
         }),
         code_mode: true,
+        timing: true,
         computer: ComputerConfig {
             enabled: true,
             backend: ComputerBackend::Vm,
@@ -391,6 +392,7 @@ fn full_file_round_trips() {
     assert_eq!(parsed.max_context_tokens, original.max_context_tokens);
     assert_eq!(parsed.prune_after_tokens, original.prune_after_tokens);
     assert_eq!(parsed.code_mode, original.code_mode);
+    assert_eq!(parsed.timing, original.timing);
     assert_eq!(parsed.computer, original.computer);
     assert_eq!(parsed.providers.len(), 1);
     assert_eq!(parsed.providers[0].name, "openai");
@@ -1412,6 +1414,22 @@ fn env_model_overrides_active_provider_when_configured() {
     });
     assert_eq!(config.active().model, "gpt-4o-mini");
     assert_eq!(config.model, "gpt-4o-mini", "legacy field also updated");
+}
+
+#[test]
+fn timing_is_off_unless_the_config_says_so() {
+    let old: Config = toml::from_str("model = \"m\"").expect("an old config");
+    assert!(!old.timing);
+    let saved = toml::to_string(&old).expect("serializes");
+    assert!(
+        !saved.contains("timing"),
+        "off is not written back: {saved}"
+    );
+    assert!(
+        toml::from_str::<Config>("timing = true")
+            .expect("valid")
+            .timing
+    );
 }
 
 #[test]

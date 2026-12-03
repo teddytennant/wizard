@@ -365,6 +365,10 @@ pub fn snapshot_edit_target(registry: &ToolRegistry, name: &str, args: &Value, c
     let named = ["path", "file_path", "notebook_path"]
         .iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str));
+    let _timed = crate::platform::logging::timing::scope(
+        crate::platform::logging::timing::Kind::Checkpoint,
+        "",
+    );
     let paths = match named {
         Some(path) => vec![path.to_string()],
         None => crate::tools::patch::targets(args),

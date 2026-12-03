@@ -64,6 +64,8 @@ pub enum Event {
     /// them are done. Sent after the first frame, so a slow `git status`
     /// never delays the first paint.
     StarterPrompts(Vec<String>),
+    /// A pi extension's message or dialog for the user.
+    Pi(crate::ext::pi::ext::ToUser),
     /// A background agent rebuild (model switch, crash recovery) finished.
     /// Carries the agent back to the main loop's slot (boxed: an [`Agent`]
     /// is large next to the input variants).

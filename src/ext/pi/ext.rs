@@ -6,7 +6,7 @@
 //! `tool_call` handler blocks the way an exit-2 hook does.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,6 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::oneshot;
 
+use crate::agent::{InterviewGate, InterviewQuestion};
 use crate::commands::PluginCommand;
 use crate::ext::hooks::{Handler, HookEvent, HookSpec, Origin};
 use crate::ext::kernel::{Ctx, Kernel, Plugin, PluginId, PluginManifest, PluginSource};
@@ -75,19 +76,30 @@ pub struct Extension {
     /// `<package>/<entry>`, for messages.
     name: String,
     ready: Ready,
-    stdin: tokio::sync::Mutex<ChildStdin>,
+    /// `None` once [`shutdown`] closed it.
+    stdin: Arc<tokio::sync::Mutex<Option<ChildStdin>>>,
     calls: Arc<Mutex<Calls>>,
     next: AtomicU64,
 }
 
 impl Extension {
     /// Start `node host.mjs <entry>` in `cwd` and wait for its `ready` line.
-    pub async fn start(name: &str, entry: &Path, host: &Path, cwd: &Path) -> Result<Arc<Self>> {
+    /// `entries` is where `pi.appendEntry` writes.
+    pub async fn start(
+        name: &str,
+        entry: &Path,
+        host: &Path,
+        cwd: &Path,
+        entries: &Path,
+    ) -> Result<Arc<Self>> {
         let mut child = Command::new("node")
             .arg(host)
             .arg(entry)
             .current_dir(cwd)
             .env("NODE_NO_WARNINGS", "1")
+            .env("WIZARD_PI_UI", if has_inbox() { "1" } else { "0" })
+            .env("WIZARD_PI_SESSION", session().unwrap_or_default())
+            .env("WIZARD_PI_ENTRIES", entries)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -133,12 +145,42 @@ impl Extension {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let shared = calls.clone();
         let label = name.to_string();
+        let stdin = Arc::new(tokio::sync::Mutex::new(Some(stdin)));
+        // Weak, so dropping the extension still closes the host's stdin.
+        let answers = Arc::downgrade(&stdin);
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(reply) = serde_json::from_str::<Value>(&line) else {
                     tracing::warn!("pi extension {label} wrote a line that isn't JSON: {line}");
                     continue;
                 };
+                if let Some(message) = reply.get("message").and_then(Value::as_str) {
+                    if !to_user(ToUser::Message(message.to_string())) {
+                        tracing::warn!(
+                            "pi extension {label} called pi.sendUserMessage, which only the \
+                             TUI delivers; dropped: {message}"
+                        );
+                    }
+                    continue;
+                }
+                if let Some(dialog) = reply.get("dialog").and_then(Value::as_u64) {
+                    let question = InterviewQuestion {
+                        question: reply["question"].as_str().unwrap_or_default().to_string(),
+                        options: serde_json::from_value(reply["options"].clone())
+                            .unwrap_or_default(),
+                    };
+                    let answers = answers.clone();
+                    tokio::spawn(async move {
+                        let answer = ask(question).await;
+                        let line = format!("{}\n", json!({ "dialog": dialog, "answer": answer }));
+                        if let Some(stdin) = answers.upgrade()
+                            && let Some(stdin) = stdin.lock().await.as_mut()
+                        {
+                            let _ = stdin.write_all(line.as_bytes()).await;
+                        }
+                    });
+                    continue;
+                }
                 let Some(id) = reply.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
@@ -180,7 +222,7 @@ impl Extension {
         Ok(Arc::new(Self {
             name: name.to_string(),
             ready,
-            stdin: tokio::sync::Mutex::new(stdin),
+            stdin,
             calls,
             next: AtomicU64::new(1),
         }))
@@ -190,6 +232,11 @@ impl Extension {
     async fn call(&self, mut request: Value) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         request["id"] = json!(id);
+        if request.get("session").is_none()
+            && let Some(session) = session()
+        {
+            request["session"] = json!(session);
+        }
         let (tx, rx) = oneshot::channel();
         {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
@@ -200,7 +247,9 @@ impl Extension {
         }
         let line = format!("{request}\n");
         // A failed write means the process is gone; the reader answers `rx`.
-        let _ = self.stdin.lock().await.write_all(line.as_bytes()).await;
+        if let Some(stdin) = self.stdin.lock().await.as_mut() {
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
         rx.await
             .unwrap_or_else(|_| Err(format!("pi extension {} stopped", self.name)))
     }
@@ -218,6 +267,57 @@ impl Extension {
 }
 
 static RUNNING: Mutex<Vec<Arc<Extension>>> = Mutex::new(Vec::new());
+
+/// What an extension asks of the person at the TUI.
+#[derive(Debug)]
+pub enum ToUser {
+    /// `pi.sendUserMessage`: queue it as their next message.
+    Message(String),
+    /// A `ctx.ui` dialog, answered through the question modal.
+    Ask(Vec<InterviewQuestion>, InterviewGate),
+    /// What a command run in the background had to say.
+    Notice(String),
+}
+
+/// The TUI's end of [`ToUser`], once it has [`set_inbox`]ed one.
+static INBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<ToUser>>> = Mutex::new(None);
+
+/// Send extensions' messages and dialogs to `inbox`. Extensions started
+/// afterwards are told they have a UI (`ctx.hasUI`).
+pub fn set_inbox(inbox: tokio::sync::mpsc::UnboundedSender<ToUser>) {
+    *INBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(inbox);
+}
+
+fn has_inbox() -> bool {
+    INBOX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
+/// False when there is no TUI to take it.
+fn to_user(item: ToUser) -> bool {
+    let inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    inbox.is_some_and(|inbox| inbox.send(item).is_ok())
+}
+
+/// Put one question to the user. `None` when it was dismissed or skipped.
+async fn ask(question: InterviewQuestion) -> Option<String> {
+    let (gate, wait) = InterviewGate::open();
+    if !to_user(ToUser::Ask(vec![question], gate)) {
+        return None;
+    }
+    let answers = wait.await.ok().flatten()?;
+    answers
+        .into_iter()
+        .next()
+        .filter(|answer| !answer.is_empty())
+}
+
+/// The session the extensions' `pi.appendEntry` entries belong to.
+fn session() -> Option<String> {
+    crate::ext::hooks::ambient().map(|engine| engine.session_id())
+}
 
 fn running() -> Vec<Arc<Extension>> {
     RUNNING
@@ -250,11 +350,34 @@ pub async fn start_deferred() -> (usize, Vec<String>) {
 static SYNCING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Make the running extensions match what may run: start new ones and load
-/// them into the plugin kernel, unload and stop removed ones. Called when a
-/// session builds its tools, so commands that run no session never start
-/// Node, and `/reload` picks up installs, removals and new files. Does nothing
-/// while the TUI has [`defer`]red it. Returns why any extension didn't start.
+/// them into the plugin kernel, unload and stop removed ones, and restart
+/// ones whose files changed (a reinstall, an edit). Called when a session
+/// builds its tools, so commands that run no session never start Node. One
+/// that failed to start is not tried again until its files change or
+/// [`reload`]. Does nothing while [`defer`]red. Returns why any didn't start.
 pub async fn ensure() -> Vec<String> {
+    sync(false).await
+}
+
+/// [`ensure`] for `/reload`: also retries extensions that failed before.
+pub async fn reload() -> Vec<String> {
+    sync(true).await
+}
+
+/// Each extension's name, its files' fingerprint when last started, and
+/// whether that start worked.
+static TRIED: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+/// Bumped whenever the running set changes, so a surface can tell its tool
+/// registry is stale.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// See [`GENERATION`].
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+async fn sync(retry: bool) -> Vec<String> {
     if DEFERRED.load(Ordering::Relaxed) {
         return Vec::new();
     }
@@ -263,51 +386,107 @@ pub async fn ensure() -> Vec<String> {
         return Vec::new();
     };
     let kernel = crate::ext::plugins::kernel();
-    let wanted = super::runnable_extensions(&home, kernel.project_root());
+    let wanted: Vec<(String, PathBuf, String)> =
+        super::runnable_extensions(&home, kernel.project_root())
+            .into_iter()
+            .map(|(name, entry)| {
+                let fingerprint = super::found::fingerprint(&entry);
+                (name, entry, fingerprint)
+            })
+            .collect();
+    let tried = std::mem::take(&mut *TRIED.lock().unwrap_or_else(PoisonError::into_inner));
+    // How the last try of `name` went, if its files are unchanged since.
+    let last = |name: &str, fingerprint: &str| {
+        tried
+            .iter()
+            .find(|(n, f, _)| n == name && f == fingerprint)
+            .map(|(.., ok)| *ok)
+    };
     let gone: Vec<Arc<Extension>> = {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let (keep, gone) = running
-            .drain(..)
-            .partition(|ext| wanted.iter().any(|(name, _)| *name == ext.name));
+        let (keep, gone) = running.drain(..).partition(|ext| {
+            wanted
+                .iter()
+                .any(|(name, _, f)| *name == ext.name && last(name, f).is_some())
+        });
         *running = keep;
         gone
     };
+    let mut changed = !gone.is_empty();
     // Dropping the last handle closes the host's stdin, which ends it.
     for ext in gone {
         let _ = kernel.unload(&plugin_id(&ext.name)).await;
     }
-    let new: Vec<_> = wanted
-        .into_iter()
-        .filter(|(name, _)| !running().iter().any(|ext| ext.name == *name))
-        .collect();
-    if new.is_empty() {
-        return Vec::new();
-    }
-    let host = home.join("extensions").join(".host.mjs");
-    let _ = std::fs::create_dir_all(home.join("extensions"));
-    if std::fs::read_to_string(&host).ok().as_deref() != Some(HOST)
-        && let Err(err) = std::fs::write(&host, HOST)
-    {
-        return vec![format!("couldn't write {}: {err}", host.display())];
-    }
-    let root = kernel.project_root().to_path_buf();
-    let started = futures_util::future::join_all(
-        new.iter()
-            .map(|(name, entry)| Extension::start(name, entry, &host, &root)),
-    )
-    .await;
-    let mut failed = Vec::new();
-    for ((name, _), result) in new.iter().zip(started) {
-        match result {
-            Ok(ext) => load(kernel, ext),
-            Err(err) => {
-                let why = format!("pi extension {name} didn't start: {err:#}");
-                tracing::warn!("{why}");
-                failed.push(why);
-            }
+    let mut now = Vec::new();
+    let mut new = Vec::new();
+    for (name, entry, fingerprint) in wanted {
+        if running().iter().any(|ext| ext.name == name) {
+            now.push((name, fingerprint, true));
+        } else if !retry && last(&name, &fingerprint) == Some(false) {
+            now.push((name, fingerprint, false));
+        } else {
+            new.push((name, entry, fingerprint));
         }
     }
+    let mut failed = Vec::new();
+    if !new.is_empty() {
+        let host = home.join("extensions").join(".host.mjs");
+        let _ = std::fs::create_dir_all(home.join("extensions"));
+        if std::fs::read_to_string(&host).ok().as_deref() != Some(HOST)
+            && let Err(err) = std::fs::write(&host, HOST)
+        {
+            failed.push(format!("couldn't write {}: {err}", host.display()));
+            new.clear();
+        }
+        let root = kernel.project_root().to_path_buf();
+        let entries = home.join("pi-entries");
+        let started = futures_util::future::join_all(
+            new.iter()
+                .map(|(name, entry, _)| Extension::start(name, entry, &host, &root, &entries)),
+        )
+        .await;
+        for ((name, _, fingerprint), result) in new.into_iter().zip(started) {
+            let ok = match result {
+                Ok(ext) => {
+                    load(kernel, ext);
+                    changed = true;
+                    true
+                }
+                Err(err) => {
+                    let why = format!("pi extension {name} didn't start: {err:#}");
+                    tracing::warn!("{why}");
+                    failed.push(why);
+                    false
+                }
+            };
+            now.push((name, fingerprint, ok));
+        }
+    }
+    *TRIED.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    if changed {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
     failed
+}
+
+/// Close every host's stdin and give its `session_shutdown` handlers up to
+/// two seconds to finish. Called once, as Wizard exits.
+pub async fn shutdown() {
+    let all = std::mem::take(&mut *RUNNING.lock().unwrap_or_else(PoisonError::into_inner));
+    for ext in &all {
+        ext.stdin.lock().await.take();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let exited = |ext: &Arc<Extension>| {
+        ext.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .exited
+            .is_some()
+    };
+    while !all.iter().all(exited) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The plugin kernel's name for an extension.
@@ -380,11 +559,23 @@ impl Plugin for PiPlugin {
             let run = move |args: String| {
                 let (ext, name) = (ext.clone(), name.clone());
                 async move {
-                    let reply = ext
-                        .call(json!({ "method": "command", "name": name, "args": args }))
-                        .await
-                        .map_err(anyhow::Error::msg)?;
-                    Ok(notes(&reply).join("\n"))
+                    let request = json!({ "method": "command", "name": name, "args": args });
+                    if !has_inbox() {
+                        let reply = ext.call(request).await.map_err(anyhow::Error::msg)?;
+                        return Ok(notes(&reply).join("\n"));
+                    }
+                    // The TUI runs a command on its event loop, which also
+                    // answers the command's dialogs, so it must not wait here.
+                    tokio::spawn(async move {
+                        let notice = match ext.call(request).await {
+                            Ok(reply) => notes(&reply).join("\n"),
+                            Err(err) => format!("error: /{name}: {err}"),
+                        };
+                        if !notice.trim().is_empty() {
+                            to_user(ToUser::Notice(notice));
+                        }
+                    });
+                    Ok(String::new())
                 }
             };
             let command = PluginCommand::new(&def.name, &def.description, Arc::new(run));
@@ -456,7 +647,8 @@ pub fn hook_specs() -> Vec<HookSpec> {
             handler: Handler::Pi {
                 event: name.to_string(),
             },
-            timeout_secs: None,
+            // A handler may be waiting on the user's answer to a dialog.
+            timeout_secs: Some(600),
             origin: Origin::Native,
             json: false,
             condition: None,
@@ -544,10 +736,10 @@ pub(crate) fn scope_for_test(extensions: Vec<Arc<Extension>>) {
 /// Start `entry` as extension `name`.
 #[cfg(test)]
 pub(crate) async fn start_for_test(name: &str, entry: &Path) -> Result<Arc<Extension>> {
-    let dir = tempfile::tempdir()?;
-    let host = dir.path().join("host.mjs");
+    let dir = tempfile::tempdir()?.keep();
+    let host = dir.join("host.mjs");
     std::fs::write(&host, HOST)?;
-    Extension::start(name, entry, &host, dir.path()).await
+    Extension::start(name, entry, &host, &dir, &dir.join("entries")).await
 }
 
 #[cfg(test)]

@@ -50,7 +50,10 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // sandboxed plugin's file helpers to the directory the user actually
     // meant. Nothing here can fail — a plugin that will not load is a warning
     // in the log; see `ext::plugins::boot`.
+    let boot =
+        platform::logging::timing::scope(platform::logging::timing::Kind::Startup, "plugins");
     ext::plugins::boot(cli.cwd.as_deref()).await;
+    drop(boot);
 
     // Top-level flags are not global: the self-contained subcommands below
     // read none of them (only --cwd). Reject the combination loudly instead
@@ -194,10 +197,14 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // An unpinned xAI provider follows the newest flagship. Resolve it before
     // the session is built so the first turn already uses it, and persist the
     // resolved id so a later offline start does not fall back to a stale stamp.
+    let boot =
+        platform::logging::timing::scope(platform::logging::timing::Kind::Startup, "provider");
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
     config = apply_provider_flag(config, &cli).await?;
+    drop(boot);
     config.apply_cli(&cli);
     crate::agent::token_profile::init(config.token_profile.as_deref());
+    platform::logging::timing::decide(config.timing);
 
     if let Some(dir) = &cli.cwd {
         std::env::set_current_dir(dir)?;
@@ -369,7 +376,12 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         }
         // Doctor starts with "does the config parse?", so it can never trigger
         // onboarding. Exits 0 when no check failed, 1 otherwise.
-        C::Doctor { bundle } => {
+        C::Doctor {
+            timing: Some(run),
+            json,
+            ..
+        } => platform::doctor::run_timing(run.as_deref(), *json)?,
+        C::Doctor { bundle, .. } => {
             chdir()?;
             platform::doctor::run(*bundle).await?
         }
@@ -449,6 +461,7 @@ async fn acp() -> Result<i32> {
     // Same resolution as the TUI: an editor session should not keep running a
     // stamped Grok the account has moved past.
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    platform::logging::timing::decide(config.timing);
     services::acp::run(config).await.map(|()| 0)
 }
 
@@ -902,11 +915,11 @@ mod tests {
         // the bundle was only reachable through an undocumented env var.
         assert!(matches!(
             parse(&["wizard", "doctor"]).command,
-            Some(cli::Command::Doctor { bundle: false })
+            Some(cli::Command::Doctor { bundle: false, .. })
         ));
         assert!(matches!(
             parse(&["wizard", "doctor", "--bundle"]).command,
-            Some(cli::Command::Doctor { bundle: true })
+            Some(cli::Command::Doctor { bundle: true, .. })
         ));
         assert!(platform::doctor::bundle_requested(true));
     }

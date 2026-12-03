@@ -12,6 +12,9 @@
 use std::io::Write;
 
 fn main() {
+    // The clock for `--timing` starts here; nothing is written unless the
+    // flag, the config or the environment turns it on.
+    wizard::platform::logging::timing::begin();
     // `cli::parse` rather than `Cli::parse`: the subcommand listing in
     // `--help` is built from what this build's plugins registered, and the
     // help *subcommand* for a plugin-owned tree is forwarded to the plugin.
@@ -37,6 +40,11 @@ fn main() {
     // `--bare`, `--plugin-dir`, `--mcp-config`, ...), published the same way.
     // SAFETY: no other threads have been spawned yet.
     unsafe { cli.claude.publish() };
+    // And `--timing`, so child Wizard processes time themselves too.
+    // SAFETY: no other threads have been spawned yet.
+    if cli.timing {
+        unsafe { std::env::set_var(wizard::platform::logging::timing::ENV, "1") };
+    }
 
     // Diagnostics before any surface starts. Every `tracing` event emitted
     // before the subscriber is installed is dropped, and the surfaces below
@@ -61,7 +69,12 @@ fn main() {
         .enable_all()
         .build()
         .expect("build tokio runtime");
-    let code = match runtime.block_on(wizard::run(cli)) {
+    let code = match runtime.block_on(async {
+        let code = wizard::run(cli).await;
+        // pi extensions get to run their `session_shutdown` handlers.
+        wizard::ext::pi::ext::shutdown().await;
+        code
+    }) {
         Ok(code) => code,
         Err(err) => {
             // Make sure the error lands on a sane terminal even when the TUI
@@ -75,5 +88,6 @@ fn main() {
     // `wizard::headless::output::exit_code`); flush before exiting so structured
     // output is never cut off.
     let _ = std::io::stdout().flush();
+    wizard::platform::logging::timing::finish(code);
     std::process::exit(code);
 }

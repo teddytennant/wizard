@@ -944,6 +944,20 @@ pub async fn run(bundle: bool) -> Result<i32> {
     Ok(if has_failures(&checks) { 1 } else { 0 })
 }
 
+/// `wizard doctor --timing`: where a timed run's time went, or with `json`
+/// the summary it is drawn from. `run` names a session log or summary file;
+/// without it the newest summary is used.
+pub fn run_timing(run: Option<&Path>, json: bool) -> Result<i32> {
+    let (path, summary) = crate::platform::logging::timing::load(&Config::logs_dir()?, run)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        println!("{}", path.display());
+        print!("{}", crate::platform::logging::timing::render(&summary));
+    }
+    Ok(0)
+}
+
 /// True when this run should produce a bundle instead of a plain report.
 ///
 /// `flag` is the parsed `cli::Command::Doctor { bundle }` field, which is the

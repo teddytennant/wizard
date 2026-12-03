@@ -207,6 +207,15 @@ fn brief(err: &anyhow::Error) -> String {
     }
 }
 
+/// Sleep out a retry delay, timed as waiting rather than as loop overhead.
+async fn backoff(delay: Duration) {
+    let _timed = crate::platform::logging::timing::scope(
+        crate::platform::logging::timing::Kind::Backoff,
+        "",
+    );
+    tokio::time::sleep(delay).await;
+}
+
 /// What a climb produced.
 #[derive(Debug)]
 pub(super) enum Climbed<T> {
@@ -283,7 +292,7 @@ impl Ladder<'_> {
                 tokio::select! {
                     biased;
                     () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
-                    () = tokio::time::sleep(open.retry_after) => {}
+                    () = backoff(open.retry_after) => {}
                 }
                 continue;
             }
@@ -358,7 +367,7 @@ impl Ladder<'_> {
                     tokio::select! {
                         biased;
                         () = cancelled(self.cancel) => return Ok(Climbed::Cancelled),
-                        () = tokio::time::sleep(delay) => {}
+                        () = backoff(delay) => {}
                     }
                     // Saturating because a run that waits out a long outage
                     // goes round this loop as many times as the outage lasts,

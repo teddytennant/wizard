@@ -233,7 +233,7 @@ impl Evolver {
 
     /// Print a progress line when verbose (CLI); always trace it.
     fn status(&self, message: &str) {
-        tracing::info!(target: "wizard::evolve", "{message}");
+        tracing::info!(target: "wizard::ext::evolve", "{message}");
         if self.verbose {
             println!("{message}");
         }

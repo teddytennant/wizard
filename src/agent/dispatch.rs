@@ -599,7 +599,20 @@ impl Dispatcher {
         // call itself could not be carried out" — the distinction existed all
         // along and was thrown away exactly here, one line before the breakers
         // that most needed it.
-        Some(match self.registry.execute(name, args, &ctx).await {
+        let timed = crate::platform::logging::timing::span(
+            crate::platform::logging::timing::Kind::Tool,
+            name,
+        );
+        if timed.live() {
+            // Only a hash of the arguments, to count identical repeats.
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (name, args.to_string()).hash(&mut hasher);
+            timed.identity(hasher.finish());
+        }
+        let result = self.registry.execute(name, args, &ctx).await;
+        timed.end(matches!(&result, Ok(output) if !output.is_error));
+        Some(match result {
             Ok(output) if output.is_error => (output, Grade::Reported),
             Ok(output) => (output, Grade::Fine),
             Err(err) => (ToolOutput::error(fault_text(err)), Grade::Fault),
@@ -701,10 +714,10 @@ impl Dispatcher {
                 grade,
                 output: Some(output),
                 nudge: Some(format!(
-                    "{message}. This run is about to be stopped. First write down what you \
-                     have tried, what failed and what you would try next in your notes file \
-                     (NOTES.md if there is none), so the next session can pick it up. Then \
-                     make a genuinely different attempt: the next repeat ends the run."
+                    "{message}. The next repeat ends this turn. If you keep a notes file \
+                     for this work, first add what you tried, what failed and what you would \
+                     try next, so a later session can pick it up. Then make a genuinely \
+                     different attempt."
                 )),
                 done: None,
             };
@@ -1637,8 +1650,12 @@ mod tests {
         let (warning, done) = &seen[TOOL_FAILURE_TRIP as usize - 1];
         assert_eq!(*done, None, "the first trip only warns: {seen:#?}");
         let warning = warning.as_deref().expect("the trip says something");
-        assert!(warning.contains("about to be stopped"), "{warning}");
-        assert!(warning.contains("notes"), "{warning}");
+        assert!(warning.contains("next repeat ends this turn"), "{warning}");
+        assert!(warning.contains("notes file"), "{warning}");
+        assert!(
+            !warning.contains("NOTES.md"),
+            "no stray file in the project: {warning}"
+        );
         assert_eq!(
             seen.last().expect("rounds").1,
             Some(DoneReason::CircuitBreaker)

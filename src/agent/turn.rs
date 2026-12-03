@@ -45,6 +45,7 @@ use crate::llm::{
     CacheTokens, ChatMessage, ChatOptions, ChatRequest, ContentBlock, Image, Role, ThinkingBlock,
     ToolCall, ToolResultBlock, ToolSpec, TruncatedToolCall, is_length_cutoff,
 };
+use crate::platform::logging::timing::{self, Kind};
 use crate::tools::{ToolContext, ToolOutput};
 
 use super::budget::{self, TimeBudget};
@@ -1420,6 +1421,7 @@ async fn nudge_once(
     policy: &Policy,
     sink: &Sink,
 ) -> Result<Option<Streamed>> {
+    timing::reasked();
     let reading = measure(host, policy).await;
     let notes = attach_notes(host, policy, &reading);
     host.history_mut()
@@ -1470,6 +1472,7 @@ async fn recover_truncated(
     sink: &Sink,
     truncated: &TruncatedToolCall,
 ) -> Result<Option<Streamed>> {
+    timing::reasked();
     let overflowed = crate::llm::is_context_overflow(&truncated.reason);
     sink.error(format!(
         "{truncated}; {}",
@@ -1663,11 +1666,16 @@ async fn stream(
     // Raced from the first byte of the request, not the first byte of the
     // reply: a provider that accepts the connection and then says nothing
     // used to hold the run here, out of reach of Ctrl-C and SIGTERM alike.
+    // Three phases of one request, timed apart: until the provider answers,
+    // until the first text or call reaches this loop, and the rest.
+    let mut phase = timing::span(Kind::FirstByte, "");
     let mut stream = tokio::select! {
         biased;
         () = super::cancelled(cancel) => return Ok(None),
         started = client.chat_stream(request) => started.context("starting chat completion")?,
     };
+    phase.advance(Kind::FirstToken, "");
+    let mut waiting = true;
 
     let mut streamed = Streamed::default();
     let mut gate = (!policy.native_tools).then(CallGate::default);
@@ -1696,6 +1704,7 @@ async fn stream(
             },
         };
         let chunk = chunk.context("reading chat stream")?;
+        phase.touch();
         // Why the reply stopped, as the provider reported it. Only the final
         // chunk normally carries one, but a provider is free to report it
         // earlier, so the last one seen wins.
@@ -1708,6 +1717,10 @@ async fn stream(
         streamed.images.extend(chunk.images);
         if let Some(mut message) = chunk.message {
             let delta = message.text();
+            if waiting && (!delta.is_empty() || !message.tool_calls().is_empty()) {
+                waiting = false;
+                phase.advance(Kind::Stream, "");
+            }
             if !delta.is_empty() {
                 if chunk.thinking {
                     // Reasoning is surfaced to the UI but never becomes part
@@ -1768,6 +1781,7 @@ async fn stream(
     {
         sink.text_delta(gate.held).await;
     }
+    phase.end(true);
     Ok(Some(streamed))
 }
 
@@ -2185,6 +2199,7 @@ impl Agent {
         if let Some(warning) = self.load_warning.take() {
             let _ = emit(&events, AgentEvent::Error(warning)).await;
         }
+        let turn = timing::span(Kind::Turn, "");
         // Arm cancellation for this turn; a stale request from a previous
         // turn must not kill this one.
         self.cancel.clear();
@@ -2244,6 +2259,7 @@ impl Agent {
         // before the turn: `wizard.ui.notify` goes back to the log, which is
         // where a notice with no transcript in front of it belongs.
         self.bind_host(None);
+        turn.end(result.is_ok());
         result
     }
 

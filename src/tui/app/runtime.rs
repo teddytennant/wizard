@@ -348,6 +348,19 @@ pub async fn run_tui(
     tracing::debug!("terminal images: {:?}", app.images.borrow());
 
     let mut events = EventLoop::new(Duration::from_millis(100));
+    // A pi extension's `pi.sendUserMessage` becomes the next queued message.
+    {
+        let (inbox, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        crate::ext::pi::ext::set_inbox(inbox);
+        let notify = events.sender();
+        tokio::spawn(async move {
+            while let Some(message) = messages.recv().await {
+                if notify.send(Event::Pi(message)).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
 
     // Probe the cloud provider's health off the draw path so the network
     // round-trip doesn't delay launch. Only a failure is surfaced; success is
@@ -788,6 +801,17 @@ pub async fn run_tui(
             app.provider_health_error = Some(err);
             continue;
         }
+        if let Event::Pi(item) = event {
+            match item {
+                crate::ext::pi::ext::ToUser::Message(message) => app.queue_prompt_turn(message),
+                crate::ext::pi::ext::ToUser::Ask(questions, gate) => {
+                    app.handle_agent_event(AgentEvent::Interview { questions, gate });
+                }
+                crate::ext::pi::ext::ToUser::Notice(text) => app.notice(text),
+            }
+            continue;
+        }
+
         if let Event::StarterPrompts(prompts) = event {
             app.starter_prompts = prompts;
             continue;

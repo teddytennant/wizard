@@ -1113,19 +1113,14 @@ impl Tool for ExecuteTool {
     }
 
     fn description(&self) -> &str {
-        r#"Run a shell command in the project root and return its stdout, stderr, and exit code. A command that outlives its timeout is moved to a background task rather than killed, and you are notified when it finishes — so a long or wedged command costs you one tool call, not the whole budget. With run_in_background, it starts detached instead (task_output / task_kill).
+        r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
-Tips:
-- Prefer compact output: summaries, `head`/`tail`/`wc`; put bulky intermediates in `/tmp`.
-- Non-zero exit is diagnostic signal — read stderr and adapt.
+- The foreground wait is 30s by default (`timeout_secs`, up to 600). A command still running then is not killed: it becomes a background task, you get its id and a notification when it ends, and `task_output(id, wait_secs=N)` waits for it. `run_in_background=true` starts it that way from the start.
+- Background tasks end with the agent and are killed after 30 minutes. A server, VM or anything else that must outlive you, or a job that needs longer: `nohup <cmd> > log 2>&1 &`, then check it with `curl`, `ss` or `pgrep`.
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
-- A command that prompts on stdin is answered by the **user**, not by you, and only in an interactive session; elsewhere stdin is /dev/null and the prompt reads EOF. Prefer non-interactive flags (`-y`, `--yes`, `--non-interactive`) when the run may be unattended.
-- The foreground wait is short (30s by default). Past it the command keeps running as a background task and you get its id — carry on with something else and read the notification, or `task_output(id, wait_secs=N)` when you need the result before your next move. Pass `timeout_secs` up front when you would rather wait inline.
-- Durable services (a web server, a VM, anything a later verifier must reach): `nohup <cmd> > log 2>&1 &`, then `curl`/`ss`/`pgrep`. Do **not** use `run_in_background=true` for those — that mode does not outlive the agent. A background task is also killed after 30 minutes, so start a job that needs longer the same way.
-- Use `run_in_background=true` only for agent-scoped jobs you will poll or cancel (long builds).
-- Never signal the process running you or its parents: a `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused and not run. Stop what you started by its own pid (`$!`, a pidfile) or `task_kill`.
-- After system-installing a package with native extensions, verify from `cd /tmp` so a local checkout cannot mask a bad install; reinstall after later source edits.
-- Before finishing: `ls` required deliverable paths; parse structured files (JSON, JSONL) and check the fields and IDs the task names."#
+- stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
+- A non-zero exit is information: read stderr and adapt.
+- Never signal the process running you or its parents. A `kill` of their pid, or a `pkill -f`/`killall` pattern that matches `wizard`, is refused. Stop what you started by its own pid (`$!`, a pidfile) or with `task_kill`."#
     }
 
     fn parameters(&self) -> Value {

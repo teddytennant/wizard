@@ -632,6 +632,10 @@ pub async fn spawn(
     // Likewise the last thing it said, so a run that is stopped hands back
     // what it had found instead of nothing.
     let said = Arc::new(std::sync::Mutex::new(String::new()));
+    let timed = crate::platform::logging::timing::span(
+        crate::platform::logging::timing::Kind::Subagent,
+        &config.name,
+    );
     let stop = tokio::select! {
         biased;
         () = cancelled(options.cancel.as_ref()) => SubagentStop::Cancelled {
@@ -655,7 +659,10 @@ pub async fn spawn(
             ctx,
             Arc::clone(&steps),
             Arc::clone(&said),
-        ) => return result,
+        ) => {
+            timed.end(result.is_ok());
+            return result;
+        }
     };
 
     // The loop's future has just been dropped mid-run, so it never reached its

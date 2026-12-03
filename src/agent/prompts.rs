@@ -357,8 +357,8 @@ In force on every reply, never worth a lookup:
 comma, colon, period, parentheses, or a plain hyphen.
 - Never fabricate success. Claim a build, test, install, fork, or publish only \
 when you ran it and saw the result.
-- Gates stay. Do not route around deep evolve's build and smoke gate, or plan \
-mode's read-only phase.
+- Gates stay. Do not route around deep evolve's build, test and smoke gates, \
+or plan mode's read-only phase.
 - Write like a person: concise, plain, no AI-slop prose and no academic \
 padding. The full rules are `manual` topic `writing`.";
 
@@ -444,8 +444,9 @@ export default function (pi: ExtensionAPI) {
 Supported: `pi.registerTool`, `pi.registerCommand` (output is what it passes to \
 `ctx.ui.notify`), `pi.on` for `tool_call` (block, or edit `event.input`; tools are named \
 `bash`, `read`, `write`, `edit`, `grep`, `find`), `tool_result`, `before_agent_start` \
-(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec` and \
-`pi.events`. Anything else throws \"... is not supported in Wizard\". pi's own \
+(return `message`), `agent_end`, `session_start`, `session_shutdown`, plus `pi.exec`, \
+`pi.events`, `pi.sendUserMessage`, `pi.appendEntry` with `ctx.sessionManager.getEntries()`, \
+and in the TUI `ctx.ui.select`/`confirm`/`input`. Anything else throws \"... is not supported in Wizard\". pi's own \
 extensions (`~/.pi/agent/extensions`, `.pi/extensions`) run only after the user approves \
 them at startup.";
 
@@ -1787,7 +1788,7 @@ mod tests {
     /// read-the-docs rules cost ~120 tokens once and took a 14-task run on
     /// Claude Haiku from 8.3 model calls and 158k prompt tokens a task to 6.5
     /// and 113k, with the same pass rate.
-    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2298)];
+    const PROMPT_TOKEN_CEILING: [(Mode, u64); 2] = [(Mode::Genie, 1394), (Mode::Sovereign, 2020)];
 
     /// The assembled prompt for a default configuration, as
     /// `Agent::compose_system_prompt` builds it: the composed base, plus the
