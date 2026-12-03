@@ -310,11 +310,6 @@ pub trait CommandSurface {
     /// The workspace root `/goal`, `/memory` and `/doctor` answer about.
     fn project_root(&self) -> PathBuf;
 
-    /// The key bindings appended to `/help`, for a surface that has some.
-    fn help_keys(&self) -> Option<&'static str> {
-        None
-    }
-
     // --- what it says ---
 
     /// Report success or information to the user.
@@ -395,6 +390,13 @@ pub trait CommandSurface {
     async fn server(&mut self, action: ServerAction);
 
     // --- what it does to its own window ---
+
+    /// `/help`: the commands this surface runs, as text. A surface with a
+    /// screen of its own shows a panel instead of writing into the conversation.
+    async fn help(&mut self) {
+        let text = help_text(self.surface());
+        self.notice(text);
+    }
 
     /// Open one of the surface's interactive choosers, returning whether it
     /// handled the command. Defaulted to "no chooser here", which is the
@@ -565,14 +567,7 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
     };
 
     match command {
-        SlashCommand::Help => {
-            let mut text = help_text(at);
-            if let Some(keys) = surface.help_keys() {
-                text.push_str("\n\n");
-                text.push_str(keys);
-            }
-            surface.notice(text);
-        }
+        SlashCommand::Help => surface.help().await,
         SlashCommand::Clear => surface.clear().await,
 
         SlashCommand::Model(None) => choose(surface, Chooser::Model, spec).await,
@@ -1311,6 +1306,9 @@ mod tests {
             Vec::new()
         }
 
+        async fn help(&mut self) {
+            self.verb("help");
+        }
         async fn set_model(&mut self, _tag: String) {
             self.verb("set_model");
         }
@@ -1454,6 +1452,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `/help` is the surface's to show. The dispatcher writes nothing itself,
+    /// so the terminal can open a panel instead of printing the whole table
+    /// into the conversation.
+    #[tokio::test]
+    async fn help_is_shown_by_the_surface() {
+        let mut recorder = Recorder::new(Surface::Tui);
+        dispatch(SlashCommand::Help, &mut recorder).await;
+        assert_eq!(recorder.saw, [Saw::Verb("help")]);
     }
 
     /// The refusal for an unavailable command names what the command *is*.

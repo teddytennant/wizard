@@ -15,7 +15,7 @@ then commands whose description has a word starting with what you typed. See
 
 | Command | What it does |
 |---------|--------------|
-| `/help` | List the available commands |
+| `/help` | Show the keys in a panel over the conversation (`?` on an empty prompt opens the same one). `/` lists the commands |
 | `/clear` | Clear the conversation |
 | `/model [tag]` | Show the current model, or switch to `tag` |
 | `/mode [genie\|sovereign]` | Show or switch personality mode (`/genie` and `/sovereign` are shortcuts) |
