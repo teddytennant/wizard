@@ -552,11 +552,15 @@ pub fn load(name: &str) -> Result<Skin> {
 /// [`crate::tui::theme::init`] documents at length: `App::new` calls this on every
 /// construction, and writing through a thread's pin would let a freshly built
 /// `App` replace the skin another renderer had pinned for itself.
-pub fn init(config_choice: Option<&str>) -> Option<String> {
+///
+/// Returns the skin it installed, so the caller picks that skin's palette
+/// rather than reading [`active`] back, which answers with a thread's pin
+/// before the global this just wrote.
+pub fn init(config_choice: Option<&str>) -> (Skin, Option<String>) {
     let env = std::env::var(ENV_SKIN).ok();
     let (skin, warning) = init_skin(config_choice, env.as_deref());
     set_global(skin);
-    warning
+    (skin, warning)
 }
 
 /// Testable core of [`init`]: resolve and load, install nothing. Separated for
@@ -669,6 +673,16 @@ mod tests {
             assert_eq!(Skin::from_key(spelling), Some(expected), "{spelling}");
         }
         assert_eq!(Skin::from_key("gemini"), None);
+    }
+
+    #[test]
+    fn init_hands_back_the_skin_it_installed_whatever_a_thread_pinned() {
+        // `App::new` takes the palette from this, and reading `active()` back
+        // gave a pinned thread's skin: a test pinned to Codex built an app
+        // and installed Codex's palette process-wide.
+        let _pin = pin(Skin::Codex);
+        let (skin, warning) = init(Some("wizard"));
+        assert_eq!((skin, warning), (Skin::Wizard, None));
     }
 
     #[test]

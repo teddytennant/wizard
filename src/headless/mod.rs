@@ -722,6 +722,717 @@ pub(crate) fn rollback_failed_cycle(
     }
 }
 
+/// Whether the cycle loop goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Next,
+    Stop,
+}
+
+/// The state a sovereign run carries from cycle to cycle.
+struct Run {
+    agent: Agent,
+    config: Config,
+    project_root: std::path::PathBuf,
+    goal: String,
+    goal_images: Vec<std::path::PathBuf>,
+    tx: mpsc::Sender<AgentEvent>,
+    spinner: Arc<crate::headless::progress::TurnSpinner>,
+    text_mode: bool,
+    gates: Option<crate::agent::gates::Gates>,
+    deadline: Option<Instant>,
+    mission_state: Option<mission::Mission>,
+    input: String,
+    final_reason: DoneReason,
+    run_error: Option<anyhow::Error>,
+    reexec_after: bool,
+    iteration: u32,
+    max_iterations: u32,
+    gate_iterations: u32,
+    review_on: bool,
+    review_iterations: u32,
+    self_check_on: bool,
+    review_rounds: u32,
+    review_failed: Option<(u64, String)>,
+    effects_mark: u64,
+    failure_streak: u32,
+    idle_streak: u32,
+    fallbacks: std::collections::VecDeque<String>,
+    trip: support::Trip,
+}
+
+impl Run {
+    /// One cycle: a turn, what its ending means, and the wait before the next.
+    async fn cycle(&mut self) -> Flow {
+        if self.begin_cycle().await == Flow::Stop {
+            return Flow::Stop;
+        }
+        let iteration = self.iteration;
+
+        // First checkpoint turn of this cycle, for rollback_failed_cycles
+        // (run_turn assigns the next id via begin_turn).
+        let cycle_first_turn = self.agent.checkpoints().current_turn() + 1;
+        let cycle_stamp = tree_stamp(&self.project_root);
+        // Images only ride on the first cycle's initial user prompt; later
+        // continuation prompts are pure text.
+        let turn_images = if self.iteration == 1 {
+            self.goal_images.clone()
+        } else {
+            Vec::new()
+        };
+        // Set by a failed cycle a perpetual run intends to survive: the prompt
+        // the next cycle opens with, and how long to wait before starting it.
+        let mut recovery: Option<(String, Duration)> = None;
+        let turn_began = Instant::now();
+        match support::run_with_fallback(
+            &mut self.agent,
+            &self.input,
+            turn_images,
+            &self.tx,
+            &mut self.fallbacks,
+            &self.trip,
+        )
+        .await
+        {
+            Ok(reason) => {
+                self.final_reason = reason;
+                match reason {
+                    DoneReason::MaxSteps => {
+                        // The turn spent its step budget, which means it did
+                        // real work and simply ran out of room. Not a failure:
+                        // the streak clears.
+                        self.failure_streak = 0;
+                        if let Some(mission) = self.mission_state.as_mut() {
+                            mission.clear_failures();
+                            mission.stamp(format!("cycle {iteration}: step budget reached"));
+                            persist(mission, &self.project_root);
+                        }
+                        self.input = CONTINUE_AFTER_MAX_STEPS.to_string();
+                    }
+                    DoneReason::Completed => {
+                        if self.claim_done(turn_began, &mut recovery).await == Flow::Stop {
+                            return Flow::Stop;
+                        }
+                    }
+                    DoneReason::Stopped | DoneReason::TimeLimit => {
+                        return Flow::Stop;
+                    }
+                    DoneReason::CircuitBreaker => {
+                        rollback_failed_cycle(
+                            &self.config,
+                            &self.agent,
+                            self.mission_state.as_mut(),
+                            &self.project_root,
+                            cycle_first_turn,
+                            "circuit breaker",
+                            self.text_mode.then_some(&*self.spinner),
+                        );
+                        if !self.config.continuous {
+                            return Flow::Stop;
+                        }
+                        // The breaker is self-healing by construction: it
+                        // refuses calls for a cooldown and then admits one
+                        // recovery probe. Ending a perpetual run on it turned
+                        // a designed-in thirty-second outage into a permanent
+                        // one, and contradicted what `docs/modes.md` promised.
+                        //
+                        self.failure_streak += 1;
+                        let detail = "the circuit breaker opened — the provider failed \
+                                      repeatedly, or one tool failed the same way over and over";
+                        recovery = record_failed_cycle(
+                            &self.config,
+                            self.mission_state.as_mut(),
+                            &self.project_root,
+                            &self.goal,
+                            self.failure_streak,
+                            "a tripped circuit breaker",
+                            detail,
+                            BREAKER_COOLDOWN_SECS,
+                        );
+                        if recovery.is_none() {
+                            self.final_reason = DoneReason::CircuitBreaker;
+                            return Flow::Stop;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                rollback_failed_cycle(
+                    &self.config,
+                    &self.agent,
+                    self.mission_state.as_mut(),
+                    &self.project_root,
+                    cycle_first_turn,
+                    "hard error",
+                    self.text_mode.then_some(&*self.spinner),
+                );
+                if !self.config.continuous {
+                    self.run_error = Some(err);
+                    return Flow::Stop;
+                }
+                // A perpetual run outlives its own errors. One malformed tool
+                // call or one unreadable path is a failed cycle, not the end
+                // of a mission that was asked to run forever; only a streak of
+                // them with nothing landing in between is evidence the setup
+                // itself is broken.
+                self.failure_streak += 1;
+                let detail = format!("{err:#}");
+                recovery = record_failed_cycle(
+                    &self.config,
+                    self.mission_state.as_mut(),
+                    &self.project_root,
+                    &self.goal,
+                    self.failure_streak,
+                    "a hard error",
+                    &detail,
+                    0,
+                );
+                if recovery.is_none() {
+                    let failure_streak = self.failure_streak;
+                    self.run_error = Some(err.context(format!(
+                        "continuous run gave up after {failure_streak} consecutive failed cycles"
+                    )));
+                    return Flow::Stop;
+                }
+            }
+        }
+
+        // A failed cycle a perpetual run intends to survive: say so, wait, and
+        // open the next cycle with a prompt that names what went wrong.
+        if let Some((next_input, wait)) = recovery {
+            return self.back_off(next_input, wait).await;
+        }
+
+        self.end_cycle(cycle_stamp).await
+    }
+
+    /// The cycle boundary: the `--loop` bound, the clock, a signal, and the
+    /// operator's `.wizard/loop-control`, checked before another turn starts.
+    async fn begin_cycle(&mut self) -> Flow {
+        self.iteration += 1;
+        let iteration = self.iteration;
+        if !self.config.continuous
+            && self.iteration
+                > self
+                    .max_iterations
+                    .saturating_add(self.gate_iterations)
+                    .saturating_add(self.review_iterations)
+        {
+            return Flow::Stop;
+        }
+
+        // The wall clock, at the cycle boundary. The agent enforces it between
+        // steps, which means a run whose deadline passes during a pause, a
+        // backoff, or a long-running final tool call would otherwise start a
+        // whole new cycle before noticing.
+        if deadline_passed(self.deadline, Instant::now()) {
+            self.final_reason = DoneReason::TimeLimit;
+            return Flow::Stop;
+        }
+
+        // A signal that arrived during the last cycle, or in the gap since it
+        // ended. Checked here as well as through the cancel handle because a
+        // signal landing between cycles has no turn to interrupt.
+        if shutdown_requested() {
+            if self.text_mode {
+                self.spinner
+                    .println("[signalled: stopping after the current cycle]");
+            }
+            self.final_reason = DoneReason::Stopped;
+            return Flow::Stop;
+        }
+
+        // Operator control at the cycle boundary — all three commands, not
+        // just `stop`. `pause` and `skip` are handled inside a turn, between
+        // steps; written into the gap between cycles they used to be read by
+        // nothing and cleared by the next turn's first step.
+        let gate = match read_loop_control(&self.project_root) {
+            Some(LoopControl::Stop) => CycleGate::Stop,
+            Some(LoopControl::Pause) => {
+                if self.text_mode {
+                    self.spinner.println(
+                        "[held by .wizard/loop-control: write `resume` or remove the file]",
+                    );
+                }
+                stamp(
+                    self.mission_state.as_mut(),
+                    &self.project_root,
+                    "held by operator pause (.wizard/loop-control)",
+                );
+                await_release(&self.project_root, self.deadline, PAUSE_TICK, &SHUTDOWN).await
+            }
+            Some(LoopControl::Skip) => {
+                clear_loop_control(&self.project_root);
+                CycleGate::Skip
+            }
+            None => CycleGate::Proceed,
+        };
+        match gate {
+            CycleGate::Proceed => {}
+            CycleGate::Stop => {
+                clear_loop_control(&self.project_root);
+                self.final_reason = DoneReason::Stopped;
+                return Flow::Stop;
+            }
+            CycleGate::Deadline => {
+                self.final_reason = DoneReason::TimeLimit;
+                return Flow::Stop;
+            }
+            CycleGate::Skip => {
+                self.input = format!("{SKIP_AT_CYCLE_BOUNDARY}\n\n{}", self.input);
+            }
+        }
+        if self.config.continuous {
+            if self.text_mode {
+                self.spinner
+                    .println(&format!("\n=== cycle {iteration} ==="));
+            }
+            // `plan_each_cycle = true`: every cycle starts by planning again
+            // (the previous cycle's exit_plan approval cleared the flag).
+            if self.config.plan_each_cycle {
+                self.agent.set_plan_mode(true);
+            }
+        } else if self.max_iterations > 1 && self.text_mode {
+            self.spinner.println(&format!(
+                "\n=== self.iteration {iteration}/{} ===",
+                self.max_iterations
+            ));
+        }
+
+        // Fresh verb per turn (same mechanism as the TUI's busy spinner), so
+        // one turn reads as one activity. Structured formats never spin.
+        if self.text_mode {
+            let verb_seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos() as u64)
+                .wrapping_add(u64::from(self.iteration));
+            self.spinner
+                .set_verb(self.config.ui.spinner_verb(verb_seed));
+            self.spinner.show();
+        }
+
+        // Surface background tasks that finished between cycles (the turn
+        // loop also drains at the top of every step).
+        self.agent.drain_background(&self.tx).await;
+        Flow::Next
+    }
+
+    /// Whether the quality gates let a claim of done stand. A signal ends a
+    /// gate too: dropping the check kills the gate's whole process tree.
+    async fn gate_decision(&mut self) -> crate::agent::gates::GateDecision {
+        let Some(gates) = self.gates.as_mut() else {
+            return crate::agent::gates::GateDecision::Finish;
+        };
+        let cancel = self.agent.cancel_handle();
+        tokio::select! {
+            decision = gates.check(self.deadline, &self.tx) => decision,
+            () = cancel.cancelled() => crate::agent::gates::GateDecision::GiveUp,
+        }
+    }
+
+    /// "Done" is a claim, not evidence. With gates configured the claim has to
+    /// survive them before the loop acts on it, then the completion review,
+    /// then, in continuous mode, the independent goal critic.
+    async fn claim_done(
+        &mut self,
+        turn_began: Instant,
+        recovery: &mut Option<(String, Duration)>,
+    ) -> Flow {
+        let iteration = self.iteration;
+        // "Done" is a claim, not evidence. With gates
+        // configured, the claim has to survive them before the
+        // loop is allowed to act on it, in continuous mode
+        // too, where acting on it means recording a completed
+        // cycle and moving the mission on.
+        let decision = self.gate_decision().await;
+        match decision {
+            crate::agent::gates::GateDecision::Retry(prompt) => {
+                self.gate_iterations = self.gate_iterations.saturating_add(1);
+                stamp(
+                    self.mission_state.as_mut(),
+                    &self.project_root,
+                    format!("cycle {iteration}: a quality gate failed"),
+                );
+                self.input = prompt;
+            }
+            crate::agent::gates::GateDecision::GiveUp => {
+                // The gates are still failing and there is no
+                // budget left to fix them. Reaching a limit is
+                // not success: the reported reason stays the
+                // truthful one and the exit code comes from
+                // the gate verdict (see `gates::exit_code`).
+                if deadline_passed(self.deadline, Instant::now()) {
+                    self.final_reason = DoneReason::TimeLimit;
+                } else if shutdown_requested() {
+                    self.final_reason = DoneReason::Stopped;
+                }
+                return Flow::Stop;
+            }
+            crate::agent::gates::GateDecision::Finish => {
+                // Gates, when there are any, say the commands
+                // the operator named still pass. They cannot
+                // say the agent did the thing it was asked
+                // for: nothing runs a gate for "serve this
+                // repo over HTTP". That is this review's
+                // question, and it is asked once.
+                //
+                // In continuous mode the turn ending is not a
+                // claim the mission is finished, so both
+                // verifiers judge what the turn reported
+                // instead of the whole mission.
+                let goal = self.goal.clone();
+                let report = critic::last_reply(self.agent.history()).unwrap_or_default();
+                let claim = critic::Claim::for_run(self.config.continuous, &goal, &report);
+                let rework = self.review_claim(claim, turn_began).await;
+                if let Some(prompt) = rework {
+                    self.review_iterations = self.review_iterations.saturating_add(1);
+                    stamp(
+                        self.mission_state.as_mut(),
+                        &self.project_root,
+                        format!("cycle {iteration}: the review sent it back"),
+                    );
+                    self.input = prompt;
+                } else if self.config.continuous {
+                    return self.critique(claim, recovery).await;
+                } else {
+                    return Flow::Stop;
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    /// The completion review of a claim of done. Returns the rework prompt when
+    /// the review sent the claim back.
+    async fn review_claim(
+        &mut self,
+        claim: critic::Claim<'_>,
+        turn_began: Instant,
+    ) -> Option<String> {
+        let iteration = self.iteration;
+        let report = critic::last_reply(self.agent.history()).unwrap_or_default();
+        let failed_at = self.review_failed.as_ref().map(|(at, _)| *at);
+        if let Some(failed_at) = failed_at {
+            // The rework a failed review asked for is
+            // over. "Fixed" is the claim that already
+            // failed once, so the machine is read once
+            // more when the turn changed anything, and
+            // that verdict is final. An unchanged tree
+            // has its answer already.
+            if critic::plan_review(
+                self.review_on,
+                &report,
+                self.agent.effects().saturating_sub(failed_at),
+                0,
+                secs_left(self.deadline),
+            )
+            .is_ok()
+            {
+                match run_completion_review(
+                    &self.agent,
+                    claim,
+                    critic::REVIEW_MAX_ROUNDS + 1,
+                    secs_left(self.deadline).map(Duration::from_secs),
+                    &self.tx,
+                )
+                .await
+                {
+                    Reviewed::Pass => self.review_failed = None,
+                    Reviewed::Fail { why, .. } => {
+                        self.review_failed = Some((self.agent.effects(), why));
+                    }
+                    Reviewed::NotRun => {}
+                }
+            }
+            None
+        } else {
+            match critic::plan_review(
+                self.review_on,
+                &report,
+                self.agent.effects().saturating_sub(self.effects_mark),
+                self.review_rounds,
+                secs_left(self.deadline),
+            ) {
+                Err(skip)
+                    if skip != critic::ReviewSkip::Unverified
+                        && critic::plan_self_check(
+                            self.self_check_on,
+                            self.agent.effects().saturating_sub(self.effects_mark),
+                            self.review_rounds,
+                            turn_began.elapsed().as_secs(),
+                        ) =>
+                {
+                    self.review_rounds = self.review_rounds.saturating_add(1);
+                    Some(critic::SELF_CHECK_PROMPT.to_string())
+                }
+                Err(skip) => {
+                    tracing::debug!("completion review skipped: {}", skip.summary());
+                    None
+                }
+                Ok(()) => {
+                    self.review_rounds = self.review_rounds.saturating_add(1);
+                    stamp(
+                        self.mission_state.as_mut(),
+                        &self.project_root,
+                        format!("cycle {iteration}: reviewing the claim"),
+                    );
+                    match run_completion_review(
+                        &self.agent,
+                        claim,
+                        self.review_rounds,
+                        secs_left(self.deadline).map(Duration::from_secs),
+                        &self.tx,
+                    )
+                    .await
+                    {
+                        Reviewed::Fail { why, rework } => {
+                            if !self.config.continuous {
+                                self.review_failed = Some((self.agent.effects(), why));
+                            }
+                            rework
+                        }
+                        Reviewed::Pass | Reviewed::NotRun => None,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The independent goal critic on a continuous cycle that survived its
+    /// gates and review. A goal loop that trusts the builder's own verdict is
+    /// grading its own homework.
+    async fn critique(
+        &mut self,
+        claim: critic::Claim<'_>,
+        recovery: &mut Option<(String, Duration)>,
+    ) -> Flow {
+        let iteration = self.iteration;
+        // "Done" survived the gates; now it must
+        // survive an INDEPENDENT critic before the
+        // cycle is allowed to land. A goal loop that
+        // trusts the builder's own verdict is
+        // grading its own homework — the critic is
+        // a fresh subagent that never saw this turn.
+        stamp(
+            self.mission_state.as_mut(),
+            &self.project_root,
+            format!("cycle {iteration}: verifying with an independent critic"),
+        );
+        match self.agent.critique_goal(claim).await {
+            Ok(verdict) => {
+                if self.text_mode {
+                    self.spinner
+                        .println(&format!("[critic: {}]", verdict.summary()));
+                }
+                match critic::plan_after_verdict(claim, &verdict) {
+                    critic::CriticAction::Accept => {
+                        // Verified done: record the
+                        // cycle and self-direct the
+                        // next action. Idle backoff
+                        // waits if git did not move.
+                        self.failure_streak = 0;
+                        // This claim is settled, so
+                        // the next cycle gets its
+                        // own review and is judged
+                        // on its own work.
+                        self.review_rounds = 0;
+                        self.effects_mark = self.agent.effects();
+                        let cycles = match self.mission_state.as_mut() {
+                            Some(mission) => {
+                                mission.record_cycle(Some(
+                                    "cycle done: critic returned ACHIEVED".to_string(),
+                                ));
+                                mission.stamp(format!(
+                                    "cycle {iteration}: completed \
+                                                                 (critic ACHIEVED)"
+                                ));
+                                persist(mission, &self.project_root);
+                                mission.cycles
+                            }
+                            // Unreachable while
+                            // `continuous` implies a
+                            // mission, but a missing
+                            // one must not leave
+                            // `input` unchanged and
+                            // re-issue the goal
+                            // verbatim forever.
+                            None => u64::from(self.iteration),
+                        };
+                        self.input = continuation_prompt(&self.goal, cycles);
+                    }
+                    critic::CriticAction::Rework(prompt) => {
+                        // Not done. The cycle does
+                        // not land; the builder gets
+                        // the one gap and tries
+                        // again. Not a failure
+                        // either — the streak that
+                        // trips the breaker is for
+                        // errors, not honest rework.
+                        stamp(
+                            self.mission_state.as_mut(),
+                            &self.project_root,
+                            format!(
+                                "cycle {iteration}: critic sent it \
+                                                             back — {}",
+                                verdict.summary()
+                            ),
+                        );
+                        self.input = prompt;
+                    }
+                }
+            }
+            Err(err) => {
+                // A critic that could not run is not
+                // a pass. Fail the cycle so the
+                // backoff and breaker apply, rather
+                // than landing unverified work.
+                self.failure_streak += 1;
+                *recovery = record_failed_cycle(
+                    &self.config,
+                    self.mission_state.as_mut(),
+                    &self.project_root,
+                    &self.goal,
+                    self.failure_streak,
+                    "the self.goal critic could not run",
+                    &format!("{err:#}"),
+                    0,
+                );
+                if recovery.is_none() {
+                    let failure_streak = self.failure_streak;
+                    self.run_error = Some(err.context(format!(
+                        "continuous run gave up after \
+                                                     {failure_streak} consecutive failed cycles"
+                    )));
+                    return Flow::Stop;
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    /// A failed cycle a perpetual run intends to survive: say so, wait, and open
+    /// the next cycle with a prompt that names what went wrong.
+    async fn back_off(&mut self, next_input: String, wait: Duration) -> Flow {
+        let iteration = self.iteration;
+        let failure_streak = self.failure_streak;
+        if self.text_mode {
+            self.spinner.println(&format!(
+                "[cycle {iteration} failed ({failure_streak} in a row); retrying in {}s]",
+                wait.as_secs()
+            ));
+        }
+        stamp(
+            self.mission_state.as_mut(),
+            &self.project_root,
+            format!(
+                "cycle {iteration}: backing off {}s after a failed cycle",
+                wait.as_secs()
+            ),
+        );
+        match wait_awake(
+            &self.project_root,
+            wait,
+            self.deadline,
+            WAIT_TICK,
+            &SHUTDOWN,
+        )
+        .await
+        {
+            Wake::Elapsed => {}
+            Wake::Stop => {
+                clear_loop_control(&self.project_root);
+                self.final_reason = DoneReason::Stopped;
+                return Flow::Stop;
+            }
+            Wake::Deadline => {
+                self.final_reason = DoneReason::TimeLimit;
+                return Flow::Stop;
+            }
+        }
+        self.input = next_input;
+        Flow::Next
+    }
+
+    /// After the turn: re-exec after a self-evolve, stop at the loop bound, or
+    /// wait out an idle pause before the next cycle.
+    async fn end_cycle(&mut self, cycle_stamp: Option<TreeStamp>) -> Flow {
+        let iteration = self.iteration;
+        // After the turn, react to self-evolution markers: a deep rebuild
+        // (`evolve-reexec`) or a tier-1 extension (`evolve-reload`) both mean
+        // the running image is stale, so we re-exec to reload everything.
+        // Only meaningful in continuous mode, where the persisted mission lets
+        // the relaunched process resume without a `-p` goal; a one-shot run
+        // just finishes and the next launch picks up the new binary.
+        let reexec = mission::reexec_marker(&self.project_root);
+        let reload = mission::reload_marker(&self.project_root);
+        if self.config.continuous && (reexec.exists() || reload.exists()) {
+            if let Some(mission) = self.mission_state.as_mut() {
+                mission.stamp(format!("cycle {iteration}: re-exec after self-evolve"));
+                persist(mission, &self.project_root);
+            }
+            let _ = std::fs::remove_file(&reexec);
+            let _ = std::fs::remove_file(&reload);
+            self.reexec_after = true;
+            return Flow::Stop;
+        }
+
+        // The pause below comes before another cycle. After the last one it
+        // only held the exit, a minute for a run that hit `--max-turns`.
+        if !self.config.continuous
+            && self.iteration
+                >= self
+                    .max_iterations
+                    .saturating_add(self.gate_iterations)
+                    .saturating_add(self.review_iterations)
+        {
+            return Flow::Stop;
+        }
+
+        let after_stamp = tree_stamp(&self.project_root);
+        let (wait_secs, new_idle) = cycle_wait_secs(
+            cycle_stamp.as_ref(),
+            after_stamp.as_ref(),
+            self.idle_streak,
+            self.config.cycle_pause_secs,
+            self.config.idle_backoff_secs,
+            self.config.idle_backoff_max_secs,
+        );
+        self.idle_streak = new_idle;
+        if wait_secs > 0 {
+            if self.text_mode {
+                self.spinner
+                    .println(&format!("[nothing changed; waiting {wait_secs}s]"));
+            }
+            stamp(
+                self.mission_state.as_mut(),
+                &self.project_root,
+                format!("cycle {iteration}: idle pause ({wait_secs}s)"),
+            );
+            match wait_awake(
+                &self.project_root,
+                Duration::from_secs(wait_secs),
+                self.deadline,
+                WAIT_TICK,
+                &SHUTDOWN,
+            )
+            .await
+            {
+                Wake::Elapsed => {}
+                Wake::Stop => {
+                    clear_loop_control(&self.project_root);
+                    self.final_reason = DoneReason::Stopped;
+                    return Flow::Stop;
+                }
+                Wake::Deadline => {
+                    self.final_reason = DoneReason::TimeLimit;
+                    return Flow::Stop;
+                }
+            }
+        }
+        Flow::Next
+    }
+}
+
 /// Sovereign-mode headless runner: builds an [`Agent`] and drives it in an
 /// outer loop. The goal comes from `cli.prompt`, or (on a self-evolve
 /// re-exec) from the persisted [`mission::Mission`]. With `--continuous` it
@@ -795,7 +1506,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         crate::headless::output::eprint_line(&line);
     }
 
-    let (mut agent, mut fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
+    let (mut agent, fallbacks) = support::open_agent(&mut config, &project_root, &cli).await?;
     let model = config.active().model.clone();
     let endpoint = config.active().base_url.clone();
     // Kept alongside the agent's copy: the agent checks it between steps
@@ -845,7 +1556,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that
     // finishes is not the same thing as a run that succeeded.
-    let mut gates = crate::agent::gates::Gates::for_run(&config, &cli, &project_root);
+    let gates = crate::agent::gates::Gates::for_run(&config, &cli, &project_root);
     // `--plan` / `plan_first = true`: the first turn starts in plan mode.
     // The model investigates read-only, presents a plan via exit_plan, the
     // printer below auto-approves it, and the same turn proceeds to execute
@@ -1026,13 +1737,13 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     }
 
     let max_iterations = cli.loop_limit.unwrap_or(1).max(1);
-    let mut input = goal.clone();
-    let mut final_reason = DoneReason::Completed;
-    let mut run_error: Option<anyhow::Error> = None;
+    let input = goal.clone();
+    let final_reason = DoneReason::Completed;
+    let run_error: Option<anyhow::Error> = None;
     // Set when a self-evolve marker is consumed: after draining the printer we
     // re-exec into the freshly built/extended binary.
-    let mut reexec_after = false;
-    let mut iteration: u32 = 0;
+    let reexec_after = false;
+    let iteration: u32 = 0;
     // Iterations spent fixing a failing gate rather than advancing the task.
     // They extend the `--loop` bound instead of consuming it: `--loop` is the
     // budget for the *work*, and its default of 1 would otherwise mean a gate
@@ -1040,7 +1751,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // is a gate that does nothing but slow the run down. The remediation turns
     // have their own bound (`gate_max_attempts`) and the same wall clock as
     // everything else.
-    let mut gate_iterations: u32 = 0;
+    let gate_iterations: u32 = 0;
     // Is the claim of done reviewed before the loop acts on it? Headless is
     // never the interactive surface, so this is the config key or the default
     // for an unattended run, which is yes.
@@ -1052,626 +1763,81 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // for the same reason gate remediation does: `--loop` is the budget for
     // the work, and a review with no turn to fix what it found is a review
     // that only slows the run down. Its own bound is `REVIEW_MAX_ROUNDS`.
-    let mut review_iterations: u32 = 0;
+    let review_iterations: u32 = 0;
     let self_check_on = config.self_check && !review_on && config.mode != crate::config::Mode::Chat;
     // Reviews spent on the claim currently being judged. Reset when one lands,
     // so a continuous mission gets a review per cycle rather than one ever.
-    let mut review_rounds: u32 = 0;
+    let review_rounds: u32 = 0;
     // A one-shot run's review that said FAIL and has not been answered by a
     // later PASS: the effect count when it failed, and what it found. Still
     // set at the end, the run does not exit 0. A continuous run has its goal
     // critic for the second look, and no exit code to speak of.
-    let mut review_failed: Option<(u64, String)> = None;
+    let review_failed: Option<(u64, String)> = None;
     // Effect count (files written, commands run) as of the last claim that
     // landed. A turn that only read and then said it was finished has nothing
     // for a reviewer to look at.
-    let mut effects_mark = agent.effects();
+    let effects_mark = agent.effects();
     // Cycles that ended in a hard error or a tripped breaker since the last
     // one that landed. Mirrored into the mission so it is visible from outside
     // the process; the local copy is what the bound is checked against.
-    let mut failure_streak: u32 = 0;
+    let failure_streak: u32 = 0;
     // Consecutive cycles that landed without moving git. Drives idle backoff
     // so a blocked mission does not spend a frontier turn every few seconds
     // re-reading the same queue.
-    let mut idle_streak: u32 = 0;
+    let idle_streak: u32 = 0;
     // Raised by SIGTERM/SIGHUP/SIGINT. The handler also cancels the turn in
     // flight, so this is read at the boundary to stop the *next* cycle from
     // starting — a signal that lands between cycles has no turn to cancel, and
     // the cancel flag resets itself at the start of the next turn.
     install_shutdown_signals(&agent);
 
-    loop {
-        iteration += 1;
-        if !config.continuous
-            && iteration
-                > max_iterations
-                    .saturating_add(gate_iterations)
-                    .saturating_add(review_iterations)
-        {
-            break;
-        }
-
-        // The wall clock, at the cycle boundary. The agent enforces it between
-        // steps, which means a run whose deadline passes during a pause, a
-        // backoff, or a long-running final tool call would otherwise start a
-        // whole new cycle before noticing.
-        if deadline_passed(deadline, Instant::now()) {
-            final_reason = DoneReason::TimeLimit;
-            break;
-        }
-
-        // A signal that arrived during the last cycle, or in the gap since it
-        // ended. Checked here as well as through the cancel handle because a
-        // signal landing between cycles has no turn to interrupt.
-        if shutdown_requested() {
-            if text_mode {
-                spinner.println("[signalled: stopping after the current cycle]");
-            }
-            final_reason = DoneReason::Stopped;
-            break;
-        }
-
-        // Operator control at the cycle boundary — all three commands, not
-        // just `stop`. `pause` and `skip` are handled inside a turn, between
-        // steps; written into the gap between cycles they used to be read by
-        // nothing and cleared by the next turn's first step.
-        let gate = match read_loop_control(&project_root) {
-            Some(LoopControl::Stop) => CycleGate::Stop,
-            Some(LoopControl::Pause) => {
-                if text_mode {
-                    spinner.println(
-                        "[held by .wizard/loop-control: write `resume` or remove the file]",
-                    );
-                }
-                stamp(
-                    mission_state.as_mut(),
-                    &project_root,
-                    "held by operator pause (.wizard/loop-control)",
-                );
-                await_release(&project_root, deadline, PAUSE_TICK, &SHUTDOWN).await
-            }
-            Some(LoopControl::Skip) => {
-                clear_loop_control(&project_root);
-                CycleGate::Skip
-            }
-            None => CycleGate::Proceed,
-        };
-        match gate {
-            CycleGate::Proceed => {}
-            CycleGate::Stop => {
-                clear_loop_control(&project_root);
-                final_reason = DoneReason::Stopped;
-                break;
-            }
-            CycleGate::Deadline => {
-                final_reason = DoneReason::TimeLimit;
-                break;
-            }
-            CycleGate::Skip => {
-                input = format!("{SKIP_AT_CYCLE_BOUNDARY}\n\n{input}");
-            }
-        }
-        if config.continuous {
-            if text_mode {
-                spinner.println(&format!("\n=== cycle {iteration} ==="));
-            }
-            // `plan_each_cycle = true`: every cycle starts by planning again
-            // (the previous cycle's exit_plan approval cleared the flag).
-            if config.plan_each_cycle {
-                agent.set_plan_mode(true);
-            }
-        } else if max_iterations > 1 && text_mode {
-            spinner.println(&format!("\n=== iteration {iteration}/{max_iterations} ==="));
-        }
-
-        // Fresh verb per turn (same mechanism as the TUI's busy spinner), so
-        // one turn reads as one activity. Structured formats never spin.
-        if text_mode {
-            let verb_seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos() as u64)
-                .wrapping_add(u64::from(iteration));
-            spinner.set_verb(config.ui.spinner_verb(verb_seed));
-            spinner.show();
-        }
-
-        // Surface background tasks that finished between cycles (the turn
-        // loop also drains at the top of every step).
-        agent.drain_background(&tx).await;
-
-        // First checkpoint turn of this cycle, for rollback_failed_cycles
-        // (run_turn assigns the next id via begin_turn).
-        let cycle_first_turn = agent.checkpoints().current_turn() + 1;
-        let cycle_stamp = tree_stamp(&project_root);
-        // Images only ride on the first cycle's initial user prompt; later
-        // continuation prompts are pure text.
-        let turn_images = if iteration == 1 {
-            goal_images.clone()
-        } else {
-            Vec::new()
-        };
-        // Set by a failed cycle a perpetual run intends to survive: the prompt
-        // the next cycle opens with, and how long to wait before starting it.
-        let mut recovery: Option<(String, Duration)> = None;
-        let turn_began = Instant::now();
-        match support::run_with_fallback(
-            &mut agent,
-            &input,
-            turn_images,
-            &tx,
-            &mut fallbacks,
-            &trip,
-        )
-        .await
-        {
-            Ok(reason) => {
-                final_reason = reason;
-                match reason {
-                    DoneReason::MaxSteps => {
-                        // The turn spent its step budget, which means it did
-                        // real work and simply ran out of room. Not a failure:
-                        // the streak clears.
-                        failure_streak = 0;
-                        if let Some(mission) = mission_state.as_mut() {
-                            mission.clear_failures();
-                            mission.stamp(format!("cycle {iteration}: step budget reached"));
-                            persist(mission, &project_root);
-                        }
-                        input = CONTINUE_AFTER_MAX_STEPS.to_string();
-                    }
-                    DoneReason::Completed => {
-                        // "Done" is a claim, not evidence. With gates
-                        // configured, the claim has to survive them before the
-                        // loop is allowed to act on it, in continuous mode
-                        // too, where acting on it means recording a completed
-                        // cycle and moving the mission on.
-                        let decision = match gates.as_mut() {
-                            Some(gates) => {
-                                // A signal ends a gate too. Dropping the check
-                                // kills the gate's whole process tree.
-                                let cancel = agent.cancel_handle();
-                                tokio::select! {
-                                    decision = gates.check(deadline, &tx) => decision,
-                                    () = cancel.cancelled() => {
-                                        crate::agent::gates::GateDecision::GiveUp
-                                    }
-                                }
-                            }
-                            None => crate::agent::gates::GateDecision::Finish,
-                        };
-                        match decision {
-                            crate::agent::gates::GateDecision::Retry(prompt) => {
-                                gate_iterations = gate_iterations.saturating_add(1);
-                                stamp(
-                                    mission_state.as_mut(),
-                                    &project_root,
-                                    format!("cycle {iteration}: a quality gate failed"),
-                                );
-                                input = prompt;
-                            }
-                            crate::agent::gates::GateDecision::GiveUp => {
-                                // The gates are still failing and there is no
-                                // budget left to fix them. Reaching a limit is
-                                // not success: the reported reason stays the
-                                // truthful one and the exit code comes from
-                                // the gate verdict (see `gates::exit_code`).
-                                if deadline_passed(deadline, Instant::now()) {
-                                    final_reason = DoneReason::TimeLimit;
-                                } else if shutdown_requested() {
-                                    final_reason = DoneReason::Stopped;
-                                }
-                                break;
-                            }
-                            crate::agent::gates::GateDecision::Finish => {
-                                // Gates, when there are any, say the commands
-                                // the operator named still pass. They cannot
-                                // say the agent did the thing it was asked
-                                // for: nothing runs a gate for "serve this
-                                // repo over HTTP". That is this review's
-                                // question, and it is asked once.
-                                //
-                                // In continuous mode the turn ending is not a
-                                // claim the mission is finished, so both
-                                // verifiers judge what the turn reported
-                                // instead of the whole mission.
-                                let report =
-                                    critic::last_reply(agent.history()).unwrap_or_default();
-                                let claim =
-                                    critic::Claim::for_run(config.continuous, &goal, &report);
-                                let failed_at = review_failed.as_ref().map(|(at, _)| *at);
-                                let rework = if let Some(failed_at) = failed_at {
-                                    // The rework a failed review asked for is
-                                    // over. "Fixed" is the claim that already
-                                    // failed once, so the machine is read once
-                                    // more when the turn changed anything, and
-                                    // that verdict is final. An unchanged tree
-                                    // has its answer already.
-                                    if critic::plan_review(
-                                        review_on,
-                                        &report,
-                                        agent.effects().saturating_sub(failed_at),
-                                        0,
-                                        secs_left(deadline),
-                                    )
-                                    .is_ok()
-                                    {
-                                        match run_completion_review(
-                                            &agent,
-                                            claim,
-                                            critic::REVIEW_MAX_ROUNDS + 1,
-                                            secs_left(deadline).map(Duration::from_secs),
-                                            &tx,
-                                        )
-                                        .await
-                                        {
-                                            Reviewed::Pass => review_failed = None,
-                                            Reviewed::Fail { why, .. } => {
-                                                review_failed = Some((agent.effects(), why));
-                                            }
-                                            Reviewed::NotRun => {}
-                                        }
-                                    }
-                                    None
-                                } else {
-                                    match critic::plan_review(
-                                        review_on,
-                                        &report,
-                                        agent.effects().saturating_sub(effects_mark),
-                                        review_rounds,
-                                        secs_left(deadline),
-                                    ) {
-                                        Err(skip)
-                                            if skip != critic::ReviewSkip::Unverified
-                                                && critic::plan_self_check(
-                                                    self_check_on,
-                                                    agent.effects().saturating_sub(effects_mark),
-                                                    review_rounds,
-                                                    turn_began.elapsed().as_secs(),
-                                                ) =>
-                                        {
-                                            review_rounds = review_rounds.saturating_add(1);
-                                            Some(critic::SELF_CHECK_PROMPT.to_string())
-                                        }
-                                        Err(skip) => {
-                                            tracing::debug!(
-                                                "completion review skipped: {}",
-                                                skip.summary()
-                                            );
-                                            None
-                                        }
-                                        Ok(()) => {
-                                            review_rounds = review_rounds.saturating_add(1);
-                                            stamp(
-                                                mission_state.as_mut(),
-                                                &project_root,
-                                                format!("cycle {iteration}: reviewing the claim"),
-                                            );
-                                            match run_completion_review(
-                                                &agent,
-                                                claim,
-                                                review_rounds,
-                                                secs_left(deadline).map(Duration::from_secs),
-                                                &tx,
-                                            )
-                                            .await
-                                            {
-                                                Reviewed::Fail { why, rework } => {
-                                                    if !config.continuous {
-                                                        review_failed =
-                                                            Some((agent.effects(), why));
-                                                    }
-                                                    rework
-                                                }
-                                                Reviewed::Pass | Reviewed::NotRun => None,
-                                            }
-                                        }
-                                    }
-                                };
-                                if let Some(prompt) = rework {
-                                    review_iterations = review_iterations.saturating_add(1);
-                                    stamp(
-                                        mission_state.as_mut(),
-                                        &project_root,
-                                        format!("cycle {iteration}: the review sent it back"),
-                                    );
-                                    input = prompt;
-                                } else if config.continuous {
-                                    // "Done" survived the gates; now it must
-                                    // survive an INDEPENDENT critic before the
-                                    // cycle is allowed to land. A goal loop that
-                                    // trusts the builder's own verdict is
-                                    // grading its own homework — the critic is
-                                    // a fresh subagent that never saw this turn.
-                                    stamp(
-                                        mission_state.as_mut(),
-                                        &project_root,
-                                        format!(
-                                            "cycle {iteration}: verifying with an independent critic"
-                                        ),
-                                    );
-                                    match agent.critique_goal(claim).await {
-                                        Ok(verdict) => {
-                                            if text_mode {
-                                                spinner.println(&format!(
-                                                    "[critic: {}]",
-                                                    verdict.summary()
-                                                ));
-                                            }
-                                            match critic::plan_after_verdict(claim, &verdict) {
-                                                critic::CriticAction::Accept => {
-                                                    // Verified done: record the
-                                                    // cycle and self-direct the
-                                                    // next action. Idle backoff
-                                                    // waits if git did not move.
-                                                    failure_streak = 0;
-                                                    // This claim is settled, so
-                                                    // the next cycle gets its
-                                                    // own review and is judged
-                                                    // on its own work.
-                                                    review_rounds = 0;
-                                                    effects_mark = agent.effects();
-                                                    let cycles = match mission_state.as_mut() {
-                                                        Some(mission) => {
-                                                            mission.record_cycle(Some(
-                                                                "cycle done: critic returned ACHIEVED"
-                                                                    .to_string(),
-                                                            ));
-                                                            mission.stamp(format!(
-                                                                "cycle {iteration}: completed \
-                                                                 (critic ACHIEVED)"
-                                                            ));
-                                                            persist(mission, &project_root);
-                                                            mission.cycles
-                                                        }
-                                                        // Unreachable while
-                                                        // `continuous` implies a
-                                                        // mission, but a missing
-                                                        // one must not leave
-                                                        // `input` unchanged and
-                                                        // re-issue the goal
-                                                        // verbatim forever.
-                                                        None => u64::from(iteration),
-                                                    };
-                                                    input = continuation_prompt(&goal, cycles);
-                                                }
-                                                critic::CriticAction::Rework(prompt) => {
-                                                    // Not done. The cycle does
-                                                    // not land; the builder gets
-                                                    // the one gap and tries
-                                                    // again. Not a failure
-                                                    // either — the streak that
-                                                    // trips the breaker is for
-                                                    // errors, not honest rework.
-                                                    stamp(
-                                                        mission_state.as_mut(),
-                                                        &project_root,
-                                                        format!(
-                                                            "cycle {iteration}: critic sent it \
-                                                             back — {}",
-                                                            verdict.summary()
-                                                        ),
-                                                    );
-                                                    input = prompt;
-                                                }
-                                            }
-                                        }
-                                        Err(err) => {
-                                            // A critic that could not run is not
-                                            // a pass. Fail the cycle so the
-                                            // backoff and breaker apply, rather
-                                            // than landing unverified work.
-                                            failure_streak += 1;
-                                            recovery = record_failed_cycle(
-                                                &config,
-                                                mission_state.as_mut(),
-                                                &project_root,
-                                                &goal,
-                                                failure_streak,
-                                                "the goal critic could not run",
-                                                &format!("{err:#}"),
-                                                0,
-                                            );
-                                            if recovery.is_none() {
-                                                run_error = Some(err.context(format!(
-                                                    "continuous run gave up after \
-                                                     {failure_streak} consecutive failed cycles"
-                                                )));
-                                                break;
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    DoneReason::Stopped | DoneReason::TimeLimit => {
-                        break;
-                    }
-                    DoneReason::CircuitBreaker => {
-                        rollback_failed_cycle(
-                            &config,
-                            &agent,
-                            mission_state.as_mut(),
-                            &project_root,
-                            cycle_first_turn,
-                            "circuit breaker",
-                            text_mode.then_some(&*spinner),
-                        );
-                        if !config.continuous {
-                            break;
-                        }
-                        // The breaker is self-healing by construction: it
-                        // refuses calls for a cooldown and then admits one
-                        // recovery probe. Ending a perpetual run on it turned
-                        // a designed-in thirty-second outage into a permanent
-                        // one, and contradicted what `docs/modes.md` promised.
-                        //
-                        failure_streak += 1;
-                        let detail = "the circuit breaker opened — the provider failed \
-                                      repeatedly, or one tool failed the same way over and over";
-                        recovery = record_failed_cycle(
-                            &config,
-                            mission_state.as_mut(),
-                            &project_root,
-                            &goal,
-                            failure_streak,
-                            "a tripped circuit breaker",
-                            detail,
-                            BREAKER_COOLDOWN_SECS,
-                        );
-                        if recovery.is_none() {
-                            final_reason = DoneReason::CircuitBreaker;
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                rollback_failed_cycle(
-                    &config,
-                    &agent,
-                    mission_state.as_mut(),
-                    &project_root,
-                    cycle_first_turn,
-                    "hard error",
-                    text_mode.then_some(&*spinner),
-                );
-                if !config.continuous {
-                    run_error = Some(err);
-                    break;
-                }
-                // A perpetual run outlives its own errors. One malformed tool
-                // call or one unreadable path is a failed cycle, not the end
-                // of a mission that was asked to run forever; only a streak of
-                // them with nothing landing in between is evidence the setup
-                // itself is broken.
-                failure_streak += 1;
-                let detail = format!("{err:#}");
-                recovery = record_failed_cycle(
-                    &config,
-                    mission_state.as_mut(),
-                    &project_root,
-                    &goal,
-                    failure_streak,
-                    "a hard error",
-                    &detail,
-                    0,
-                );
-                if recovery.is_none() {
-                    run_error = Some(err.context(format!(
-                        "continuous run gave up after {failure_streak} consecutive failed cycles"
-                    )));
-                    break;
-                }
-            }
-        }
-
-        // A failed cycle a perpetual run intends to survive: say so, wait, and
-        // open the next cycle with a prompt that names what went wrong.
-        if let Some((next_input, wait)) = recovery {
-            if text_mode {
-                spinner.println(&format!(
-                    "[cycle {iteration} failed ({failure_streak} in a row); retrying in {}s]",
-                    wait.as_secs()
-                ));
-            }
-            stamp(
-                mission_state.as_mut(),
-                &project_root,
-                format!(
-                    "cycle {iteration}: backing off {}s after a failed cycle",
-                    wait.as_secs()
-                ),
-            );
-            match wait_awake(&project_root, wait, deadline, WAIT_TICK, &SHUTDOWN).await {
-                Wake::Elapsed => {}
-                Wake::Stop => {
-                    clear_loop_control(&project_root);
-                    final_reason = DoneReason::Stopped;
-                    break;
-                }
-                Wake::Deadline => {
-                    final_reason = DoneReason::TimeLimit;
-                    break;
-                }
-            }
-            input = next_input;
-            continue;
-        }
-
-        // After the turn, react to self-evolution markers: a deep rebuild
-        // (`evolve-reexec`) or a tier-1 extension (`evolve-reload`) both mean
-        // the running image is stale, so we re-exec to reload everything.
-        // Only meaningful in continuous mode, where the persisted mission lets
-        // the relaunched process resume without a `-p` goal; a one-shot run
-        // just finishes and the next launch picks up the new binary.
-        let reexec = mission::reexec_marker(&project_root);
-        let reload = mission::reload_marker(&project_root);
-        if config.continuous && (reexec.exists() || reload.exists()) {
-            if let Some(mission) = mission_state.as_mut() {
-                mission.stamp(format!("cycle {iteration}: re-exec after self-evolve"));
-                persist(mission, &project_root);
-            }
-            let _ = std::fs::remove_file(&reexec);
-            let _ = std::fs::remove_file(&reload);
-            reexec_after = true;
-            break;
-        }
-
-        // The pause below comes before another cycle. After the last one it
-        // only held the exit, a minute for a run that hit `--max-turns`.
-        if !config.continuous
-            && iteration
-                >= max_iterations
-                    .saturating_add(gate_iterations)
-                    .saturating_add(review_iterations)
-        {
-            break;
-        }
-
-        let after_stamp = tree_stamp(&project_root);
-        let (wait_secs, new_idle) = cycle_wait_secs(
-            cycle_stamp.as_ref(),
-            after_stamp.as_ref(),
-            idle_streak,
-            config.cycle_pause_secs,
-            config.idle_backoff_secs,
-            config.idle_backoff_max_secs,
-        );
-        idle_streak = new_idle;
-        if wait_secs > 0 {
-            if text_mode {
-                spinner.println(&format!("[nothing changed; waiting {wait_secs}s]"));
-            }
-            stamp(
-                mission_state.as_mut(),
-                &project_root,
-                format!("cycle {iteration}: idle pause ({wait_secs}s)"),
-            );
-            match wait_awake(
-                &project_root,
-                Duration::from_secs(wait_secs),
-                deadline,
-                WAIT_TICK,
-                &SHUTDOWN,
-            )
-            .await
-            {
-                Wake::Elapsed => {}
-                Wake::Stop => {
-                    clear_loop_control(&project_root);
-                    final_reason = DoneReason::Stopped;
-                    break;
-                }
-                Wake::Deadline => {
-                    final_reason = DoneReason::TimeLimit;
-                    break;
-                }
-            }
-        }
-    }
+    let mut run = Run {
+        agent,
+        config,
+        project_root,
+        goal,
+        goal_images,
+        tx,
+        spinner,
+        text_mode,
+        gates,
+        deadline,
+        mission_state,
+        input,
+        final_reason,
+        run_error,
+        reexec_after,
+        iteration,
+        max_iterations,
+        gate_iterations,
+        review_on,
+        review_iterations,
+        self_check_on,
+        review_rounds,
+        review_failed,
+        effects_mark,
+        failure_streak,
+        idle_streak,
+        fallbacks,
+        trip,
+    };
+    while run.cycle().await == Flow::Next {}
+    let Run {
+        mut agent,
+        config,
+        project_root,
+        tx,
+        spinner,
+        text_mode,
+        gates,
+        deadline,
+        mut mission_state,
+        mut final_reason,
+        run_error,
+        reexec_after,
+        review_failed,
+        ..
+    } = run;
 
     // The run is over and the process is about to be. What it left running in
     // the background goes first, and is waited for: the exit used to win that

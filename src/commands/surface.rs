@@ -89,6 +89,7 @@ pub enum Surface {
 
 impl Surface {
     /// Every surface, for the tests that hold each one to the whole table.
+    #[cfg(test)]
     pub const ALL: &'static [Surface] =
         &[Surface::Tui, Surface::Gui, Surface::Gateway, Surface::Acp];
 }

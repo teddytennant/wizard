@@ -44,8 +44,8 @@ pub fn run_full_blocking(print: bool) -> Result<Option<Config>> {
     // chosen skin's: the interface question is one of the questions it asks,
     // and a wizard that restyled itself halfway through would make the answer
     // look like it had already taken effect for the whole session.
-    let skin_warning = crate::tui::skin::init(None);
-    let theme_warning = theme::init(crate::tui::skin::active().companion_theme());
+    let (skin, skin_warning) = crate::tui::skin::init(None);
+    let theme_warning = theme::init(skin.companion_theme());
     let mut terminal = setup_terminal()?;
     let outcome = collect_full_answers(&mut terminal);
     restore_terminal_best_effort();

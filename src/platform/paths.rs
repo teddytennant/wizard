@@ -42,21 +42,6 @@ pub fn state_dir() -> Result<PathBuf> {
     Config::wizard_dir()
 }
 
-/// Where `config.toml` and its neighbours live. The same directory as
-/// [`state_dir`] on Unix; `%APPDATA%\wizard` once Windows lands.
-pub fn config_dir() -> Result<PathBuf> {
-    state_dir()
-}
-
-/// Where re-fetchable downloads live (GGUF models, the llama.cpp build, the
-/// unpacked release tarball). The same directory as [`state_dir`] on Unix;
-/// `%LOCALAPPDATA%\wizard` once Windows lands, which is the half of the
-/// profile that does not roam, and a 4 GB model must never follow a user onto
-/// another machine.
-pub fn cache_dir() -> Result<PathBuf> {
-    state_dir()
-}
-
 /// `~/.wizard/logs`: debug traces and session JSONLs.
 pub fn logs_dir() -> Result<PathBuf> {
     Config::logs_dir()
@@ -112,6 +97,7 @@ pub fn staging_dir(purpose: &str) -> Result<PathBuf> {
 /// creating a symlink on Windows needs Developer Mode or
 /// `SeCreateSymbolicLinkPrivilege`, so "the API worked and the link is there"
 /// is not a thing that platform guarantees the way this one does.
+#[cfg(test)]
 pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -187,12 +173,7 @@ mod tests {
 
     #[test]
     fn every_purpose_resolves_under_one_state_root() {
-        // The Unix promise: one tree, so an install that predates the split
-        // keeps finding its state. The functions are distinct because Windows
-        // splits them, not because Unix does.
         let state = state_dir().expect("state dir");
-        assert_eq!(config_dir().expect("config dir"), state);
-        assert_eq!(cache_dir().expect("cache dir"), state);
         assert_eq!(logs_dir().expect("logs dir"), state.join("logs"));
         assert!(state.is_absolute(), "{} must be absolute", state.display());
     }

@@ -181,6 +181,7 @@ impl Triggers {
         })
     }
 
+    #[cfg(test)]
     pub fn at(dir: impl Into<PathBuf>, schedule: impl Into<PathBuf>, runner: Runner) -> Self {
         Self {
             dir: dir.into(),
@@ -189,6 +190,7 @@ impl Triggers {
         }
     }
 
+    #[cfg(test)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }

@@ -22,7 +22,7 @@
 //! inode guards nothing: the next process opens the new inode and takes a lock
 //! nobody else is holding.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How often [`exclusive`] retries while it waits.
@@ -50,21 +50,13 @@ pub struct Guard {
     /// Held for its side effect. The lock lives on the open file description,
     /// so this field being unread is the point: it must not be dropped early.
     _file: std::fs::File,
-    /// Only for diagnostics; the lock is not identified by its path.
-    path: PathBuf,
-}
-
-impl Guard {
-    /// The file the lock is held on, for an error message that has to name it.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 /// Take the lock named by `path` if it is free right now, without waiting.
 ///
 /// `None` covers both "somebody else holds it" and "this platform cannot take
 /// it"; a caller that needs to tell those apart reads [`SUPPORTED`].
+#[cfg(test)]
 pub fn try_exclusive(path: &Path) -> Option<Guard> {
     if !SUPPORTED {
         return None;
@@ -73,10 +65,7 @@ pub fn try_exclusive(path: &Path) -> Option<Guard> {
     if !take(&file) {
         return None;
     }
-    Some(Guard {
-        _file: file,
-        path: path.to_path_buf(),
-    })
+    Some(Guard { _file: file })
 }
 
 /// Take the lock named by `path`, waiting up to `wait` for whoever holds it.
@@ -94,10 +83,7 @@ pub fn exclusive(path: &Path, wait: Duration) -> Option<Guard> {
     let deadline = Instant::now() + wait;
     loop {
         if take(&file) {
-            return Some(Guard {
-                _file: file,
-                path: path.to_path_buf(),
-            });
+            return Some(Guard { _file: file });
         }
         if Instant::now() >= deadline {
             tracing::warn!(
@@ -165,7 +151,6 @@ mod tests {
         let path = tmp.path().join("store.lock");
 
         let held = exclusive(&path, Duration::ZERO).expect("take the lock");
-        assert_eq!(held.path(), path);
         assert!(
             try_exclusive(&path).is_none(),
             "a second holder must not get a lock the first one has"

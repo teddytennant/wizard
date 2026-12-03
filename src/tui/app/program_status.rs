@@ -232,7 +232,13 @@ impl Reporter {
     /// Bring the terminal up to date with `app`. Writes nothing when nothing
     /// changed, which is every frame but a handful.
     pub(super) fn sync(&mut self, app: &App, out: &mut impl Write) {
-        let now = (ARMED.load(Ordering::Relaxed), title(app), self.report(app));
+        self.sync_at(ARMED.load(Ordering::Relaxed), app, out);
+    }
+
+    /// [`Reporter::sync`] under a given setup count, so a test does not read
+    /// [`ARMED`], which any other test that sets a terminal up bumps.
+    fn sync_at(&mut self, armed: u64, app: &App, out: &mut impl Write) {
+        let now = (armed, title(app), self.report(app));
         if self.sent.as_ref() == Some(&now) {
             return;
         }
@@ -257,9 +263,10 @@ mod tests {
         }
     }
 
-    fn synced(reporter: &mut Reporter, app: &App) -> String {
+    /// One sync under setup count `armed`.
+    fn synced(reporter: &mut Reporter, armed: u64, app: &App) -> String {
         let mut out = Vec::new();
-        reporter.sync(app, &mut out);
+        reporter.sync_at(armed, app, &mut out);
         String::from_utf8(out).unwrap()
     }
 
@@ -320,34 +327,36 @@ mod tests {
         let mut app = App::new(crate::config::Config::default());
         let mut reporter = reporter();
 
-        let first = synced(&mut reporter, &app);
+        let first = synced(&mut reporter, 0, &app);
         assert!(first.starts_with("\x1b]2;Wizard\x1b\\"), "{first:?}");
         assert!(first.contains("state=idle:app=wizard\x1b\\"), "{first:?}");
         assert_eq!(
-            synced(&mut reporter, &app),
+            synced(&mut reporter, 0, &app),
             "",
             "an unchanged frame writes nothing"
         );
 
         app.status.busy = true;
-        assert!(synced(&mut reporter, &app).contains("state=working:app=wizard:msg="));
+        assert!(synced(&mut reporter, 0, &app).contains("state=working:app=wizard:msg="));
 
         app.status.busy = false;
-        assert!(synced(&mut reporter, &app).contains("state=done:app=wizard\x1b\\"));
+        assert!(synced(&mut reporter, 0, &app).contains("state=done:app=wizard\x1b\\"));
     }
 
     #[test]
     fn a_torn_down_terminal_is_told_again() {
         let app = App::new(crate::config::Config::default());
         let mut reporter = reporter();
-        assert!(!synced(&mut reporter, &app).is_empty());
+        assert!(!synced(&mut reporter, 0, &app).is_empty());
 
         // An editor suspension: the report is cleared and the title popped,
-        // then the terminal is set up again.
+        // then the terminal is set up again, which counts as another setup.
+        let before = ARMED.load(Ordering::Relaxed);
         let mut out = Vec::new();
         disarmed(&mut out);
         armed(&mut out);
-        assert!(synced(&mut reporter, &app).contains("state=idle"));
+        assert!(ARMED.load(Ordering::Relaxed) > before);
+        assert!(synced(&mut reporter, 1, &app).contains("state=idle"));
     }
 
     #[test]
@@ -357,6 +366,6 @@ mod tests {
             supported: false,
             ..reporter()
         };
-        assert_eq!(synced(&mut reporter, &app), "\x1b]2;Wizard\x1b\\");
+        assert_eq!(synced(&mut reporter, 0, &app), "\x1b]2;Wizard\x1b\\");
     }
 }

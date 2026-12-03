@@ -277,6 +277,19 @@ async fn workflow_runs_a_child_once_and_children_cannot_nest() {
     assert_eq!(engine.calls(), 1);
 }
 
+/// Wait until the script has handed `mock` its first agent call, which is the
+/// point at which it is running. A fixed sleep guessed at that, and lost the
+/// guess when the box was busy.
+async fn script_is_running(mock: &Mock) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while mock.seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the script reached its first agent call");
+}
+
 // Multi-threaded: a spinning script holds its thread, and the stop has to come
 // from another one, as it does in a session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -296,23 +309,27 @@ async fn a_stop_ends_a_script_waiting_on_an_agent_and_one_that_spins() {
             .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    script_is_running(&mock).await;
     cancel.cancel();
-    let out = tokio::time::timeout(Duration::from_secs(3), task)
+    let out = tokio::time::timeout(Duration::from_secs(60), task)
         .await
         .expect("stopped")
         .unwrap();
     assert_eq!(out.unwrap_err(), "Workflow aborted");
 
-    let engine = engine_with(Arc::new(Mock::default()));
+    let mock = Arc::new(Mock::default());
+    let engine = engine_with(Arc::clone(&mock));
     let cancel = Arc::clone(&engine.cancel);
     let spin = tokio::spawn({
         let engine = Arc::clone(&engine);
-        async move { run(engine, no_children(), "while (true) {}", &Value::Null).await }
+        async move {
+            let body = "await agent('go'); while (true) {}";
+            run(engine, no_children(), body, &Value::Null).await
+        }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    script_is_running(&mock).await;
     cancel.cancel();
-    let out = tokio::time::timeout(Duration::from_secs(3), spin)
+    let out = tokio::time::timeout(Duration::from_secs(60), spin)
         .await
         .expect("stopped")
         .unwrap();

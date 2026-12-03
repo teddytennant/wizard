@@ -453,6 +453,7 @@ pub fn is_protected(path: &Path) -> Result<bool> {
 /// and under a hostile umask an unpinned open produces 0400, which passes
 /// "protected" and is a file Wizard can no longer rewrite. Checking the
 /// stronger claim is the only way that regression is visible.
+#[cfg(test)]
 pub fn is_private_file(path: &Path) -> Result<bool> {
     let meta = std::fs::metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
     #[cfg(unix)]
@@ -470,6 +471,7 @@ pub fn is_private_file(path: &Path) -> Result<bool> {
 /// [`is_private_file`] for a directory: exactly the protection
 /// [`create_private_dir`] produces, not merely one with no group or other
 /// bits.
+#[cfg(test)]
 pub fn is_private_dir(dir: &Path) -> Result<bool> {
     let meta = std::fs::metadata(dir).with_context(|| format!("inspecting {}", dir.display()))?;
     #[cfg(unix)]
