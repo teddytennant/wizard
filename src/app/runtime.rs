@@ -1321,6 +1321,15 @@ pub async fn run_tui(
 
     drop(_guard);
     restore_terminal_best_effort();
+    // The alternate screen took the conversation with it. Leave the one line
+    // that says how to get it back, unless a look is about to take over.
+    let talked = app
+        .transcript
+        .iter()
+        .any(|item| matches!(item, crate::transcript::TranscriptItem::User { .. }));
+    if talked && app.look.is_none() {
+        println!("wizard --resume continues this conversation");
+    }
     let handoff = agent_slot.as_ref().map(|agent| Handoff {
         session: Some(agent.session().id.clone()),
         provider: app.config.active().name,
