@@ -1,12 +1,14 @@
 # Plugins
 
-Every model backend, `wizard acp`, `wizard fleet`, the gateway, MCP, the mesh,
-the web tools and the `git`, `publish` and `json` tools are kernel plugins. A
-kernel plugin is either an in-tree Rust module under `src/ext/plugins/` compiled in
-behind a cargo feature, or a script (a LuaJIT `plugin.lua` or a QuickJS
-`plugin.js`) bundled in the binary or loaded from `~/.wizard/plugins/<name>/`.
-All of them register through the same `ctx` API and core names none of them, so
-any one can be left out of a build.
+Every model backend, MCP, the mesh's session tee, the web tools and the `git`,
+`publish` and `json` tools are kernel plugins. A kernel plugin is either a Rust
+module compiled in behind a cargo feature (`src/llm/providers/`,
+`src/services/`, `src/tools/web.rs`, `src/ext/mcp/protocol/`), or a script (a
+LuaJIT `plugin.lua` or a QuickJS `plugin.js`) bundled in the binary or loaded
+from `~/.wizard/plugins/<name>/`. They register through the same `ctx` API, so
+any one can be left out of a build. `wizard acp`, `fleet`, `gateway`,
+`mcp-serve` and `peers` call their module directly; on a build without it they
+say which feature to add.
 
 Unrelated: `wizard plugins` installs Pi packages ([pi-plugins.md](pi-plugins.md)),
 and `wizard plugin` manages Claude-format plugins, as `claude plugin` does.
