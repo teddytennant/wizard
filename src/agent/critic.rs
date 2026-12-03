@@ -649,18 +649,21 @@ No praise, no summary of the agent's work, no advice beyond what is wrong. \
 Absence of evidence is FAIL: if you could not check a deliverable at all, that \
 is FAIL, and say what stopped you.";
 
-/// The review subagent's definition.
-///
-/// `tool_scope` is left open and the narrowing happens at spawn time
-/// ([`crate::agent::subagent::RunScope::Inspect`]), so the reviewer keeps every
-/// inspection tool this install has while having none that writes a file.
+/// What the reviewer needs to check a machine: look at files and run the
+/// request's own check. Every other inspection tool (web search, memory,
+/// manuals, task and subagent status) cost each review call their schemas,
+/// 42 tools and 10 to 12k tokens of prompt, for checks that never used them.
+const REVIEW_TOOLS: [&str; 4] = ["read_file", "list_files", "search_files", "execute"];
+
+/// The review subagent's definition. The spawn narrows it further to tools
+/// that write nothing ([`crate::agent::subagent::RunScope::Inspect`]).
 pub fn review_config() -> SubagentConfig {
     SubagentConfig {
         name: "completion-review".to_string(),
         description: "Independent review of a finished autonomous run: checks the request was \
                       actually satisfied and returns PASS or FAIL."
             .to_string(),
-        tool_scope: None,
+        tool_scope: Some(REVIEW_TOOLS.iter().map(|name| name.to_string()).collect()),
         system_prompt: REVIEW_SYSTEM_PROMPT.to_string(),
         max_steps: StepBudget::new(REVIEW_MAX_STEPS),
     }
