@@ -126,12 +126,7 @@ wizard gateway uninstall   # stop, disable, remove the unit
 
 After `wizard update`, restart the service so it picks up the new binary. See [Services](services.md#after-replacing-the-binary).
 
-Two things worth knowing up front, both covered in full by [Services](services.md):
-
-- **The bot token.** A service inherits no environment, so a token that only exists as `export WIZARD_TELEGRAM_TOKEN=…` in your shell would never reach it. `install` copies it into `~/.wizard/credentials.toml` (mode 0600) and says so; it is never written into the unit, which is world-readable.
-- **Lingering.** On Linux a user service stops when you log out unless lingering is on. `install` checks and prints the exact `sudo loginctl enable-linger <you>` to run.
-
-On Termux and on Linux without systemd, the service verbs refuse (every one of them, not just `install`) and name what to use instead (`termux-services`/runit, or your own supervisor) rather than writing a unit nothing will read. See [Services](services.md). `wizard gateway setup` still works there: it writes no unit and asks no supervisor anything.
+`install` copies a bot token that only lives in your shell's environment into `~/.wizard/credentials.toml` (mode 0600), never into the unit, and on Linux prints the `loginctl enable-linger` command if the service would stop when you log out. On Termux and on Linux without systemd the service verbs refuse and name what to use instead. [Services](services.md) has the details for every platform.
 
 `install` also refuses outright when it can find no bot token at all, and warns when `allowed_chat_ids` is empty, rather than installing a service that would crash-loop or answer nobody. Run `wizard gateway setup` first and neither applies.
 
