@@ -22,7 +22,7 @@ args = ["-y", "@playwright/mcp@latest"]
 
 This is the same browser recipe from [WIZARD.md §2](../WIZARD.md), shipped ready instead of acquired via `/evolve`. When Wizard starts (or after `/reload`), the server's navigate / click / type / snapshot tools merge into the registry, and the agent can read pages, fill forms, and do computer-use style tasks.
 
-It requires **Node and `npx`** on your PATH. If Node is missing, the server fails to start, is skipped, and the rest of Wizard works normally; install Node, then `/reload`. The warning goes to the log file (`~/.wizard/logs/`), not the screen, so a browser that quietly is not there looks the same as one you never configured — `wizard doctor` reports MCP servers that did not connect.
+It requires **Node and `npx`** on your PATH. If Node is missing, the server fails to start, is skipped, and the rest of Wizard works normally; install Node, then `/reload`. The warning goes to the log file (`~/.wizard/logs/`), not the screen, so a browser that quietly is not there looks the same as one you never configured; `wizard doctor` reports MCP servers that did not connect.
 
 ## A roster of subagents
 
@@ -46,7 +46,7 @@ These are plain TOML files. Edit them, add your own, or delete the ones you don'
 
 ## Where it lives in the repo
 
-The canonical source for these files is the repo's [`loadout/`](../loadout) directory (`loadout/mcp.toml`, `loadout/subagents/*.toml`). `install.sh` embeds copies so the one-liner works without a repo checkout. They are identical, and a test asserts it: `install_sh_ships_the_same_subagents_as_the_loadout` reads all four TOMLs and fails if a heredoc has drifted from its file. They had drifted once — the repo's `documenter.toml` carried a `Voice:` block the installer's did not — which is why the test exists. `loadout/` is the source of truth. `loadout/config.toml.template` is a fuller annotated config reference used by external config distributions; the installer writes its own, simpler `config.toml`.
+The canonical source for these files is the repo's [`loadout/`](../loadout) directory (`loadout/mcp.toml`, `loadout/subagents/*.toml`). `install.sh` embeds copies so the one-liner works without a repo checkout. They are identical, and a test asserts it: `install_sh_ships_the_same_subagents_as_the_loadout` reads all four TOMLs and fails if a heredoc has drifted from its file. They had drifted once: the repo's `documenter.toml` carried a `Voice:` block the installer's did not, which is why the test exists. `loadout/` is the source of truth. `loadout/config.toml.template` is a fuller annotated config reference used by external config distributions; the installer writes its own, simpler `config.toml`.
 
 ## See also
 

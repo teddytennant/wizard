@@ -88,7 +88,7 @@ sweet spot).
 ## Cost
 
 Fusion is expensive: each *step* makes `panel × (1 + rounds)` advisory calls plus
-one synthesis call, so a turn that calls N tools pays that N times — several
+one synthesis call, so a turn that calls N tools pays that N times, several
 times the tokens of a single-model turn, and more on agentic work. While it is
 on, the status bar shows the fusion label (e.g. `fusion: claude+openrouter ×1`)
 in a loud accent style, so it's never left running unnoticed. Toggling fusion,

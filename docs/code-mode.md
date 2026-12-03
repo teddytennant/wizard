@@ -36,7 +36,7 @@ point.
 
 ## The Lua a program gets
 
-The interpreter is the one already in the binary — the same LuaJIT that runs
+The interpreter is the one already in the binary, the same LuaJIT that runs
 scripted tools under `~/.wizard/tools/`. There is nothing to install.
 
 - `tool.<name>{...}` dispatches a Wizard tool. `tool.read_file{path="x"}`.
@@ -75,7 +75,7 @@ functions and loaded data are gone. A second call starts from nothing.
 
 This is a decision, not a limitation waiting to be lifted. A persistent
 interpreter would be a Lua heap that `/rewind` cannot restore, `/resume` cannot
-replay, `/fork` cannot copy, and compaction cannot summarise — so the model
+replay, `/fork` cannot copy, and compaction cannot summarise, so the model
 would believe things were defined that were not, at five separate points, in the
 one feature Wizard sells as reversible.
 
@@ -149,13 +149,13 @@ coroutine it created is bounded like the main chunk. Two things follow from
 
 - **One allocation can pass the memory ceiling.** `string.rep('x', 6e8)` is a
   single instruction, so the check has no chance to run in the middle of it. The
-  alternative — handing LuaJIT a failing allocator — crashes the process on some
+  alternative, handing LuaJIT a failing allocator, crashes the process on some
   platforms, so it is not used. Build big strings in pieces if you build them
   at all.
 - **Nothing fires inside a C call.** A program parked in `os.execute("sleep
-  99999")` cannot be stopped from inside. The turn is not held hostage by it —
+  99999")` cannot be stopped from inside. The turn is not held hostage by it:
   the host stops waiting a couple of seconds after the budget and reports what
-  the program printed — but the thread runs until its call returns. The
+  the program printed, but the thread runs until its call returns. The
   supported way to run a command from a program is `tool.execute`, which has a
   timeout of its own.
 
@@ -166,7 +166,7 @@ does:
 
 - `pre_tool_use` hooks can rewrite its arguments or veto it. A veto arrives as
   `run_code denied:`. This covers `tool.<name>{...}` and `wizard.call`, which is
-  every *dispatched* call — it is not a filesystem policy: `io.open` and
+  every *dispatched* call; it is not a filesystem policy: `io.open` and
   `wizard.write_file` are raw calls that no hook sees and no checkpoint covers,
   the same as in any scripted tool. `tool.write_file` is the dispatched write.
 - `Edit`-class calls are snapshotted under the parent's current turn, so
@@ -186,11 +186,11 @@ delegate.
 A program is code the model wrote, running in-process, with your privileges and
 the full Lua standard library. `os` and `io` are live. That is the same standing
 a scripted tool you wrote yourself has, and the same standing the `execute` tool
-already gives the model — a program that can call `tool.execute` is not made
+already gives the model; a program that can call `tool.execute` is not made
 safer by taking `os.execute` away from it.
 
 So: what is bounded is time, memory and call count. Capability is not bounded,
-with one exception — `os.exit` is removed, because there is no `tool.exit` and it
+with one exception: `os.exit` is removed, because there is no `tool.exit` and it
 is the only call a program has that ends the host process rather than itself.
 And the bound does not hold inside a C call, as above.
 
@@ -199,5 +199,5 @@ See [SECURITY.md](../SECURITY.md).
 It is also never offered to a model without native tool calling, whatever the
 config says. Those models get their tool roster through a prompt-based JSON
 protocol, and a multi-line Lua program inside a JSON string, emitted by hand by
-a model that already struggles with two-field calls, does not fail loudly — it
+a model that already struggles with two-field calls, does not fail loudly: it
 stalls the turn.

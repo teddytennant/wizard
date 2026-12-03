@@ -50,7 +50,7 @@ Silent until the run ends, then exactly one JSON object on stdout. It carries Cl
 }
 ```
 
-`images` collects, in order, every image the run announced (`generate_image`, an image-carrying tool result, a subagent's), as a reference to where it was written — so a script consuming the summary can pick the files up.
+`images` collects, in order, every image the run announced (`generate_image`, an image-carrying tool result, a subagent's), as a reference to where it was written, so a script consuming the summary can pick the files up.
 
 `permission_denials` lists each tool call that policy refused (a deny rule, a hook's veto, or an ask nobody was there to answer), as Claude Code does: `{"tool_name": "Bash", "tool_use_id": "toolu_...", "tool_input": {...}}`, with the id of the matching `tool_use` block. In the text format such a call shows as `← execute [denied]`.
 
@@ -109,12 +109,12 @@ The process exit code encodes why the run ended:
 |------|---------|
 | 0 | completed (or gracefully stopped via `.wizard/loop-control`) |
 | 1 | hard error (config, provider unreachable, ...) |
-| 2 | step budget exhausted — only when a positive `max_steps` caps the turn |
+| 2 | step budget exhausted: only when a positive `max_steps` caps the turn |
 | 3 | circuit breaker |
 | 4 | `--max-hours` time limit |
 | 5 | a quality gate (`--gate`) was still failing when the run ended, whatever ended it (see [modes.md](modes.md#quality-gates)) |
 
-Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault — a tool that could not be run at all — reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. Exit 0 also covers a user interrupt, not only `.wizard/loop-control`.
+Exit 3 covers three breakers: a sovereign run's same call *faulting* identically 6 times in a row, any one tool failing 8 times in a row, and the provider breaker opening after 8 consecutive transient model-call failures. Only a fault (a tool that could not be run at all) reaches the first one; a tool that ran and reported a non-zero exit or a missing file is diagnostic signal and never trips it, and 3 identical repeats are the nudge to change approach rather than the trip. Exit 0 also covers a user interrupt, not only `.wizard/loop-control`.
 
 So a CI invocation can distinguish "the agent finished" from "the agent gave up":
 
@@ -127,4 +127,4 @@ case $? in
 esac
 ```
 
-A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes — that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.
+A real TUI session and the gateway are unaffected by `--output-format`; they exit 0 on a clean quit. Note that `wizard -p "task"` with no terminal on stdin/stdout falls through to the headless runner, which does honor `--output-format` and these exit codes; that is what makes the format usable from a pipe or a CI job without `--mode sovereign`.

@@ -1,7 +1,7 @@
 # ACP (editor embedding)
 
 Wizard speaks the [Agent Client Protocol](https://agentclientprotocol.com/),
-so ACP editors — **Zed**, **Neovim** (CodeCompanion / avante), **Emacs** — can
+so ACP editors (**Zed**, **Neovim** (CodeCompanion / avante), **Emacs**) can
 drive it as their coding agent. Same agent core as the TUI, and the protocol
 Wizard GUI drives it over;
 the surface is your editor on the other end of a pipe.
@@ -11,7 +11,7 @@ wizard acp
 ```
 
 Runs an ACP agent over stdin/stdout. It loads your `~/.wizard` config (so it
-uses whatever provider and model you've set) but never onboards or opens a TUI —
+uses whatever provider and model you've set) but never onboards or opens a TUI:
 stdin and stdout carry the JSON-RPC protocol. You normally don't run it by hand;
 you point an editor at the command.
 
@@ -32,8 +32,8 @@ The command an editor needs is `wizard acp`. In **Zed** (`settings.json`):
 ```
 
 Then pick **Wizard** from the Agent Panel's new-thread menu. Past Wizard
-conversations for the open project show up in the panel's thread history —
-including ones started in the TUI or another client — and reopening one
+conversations for the open project show up in the panel's thread history,
+including ones started in the TUI or another client, and reopening one
 continues it with its full context.
 
 Neovim and Emacs ACP clients take the same command in their own config. Point
@@ -47,12 +47,12 @@ Per turn, Wizard streams back as it works:
 
 - **Assistant text** and **reasoning** (`agent_message_chunk` /
   `agent_thought_chunk`) as they stream.
-- **Tool calls** (`tool_call` / `tool_call_update`) — every tool shows up in the
+- **Tool calls** (`tool_call` / `tool_call_update`): every tool shows up in the
   editor's tool view with a title and a running → completed/failed status. Five
   kinds are mapped by name: read (`read_file`, `list_files`, `git_status`,
   `git_diff`), edit (`write_file`, `edit_file`, `apply_patch`), search (`search_files`,
   `web_search`, `x_search`), execute (`execute`), fetch (`web_fetch`).
-  Everything else — `memory`, `todo`, `generate_image`, every MCP tool — is
+  Everything else (`memory`, `todo`, `generate_image`, every MCP tool) is
   reported as `other`, which is in practice the most common kind.
 - A **stop reason** when the turn ends: exactly `end_turn`, `cancelled`, or
   `max_turn_requests`. A run that hit `--max-hours` or a circuit breaker also
@@ -70,7 +70,7 @@ Every session advertises five config options in its `session/new` and
 `session/set_config_option`:
 
 - **`model`** (category `model`): every provider in `~/.wizard/config.toml`
-  with the models it can run, as `<provider>/<model>` ids —
+  with the models it can run, as `<provider>/<model>` ids:
   `xai-oauth/grok-4.6`, `chatgpt/gpt-5.6-sol`,
   `openrouter/anthropic/claude-sonnet-5`. A provider's configured model is
   always offered; the rest come from the provider's own model list, fetched in
@@ -79,7 +79,7 @@ Every session advertises five config options in its `session/new` and
   video, speech, and embedding models are left out. With no providers
   configured, the one choice is `local/<model>`.
 - **`thought_level`** (category `thought_level`): `default`, `low`, `medium`,
-  `high`, `xhigh` — the same levels as `/effort`, sent to models that take a
+  `high`, `xhigh`, the same levels as `/effort`, sent to models that take a
   reasoning effort and ignored by the rest.
 - **`wizard_mode`**: `genie`, `sovereign` or `chat`, as `/mode`. `chat` is
   plain conversation with web search and nothing else (see
@@ -172,8 +172,8 @@ that way.
 below), `session/new`, `session/list`, `session/load`,
 `session/set_config_option`, `session/prompt`, `session/cancel`, and the
 `available_commands_update` and `config_option_update` notifications. Everything
-else the crate declares — `session/set_mode`, `session/set_model` (the model is
-a config option instead), session forking, resuming, and deleting — answers
+else the crate declares (`session/set_mode`, `session/set_model` (the model is
+a config option instead), session forking, resuming, and deleting) answers
 "method not found".
 
 An editor on a machine where someone already ran `wizard --login` or the
@@ -198,8 +198,8 @@ session's first prompt. Sessions nothing was said in are left out.
 A session's id is its file under `~/.wizard/sessions`, so `session/load` works
 across restarts of `wizard acp`: it rebuilds the agent over the saved history
 (the same replay `--resume` does), streams the transcript back as
-`session/update`s — user and assistant text, reasoning, and each tool call with
-its result, each marked `_meta.isReplay` — and then answers. `initialize`
+`session/update`s (user and assistant text, reasoning, and each tool call with
+its result, each marked `_meta.isReplay`) and then answers. `initialize`
 advertises this as `loadSession`.
 
 The protocol version is echoed back rather than asserted, so a V1 client
@@ -210,7 +210,7 @@ multi-thread runtime underneath.
 Text prompts only for now (a prompt's non-text blocks are dropped). Not
 surfaced over ACP: image results, todos (except on request, with `/todos`),
 background tasks and subagent runs,
-token-usage updates, and client-delegated file/terminal operations — Wizard
+token-usage updates, and client-delegated file/terminal operations: Wizard
 performs its own I/O rather than routing it through the editor. A plan is not
 sent to the editor either: `exit_plan` is auto-approved and an `interview` is
 declined, the same as any other run with nobody at a prompt. These are additive

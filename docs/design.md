@@ -39,12 +39,12 @@ and glyphs that say something.
 - **Nothing on screen the user did not ask for.** No splash, no pixel
   wordmark, no tagline, no tip row, no idle key hints. The empty state is
   `◆ wizard {version}`, then a small aligned block (model, mode, directory
-  and branch, context), then up to three recent sessions — or, when there
-  are none, up to three starter `❯` rows — then one dim hint
+  and branch, context), then up to three recent sessions (or, when there
+  are none, up to three starter `❯` rows), then one dim hint
   (`type a message`). A startup problem sits under the title. On the first
   run one dim line after the hint says where the config went.
 - **Say what is happening.** A waiting turn is an indicator and a plain word:
-  `thinking`, `writing`, or `running cargo` — the thing actually in flight.
+  `thinking`, `writing`, or `running cargo`, the thing actually in flight.
   Cute verbs (`Conjuring…`) are not the house voice. A custom
   `[ui] spinner_verbs` list is still honored, because that is a setting the
   user wrote down. While text is streaming, the tail is the same dim braille
