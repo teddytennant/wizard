@@ -116,7 +116,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // sandboxed plugin's file helpers to the directory the user actually
     // meant. Nothing here can fail — a plugin that will not load is a warning
     // in the log; see `plugins::boot`.
+    let boot = logging::timing::scope(logging::timing::Kind::Startup, "plugins");
     plugins::boot(cli.cwd.as_deref()).await;
+    drop(boot);
 
     // Top-level flags are not global: the self-contained subcommands below
     // read none of them (only --cwd). Reject the combination loudly instead
@@ -284,6 +286,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         // Same resolution as the TUI path below: an editor session should not
         // keep running a stamped Grok the account has moved past.
         llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+        logging::timing::decide(config.timing);
         return server.run(config).await;
     }
 
@@ -324,6 +327,14 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // parse?", so it too dispatches before the config load and can never
     // trigger onboarding. Exits 0 when no check failed, 1 otherwise; with
     // `--bundle` it also writes the redacted bug-report bundle.
+    if let Some(cli::Command::Doctor {
+        timing: Some(run),
+        json,
+        ..
+    }) = &cli.command
+    {
+        return doctor::run_timing(run.as_deref(), *json);
+    }
     if let Some(bundle) = doctor_request(&cli) {
         if let Some(dir) = &cli.cwd {
             std::env::set_current_dir(dir)?;
@@ -568,10 +579,13 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // An unpinned xAI provider follows the newest flagship. Resolve it before
     // the session is built so the first turn already uses it, and persist the
     // resolved id so a later offline start does not fall back to a stale stamp.
+    let boot = logging::timing::scope(logging::timing::Kind::Startup, "provider");
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
     config = apply_provider_flag(config, &cli).await?;
+    drop(boot);
     config.apply_cli(&cli);
     crate::token_profile::init(config.token_profile.as_deref());
+    logging::timing::decide(config.timing);
 
     if let Some(dir) = &cli.cwd {
         std::env::set_current_dir(dir)?;
@@ -824,7 +838,7 @@ fn full_look(skin: Option<skin::Skin>) -> Option<skin::Skin> {
 /// only reason nothing caught it was that this decision had no name.
 fn doctor_request(cli: &cli::Cli) -> Option<bool> {
     match &cli.command {
-        Some(cli::Command::Doctor { bundle }) => Some(*bundle),
+        Some(cli::Command::Doctor { bundle, .. }) => Some(*bundle),
         _ => None,
     }
 }

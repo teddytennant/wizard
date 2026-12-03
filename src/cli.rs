@@ -186,6 +186,12 @@ pub struct Cli {
     /// `"Bash(rm:*)"`. Deny wins over allow and ask.
     #[arg(long = "disallowedTools", visible_alias = "disallowed-tools", value_name = "RULE", num_args = 1.., action = clap::ArgAction::Append)]
     pub disallowed_tools: Vec<String>,
+
+    /// Record where this run's time goes, for `wizard doctor --timing`. Same
+    /// as `timing = true` in config.toml. See docs/logging.md.
+    #[arg(long)]
+    pub timing: bool,
+
     /// Claude Code's flags: `--print`, `--model`, `--append-system-prompt`,
     /// `--add-dir`, `--worktree`, `--bare` and the rest.
     /// See docs/claude-code-parity.md.
@@ -225,6 +231,9 @@ impl Cli {
         }
         if self.omakase {
             ignored.push("--omakase");
+        }
+        if self.timing {
+            ignored.push("--timing");
         }
         if self.max_hours.is_some() {
             ignored.push("--max-hours");
@@ -293,6 +302,14 @@ pub enum Command {
         /// before you attach it to anything.
         #[arg(long)]
         bundle: bool,
+        /// Instead of the checks, show where a timed run's time went: the
+        /// newest one, or the one whose session log or summary is named.
+        /// Works on a run that is still going or was killed.
+        #[arg(long, value_name = "LOG", num_args = 0..=1, conflicts_with = "bundle")]
+        timing: Option<Option<PathBuf>>,
+        /// Print the timing summary as JSON. Needs `--timing`.
+        #[arg(long, requires = "timing")]
+        json: bool,
     },
 
     /// Manage scheduled runs (~/.wizard/schedule.toml): cron entries the
@@ -1657,8 +1674,28 @@ mod tests {
         let cli = parse(&["doctor"]).expect("doctor parses");
         assert!(matches!(
             cli.command,
-            Some(Command::Doctor { bundle: false })
+            Some(Command::Doctor { bundle: false, .. })
         ));
+    }
+
+    #[test]
+    fn timing_is_a_run_flag_and_a_doctor_report() {
+        assert!(parse(&["--timing", "-p", "task"]).expect("parses").timing);
+        assert!(!parse(&["-p", "task"]).expect("parses").timing);
+        let cli = parse(&["--timing", "doctor"]).expect("parses");
+        assert_eq!(cli.ignored_top_level_flags(), vec!["--timing"]);
+        let report = |args: &[&str]| match parse(args).expect("parses").command {
+            Some(Command::Doctor { timing, json, .. }) => (timing, json),
+            other => panic!("expected doctor, got {other:?}"),
+        };
+        assert_eq!(report(&["doctor"]), (None, false));
+        assert_eq!(report(&["doctor", "--timing"]), (Some(None), false));
+        assert_eq!(
+            report(&["doctor", "--timing", "run.jsonl", "--json"]),
+            (Some(Some(PathBuf::from("run.jsonl"))), true)
+        );
+        assert!(parse(&["doctor", "--json"]).is_err());
+        assert!(parse(&["doctor", "--timing", "--bundle"]).is_err());
     }
 
     #[test]
@@ -1670,7 +1707,7 @@ mod tests {
         let cli = parse(&["doctor", "--bundle"]).expect("doctor --bundle parses");
         assert!(matches!(
             cli.command,
-            Some(Command::Doctor { bundle: true })
+            Some(Command::Doctor { bundle: true, .. })
         ));
     }
 

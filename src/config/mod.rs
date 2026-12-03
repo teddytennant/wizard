@@ -1456,6 +1456,10 @@ pub struct Config {
     /// loud failure. See docs/code-mode.md.
     #[serde(default)]
     pub code_mode: bool,
+    /// Record where each run's time goes (`--timing` for one run). Read it
+    /// with `wizard doctor --timing`. See docs/logging.md.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timing: bool,
     /// Computer use (`[computer]`): off until `wizard computer setup` turns it
     /// on. See [`ComputerConfig`].
     #[serde(default)]
@@ -1551,6 +1555,7 @@ impl Default for Config {
             ultra: None,
             decisions: None,
             code_mode: false,
+            timing: false,
             computer: ComputerConfig::default(),
             permissions: PermissionsConfig::default(),
             run_permissions: PermissionsConfig::default(),
@@ -2134,6 +2139,9 @@ impl Config {
         }
         if cli.omakase {
             self.omakase = true;
+        }
+        if cli.timing {
+            self.timing = true;
         }
         // Either flag settles the question for this run; clap makes them
         // mutually exclusive, so neither can be reached through the other.

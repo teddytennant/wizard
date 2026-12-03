@@ -12,6 +12,9 @@
 use std::io::Write;
 
 fn main() {
+    // The clock for `--timing` starts here; nothing is written unless the
+    // flag, the config or the environment turns it on.
+    wizard::logging::timing::begin();
     // `cli::parse` rather than `Cli::parse`: the subcommand listing in
     // `--help` is built from what this build's plugins registered, and the
     // help *subcommand* for a plugin-owned tree is forwarded to the plugin.
@@ -37,6 +40,11 @@ fn main() {
     // `--bare`, `--plugin-dir`, `--mcp-config`, ...), published the same way.
     // SAFETY: no other threads have been spawned yet.
     unsafe { cli.claude.publish() };
+    // And `--timing`, so child Wizard processes time themselves too.
+    // SAFETY: no other threads have been spawned yet.
+    if cli.timing {
+        unsafe { std::env::set_var(wizard::logging::timing::ENV, "1") };
+    }
 
     // Diagnostics before any surface starts. Every `tracing` event emitted
     // before the subscriber is installed is dropped, and the surfaces below
@@ -75,5 +83,6 @@ fn main() {
     // `wizard::output::exit_code`); flush before exiting so structured
     // output is never cut off.
     let _ = std::io::stdout().flush();
+    wizard::logging::timing::finish(code);
     std::process::exit(code);
 }
