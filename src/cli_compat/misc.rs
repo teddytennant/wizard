@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 /// `claude` provider runs the real Claude Code, so when it is installed this
 /// hands over to its `setup-token`.
 pub fn run_setup_token() -> Result<i32> {
-    match which_claude() {
+    match crate::platform::host::find_on_path("claude") {
         Some(claude) => {
             let status = std::process::Command::new(claude)
                 .arg("setup-token")
@@ -26,13 +26,6 @@ pub fn run_setup_token() -> Result<i32> {
             Ok(1)
         }
     }
-}
-
-fn which_claude() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("claude"))
-        .find(|candidate| candidate.is_file())
 }
 
 /// `wizard install [target]` is `wizard update`: `stable` and `latest` mean

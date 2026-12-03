@@ -208,7 +208,7 @@ pub fn probe() -> Environment {
         .unwrap_or(false);
     let binaries = WATCHED_BINARIES
         .iter()
-        .filter(|bin| super::which(bin).is_some())
+        .filter(|bin| crate::platform::host::find_on_path(bin).is_some())
         .map(|bin| bin.to_string())
         .collect();
     Environment {

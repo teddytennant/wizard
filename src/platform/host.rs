@@ -15,7 +15,7 @@
 //! has anything to do with which local runtime is compiled in.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// True when running under [Termux](https://termux.dev) on Android.
 ///
@@ -108,6 +108,18 @@ pub fn on_path_in(program: &str, path: Option<&OsStr>) -> bool {
             .chain(suffixes.iter().cloned())
             .any(|suffix| is_executable(&dir.join(format!("{program}{suffix}"))))
     })
+}
+
+/// The first executable file called `name` in a directory of `PATH`.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    find_in(name, &std::env::var_os("PATH")?)
+}
+
+/// The first executable file called `name` in a directory of `path`.
+pub fn find_in(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
 }
 
 /// True when `path` is a file this user can execute.
