@@ -76,7 +76,7 @@ use crate::tui::skin::blend::{self, Tint};
 use crate::tui::skin::motion;
 use crate::tui::theme::{self, ColorDepth, Token};
 
-use super::RowTag;
+use crate::tui::ui::RowTag;
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -682,7 +682,7 @@ fn scrollback(
                         );
                         blocks.push(block);
                     }
-                    for line in super::image_caption(source, image) {
+                    for line in crate::tui::ui::image_caption(source, image) {
                         rows.push(Row::plain(line));
                     }
                 }
@@ -710,8 +710,8 @@ fn scrollback(
     }
     if !streaming.is_empty() {
         let content_width = content_width(width) as usize;
-        let mut text = super::render_markdown_at(streaming, content_width);
-        let tail = Span::styled("\u{2589}", super::dim());
+        let mut text = crate::tui::ui::render_markdown_at(streaming, content_width);
+        let tail = Span::styled("\u{2589}", crate::tui::ui::dim());
         match text.lines.last_mut() {
             Some(last) => last.spans.push(tail),
             None => text.lines.push(Line::from(tail)),
@@ -723,7 +723,7 @@ fn scrollback(
             animated: false,
             pending: false,
             bullet: None,
-            rows: super::wrap_lines(text, content_width)
+            rows: crate::tui::ui::wrap_lines(text, content_width)
                 .into_iter()
                 .map(Row::plain)
                 .collect(),
@@ -809,7 +809,7 @@ fn user_entry(text: &str, width: u16) -> Entry {
             }
             _ => vec![Span::styled(source.to_string(), body)],
         };
-        for wrapped in super::wrap_lines(Text::from(vec![Line::from(spans)]), inner) {
+        for wrapped in crate::tui::ui::wrap_lines(Text::from(vec![Line::from(spans)]), inner) {
             let head = rows.is_empty();
             let mut spans = vec![Span::styled(if head { PROMPT_ARROW } else { "  " }, prefix)];
             spans.extend(wrapped.spans);
@@ -850,7 +850,7 @@ fn agent_entry(message: &str, width: u16) -> Entry {
         animated: false,
         pending: false,
         bullet: None,
-        rows: super::wrap_lines(super::render_markdown_at(message, inner), inner)
+        rows: crate::tui::ui::wrap_lines(crate::tui::ui::render_markdown_at(message, inner), inner)
             .into_iter()
             .map(Row::plain)
             .collect(),
@@ -881,7 +881,7 @@ fn agent_entry(message: &str, width: u16) -> Entry {
 fn thinking_entry(message: &str, width: u16, live: bool) -> Entry {
     let inner = bulleted_width(width) as usize;
     let label = if live { "Thinking\u{2026}" } else { "Thought" };
-    let body = super::dim().italic();
+    let body = crate::tui::ui::dim().italic();
 
     let mut rows = vec![
         Row::plain(Line::from(Span::styled(
@@ -890,7 +890,7 @@ fn thinking_entry(message: &str, width: u16, live: bool) -> Entry {
         ))),
         Row::plain(Line::raw("")),
     ];
-    let wrapped = super::wrap_lines(
+    let wrapped = crate::tui::ui::wrap_lines(
         Text::from(
             message
                 .lines()
@@ -903,7 +903,7 @@ fn thinking_entry(message: &str, width: u16, live: bool) -> Entry {
     if hidden > 0 {
         rows.push(Row::plain(Line::from(Span::styled(
             "\u{2026}",
-            super::muted(),
+            crate::tui::ui::muted(),
         ))));
     }
     rows.extend(wrapped.into_iter().skip(hidden).map(Row::plain));
@@ -938,7 +938,7 @@ fn notice_entry(message: &str, width: u16) -> Entry {
     let style = if message.starts_with("error") {
         theme::style(Token::Error).bold()
     } else {
-        super::dim().italic()
+        crate::tui::ui::dim().italic()
     };
     Entry {
         kind: Kind::System,
@@ -947,7 +947,7 @@ fn notice_entry(message: &str, width: u16) -> Entry {
         animated: false,
         pending: false,
         bullet: None,
-        rows: super::wrap_all(
+        rows: crate::tui::ui::wrap_all(
             message
                 .lines()
                 .map(|line| Line::from(Span::styled(line.to_string(), style)))
@@ -1059,7 +1059,7 @@ fn tool_entry(tool: &ToolItem, app: &App, folded: bool, index: usize, width: u16
     let mut rows = if kind == ToolKind::Execute {
         execute_header_rows(tool, mode, header_width)
     } else {
-        vec![Row::plain(super::truncate_line(
+        vec![Row::plain(crate::tui::ui::truncate_line(
             Line::from(tool_header(tool, kind, mode, &app.project_root)),
             header_width,
         ))]
@@ -1068,7 +1068,7 @@ fn tool_entry(tool: &ToolItem, app: &App, folded: bool, index: usize, width: u16
         match &denial {
             Some(note) => rows.extend([
                 Row::plain(Line::from("")),
-                Row::plain(indented(note, super::muted())),
+                Row::plain(indented(note, crate::tui::ui::muted())),
             ]),
             None => rows.extend(tool_output(tool, kind, running, width, mode)),
         }
@@ -1160,7 +1160,7 @@ fn tool_header(tool: &ToolItem, kind: ToolKind, mode: Mode, cwd: &Path) -> Vec<S
     } else {
         theme::style(Token::Code)
     };
-    let detail = super::dim();
+    let detail = crate::tui::ui::dim();
     let arg = |key: &str| {
         tool.args
             .get(key)
@@ -1291,14 +1291,14 @@ fn tool_header(tool: &ToolItem, kind: ToolKind, mode: Mode, cwd: &Path) -> Vec<S
         ToolKind::Fetch => {
             spans.push(Span::styled("Fetch ", verb));
             spans.push(Span::styled(
-                super::truncate_width(&arg("url"), SUMMARY_WIDTH),
+                crate::tui::ui::truncate_width(&arg("url"), SUMMARY_WIDTH),
                 operand,
             ));
         }
         ToolKind::WebSearch => {
             spans.push(Span::styled("Web Search ", verb));
             spans.push(Span::styled(
-                super::truncate_width(&arg("query"), SUMMARY_WIDTH),
+                crate::tui::ui::truncate_width(&arg("query"), SUMMARY_WIDTH),
                 operand,
             ));
         }
@@ -1320,7 +1320,10 @@ fn tool_header(tool: &ToolItem, kind: ToolKind, mode: Mode, cwd: &Path) -> Vec<S
                 if !summary.is_empty() {
                     // Two spaces, as upstream (`other.rs:169`).
                     spans.push(Span::styled(
-                        format!("  {}", super::truncate_width(&summary, SUMMARY_WIDTH)),
+                        format!(
+                            "  {}",
+                            crate::tui::ui::truncate_width(&summary, SUMMARY_WIDTH)
+                        ),
                         detail,
                     ));
                 }
@@ -1462,7 +1465,7 @@ fn execute_header_flat_spans(
         spans.push(Span::styled(command, fallback));
         return spans;
     }
-    let highlighted = super::highlight_source("cmd.sh", &command, fallback);
+    let highlighted = crate::tui::ui::highlight_source("cmd.sh", &command, fallback);
     match highlighted.into_iter().next() {
         Some(line) if !line.spans.is_empty() => spans.extend(line.spans),
         _ => spans.push(Span::styled(command, fallback)),
@@ -1484,7 +1487,7 @@ fn execute_header_spans(
             command, verb, collapsed, fallback,
         ));
         if collapsed {
-            return vec![super::truncate_line(line, width)];
+            return vec![crate::tui::ui::truncate_line(line, width)];
         }
         return vec![line];
     }
@@ -1556,7 +1559,7 @@ fn bash_command_display_lines(
             offset += physical.len();
             continue;
         }
-        let spans = super::highlight_source("cmd.sh", physical, fallback)
+        let spans = crate::tui::ui::highlight_source("cmd.sh", physical, fallback)
             .into_iter()
             .next()
             .map(|line| line.spans)
@@ -1973,14 +1976,14 @@ fn tool_output(
             ToolKind::Search => search_empty(tool),
             ToolKind::Fetch | ToolKind::WebSearch => vec![
                 Row::plain(Line::from("")),
-                Row::plain(indented("(no content)", super::muted())),
+                Row::plain(indented("(no content)", crate::tui::ui::muted())),
             ],
             ToolKind::Other if is_mcp(&tool.name) => mcp_body(tool, "", mode),
             _ => Vec::new(),
         };
     }
-    let body = super::muted();
-    let marker = super::dim();
+    let body = crate::tui::ui::muted();
+    let marker = crate::tui::ui::dim();
     let lines: Vec<&str> = text.lines().collect();
 
     match kind {
@@ -2005,7 +2008,7 @@ fn tool_output(
             // no cap. The MCP 10/3 window is not this block.
             let mut rows = vec![Row::plain(Line::from(""))];
             let inner = (width as usize).max(1);
-            for line in super::wrap_all(
+            for line in crate::tui::ui::wrap_all(
                 lines
                     .iter()
                     .map(|line| Line::from(Span::styled((*line).to_string(), body)))
@@ -2022,7 +2025,8 @@ fn tool_output(
             // Body is `theme.primary()` (`execute.rs:554`); ANSI SGR maps through
             // tokens so a cargo-test dump still reads red/green.
             let inner = content_width(width).saturating_sub(2).max(20) as usize;
-            let wrapped = super::wrap_all(terminal_lines(text, theme::style(Token::Text)), inner);
+            let wrapped =
+                crate::tui::ui::wrap_all(terminal_lines(text, theme::style(Token::Text)), inner);
             let mut rows = vec![Row::plain(Line::from(""))];
             let emit = |slice: &[Line<'static>], rows: &mut Vec<Row>| {
                 for line in slice {
@@ -2037,7 +2041,7 @@ fn tool_output(
                 emit(&wrapped[..EXECUTE_FIRST], &mut rows);
                 rows.push(Row::panel(Line::from(Span::styled(
                     format!("\u{2026} +{hidden} lines"),
-                    super::muted(),
+                    crate::tui::ui::muted(),
                 ))));
                 emit(&wrapped[wrapped.len() - EXECUTE_LAST..], &mut rows);
             } else {
@@ -2062,7 +2066,8 @@ fn tool_output(
             // scopes onto tokens, not the chat-fence grayscale ramp. The gutter
             // stays dim (`read.rs:267`); the `…` is muted (`read.rs:305`).
             let path = tool.args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let highlighted = super::highlight_source(path, text, theme::style(Token::Text));
+            let highlighted =
+                crate::tui::ui::highlight_source(path, text, theme::style(Token::Text));
             let styled: Vec<Line<'static>> = lines
                 .iter()
                 .enumerate()
@@ -2077,7 +2082,7 @@ fn tool_output(
                     Line::from(spans)
                 })
                 .collect();
-            let wrapped = super::wrap_all(styled, inner);
+            let wrapped = crate::tui::ui::wrap_all(styled, inner);
             let mut rows = vec![Row::plain(Line::from(""))];
             let emit = |slice: &[Line<'static>], rows: &mut Vec<Row>| {
                 for line in slice {
@@ -2088,7 +2093,7 @@ fn tool_output(
                 emit(&wrapped[..READ_FIRST], &mut rows);
                 rows.push(Row::panel(Line::from(Span::styled(
                     "\u{2026}",
-                    super::muted(),
+                    crate::tui::ui::muted(),
                 ))));
                 emit(&wrapped[wrapped.len() - READ_LAST..], &mut rows);
             } else {
@@ -2298,7 +2303,7 @@ fn fetch_web_body(text: &str, mode: Mode) -> Vec<Row> {
     if lines.len() > shown {
         rows.push(Row::panel(indented(
             &format!("... ({} more lines, ctrl+t to expand)", lines.len() - shown),
-            super::dim(),
+            crate::tui::ui::dim(),
         )));
     }
     rows.push(Row::panel(Line::from("")));
@@ -2312,7 +2317,7 @@ fn mcp_body(tool: &ToolItem, text: &str, mode: Mode) -> Vec<Row> {
         rows.push(Row::plain(Line::from("")));
         for (key, val) in args {
             rows.push(Row::plain(Line::from(vec![
-                Span::styled(format!("  {key}: "), super::muted()),
+                Span::styled(format!("  {key}: "), crate::tui::ui::muted()),
                 Span::styled(val, theme::style(Token::Text)),
             ])));
         }
@@ -2332,12 +2337,12 @@ fn mcp_body(tool: &ToolItem, text: &str, mode: Mode) -> Vec<Row> {
     rows.extend(
         lines[..shown]
             .iter()
-            .map(|line| Row::panel(indented(line, super::muted()))),
+            .map(|line| Row::panel(indented(line, crate::tui::ui::muted()))),
     );
     if lines.len() > shown {
         rows.push(Row::panel(indented(
             &format!("... ({} more lines, ctrl+t to expand)", lines.len() - shown),
-            super::dim(),
+            crate::tui::ui::dim(),
         )));
     }
     rows
@@ -2345,9 +2350,9 @@ fn mcp_body(tool: &ToolItem, text: &str, mode: Mode) -> Vec<Row> {
 
 fn wrap_indented_muted(text: &str, width: u16) -> Vec<Row> {
     let inner = (width as usize).saturating_sub(2).max(1);
-    super::wrap_all(
+    crate::tui::ui::wrap_all(
         text.lines()
-            .map(|line| Line::from(Span::styled(line.to_string(), super::muted())))
+            .map(|line| Line::from(Span::styled(line.to_string(), crate::tui::ui::muted())))
             .collect(),
         inner,
     )
@@ -2365,7 +2370,7 @@ fn search_empty(tool: &ToolItem) -> Vec<Row> {
         Row::plain(Line::from("")),
         Row::plain(search_metadata(tool)),
         Row::plain(Line::from("")),
-        Row::plain(indented("(no results)", super::muted())),
+        Row::plain(indented("(no results)", crate::tui::ui::muted())),
     ]
 }
 
@@ -2374,7 +2379,7 @@ fn search_empty(tool: &ToolItem) -> Vec<Row> {
 /// `case-insensitive`, `multiline`. The regex itself stays in the header;
 /// never a `pattern:` field. Glob is never shown here.
 fn search_metadata(tool: &ToolItem) -> Line<'static> {
-    let label = super::muted();
+    let label = crate::tui::ui::muted();
     let value = theme::style(Token::Text);
     let mode = match tool
         .args
@@ -2489,7 +2494,7 @@ fn search_body(tool: &ToolItem, text: &str) -> Vec<Row> {
             let n: usize = num.parse().unwrap_or(0);
             rows.push(Row::panel(Line::from(vec![
                 Span::styled("    ", theme::style(Token::Text)),
-                Span::styled(format!("{n:>4}"), super::muted()),
+                Span::styled(format!("{n:>4}"), crate::tui::ui::muted()),
                 Span::styled("  ", theme::style(Token::Text)),
                 Span::styled(content, theme::style(Token::Text)),
             ])));
@@ -2622,22 +2627,25 @@ fn subagent_entry(tool: &ToolItem, app: &App, index: usize, width: u16) -> Entry
     };
     let mut spans = vec![
         Span::styled("Subagent ", theme::style(Token::Text).bold()),
-        Span::styled(state, super::muted()),
+        Span::styled(state, crate::tui::ui::muted()),
         Span::styled(
             format!(
                 "\u{201c}{}\u{201d}",
-                super::truncate_width(task, SUMMARY_WIDTH)
+                crate::tui::ui::truncate_width(task, SUMMARY_WIDTH)
             ),
             theme::style(Token::Code),
         ),
-        Span::styled(format!(" ({who})"), super::dim()),
+        Span::styled(format!(" ({who})"), crate::tui::ui::dim()),
     ];
     if let Some(pane) = pane.filter(|pane| pane.status == PaneStatus::Running) {
         let activity = live_activity(pane);
         if !activity.is_empty() {
             spans.push(Span::styled(
-                format!(" \u{2014} {}", super::truncate_width(&activity, 24)),
-                super::dim(),
+                format!(
+                    " \u{2014} {}",
+                    crate::tui::ui::truncate_width(&activity, 24)
+                ),
+                crate::tui::ui::dim(),
             ));
         }
     }
@@ -2657,7 +2665,7 @@ fn subagent_entry(tool: &ToolItem, app: &App, index: usize, width: u16) -> Entry
         } else {
             (DIAMOND, Token::Success)
         }),
-        rows: vec![Row::plain(super::truncate_line(
+        rows: vec![Row::plain(crate::tui::ui::truncate_line(
             Line::from(spans),
             bulleted_width(width) as usize,
         ))],
@@ -2706,14 +2714,14 @@ fn bg_task_entry(tool: &ToolItem, index: usize, width: u16) -> Entry {
         } else {
             (DIAMOND, Token::Success)
         }),
-        rows: vec![Row::plain(super::truncate_line(
+        rows: vec![Row::plain(crate::tui::ui::truncate_line(
             Line::from(vec![
                 Span::styled("Task ", theme::style(Token::Text).bold()),
-                Span::styled(state, super::muted()),
+                Span::styled(state, crate::tui::ui::muted()),
                 Span::styled(
                     format!(
                         "\u{201c}{}\u{201d}",
-                        super::truncate_width(command.trim(), SUMMARY_WIDTH)
+                        crate::tui::ui::truncate_width(command.trim(), SUMMARY_WIDTH)
                     ),
                     theme::style(Token::Code),
                 ),
@@ -2899,8 +2907,8 @@ fn screen(app: &App, area: Rect, turn_rows: u16, composer_rows: u16) -> Screen {
 /// Rows the composer occupies: its draft, clamped, plus its two border rows.
 fn composer_rows(app: &App, width: u16) -> u16 {
     let budget = composer_budget(width);
-    (super::wrap_rows(&super::composer_chars(app), budget).len() as u16)
-        .clamp(1, super::MAX_INPUT_ROWS)
+    (crate::tui::ui::wrap_rows(&crate::tui::ui::composer_chars(app), budget).len() as u16)
+        .clamp(1, crate::tui::ui::MAX_INPUT_ROWS)
         + 2
 }
 
@@ -3211,7 +3219,7 @@ fn draw_slash_dropdown(frame: &mut Frame, app: &App, composer: Rect, area: Rect)
 }
 
 /// Render one frame in Grok Build's chrome.
-pub(super) fn draw(frame: &mut Frame, app: &App) {
+pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     // grok-build `fill_background` (`P/src/views/agent.rs:487-504`): the
     // whole pane is `theme.bg_base` so empty cells are the page, not the
@@ -3225,13 +3233,13 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     let layout = screen(app, area, u16::from(status.is_some()), rows);
 
     if let Some(pane) = app.attached_pane() {
-        super::draw_pane(frame, app, pane, layout.body);
+        crate::tui::ui::draw_pane(frame, app, pane, layout.body);
     } else if app.diff.is_some() {
         let [chat, side] =
             Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
                 .areas(layout.body);
         draw_scrollback(frame, app, chat);
-        super::draw_diff_sidebar(frame, app, side);
+        crate::tui::ui::draw_diff_sidebar(frame, app, side);
     } else {
         draw_scrollback(frame, app, layout.body);
     }
@@ -3254,25 +3262,25 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     }
     draw_shortcuts(frame, app, layout.shortcuts);
 
-    if !super::overlay_open(app) {
+    if !crate::tui::ui::overlay_open(app) {
         draw_slash_dropdown(frame, app, layout.composer, area);
     }
     if app.picker.is_some() {
-        super::draw_picker(frame, app);
+        crate::tui::ui::draw_picker(frame, app);
     }
     if app.plan_review.is_some() {
-        super::draw_plan_review(frame, app);
+        crate::tui::ui::draw_plan_review(frame, app);
     }
     if app.interview.is_some() {
-        super::draw_interview(frame, app);
+        crate::tui::ui::draw_interview(frame, app);
     }
     if let Some(prompt) = app.permission_prompts.first() {
-        super::permission_prompt::draw(frame, prompt);
+        crate::tui::ui::permission_prompt::draw(frame, prompt);
     }
     if app.show_dashboard {
-        super::draw_dashboard(frame, app);
+        crate::tui::ui::draw_dashboard(frame, app);
     }
-    if super::overlay_open(app) {
+    if crate::tui::ui::overlay_open(app) {
         app.card_hits.borrow_mut().clear();
         app.group_hits.borrow_mut().clear();
     }
@@ -3280,7 +3288,7 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     // The selection highlight paints last so it covers whatever ended up on
     // screen, overlay included.
     if let Some(selection) = app.selection {
-        super::paint_selection(
+        crate::tui::ui::paint_selection(
             frame.buffer_mut(),
             &selection,
             area,
@@ -3298,7 +3306,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     app.card_hits.borrow_mut().clear();
     app.group_hits.borrow_mut().clear();
     if app.welcome_visible() {
-        if !super::overlay_open(app) {
+        if !crate::tui::ui::overlay_open(app) {
             draw_welcome(frame, app, area);
         }
         return;
@@ -3322,7 +3330,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
         &app.transcript,
         app,
         &mut cache,
-        super::image_box(Rect {
+        crate::tui::ui::image_box(Rect {
             width: content_width(area.width),
             ..inner
         }),
@@ -3367,14 +3375,14 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     let first_row_width = visible.first().map(|line| line.width() as u16).unwrap_or(0);
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
 
-    if !super::overlay_open(app) {
+    if !crate::tui::ui::overlay_open(app) {
         // Shift the origin so `IMAGE_INDENT` lands on the block's content
         // column: one for the rail, two for the left pad.
         let origin = Rect {
-            x: area.x + ACCENT + PAD_LEFT - super::IMAGE_INDENT,
+            x: area.x + ACCENT + PAD_LEFT - crate::tui::ui::IMAGE_INDENT,
             ..area
         };
-        super::paint_images(frame, origin, &tags[start..end], &blocks, &mut cache);
+        crate::tui::ui::paint_images(frame, origin, &tags[start..end], &blocks, &mut cache);
     }
 
     if remaining > 0 {
@@ -3388,7 +3396,10 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
                 height: 1,
             };
             frame.render_widget(Clear, hint);
-            frame.render_widget(Paragraph::new(Span::styled(label, super::dim())), hint);
+            frame.render_widget(
+                Paragraph::new(Span::styled(label, crate::tui::ui::dim())),
+                hint,
+            );
         }
     }
 
@@ -3404,9 +3415,9 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
             .begin_symbol(None)
             .end_symbol(None)
             .track_symbol(Some("\u{2591}"))
-            .track_style(super::dim())
+            .track_style(crate::tui::ui::dim())
             .thumb_symbol("\u{2588}")
-            .thumb_style(super::muted());
+            .thumb_style(crate::tui::ui::muted());
         frame.render_stateful_widget(
             bar,
             Rect {
@@ -3432,7 +3443,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
 /// actually has. Returns `None` when there is nothing to narrate, and the row
 /// then costs no screen space.
 fn turn_status(app: &App) -> Option<TurnStatus> {
-    let gray = super::dim();
+    let gray = crate::tui::ui::dim();
 
     // Blocked on the user: the braille spinner is replaced by a pulsing `◆` and
     // the accent rails freeze (`turn_status.rs:280-294`, `:60-63`). Every
@@ -3536,7 +3547,7 @@ impl TurnStatus {
     fn line(self, width: usize) -> Line<'static> {
         let right = Line::from(self.right);
         let right_width = right.width();
-        let mut left = super::truncate_line(
+        let mut left = crate::tui::ui::truncate_line(
             Line::from(self.left),
             width.saturating_sub(right_width + 1).max(1),
         );
@@ -3584,7 +3595,7 @@ fn activity(app: &App) -> (String, Style) {
             ToolKind::Other => tool.name.clone(),
         };
         return (
-            super::truncate_width(&label, 48),
+            crate::tui::ui::truncate_width(&label, 48),
             theme::style(Token::Success),
         );
     }
@@ -3677,21 +3688,21 @@ fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 
     let mut left: Vec<Span<'static>> = Vec::new();
     let mut git_w = 0usize;
-    if let Some(branch) = super::git_branch(&app.project_root) {
+    if let Some(branch) = crate::tui::ui::git_branch(&app.project_root) {
         let label = if branch.is_empty() {
             format!("{BRANCH_ICON} detached")
         } else {
             format!("{BRANCH_ICON} {branch}")
         };
         git_w = label.width() + 2;
-        left.push(Span::styled(label, super::dim()));
+        left.push(Span::styled(label, crate::tui::ui::dim()));
         left.push(Span::raw("  "));
     }
     let reserve = if chips_w > 0 { chips_w as usize + 2 } else { 0 };
     let cwd_max = (area.width as usize).saturating_sub(reserve + git_w).max(4);
     left.push(Span::styled(
-        super::format_cwd(&app.project_root, cwd_max),
-        super::dim(),
+        crate::tui::ui::format_cwd(&app.project_root, cwd_max),
+        crate::tui::ui::dim(),
     ));
     let left_line = Line::from(left);
     let left_w = left_line.width() as u16;
@@ -3722,7 +3733,7 @@ fn status_chip_spans(app: &App) -> Vec<Span<'static>> {
     let mut chips: Vec<Vec<Span<'static>>> = Vec::new();
     let spinner = SPINNER[(app.tick / SPINNER_DIVISOR) as usize % SPINNER.len()];
 
-    if let Some(goal) = super::goal_indicator(app) {
+    if let Some(goal) = crate::tui::ui::goal_indicator(app) {
         chips.push(vec![Span::styled(goal, theme::style(Token::Accent))]);
     }
     if app.status.background_tasks > 0 {
@@ -3741,16 +3752,19 @@ fn status_chip_spans(app: &App) -> Vec<Span<'static>> {
         chips.push(vec![Span::styled("plan", theme::style(Token::Accent))]);
     }
     if app.mcp_connecting {
-        chips.push(vec![Span::styled(format!("{spinner} MCP"), super::dim())]);
+        chips.push(vec![Span::styled(
+            format!("{spinner} MCP"),
+            crate::tui::ui::dim(),
+        )]);
     }
     if app.provider_health_error.is_some() {
         chips.push(vec![Span::styled(
             "\u{26a0} provider",
-            super::warning().bold(),
+            crate::tui::ui::warning().bold(),
         )]);
     }
     if let Some(label) = app.vim.label() {
-        chips.push(vec![Span::styled(label, super::dim())]);
+        chips.push(vec![Span::styled(label, crate::tui::ui::dim())]);
     }
     let used = app.status.context_tokens;
     let total = app.config.max_context_tokens as u64;
@@ -3761,14 +3775,14 @@ fn status_chip_spans(app: &App) -> Vec<Span<'static>> {
     if !app.message_queue.is_empty() {
         chips.push(vec![Span::styled(
             format!("+{}", app.message_queue.len()),
-            super::accent(),
+            crate::tui::ui::accent(),
         )]);
     }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (index, chip) in chips.into_iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled(" \u{2502} ", super::dim()));
+            spans.push(Span::styled(" \u{2502} ", crate::tui::ui::dim()));
         }
         spans.extend(chip);
     }
@@ -3790,7 +3804,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
     if area.width < 8 || area.height < 3 {
         return;
     }
-    let focused = !super::overlay_open(app);
+    let focused = !crate::tui::ui::overlay_open(app);
     // Idle versus active is *only* the border colour (`mod.rs:2916-2920`), plus
     // plan mode overriding it outright (`render.rs:994-998`).
     let border = if app.plan_mode || app.omakase {
@@ -3851,7 +3865,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
     if !title.is_empty() && area.width > 12 {
         let label = format!(
             " {} ",
-            super::truncate_width(&title, area.width as usize - 8)
+            crate::tui::ui::truncate_width(&title, area.width as usize - 8)
         );
         let width = label.width() as u16;
         let x = area.right().saturating_sub(3 + width);
@@ -3964,12 +3978,12 @@ fn draw_draft(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
         return;
     }
     let budget = composer_budget(inner.width + PAD_LEFT + PAD_RIGHT);
-    let chars = super::composer_chars(app);
+    let chars = crate::tui::ui::composer_chars(app);
     let cursor = app.cursor.min(chars.len());
     let normal = app.vim.is_normal();
     let preview = slash_preview(app);
-    let rows = super::wrap_rows(&chars, budget);
-    let (crow, ccol) = super::cursor_visual(&rows, cursor);
+    let rows = crate::tui::ui::wrap_rows(&chars, budget);
+    let (crow, ccol) = crate::tui::ui::cursor_visual(&rows, cursor);
 
     let height = inner.height as usize;
     let voff = crow.saturating_sub(height.saturating_sub(1));
@@ -3993,7 +4007,7 @@ fn draw_draft(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
         let prefix = if index > 0 {
             Span::raw("  ")
         } else if app.console.is_some() {
-            Span::styled("\u{25b6} ", super::warning().bold())
+            Span::styled("\u{25b6} ", crate::tui::ui::warning().bold())
         } else if app.plan_mode || app.omakase {
             Span::styled(PROMPT_ARROW, theme::style(Token::Warning))
         } else {
@@ -4104,13 +4118,16 @@ fn draw_info_line(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     if area.width < 8 {
         return;
     }
-    let sep = || Span::styled(" \u{00b7} ", super::dim());
+    let sep = || Span::styled(" \u{00b7} ", crate::tui::ui::dim());
     let mut left: Vec<Span<'static>> = vec![Span::raw(" ")];
 
     // Leftmost: the usage warning, upstream's slot for a credit limit. Wizard's
     // equivalent is a provider that failed its health probe.
     if app.provider_health_error.is_some() {
-        left.push(Span::styled("provider unreachable", super::warning()));
+        left.push(Span::styled(
+            "provider unreachable",
+            crate::tui::ui::warning(),
+        ));
         left.push(sep());
     }
     left.push(Span::styled(
@@ -4141,7 +4158,7 @@ fn draw_info_line(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
         ));
     }
     left.push(sep());
-    left.push(super::mode_span(app.status.mode));
+    left.push(crate::tui::ui::mode_span(app.status.mode));
     left.push(Span::raw(" "));
 
     let right = app.input.contains('\n').then(|| {
@@ -4151,7 +4168,7 @@ fn draw_info_line(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
         ])
     });
 
-    let left = super::truncate_line(Line::from(left), area.width as usize);
+    let left = crate::tui::ui::truncate_line(Line::from(left), area.width as usize);
     let buf = frame.buffer_mut();
     match right {
         Some(right) => {
@@ -4332,9 +4349,9 @@ fn draw_tasks_pane(frame: &mut Frame, app: &App, area: Rect) {
 /// Ported from `P/src/views/tasks_pane.rs:640-654`.
 fn group_header(label: &'static str, count: usize) -> Line<'static> {
     Line::from(vec![
-        Span::styled(CHEVRON_OPEN, super::dim()),
+        Span::styled(CHEVRON_OPEN, crate::tui::ui::dim()),
         Span::styled(label, theme::style(Token::Muted).bold()),
-        Span::styled(format!(" {count}"), super::dim()),
+        Span::styled(format!(" {count}"), crate::tui::ui::dim()),
     ])
 }
 
@@ -4342,8 +4359,8 @@ fn group_header(label: &'static str, count: usize) -> Line<'static> {
 /// "there is more behind this".
 fn overflow_row(hidden: usize) -> Line<'static> {
     Line::from(vec![
-        Span::styled(CHEVRON_SHUT, super::dim()),
-        Span::styled(format!("{hidden} more"), super::dim().italic()),
+        Span::styled(CHEVRON_SHUT, crate::tui::ui::dim()),
+        Span::styled(format!("{hidden} more"), crate::tui::ui::dim().italic()),
     ])
 }
 
@@ -4383,7 +4400,10 @@ fn agent_row(pane: &SubagentPane, width: usize, cursor: bool, attached: bool) ->
     let mut spans = vec![
         // The cursor mark takes the same two columns an item's indent does, so
         // nothing shifts when the rail gains or loses focus.
-        Span::styled(if cursor { "\u{203a} " } else { "  " }, super::accent()),
+        Span::styled(
+            if cursor { "\u{203a} " } else { "  " },
+            crate::tui::ui::accent(),
+        ),
         Span::styled(format!("{name} "), type_style),
     ];
     let mut used = 2 + name.width() + 1;
@@ -4400,26 +4420,34 @@ fn agent_row(pane: &SubagentPane, width: usize, cursor: bool, attached: bool) ->
     let reserved = elapsed.width() + unread.width() + 1;
     let room = width.saturating_sub(used + reserved);
     let described = if running && !activity.is_empty() {
-        let description =
-            super::truncate_width(&pane.task, room.saturating_sub(activity.width() + 3).max(8));
+        let description = crate::tui::ui::truncate_width(
+            &pane.task,
+            room.saturating_sub(activity.width() + 3).max(8),
+        );
         used += description.width();
         spans.push(Span::styled(description, text));
-        spans.push(Span::styled(format!(" \u{2014} {activity}"), super::dim()));
+        spans.push(Span::styled(
+            format!(" \u{2014} {activity}"),
+            crate::tui::ui::dim(),
+        ));
         used += activity.width() + 3;
         used
     } else {
-        let description = super::truncate_width(&pane.task, room.max(8));
+        let description = crate::tui::ui::truncate_width(&pane.task, room.max(8));
         used += description.width();
         spans.push(Span::styled(description, text));
         used
     };
     if !unread.is_empty() {
-        spans.push(Span::styled(unread.clone(), super::accent().bold()));
+        spans.push(Span::styled(
+            unread.clone(),
+            crate::tui::ui::accent().bold(),
+        ));
     }
     let gap = width.saturating_sub(described + unread.width() + elapsed.width());
     spans.push(Span::raw(" ".repeat(gap)));
-    spans.push(Span::styled(elapsed, super::dim()));
-    super::truncate_line(Line::from(spans), width)
+    spans.push(Span::styled(elapsed, crate::tui::ui::dim()));
+    crate::tui::ui::truncate_line(Line::from(spans), width)
 }
 
 /// One background command: `  exit 0 cargo build --release          12s`.
@@ -4449,9 +4477,9 @@ fn task_row(task: &Task, width: usize) -> Line<'static> {
     );
     let head = format!("  {label} ");
     let room = width.saturating_sub(head.width() + elapsed.width() + 1);
-    let command = super::truncate_width(task.command.trim(), room.max(8));
+    let command = crate::tui::ui::truncate_width(task.command.trim(), room.max(8));
     let gap = width.saturating_sub(head.width() + command.width() + elapsed.width());
-    super::truncate_line(
+    crate::tui::ui::truncate_line(
         Line::from(vec![
             Span::styled(head, style),
             Span::styled(
@@ -4463,7 +4491,7 @@ fn task_row(task: &Task, width: usize) -> Line<'static> {
                 },
             ),
             Span::raw(" ".repeat(gap)),
-            Span::styled(elapsed, super::dim()),
+            Span::styled(elapsed, crate::tui::ui::dim()),
         ]),
         width,
     )
@@ -4522,7 +4550,10 @@ fn draw_todos(frame: &mut Frame, app: &App, area: Rect) {
     if app.todos.is_empty() {
         // `empty_placeholder_message` (`todo_pane.rs:497-506`): a plain line in
         // `gray_bright` at the pane's own origin, not an indented parenthetical.
-        rows.push(Line::from(Span::styled("No todo items.", super::muted())));
+        rows.push(Line::from(Span::styled(
+            "No todo items.",
+            crate::tui::ui::muted(),
+        )));
     } else {
         // Prefer the in-progress item and its neighbours when the list is
         // taller than the band: the current work stays visible.
@@ -4580,9 +4611,13 @@ fn todo_row(item: &TodoItem, width: usize) -> Line<'static> {
             theme::style(Token::Warning),
             theme::style(Token::Text).bold(),
         ),
-        TodoStatus::Completed => ("\u{2713}", theme::style(Token::Success), super::muted()),
+        TodoStatus::Completed => (
+            "\u{2713}",
+            theme::style(Token::Success),
+            crate::tui::ui::muted(),
+        ),
     };
-    super::truncate_line(
+    crate::tui::ui::truncate_line(
         Line::from(vec![
             Span::styled(format!("{icon} "), icon_style),
             Span::styled(item.content.clone(), text_style),
@@ -4628,8 +4663,8 @@ fn draw_shortcuts(frame: &mut Frame, app: &App, area: Rect) {
         None => theme::style(Token::Text).bold(),
     };
     let label = match base_bg {
-        Some(bg) => super::dim().bg(bg),
-        None => super::dim(),
+        Some(bg) => crate::tui::ui::dim().bg(bg),
+        None => crate::tui::ui::dim(),
     };
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (index, (name, what)) in pairs.iter().enumerate() {
@@ -4644,7 +4679,10 @@ fn draw_shortcuts(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(*what, label));
     }
     frame.render_widget(
-        Paragraph::new(super::truncate_line(Line::from(spans), area.width as usize)),
+        Paragraph::new(crate::tui::ui::truncate_line(
+            Line::from(spans),
+            area.width as usize,
+        )),
         area,
     );
 }
@@ -4787,28 +4825,28 @@ fn welcome_body(app: &App) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled("Wizard  ", theme::style(Token::Text).bold()),
-            Span::styled(env!("CARGO_PKG_VERSION"), super::dim()),
+            Span::styled(env!("CARGO_PKG_VERSION"), crate::tui::ui::dim()),
         ]),
         Line::from(Span::styled(
             "the fastest agent in your terminal",
-            super::dim().italic(),
+            crate::tui::ui::dim().italic(),
         )),
         Line::raw(""),
         Line::from(vec![
-            super::model_span(app),
-            Span::styled(" \u{00b7} ", super::dim()),
-            super::mode_span(app.status.mode),
+            crate::tui::ui::model_span(app),
+            Span::styled(" \u{00b7} ", crate::tui::ui::dim()),
+            crate::tui::ui::mode_span(app.status.mode),
         ]),
         Line::from(Span::styled(
-            super::format_cwd(&app.project_root, 48),
-            super::dim(),
+            crate::tui::ui::format_cwd(&app.project_root, 48),
+            crate::tui::ui::dim(),
         )),
         Line::raw(""),
     ];
     if let Some(err) = &app.provider_health_error {
         lines.push(Line::from(Span::styled(
-            super::truncate_width(&format!("\u{26a0} provider unreachable: {err}"), 68),
-            super::warning().bold(),
+            crate::tui::ui::truncate_width(&format!("\u{26a0} provider unreachable: {err}"), 68),
+            crate::tui::ui::warning().bold(),
         )));
     }
     for item in app.transcript.iter().rev().take(3) {
@@ -4818,12 +4856,12 @@ fn welcome_body(app: &App) -> Vec<Line<'static>> {
             // skipped because its command is not installed) is a dim line,
             // as `notice_entry` draws it in the transcript.
             let (glyph, style) = if first.starts_with("error") {
-                ("\u{26a0} ", super::warning())
+                ("\u{26a0} ", crate::tui::ui::warning())
             } else {
-                ("", super::dim())
+                ("", crate::tui::ui::dim())
             };
             lines.push(Line::from(Span::styled(
-                format!("{glyph}{}", super::truncate_width(first, 68)),
+                format!("{glyph}{}", crate::tui::ui::truncate_width(first, 68)),
                 style,
             )));
         }
@@ -4854,7 +4892,7 @@ fn welcome_body(app: &App) -> Vec<Line<'static>> {
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         "Type a message to begin.",
-        super::dim(),
+        crate::tui::ui::dim(),
     )));
     lines
 }

@@ -71,9 +71,8 @@ use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
 use crate::tui::theme::{self, Token};
 use crate::tui::vim::VimMode;
 
-mod codex;
 mod diff;
-mod grok;
+mod looks;
 pub(crate) mod motion;
 mod overlay;
 pub(crate) mod permission_prompt;
@@ -186,8 +185,8 @@ pub(super) fn warning() -> Style {
 pub fn draw(frame: &mut Frame, app: &App) {
     app.text_origins.borrow_mut().clear();
     match skin::active() {
-        skin::Skin::Codex => codex::draw(frame, app),
-        skin::Skin::Grok => grok::draw(frame, app),
+        skin::Skin::Codex => looks::codex::draw(frame, app),
+        skin::Skin::Grok => looks::grok::draw(frame, app),
         // Opencode, Pi, Jcode, Claude and Rune have no in-process frame. If one is active
         // here, the companion exec failed and the house frame is the fallback.
         skin::Skin::Wizard

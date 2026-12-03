@@ -94,7 +94,7 @@ use crate::tui::skin::blend::{Tint, terminal_bg};
 use crate::tui::skin::{self, motion};
 use crate::tui::theme::{self, ColorDepth, Token};
 
-use super::{RowTag, accent, dim, muted, warning};
+use crate::tui::ui::{RowTag, accent, dim, muted, warning};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -242,12 +242,12 @@ fn menu_row(
         let room = width.saturating_sub(label_col.max(label.width()) + 2);
         if room >= 4 {
             spans.push(Span::styled(
-                format!("  {}", super::truncate_width(detail, room)),
+                format!("  {}", crate::tui::ui::truncate_width(detail, room)),
                 if selected { accent() } else { dim() },
             ));
         }
     }
-    super::truncate_line(Line::from(spans), width)
+    crate::tui::ui::truncate_line(Line::from(spans), width)
 }
 
 /// `style` with the slab background applied, when there is one.
@@ -266,7 +266,7 @@ fn on_slab(style: Style, bg: Option<Color>) -> Style {
 /// pre-shrunk the wrap width itself. [`prefixed_block`] is the pair of helpers
 /// that keeps the two numbers together.
 fn arm(rows: Vec<Line<'static>>, arm: (&'static str, &'static str)) -> Vec<Line<'static>> {
-    super::prefix_rows(rows, arm.0, arm.1, dim())
+    crate::tui::ui::prefix_rows(rows, arm.0, arm.1, dim())
 }
 
 /// The width a block prefixed with `arm` must wrap to: the total minus the
@@ -381,8 +381,8 @@ fn composer_budget(width: u16) -> usize {
 /// `chat_composer.rs:936`).
 fn composer_height(app: &App, width: u16) -> u16 {
     let budget = composer_budget(width);
-    let rows = super::wrap_rows(&super::composer_chars(app), budget).len() as u16;
-    rows.clamp(1, super::MAX_INPUT_ROWS) + 2
+    let rows = crate::tui::ui::wrap_rows(&crate::tui::ui::composer_chars(app), budget).len() as u16;
+    rows.clamp(1, crate::tui::ui::MAX_INPUT_ROWS) + 2
 }
 
 /// Rows the status group occupies: the header row plus its details, or nothing
@@ -441,7 +441,7 @@ fn rail_height(app: &App) -> u16 {
 }
 
 /// Render one frame in Codex's chrome.
-pub(super) fn draw(frame: &mut Frame, app: &App) {
+pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
     let Regions {
         body,
         plan,
@@ -455,13 +455,13 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
         // Inside a subagent: its conversation takes the whole body, drawn by
         // the shared pane renderer so an attached run looks like the chat it
         // came out of whichever skin is on.
-        super::draw_pane(frame, app, pane, body);
+        crate::tui::ui::draw_pane(frame, app, pane, body);
     } else if app.diff.is_some() {
         let [chat, side] =
             Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
                 .areas(body);
         draw_transcript(frame, app, chat);
-        super::draw_diff_sidebar(frame, app, side);
+        crate::tui::ui::draw_diff_sidebar(frame, app, side);
     } else {
         draw_transcript(frame, app, body);
     }
@@ -484,7 +484,7 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     // border anywhere. The one exception is the session dashboard, which is a
     // full-screen machine-wide session manager with nothing like it upstream
     // and which keeps the shared renderer.
-    if !super::overlay_open(app) {
+    if !crate::tui::ui::overlay_open(app) {
         draw_command_popup(frame, app, composer);
     }
     if app.picker.is_some() {
@@ -497,15 +497,15 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
         draw_interview(frame, app, body);
     }
     if let Some(prompt) = app.permission_prompts.first() {
-        super::permission_prompt::draw(frame, prompt);
+        crate::tui::ui::permission_prompt::draw(frame, prompt);
     }
     if app.show_dashboard {
-        super::draw_dashboard(frame, app);
+        crate::tui::ui::draw_dashboard(frame, app);
     }
 
     // With an overlay floating over the transcript a click belongs to the
     // overlay, so no card underneath may claim it.
-    if super::overlay_open(app) {
+    if crate::tui::ui::overlay_open(app) {
         app.card_hits.borrow_mut().clear();
         app.group_hits.borrow_mut().clear();
     }
@@ -514,7 +514,7 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     // up on screen.
     if let Some(selection) = app.selection {
         let area = frame.area();
-        super::paint_selection(
+        crate::tui::ui::paint_selection(
             frame.buffer_mut(),
             &selection,
             area,
@@ -544,7 +544,7 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     if app.welcome_visible() {
-        if !super::overlay_open(app) {
+        if !crate::tui::ui::overlay_open(app) {
             draw_session_header(frame, app, area);
         }
         return;
@@ -553,7 +553,7 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let width = area.width as usize;
     let height = area.height as usize;
     let mut cache = app.images.borrow_mut();
-    let rendered = transcript_lines(app, &mut cache, super::image_box(area), width);
+    let rendered = transcript_lines(app, &mut cache, crate::tui::ui::image_box(area), width);
     let total = rendered.lines.len();
     let max_scroll = total.saturating_sub(height);
     app.transcript.measured(max_scroll, height);
@@ -586,8 +586,8 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let first_row_width = visible.first().map(|line| line.width() as u16).unwrap_or(0);
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
 
-    if !super::overlay_open(app) {
-        super::paint_images(
+    if !crate::tui::ui::overlay_open(app) {
+        crate::tui::ui::paint_images(
             frame,
             area,
             &rendered.tags[start..end],
@@ -690,7 +690,8 @@ fn transcript_lines(app: &App, cache: &mut ImageCache, budget: ImageBox, width: 
                             out.tags[top + row as usize] = RowTag::Image { slot, row };
                         }
                     }
-                    out.lines.extend(super::image_caption(source, image));
+                    out.lines
+                        .extend(crate::tui::ui::image_caption(source, image));
                 }
             }
         }
@@ -727,7 +728,7 @@ fn transcript_lines(app: &App, cache: &mut ImageCache, budget: ImageBox, width: 
 fn user_cell(text: &str, width: usize) -> Vec<Line<'static>> {
     let bg = slab_bg();
     let wrap_width = width.saturating_sub(LIVE_PREFIX_COLS as usize + 1).max(1);
-    let body: Vec<Line<'static>> = super::wrap_all(
+    let body: Vec<Line<'static>> = crate::tui::ui::wrap_all(
         text.lines()
             .map(|line| Line::from(Span::styled(line.to_string(), on_slab(text_style(), bg))))
             .collect(),
@@ -768,9 +769,9 @@ fn user_cell(text: &str, width: usize) -> Vec<Line<'static>> {
 fn agent_cell(message: &str, width: usize, streaming: bool) -> Vec<Line<'static>> {
     let content_width = width.saturating_sub(LIVE_PREFIX_COLS as usize).max(1);
     let mut text = if streaming {
-        super::render_markdown_streaming(message, content_width)
+        crate::tui::ui::render_markdown_streaming(message, content_width)
     } else {
-        super::render_markdown_at(message, content_width)
+        crate::tui::ui::render_markdown_at(message, content_width)
     };
     if streaming {
         // A soft cursor at the tail, so a paused stream reads as paused rather
@@ -781,9 +782,9 @@ fn agent_cell(message: &str, width: usize, streaming: bool) -> Vec<Line<'static>
             None => text.lines.push(Line::from(tail)),
         }
     }
-    let rows = super::wrap_lines(text, content_width);
+    let rows = crate::tui::ui::wrap_lines(text, content_width);
     // The bullet is dim only — never bold. `messages.rs:120`.
-    super::prefix_rows(rows, "• ", "  ", dim())
+    crate::tui::ui::prefix_rows(rows, "• ", "  ", dim())
 }
 
 /// Model reasoning: the same `• ` gutter, dim *and* italic throughout.
@@ -797,14 +798,14 @@ fn agent_cell(message: &str, width: usize, streaming: bool) -> Vec<Line<'static>
 fn reasoning_cell(message: &str, width: usize) -> Vec<Line<'static>> {
     let content_width = width.saturating_sub(LIVE_PREFIX_COLS as usize).max(1);
     let style = dim().italic();
-    let rows = super::wrap_all(
+    let rows = crate::tui::ui::wrap_all(
         message
             .lines()
             .map(|line| Line::from(Span::styled(line.to_string(), style)))
             .collect(),
         content_width,
     );
-    super::prefix_rows(rows, "• ", "  ", dim())
+    crate::tui::ui::prefix_rows(rows, "• ", "  ", dim())
 }
 
 /// A notice. `history_cell/notices.rs` gives each severity its own glyph and
@@ -828,7 +829,7 @@ fn notice_cell(message: &str, width: usize) -> Vec<Line<'static>> {
         ("• ", dim())
     };
     let content_width = width.saturating_sub(LIVE_PREFIX_COLS as usize).max(1);
-    let rows = super::wrap_all(
+    let rows = crate::tui::ui::wrap_all(
         message
             .lines()
             .map(|line| Line::from(Span::styled(line.to_string(), style)))
@@ -837,7 +838,7 @@ fn notice_cell(message: &str, width: usize) -> Vec<Line<'static>> {
     );
     // The error glyph shares the message's style rather than being a separate
     // dim bullet, which is what makes an error notice read as one red line.
-    super::prefix_rows(rows, glyph, "  ", style)
+    crate::tui::ui::prefix_rows(rows, glyph, "  ", style)
 }
 
 // ---------------------------------------------------------------------------
@@ -989,7 +990,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
         Shape::Patch => {
             let path = arg_str(tool, "path").unwrap_or_else(|| tool.name.clone());
             header.push(Span::styled(path, text_style()));
-            lines.push(super::truncate_line(Line::from(header), width));
+            lines.push(crate::tui::ui::truncate_line(Line::from(header), width));
         }
         Shape::Agent => {
             // `title_with_agent`, `multi_agents.rs:475-482`: the verb bold,
@@ -1001,7 +1002,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
                 header.push(Span::styled(" · ", dim()));
                 header.push(Span::styled(task, dim()));
             }
-            lines.push(super::truncate_line(Line::from(header), width));
+            lines.push(crate::tui::ui::truncate_line(Line::from(header), width));
         }
         Shape::Background => {
             // `history_cell/exec.rs:21-64`. A cell that only waited keeps the
@@ -1031,13 +1032,13 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
                 spans.push(Span::styled(" · ", dim()));
                 spans.push(Span::styled(command, dim()));
             }
-            lines.push(super::truncate_line(Line::from(spans), width));
+            lines.push(crate::tui::ui::truncate_line(Line::from(spans), width));
         }
         Shape::Call => {
             // `tool(args)`, appended inline when it fits on the header line and
             // hung off the arm when it does not — `mcp.rs:149-162`.
             let (label, summary) =
-                super::tool_label(&tool.name, &tool.args, skin::ToolLabel::Plain);
+                crate::tui::ui::tool_label(&tool.name, &tool.args, skin::ToolLabel::Plain);
             let invocation = if summary.is_empty() {
                 label
             } else {
@@ -1048,7 +1049,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
                 lines.push(Line::from(header));
             } else {
                 lines.push(Line::from(header));
-                body.extend(super::wrap_all(
+                body.extend(crate::tui::ui::wrap_all(
                     vec![Line::from(Span::styled(invocation, text_style()))],
                     prefixed_block(width, OUTPUT_ARM),
                 ));
@@ -1118,7 +1119,7 @@ fn command_display_lines(
     // The script is highlighted as bash, exactly as `highlight_bash_to_lines`
     // does (`render/highlight.rs:690-692`); the shared highlighter already
     // memoizes and already degrades to plain lines.
-    let script = super::highlight_code_block("bash", command);
+    let script = crate::tui::ui::highlight_code_block("bash", command);
     let head_width = width.saturating_sub(header_prefix).max(1);
     let mut rest: Vec<Line<'static>> = Vec::new();
     let mut head: Vec<Span<'static>> = Vec::new();
@@ -1126,17 +1127,23 @@ fn command_display_lines(
     let cont_width = prefixed_block(width, COMMAND_ARM);
     for (index, line) in script.into_iter().enumerate() {
         if index == 0 {
-            let mut wrapped = super::wrap_lines(Text::from(vec![line]), head_width);
+            let mut wrapped = crate::tui::ui::wrap_lines(Text::from(vec![line]), head_width);
             if !wrapped.is_empty() {
                 head = wrapped.remove(0).spans;
             }
             // Segments the header could not hold rewrap to the continuation
             // width rather than keeping the header's ragged edge.
             for line in wrapped {
-                rest.extend(super::wrap_lines(Text::from(vec![line]), cont_width));
+                rest.extend(crate::tui::ui::wrap_lines(
+                    Text::from(vec![line]),
+                    cont_width,
+                ));
             }
         } else {
-            rest.extend(super::wrap_lines(Text::from(vec![line]), cont_width));
+            rest.extend(crate::tui::ui::wrap_lines(
+                Text::from(vec![line]),
+                cont_width,
+            ));
         }
     }
 
@@ -1186,7 +1193,7 @@ fn explore_rows(tool: &ToolItem, width: usize) -> Vec<Line<'static>> {
     };
     let mut row = vec![Span::styled(verb, accent())];
     row.append(&mut spans);
-    super::wrap_all(vec![Line::from(row)], content_width)
+    crate::tui::ui::wrap_all(vec![Line::from(row)], content_width)
 }
 
 /// A tool's output, wrapped, and then elided from the *middle* when it will not
@@ -1197,7 +1204,7 @@ fn explore_rows(tool: &ToolItem, width: usize) -> Vec<Line<'static>> {
 /// before wrapping would let a handful of very long lines flood the viewport.
 fn output_rows(text: &str, width: usize, running: bool) -> Vec<Line<'static>> {
     let content_width = prefixed_block(width, OUTPUT_ARM);
-    let rows = super::wrap_all(
+    let rows = crate::tui::ui::wrap_all(
         text.lines()
             .map(|line| Line::from(Span::styled(line.to_string(), muted())))
             .collect(),
@@ -1363,7 +1370,10 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let mut lines = vec![super::truncate_line(Line::from(spans), area.width as usize)];
+    let mut lines = vec![crate::tui::ui::truncate_line(
+        Line::from(spans),
+        area.width as usize,
+    )];
     for detail in status_details(app, area.width) {
         lines.push(detail);
     }
@@ -1383,7 +1393,8 @@ fn status_details(app: &App, width: u16) -> Vec<Line<'static>> {
     if app.compacting {
         let mut spans = vec![Span::styled("compacting… ", dim())];
         spans.extend(
-            super::indeterminate_bar(content_width.saturating_sub(13).max(4), app.tick).spans,
+            crate::tui::ui::indeterminate_bar(content_width.saturating_sub(13).max(4), app.tick)
+                .spans,
         );
         rows.push(Line::from(spans));
     }
@@ -1393,14 +1404,17 @@ fn status_details(app: &App, width: u16) -> Vec<Line<'static>> {
     if app.mcp_connecting {
         rows.push(Line::from(Span::styled("connecting tools…", dim())));
     }
-    let rows = super::wrap_all(rows, content_width);
+    let rows = crate::tui::ui::wrap_all(rows, content_width);
     let mut out = arm(rows, DETAILS_ARM);
     // Overflow past the budget truncates rather than growing the widget, which
     // would shove the transcript up a row every time a detail arrived.
     if out.len() > STATUS_DETAILS_MAX_LINES {
         out.truncate(STATUS_DETAILS_MAX_LINES);
         if let Some(last) = out.last_mut() {
-            *last = super::truncate_line(last.clone(), width.saturating_sub(1).max(1) as usize);
+            *last = crate::tui::ui::truncate_line(
+                last.clone(),
+                width.saturating_sub(1).max(1) as usize,
+            );
         }
     }
     out
@@ -1459,7 +1473,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
             Paragraph::new(Line::from(vec![
                 Span::styled(" ▶ stdin → ", on_slab(warning().bold(), bg)),
                 Span::styled(
-                    super::truncate_width(&console.command, 48),
+                    crate::tui::ui::truncate_width(&console.command, 48),
                     on_slab(warning(), bg),
                 ),
             ])),
@@ -1468,11 +1482,11 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let budget = composer_budget(area.width);
-    let chars = super::composer_chars(app);
+    let chars = crate::tui::ui::composer_chars(app);
     let cursor = app.cursor.min(chars.len());
     let normal = app.vim.is_normal();
-    let rows = super::wrap_rows(&chars, budget);
-    let (crow, ccol) = super::cursor_visual(&rows, cursor);
+    let rows = crate::tui::ui::wrap_rows(&chars, budget);
+    let (crow, ccol) = crate::tui::ui::cursor_visual(&rows, cursor);
 
     // Vertical window: keep the cursor row in view.
     let height = (inner.height as usize).max(1);
@@ -1557,7 +1571,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
     {
         first.spans.truncate(1);
         first.spans.push(Span::styled(
-            super::truncate_width(PLACEHOLDER, budget),
+            crate::tui::ui::truncate_width(PLACEHOLDER, budget),
             on_slab(dim(), bg),
         ));
         *first = slab_line(std::mem::take(&mut first.spans), area.width as usize, bg);
@@ -1944,7 +1958,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         let lines: Vec<Line<'static>> = shortcut_overlay_lines(app)
             .into_iter()
             .map(|line| {
-                super::truncate_line(
+                crate::tui::ui::truncate_line(
                     Line::from(
                         std::iter::once(Span::raw(indent.clone()))
                             .chain(line.spans)
@@ -1965,7 +1979,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 .collect::<Vec<_>>(),
         );
         frame.render_widget(
-            Paragraph::new(super::truncate_line(line, area.width as usize)),
+            Paragraph::new(crate::tui::ui::truncate_line(line, area.width as usize)),
             area,
         );
         return;
@@ -2108,15 +2122,15 @@ fn mode_label(app: &App) -> Option<String> {
 fn context_line(app: &App, full: bool) -> Line<'static> {
     let mut chips: Vec<Vec<Span<'static>>> = Vec::new();
     if full {
-        chips.push(vec![super::model_span(app)]);
+        chips.push(vec![crate::tui::ui::model_span(app)]);
         if app.status.mode == Mode::Genie {
-            chips.push(vec![super::mode_span(app.status.mode)]);
+            chips.push(vec![crate::tui::ui::mode_span(app.status.mode)]);
         }
     }
     if app.status.mode != Mode::Genie {
-        chips.push(vec![super::mode_span(app.status.mode)]);
+        chips.push(vec![crate::tui::ui::mode_span(app.status.mode)]);
     }
-    if let Some(goal) = super::goal_indicator(app) {
+    if let Some(goal) = crate::tui::ui::goal_indicator(app) {
         chips.push(vec![Span::styled(goal, accent())]);
     }
     if app.fusion_active {
@@ -2219,7 +2233,7 @@ fn draw_plan_band(frame: &mut Frame, app: &App, area: Rect) {
                     TodoStatus::InProgress => ("□ ", accent().bold()),
                     TodoStatus::Pending => ("□ ", dim()),
                 };
-                super::truncate_line(
+                crate::tui::ui::truncate_line(
                     Line::from(vec![
                         Span::styled(glyph, style),
                         Span::styled(item.content.clone(), style),
@@ -2242,7 +2256,7 @@ fn draw_plan_band(frame: &mut Frame, app: &App, area: Rect) {
 /// arrive as a ragged fragment.
 fn agent_status_spans(pane: &crate::tui::app::SubagentPane) -> Vec<Span<'static>> {
     let preview = |text: &str, limit: usize| {
-        super::truncate_width(
+        crate::tui::ui::truncate_width(
             &text.split_whitespace().collect::<Vec<_>>().join(" "),
             limit,
         )
@@ -2368,7 +2382,10 @@ fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
         if pane.unread > 0 && Some(index) != app.attached {
             spans.push(Span::styled(format!(" +{}", pane.unread), accent().bold()));
         }
-        rows.push(super::truncate_line(Line::from(spans), content_width));
+        rows.push(crate::tui::ui::truncate_line(
+            Line::from(spans),
+            content_width,
+        ));
     }
     if app.panes.len() > MAX_RAIL_ROWS {
         rows.push(Line::from(Span::styled(
@@ -2516,7 +2533,7 @@ fn draw_picker(frame: &mut Frame, app: &App, body: Rect) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        super::truncate_width(picker.footer_hint(), content_width),
+        crate::tui::ui::truncate_width(picker.footer_hint(), content_width),
         dim(),
     )));
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
@@ -2560,8 +2577,8 @@ fn draw_plan_review(frame: &mut Frame, app: &App, body: Rect) {
     // rejecting — the feedback line.
     let reserved = 3 + u16::from(review.feedback.is_some());
     let rows = inner.height.saturating_sub(reserved).max(1) as usize;
-    let plan = super::wrap_lines(
-        super::render_markdown_at(&review.plan, content_width.saturating_sub(2).max(1)),
+    let plan = crate::tui::ui::wrap_lines(
+        crate::tui::ui::render_markdown_at(&review.plan, content_width.saturating_sub(2).max(1)),
         content_width.saturating_sub(2).max(1),
     );
     let scroll = (review.scroll as usize).min(plan.len().saturating_sub(rows));
@@ -2622,7 +2639,7 @@ fn draw_interview(frame: &mut Frame, app: &App, body: Rect) {
     ])];
 
     for (index, question) in interview.questions.iter().enumerate() {
-        let mut rows = super::wrap_all(
+        let mut rows = crate::tui::ui::wrap_all(
             vec![Line::from(Span::styled(
                 question.question.clone(),
                 if index == interview.current {
@@ -2661,7 +2678,7 @@ fn draw_interview(frame: &mut Frame, app: &App, body: Rect) {
         // `"  ↳ "` is cyan *and* dim upstream (`request_user_input.rs:102`),
         // both attributes on one span, which is why the arm reads as an accent
         // that has receded rather than as a second accent.
-        lines.extend(super::prefix_rows(
+        lines.extend(crate::tui::ui::prefix_rows(
             rows,
             "  ↳ ",
             "    ",
@@ -2780,7 +2797,7 @@ fn draw_session_header(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(""),
         Line::from(vec![
             label("model:"),
-            super::model_span(app),
+            crate::tui::ui::model_span(app),
             Span::styled("   /model", accent()),
             Span::styled(" to change", dim()),
         ]),
@@ -2791,7 +2808,7 @@ fn draw_session_header(frame: &mut Frame, app: &App, area: Rect) {
                 // key alone is ten wide, so a narrow terminal made this
                 // subtraction underflow — a panic in a debug build, and a
                 // nonsense budget in a release one.
-                super::format_cwd(
+                crate::tui::ui::format_cwd(
                     &app.project_root,
                     inner_width.saturating_sub(label_width + 1),
                 ),
@@ -2801,7 +2818,7 @@ fn draw_session_header(frame: &mut Frame, app: &App, area: Rect) {
     ];
     let rows: Vec<Line<'static>> = rows
         .into_iter()
-        .map(|row| super::truncate_line(row, inner_width))
+        .map(|row| crate::tui::ui::truncate_line(row, inner_width))
         .collect();
 
     let mut lines = with_border(rows);
@@ -3048,7 +3065,8 @@ mod tests {
         for line in &lines[1..lines.len() - 1] {
             assert!(line.width() <= 40, "{}", line.width());
         }
-        let typed = super::super::wrap_rows(&long.chars().collect::<Vec<_>>(), composer_budget(40));
+        let typed =
+            crate::tui::ui::wrap_rows(&long.chars().collect::<Vec<_>>(), composer_budget(40));
         let committed = lines.len() - 2;
         assert_eq!(committed, typed.len(), "same number of rows either side");
     }

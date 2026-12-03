@@ -98,7 +98,7 @@ fn render_buffer(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer 
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| super::super::draw(frame, app))
+        .draw(|frame| crate::tui::ui::draw(frame, app))
         .unwrap();
     terminal.backend().buffer().clone()
 }
