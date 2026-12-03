@@ -943,18 +943,29 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
     // no body, because a foreground command streams its output into the card
     // while it works.
     let running = result.is_none();
-    let failed = result.is_some_and(|result| result.is_error);
-    let output = match result {
-        Some(result) => Some(result.content.as_str()),
-        None if !tool.progress.is_empty() => Some(tool.progress.as_str()),
-        None => None,
+    // A refused call never ran: it says `Denied`, with a dim mark, and the
+    // body is the person's note rather than the text the model read.
+    let denial = result.and_then(|result| result.denial());
+    let failed = result.is_some_and(|result| result.is_error) && denial.is_none();
+    let output = match (result, &denial) {
+        (_, Some(denial)) => Some(denial.as_str()),
+        (Some(result), None) => Some(result.content.as_str()),
+        (None, None) if !tool.progress.is_empty() => Some(tool.progress.as_str()),
+        (None, None) => None,
     };
     let shape = Shape::of(tool);
-    let verb = shape.verb(&tool.name, running);
+    let verb = match denial {
+        Some(_) => "Denied",
+        None => shape.verb(&tool.name, running),
+    };
+    let bullet = match denial {
+        Some(_) => Span::styled("✗", dim()),
+        None => tool_bullet(running, failed, tick),
+    };
 
     // `[bullet, " ", title.bold(), " "]` — `exec_cell/render.rs:376-380`.
     let mut header = vec![
-        tool_bullet(running, failed, tick),
+        bullet.clone(),
         Span::raw(" "),
         Span::styled(verb, text_style().bold()),
         Span::raw(" "),
@@ -1011,7 +1022,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
                 ]
             } else {
                 vec![
-                    tool_bullet(running, failed, tick),
+                    bullet,
                     Span::raw(" "),
                     Span::styled(title, text_style().bold()),
                 ]

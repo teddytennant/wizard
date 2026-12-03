@@ -2050,49 +2050,62 @@ fn a_refused_call_reads_as_denied_not_failed() {
     use crate::agent::AgentEvent;
     use crate::tools::ToolOutput;
 
-    let _pinned = crate::skin::pin(crate::skin::Skin::Wizard);
-    let mut app = App::new(crate::config::Config::default());
-    app.welcome_dismissed = true;
-    app.transcript
-        .user("please do write".to_string(), Vec::new());
-    for (name, args, said) in [
-        (
-            "write_file",
-            serde_json::json!({"path": "w.txt", "content": "1\n"}),
-            None,
-        ),
-        (
-            "execute",
-            serde_json::json!({"command": "rm -rf build"}),
-            Some("use git clean"),
-        ),
+    for skin in [
+        crate::skin::Skin::Wizard,
+        crate::skin::Skin::Codex,
+        crate::skin::Skin::Grok,
     ] {
-        app.handle_agent_event(AgentEvent::ToolStarted {
-            name: name.to_string(),
-            args: args.clone(),
-        });
-        app.handle_agent_event(AgentEvent::ToolDenied {
-            name: name.to_string(),
-            args,
-        });
-        app.handle_agent_event(AgentEvent::ToolFinished {
-            name: name.to_string(),
-            output: ToolOutput::error(crate::permissions::rejection(said)),
-        });
-    }
-    app.handle_agent_event(AgentEvent::TextDelta("done".to_string()));
+        let _pinned = crate::skin::pin(skin);
+        let mut app = App::new(crate::config::Config::default());
+        app.welcome_dismissed = true;
+        app.transcript
+            .user("please do write".to_string(), Vec::new());
+        for (name, args, said) in [
+            (
+                "write_file",
+                serde_json::json!({"path": "w.txt", "content": "1\n"}),
+                None,
+            ),
+            (
+                "execute",
+                serde_json::json!({"command": "rm -rf build"}),
+                Some("use git clean"),
+            ),
+        ] {
+            app.handle_agent_event(AgentEvent::ToolStarted {
+                name: name.to_string(),
+                args: args.clone(),
+            });
+            app.handle_agent_event(AgentEvent::ToolDenied {
+                name: name.to_string(),
+                args,
+            });
+            app.handle_agent_event(AgentEvent::ToolFinished {
+                name: name.to_string(),
+                output: ToolOutput::error(crate::permissions::rejection(said)),
+            });
+        }
+        app.handle_agent_event(AgentEvent::TextDelta("done".to_string()));
 
-    app.transcript.set_compact(true);
-    let compact = frame_text(&app);
-    assert!(compact.contains("▸ denied 2 calls"), "{compact}");
-    for wrong in ["failed", "ran 1", "edited 1"] {
-        assert!(!compact.contains(wrong), "{wrong} in\n{compact}");
-    }
+        app.transcript.set_compact(true);
+        let compact = frame_text(&app);
+        assert!(compact.contains("denied 2 calls"), "{skin:?}\n{compact}");
+        for wrong in ["failed", "ran 1", "edited 1"] {
+            assert!(!compact.contains(wrong), "{skin:?}: {wrong} in\n{compact}");
+        }
 
-    app.transcript.set_compact(false);
-    let full = frame_text(&app);
-    assert!(full.contains("denied: use git clean"), "{full}");
-    assert!(!full.contains("doesn't want to proceed"), "{full}");
+        app.transcript.set_compact(false);
+        let full = frame_text(&app);
+        assert!(full.contains("denied: use git clean"), "{skin:?}\n{full}");
+        for wrong in [
+            "doesn't want to proceed",
+            "Ran rm",
+            "Added w.txt",
+            "✗ write",
+        ] {
+            assert!(!full.contains(wrong), "{skin:?}: {wrong} in\n{full}");
+        }
+    }
 }
 
 #[test]
