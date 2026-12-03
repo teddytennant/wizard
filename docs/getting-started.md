@@ -151,7 +151,7 @@ Type a task and press Enter:
 > Add error handling to the fetch_user function in src/api.rs
 ```
 
-Shift+Enter inserts a newline (Alt+Enter on terminals without the keyboard-enhancement protocol). Enter while a turn is running queues the message for when it finishes ([Queued user messages](usage.md#queued-user-messages)).
+Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals without the keyboard-enhancement protocol). Enter while a turn is running queues the message for when it finishes ([Queued user messages](usage.md#queued-user-messages)).
 
 ## Providers
 
@@ -263,7 +263,7 @@ The keys most people change:
 - Operators: `d c y` with a motion, doubled (`dd`), or a text object (`iw aw iW aW`, quotes, brackets).
 - Edits: `x X r s S D C Y p P J ~ >> << u .`, `i a I A o O` to insert, and VISUAL and VISUAL LINE modes.
 
-The readline chords (`Ctrl-A`, `Ctrl-E`, `Ctrl-U`, `Ctrl-W`, `Ctrl-K`) work in both modes.
+The readline keys (`Ctrl-A`, `Ctrl-E`, `Alt-B`, `Alt-F`, `Ctrl-U`, `Ctrl-W`, `Ctrl-K`, `Alt-D`, `Alt-Backspace`, `Ctrl-Y`) work in both modes.
 
 ### Runtime environment variables
 

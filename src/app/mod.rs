@@ -3,6 +3,7 @@
 //! [`crate::event`].
 
 mod command;
+mod editor;
 pub(crate) mod feed;
 mod goal;
 mod link;
@@ -56,6 +57,7 @@ use crate::session_registry::{self, SessionRecord, SessionState};
 use crate::theme;
 use crate::tools::todo::TodoItem;
 use crate::vim::{Out as VimOut, VimKey, VimMode, VimState};
+use editor::{Edit, Motion};
 
 use crate::transcript::{ToolItemOutput, TranscriptItem};
 use paste::{
@@ -75,6 +77,10 @@ const CLAUDE_ROW: &str = "claude:";
 /// How many user prompts may sit behind a running turn. Beyond this the next
 /// Enter is refused with a notice rather than growing without bound.
 const MESSAGE_QUEUE_CAP: usize = 32;
+
+/// A paste longer than this many lines, or bytes, folds to one token in the composer.
+const PASTE_FOLD_LINES: usize = 10;
+const PASTE_FOLD_BYTES: usize = 2_000;
 
 /// How long Ctrl-C waits for the turn to stop on its own before the task is
 /// aborted instead.
@@ -378,6 +384,11 @@ pub struct App {
     /// `data:image/...;base64,...` blobs). Merged with `@file` image refs on
     /// submit, then cleared.
     pub pending_images: Vec<PathBuf>,
+    /// Long pastes standing in the composer as `[Pasted text #N +L lines]`, N counting from 1.
+    /// Expanded on submit, cleared with the draft.
+    pub pending_pastes: Vec<String>,
+    /// The text the last Ctrl-K, Ctrl-U, Ctrl-W, Alt-D or Alt-Backspace took, for Ctrl-Y.
+    pub killed: String,
     /// Whether plan mode is active (mirrors the agent's flag for the status
     /// bar; toggled by `/plan` and Shift+Tab).
     pub plan_mode: bool,
@@ -693,6 +704,8 @@ impl App {
             prompt: None,
             web_key_backend: None,
             pending_images: Vec::new(),
+            pending_pastes: Vec::new(),
+            killed: String::new(),
             plan_mode,
             omakase,
             fusion_active: false,
@@ -2153,32 +2166,6 @@ impl App {
         self.char_byte(self.cursor)
     }
 
-    /// Character indices of the start and end of the line the caret is on.
-    ///
-    /// The composer is a real multi-line editor — Alt+Enter inserts a hard
-    /// break — so "the line" and "the buffer" are different things, and the
-    /// readline chords below mean the line. They used to mean the buffer, which
-    /// on a three-line draft made Ctrl-K delete two lines the caret was not on
-    /// and Ctrl-U delete every line above it. Nothing restores that: vim's undo
-    /// does not cover readline chords, and vim is off by default.
-    ///
-    /// The end is the index of the newline (or the buffer end), so it is where
-    /// `$`-style "end of line" should put the caret.
-    fn line_bounds(&self) -> (usize, usize) {
-        let chars: Vec<char> = self.input.chars().collect();
-        let start = chars[..self.cursor.min(chars.len())]
-            .iter()
-            .rposition(|c| *c == '\n')
-            .map(|at| at + 1)
-            .unwrap_or(0);
-        let end = chars[self.cursor.min(chars.len())..]
-            .iter()
-            .position(|c| *c == '\n')
-            .map(|at| self.cursor.min(chars.len()) + at)
-            .unwrap_or(chars.len());
-        (start, end)
-    }
-
     /// Byte offset of character index `n` in `input` (its end when out of
     /// range).
     fn char_byte(&self, n: usize) -> usize {
@@ -2213,7 +2200,17 @@ impl App {
         // drops them too, so a cancelled draft never carries a ghost image
         // into the next submit.
         self.pending_images.clear();
+        self.pending_pastes.clear();
         self.sync_input_mode();
+    }
+
+    /// `text` with each long paste's token put back to what was pasted.
+    fn expand_pastes(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for (i, pasted) in self.pending_pastes.iter().enumerate() {
+            text = text.replace(&paste_token(i + 1, pasted), pasted);
+        }
+        text
     }
 
     /// Replace the composer with text edited externally (Ctrl-G). Editors
@@ -2237,107 +2234,62 @@ impl App {
         self.cursor += 1;
     }
 
-    /// Insert a hard line break at the cursor (Shift/Alt+Enter). The composer
-    /// grows to a multi-line box; Enter alone still submits.
-    fn insert_newline(&mut self) {
-        self.insert_char('\n');
-    }
-
     fn insert_str(&mut self, text: &str) {
         let index = self.byte_index();
         self.input.insert_str(index, text);
         self.cursor += text.chars().count();
     }
 
-    fn delete_back(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        // A pasted image is one unit in the composer (`[Image #N]`). Backspace
-        // on/inside that token removes the whole attachment, not one glyph.
-        if self.try_delete_image_token_back() {
-            return;
-        }
-        self.cursor -= 1;
-        let index = self.byte_index();
-        self.input.remove(index);
-    }
-
-    fn delete_forward(&mut self) {
-        if self.cursor >= self.input.chars().count() {
-            return;
-        }
-        if self.try_delete_image_token_forward() {
-            return;
-        }
-        let index = self.byte_index();
-        self.input.remove(index);
-    }
-
-    /// Delete the word before the cursor (Ctrl-W).
-    fn delete_word_back(&mut self) {
+    /// Apply one editing key (see [`editor`]).
+    fn edit(&mut self, edit: Edit) {
         let chars: Vec<char> = self.input.chars().collect();
-        while self.cursor > 0 && chars[self.cursor - 1].is_whitespace() {
-            self.delete_back();
-        }
-        // Image tokens are atomic words: Ctrl-W on one unstages the image.
-        if self.try_delete_image_token_back() {
-            return;
-        }
-        let chars: Vec<char> = self.input.chars().collect();
-        let mut end = self.cursor;
-        while end > 0 && !chars[end - 1].is_whitespace() {
-            end -= 1;
-        }
-        while self.cursor > end {
-            self.delete_back();
-        }
-    }
-
-    /// If the character before the cursor sits inside an `[Image #N]` token,
-    /// remove that whole token and unstage the matching attachment.
-    fn try_delete_image_token_back(&mut self) -> bool {
-        let Some((start, end, n)) = image_token_at(&self.input, self.cursor.saturating_sub(1))
-        else {
-            return false;
-        };
-        self.remove_image_token_range(start, end, n);
-        true
-    }
-
-    /// If the character under the cursor sits inside an `[Image #N]` token,
-    /// remove that whole token and unstage the matching attachment.
-    fn try_delete_image_token_forward(&mut self) -> bool {
-        let Some((start, end, n)) = image_token_at(&self.input, self.cursor) else {
-            return false;
-        };
-        self.remove_image_token_range(start, end, n);
-        true
-    }
-
-    /// Drop the `[Image #N]` span `[start, end)` (char indices), unstage image
-    /// `N`, and renumber any higher tokens so the composer stays consistent.
-    fn remove_image_token_range(&mut self, start: usize, end: usize, n: usize) {
-        let byte_start = self.char_byte(start);
-        let byte_end = self.char_byte(end);
-        self.input.replace_range(byte_start..byte_end, "");
-        self.cursor = start;
-
-        if n >= 1 && n <= self.pending_images.len() {
-            self.pending_images.remove(n - 1);
-        }
-        // Keep remaining tokens contiguous: `[Image #k]` for k > n becomes
-        // `[Image #(k-1)]`, matching the new `pending_images` indices.
-        if n >= 1 {
-            renumber_image_tokens_after(&mut self.input, n);
-            // Cursor was left at `start`; renumbering only rewrites tokens to
-            // the right (or same position after a shorter/equal replacement),
-            // so the char index stays valid for digits shrinking by one.
-            let len = self.input.chars().count();
-            if self.cursor > len {
-                self.cursor = len;
+        match edit {
+            Edit::Move(motion) => self.cursor = editor::target(&chars, self.cursor, motion),
+            Edit::Delete(motion) => {
+                self.delete_to(editor::target(&chars, self.cursor, motion));
             }
+            Edit::Kill(motion) => {
+                let removed = self.delete_to(editor::target(&chars, self.cursor, motion));
+                // A key typed into a masked field is not kept for a later Ctrl-Y.
+                if !removed.is_empty() && !self.prompt_is_masked() {
+                    self.killed = removed;
+                }
+            }
+            Edit::Yank => {
+                let text = self.killed.clone();
+                self.insert_str(&text);
+            }
+            Edit::Newline => self.insert_char('\n'),
         }
+    }
+
+    /// Delete from the caret to character `to` and return what went. A pasted image or long
+    /// paste is one unit: a delete that reaches into its token takes the whole token, and an
+    /// image whose token goes is unstaged, the rest renumbered.
+    fn delete_to(&mut self, to: usize) -> String {
+        let (mut a, mut b) = (self.cursor.min(to), self.cursor.max(to));
+        if a == b {
+            return String::new();
+        }
+        if let Some((start, _, _)) = token_at(&self.input, a) {
+            a = start;
+        }
+        if let Some((_, end, _)) = token_at(&self.input, b - 1) {
+            b = end;
+        }
+        let range = self.char_byte(a)..self.char_byte(b);
+        let removed: String = self.input.drain(range).collect();
+        self.cursor = a;
+        let mut images: Vec<usize> = tokens(&removed).iter().map(|t| t.2).collect();
+        images.sort_unstable_by(|x, y| y.cmp(x));
+        for n in images.into_iter().filter(|n| *n > 0) {
+            if n <= self.pending_images.len() {
+                self.pending_images.remove(n - 1);
+            }
+            renumber_image_tokens_after(&mut self.input, n);
+        }
+        self.cursor = self.cursor.min(self.input.chars().count());
+        removed
     }
 
     // --- vim modal editing ---
@@ -2460,7 +2412,7 @@ impl App {
             "chat:modelPicker" if !self.status.busy => {
                 return Some(AppAction::Command(SlashCommand::Model(None)));
             }
-            "chat:newline" => self.insert_newline(),
+            "chat:newline" => self.edit(Edit::Newline),
             "chat:submit" => return self.submit(),
             _ => {}
         }
@@ -2603,39 +2555,6 @@ impl App {
             self.transcript.toggle_all_groups();
         } else {
             self.transcript.toggle_last_tool();
-        }
-    }
-
-    /// Copy the last block of assistant text to the clipboard (Ctrl-Y).
-    ///
-    /// The keyboard path to the copy that otherwise only a mouse drag can
-    /// reach. Dragging is fine for a phrase and useless for an answer: it
-    /// copies what is on *screen*, so anything scrolled off the top is not in
-    /// the selection, and it is unavailable outright to anyone working without
-    /// a mouse or through a terminal that eats drag events.
-    ///
-    /// "The last block" is the newest committed [`TranscriptItem::Text`], not
-    /// the whole turn. A turn that narrated between tool calls left several,
-    /// and the one the user just read is the one they mean. Text still
-    /// streaming is not committed yet and is deliberately not copied: half an
-    /// answer that looks like a whole one is worse than a notice saying to
-    /// wait.
-    fn copy_last_reply(&mut self) {
-        let reply = self.transcript.iter().rev().find_map(|item| match item {
-            TranscriptItem::Text(text) if !text.trim().is_empty() => Some(text.clone()),
-            _ => None,
-        });
-        let Some(reply) = reply else {
-            self.notice("nothing to copy yet: no reply on this transcript");
-            return;
-        };
-        let lines = reply.lines().count();
-        match term::copy_to_clipboard(&reply) {
-            // Unlike a drag, this leaves no highlight behind, so the copy has
-            // to say it happened or the key looks dead.
-            Ok(None) => self.notice(format!("copied the last reply ({lines} lines)")),
-            Ok(Some(notice)) => self.notice(notice),
-            Err(err) => self.notice(format!("could not copy the last reply: {err:#}")),
         }
     }
 
@@ -2888,6 +2807,16 @@ impl App {
                 KeyCode::Char('c') => {
                     // Once interrupts a running turn; pressed again (while
                     // armed) it exits. Idle: first press arms, second exits.
+                    // A draft goes first, into history where Up finds it, so
+                    // the press that quits never takes typed text with it.
+                    if !self.input.is_empty() && (self.ctrl_c_armed || !self.status.busy) {
+                        if self.input_mode != InputMode::Prompt {
+                            self.push_history(&self.expand_pastes(&self.input));
+                        }
+                        self.clear_input();
+                        self.ctrl_c_armed = false;
+                        return Ok(None);
+                    }
                     if self.ctrl_c_armed {
                         self.should_quit = true;
                         return Ok(None);
@@ -2930,41 +2859,6 @@ impl App {
                     self.scroll_to_top();
                     return Ok(None);
                 }
-                KeyCode::Char('u') => {
-                    // Readline-style: kill from the line start to the cursor.
-                    // The *line*, which is what this comment always claimed and
-                    // what the code did not do — it drained from the buffer
-                    // start, taking every line above the caret with it.
-                    let (line_start, _) = self.line_bounds();
-                    let from = self.char_byte(line_start);
-                    let to = self.byte_index();
-                    self.input.drain(from..to);
-                    self.cursor = line_start;
-                    self.sync_input_mode();
-                    return Ok(None);
-                }
-                KeyCode::Char('w') => {
-                    self.delete_word_back();
-                    self.sync_input_mode();
-                    return Ok(None);
-                }
-                KeyCode::Char('a') => {
-                    self.cursor = self.line_bounds().0;
-                    return Ok(None);
-                }
-                KeyCode::Char('e') => {
-                    self.cursor = self.line_bounds().1;
-                    return Ok(None);
-                }
-                KeyCode::Char('k') => {
-                    // To the end of the line, not the end of the draft.
-                    let (_, line_end) = self.line_bounds();
-                    let from = self.byte_index();
-                    let to = self.char_byte(line_end);
-                    self.input.drain(from..to);
-                    self.sync_input_mode();
-                    return Ok(None);
-                }
                 KeyCode::Char('t') => {
                     self.toggle_last_tool_card();
                     return Ok(None);
@@ -2972,12 +2866,6 @@ impl App {
                 // Compact or full, and remember it. The same switch as /view.
                 KeyCode::Char('o') => {
                     self.set_compact_view(None);
-                    return Ok(None);
-                }
-                // Copy the last reply. The keyboard half of the copy story,
-                // which until now was a mouse drag or nothing.
-                KeyCode::Char('y') => {
-                    self.copy_last_reply();
                     return Ok(None);
                 }
                 // Attach an image from the clipboard — the explicit companion to
@@ -3654,18 +3542,38 @@ impl App {
         }
 
         let suggesting = !self.suggestions.is_empty();
+        let at_end = self.cursor >= self.input.chars().count();
+        let breaks_line = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
         let action = match key.code {
-            // Shift+Enter (terminals with keyboard enhancement) or Alt+Enter
-            // (the fallback elsewhere) inserts a newline instead of submitting.
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
-                self.insert_newline();
+            // With nothing typed there is no line to move along, so Home and
+            // End go to the top and the bottom of the conversation.
+            KeyCode::Home if self.input.is_empty() && key.modifiers.is_empty() => {
+                self.transcript.scroll_to_top();
                 None
             }
-            KeyCode::Enter => {
+            KeyCode::End if self.input.is_empty() && key.modifiers.is_empty() => {
+                self.transcript.scroll_to_bottom();
+                None
+            }
+            // Cursor at the end: → accepts the ghost-text prediction.
+            KeyCode::Right if at_end && suggesting && key.modifiers.is_empty() => {
+                self.accept_suggestion();
+                None
+            }
+            // Shift+Enter and Alt+Enter are line breaks, with the editing keys.
+            // `\` then Enter is one too, as in a shell.
+            KeyCode::Enter
+                if !breaks_line
+                    && self.console.is_none()
+                    && self.input[..self.byte_index()].ends_with('\\') =>
+            {
+                self.edit(Edit::Delete(Motion::Left));
+                self.edit(Edit::Newline);
+                None
+            }
+            KeyCode::Enter if !breaks_line => {
                 // An empty composer with a summary line focused opens that
                 // turn instead of sending nothing.
                 if self.input.is_empty()
@@ -3676,48 +3584,6 @@ impl App {
                 } else {
                     self.submit()
                 }
-            }
-            KeyCode::Backspace => {
-                self.delete_back();
-                None
-            }
-            KeyCode::Delete => {
-                self.delete_forward();
-                None
-            }
-            KeyCode::Left => {
-                self.cursor = self.cursor.saturating_sub(1);
-                None
-            }
-            KeyCode::Right => {
-                let len = self.input.chars().count();
-                if self.cursor < len {
-                    self.cursor += 1;
-                } else if suggesting {
-                    // Cursor at the end: → accepts the ghost-text prediction.
-                    self.accept_suggestion();
-                }
-                None
-            }
-            // Line-scoped, like Ctrl-A/Ctrl-E and like every other editor. On
-            // a single line — wrapped or not — this is identical to what it was.
-            // With nothing typed there is no line to move along, so Home and
-            // End go to the top and the bottom of the conversation.
-            KeyCode::Home if self.input.is_empty() => {
-                self.transcript.scroll_to_top();
-                None
-            }
-            KeyCode::End if self.input.is_empty() => {
-                self.transcript.scroll_to_bottom();
-                None
-            }
-            KeyCode::Home => {
-                self.cursor = self.line_bounds().0;
-                None
-            }
-            KeyCode::End => {
-                self.cursor = self.line_bounds().1;
-                None
             }
             KeyCode::Tab => {
                 if suggesting {
@@ -3853,17 +3719,22 @@ impl App {
                 self.open_overlay(OverlayKind::Keys);
                 None
             }
-            KeyCode::Char(c) => {
-                // Unbound Ctrl/Alt chords must not insert their literal char.
+            // Ctrl and Alt chords never insert their letter.
+            KeyCode::Char(c)
                 if !key
                     .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                {
-                    self.insert_char(c);
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.insert_char(c);
+                None
+            }
+            _ => {
+                if let Some(edit) = editor::edit_for(&key) {
+                    self.transcript.clear_group_focus();
+                    self.edit(edit);
                 }
                 None
             }
-            _ => None,
         };
         self.sync_input_mode();
         Ok(action)
@@ -4107,7 +3978,7 @@ impl App {
             }
         }
 
-        let input = self.input.trim().to_string();
+        let input = self.expand_pastes(self.input.trim());
         if input.is_empty() {
             return None;
         }
@@ -4335,6 +4206,9 @@ impl App {
     /// Handle a bracketed paste: stage image file paths / data-URL images as
     /// attachments, otherwise insert the text into the composer.
     fn handle_paste(&mut self, text: &str) {
+        // Terminals send a pasted line break as CR, the Enter key, inside
+        // the paste brackets as well (tmux, xterm and iTerm2 all do).
+        let text = &text.replace("\r\n", "\n").replace('\r', "\n");
         // data:image/...;base64,... → write under ~/.wizard/attachments and attach.
         if let Some((mime, b64)) = parse_data_image_url(text.trim()) {
             match save_pasted_image_bytes(mime, b64) {
@@ -4384,7 +4258,19 @@ impl App {
             return;
         }
 
-        self.insert_str(text);
+        // A long paste stands in the composer as one token, so the draft
+        // around it stays readable; it goes to the model whole. A console
+        // line goes to its command as typed, so it never folds.
+        if self.console.is_none()
+            && self.input_mode != InputMode::Prompt
+            && (text.lines().count() > PASTE_FOLD_LINES || text.len() > PASTE_FOLD_BYTES)
+        {
+            self.pending_pastes.push(text.to_string());
+            let token = paste_token(self.pending_pastes.len(), text);
+            self.insert_str(&token);
+        } else {
+            self.insert_str(text);
+        }
         self.sync_input_mode();
     }
 
@@ -4992,44 +4878,41 @@ impl App {
     }
 }
 
-/// If `char_pos` lands inside an `[Image #N]` token in `input`, return
-/// `(start, end, n)` as character indices into `input` (`end` exclusive).
-fn image_token_at(input: &str, char_pos: usize) -> Option<(usize, usize, usize)> {
+/// The `[Image #N]` and `[Pasted text #N +L lines]` tokens in `input`, as character spans
+/// `(start, end)` (end exclusive) with the image's `N`, or 0 for a paste.
+fn tokens(input: &str) -> Vec<(usize, usize, usize)> {
     let chars: Vec<char> = input.chars().collect();
-    if chars.is_empty() || char_pos >= chars.len() {
-        return None;
-    }
-    // Scan every `[Image #N]` occurrence; return the one covering char_pos.
+    let mut found = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] != '[' {
+        // A token is one line: a newline before the `]` means this `[` is not one.
+        let close = (chars[i] == '[')
+            .then(|| chars[i..].iter().position(|c| *c == ']' || *c == '\n'))
+            .flatten()
+            .filter(|at| chars[i + at] == ']');
+        let Some(close) = close else {
             i += 1;
             continue;
-        }
-        let mut end = i + 1;
-        while end < chars.len() && chars[end] != ']' {
-            // Tokens are a single line; a newline means this `[` is not ours.
-            if chars[end] == '\n' {
-                break;
-            }
-            end += 1;
-        }
-        if end >= chars.len() || chars[end] != ']' {
-            i += 1;
-            continue;
-        }
-        end += 1; // exclusive end past `]`
+        };
+        let end = i + close + 1;
         let token: String = chars[i..end].iter().collect();
-        if let Some(n) = parse_image_token_number(&token) {
-            if char_pos >= i && char_pos < end {
-                return Some((i, end, n));
+        let n = parse_image_token_number(&token).or_else(|| is_paste_token(&token).then_some(0));
+        match n {
+            Some(n) => {
+                found.push((i, end, n));
+                i = end;
             }
-            i = end;
-            continue;
+            None => i += 1,
         }
-        i += 1;
     }
-    None
+    found
+}
+
+/// The token covering character `char_pos`, as [`tokens`] gives it.
+fn token_at(input: &str, char_pos: usize) -> Option<(usize, usize, usize)> {
+    tokens(input)
+        .into_iter()
+        .find(|(start, end, _)| (*start..*end).contains(&char_pos))
 }
 
 /// Parse `N` from a full `[Image #N]` token, or `None` if the shape differs.
@@ -5041,41 +4924,35 @@ fn parse_image_token_number(token: &str) -> Option<usize> {
     rest.parse().ok()
 }
 
+/// What a long paste shows as in the composer, the way Claude Code shows it.
+fn paste_token(n: usize, text: &str) -> String {
+    match text.lines().count() {
+        0 | 1 => format!("[Pasted text #{n}]"),
+        lines => format!("[Pasted text #{n} +{lines} lines]"),
+    }
+}
+
+fn is_paste_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("[Pasted text #") else {
+        return false;
+    };
+    let (n, lines) = match rest.split_once(" +") {
+        Some((n, lines)) => (n, lines.strip_suffix(" lines]")),
+        None => (rest.strip_suffix(']').unwrap_or_default(), Some("1")),
+    };
+    n.parse::<usize>().is_ok() && lines.is_some_and(|l| l.parse::<usize>().is_ok())
+}
+
 /// After removing image `n`, rewrite every `[Image #k]` with `k > n` down by
 /// one so token numbers stay packed and match `pending_images` indices.
 fn renumber_image_tokens_after(input: &mut String, removed_n: usize) {
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    let mut replacements: Vec<(usize, usize, usize)> = Vec::new(); // start, end, new_n
-    while i < chars.len() {
-        if chars[i] == '[' {
-            let mut end = i + 1;
-            while end < chars.len() && chars[end] != ']' {
-                if chars[end] == '\n' {
-                    break;
-                }
-                end += 1;
-            }
-            if end < chars.len() && chars[end] == ']' {
-                end += 1;
-                let token: String = chars[i..end].iter().collect();
-                if let Some(k) = parse_image_token_number(&token) {
-                    if k > removed_n {
-                        replacements.push((i, end, k - 1));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
+    // From the right, so the spans to the left stay valid.
+    for (start, end, k) in tokens(input).into_iter().rev() {
+        if k > removed_n {
+            let byte = |at: usize| input.char_indices().nth(at).map_or(input.len(), |(b, _)| b);
+            let range = byte(start)..byte(end);
+            input.replace_range(range, &format!("[Image #{}]", k - 1));
         }
-        i += 1;
-    }
-    // Apply from the right so earlier indices stay valid against `chars`.
-    for (start, end, new_n) in replacements.into_iter().rev() {
-        let byte_start: usize = chars[..start].iter().map(|c| c.len_utf8()).sum();
-        let byte_end: usize = chars[..end].iter().map(|c| c.len_utf8()).sum();
-        let new_token = format!("[Image #{new_n}]");
-        input.replace_range(byte_start..byte_end, &new_token);
     }
 }
 

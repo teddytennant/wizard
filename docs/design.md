@@ -123,8 +123,14 @@ Kitty, Ghostty, WezTerm, and iTerm2 (`TERM_PROGRAM`, or `TERM` containing
 
 - **Esc** closes whatever is open (search, history, task output, keys, diff,
   todos, suggestions, a subagent, the rail). At the bottom, with nothing open
-  and an empty draft, Esc interrupts a running turn. Ctrl-C always interrupts,
-  and a second Ctrl-C quits.
+  and an empty draft, Esc interrupts a running turn. Ctrl-C interrupts a
+  running turn, then clears the draft (Up brings it back), and pressed on an
+  empty composer twice quits.
+- **Editing** is readline's: Ctrl-A/E and Home/End, Alt-B/F and
+  Ctrl/Alt+arrows by word, Ctrl-W, Alt-Backspace, Alt-D, Ctrl-U and Ctrl-K
+  kill, Ctrl-Y yanks the last kill. Shift+Enter, Alt+Enter, Ctrl-J and `\`
+  then Enter break the line. A paste over 10 lines shows as
+  `[Pasted text #1 +60 lines]`, deletes as one and is sent whole.
 - **Shift+Tab** cycles genie → plan → omakase, and back. Sovereign and chat
   stay where `/mode` put them; Shift+Tab does not leave those. Inside a
   picker, Shift+Tab still moves the selection.
@@ -139,7 +145,7 @@ Kitty, Ghostty, WezTerm, and iTerm2 (`TERM_PROGRAM`, or `TERM` containing
 - **Ctrl-O** switches compact and full, and saves it. **Ctrl-T** opens or
   closes every collapsed turn (in the full view it toggles the last tool
   card). **Tab** then **Enter** opens the focused summary. A click does the
-  same; a drag selects. Ctrl-Y copies the last reply.
+  same; a drag selects. `/copy` copies the last reply.
 
 ## Widths
 
