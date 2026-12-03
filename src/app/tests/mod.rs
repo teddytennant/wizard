@@ -316,6 +316,28 @@ fn slash_filters_suggestions_by_prefix() {
     assert_eq!(app.input_mode, InputMode::Command);
 }
 
+/// A Claude Code name with nothing behind it here is not offered, and still
+/// answers when someone types it.
+#[test]
+fn the_menu_leaves_out_commands_that_cannot_run_here() {
+    let mut app = app();
+    type_str(&mut app, "/");
+    assert!(!app.suggestions.is_empty());
+    for row in &app.suggestions {
+        assert!(
+            !row.description.contains("not available here"),
+            "/{} is offered",
+            row.name
+        );
+    }
+    assert!(app.suggestions.iter().all(|row| row.name != "stickers"));
+    assert!(matches!(
+        crate::commands::SlashCommand::parse("/stickers"),
+        Some(Ok(_))
+    ));
+    assert!(crate::commands::is_known("stickers"));
+}
+
 #[test]
 fn suggestions_hide_once_args_are_typed() {
     let mut app = app();

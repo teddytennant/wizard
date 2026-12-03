@@ -2261,7 +2261,8 @@ fn the_slash_menu_offers_every_tui_command() {
     let available = crate::commands::available(crate::commands::Surface::Tui);
     for spec in crate::commands::COMMANDS {
         let listed = available.iter().any(|row| row.name == spec.name);
-        let runnable = spec.tui != crate::commands::Execution::Unavailable;
+        let runnable = spec.tui != crate::commands::Execution::Unavailable
+            && !spec.description.contains("(not available here)");
         assert_eq!(listed, runnable, "/{}", spec.name);
     }
     let mut app = App::new(crate::config::Config::default());
@@ -2280,6 +2281,54 @@ fn the_slash_menu_offers_every_tui_command() {
         );
         assert!(screen.contains('❯'), "selection marker:\n{screen}");
     }
+}
+
+/// The menu is a few rows over the composer, not the whole screen, and at a
+/// normal width no description is cut. The conversation stays visible above it.
+#[test]
+fn the_slash_menu_is_short_and_cuts_no_description() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("still here".to_string(), Vec::new());
+    app.input = "/".to_string();
+    app.suggestions = crate::commands::available(crate::commands::Surface::Tui)
+        .iter()
+        .map(crate::app::Suggestion::from)
+        .collect();
+    app.input_mode = crate::app::InputMode::Command;
+    let total = app.suggestions.len();
+    for index in [0, total / 2, total - 1] {
+        app.suggestion_index = index;
+        let (rows, _) = screen_at(&app, 100, 30);
+        let screen = rows.join("\n");
+        let menu: Vec<&String> = rows.iter().filter(|row| row.starts_with('│')).collect();
+        assert_eq!(menu.len(), 8, "rows of menu:\n{screen}");
+        assert!(
+            menu.iter().all(|row| !row.contains('…')),
+            "a description was cut:\n{screen}"
+        );
+        assert!(screen.contains("still here"), "{screen}");
+        assert!(
+            screen.contains(&format!("{}/{total}", index + 1)),
+            "{screen}"
+        );
+    }
+}
+
+/// A picker names its keys once, on its bottom border: not in the title too,
+/// and not again in the status line.
+#[test]
+fn a_picker_shows_its_key_hint_once() {
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.open_settings_picker();
+    let (rows, _) = screen_at(&app, 100, 30);
+    let screen = rows.join("\n");
+    assert_eq!(screen.matches("enter select").count(), 1, "{screen}");
+    assert_eq!(screen.matches("esc c").count(), 1, "{screen}");
+    assert!(screen.contains(" settings "), "{screen}");
 }
 
 /// Several runs are one summary until the rail is focused, then a list, and

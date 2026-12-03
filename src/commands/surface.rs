@@ -1569,6 +1569,10 @@ mod tests {
                             spec.name
                         );
                     }
+                    // A name that only answers "not available here" is not offered.
+                    _ if crate::commands::misc::not_available(spec.name).is_some() => {
+                        assert!(!listed, "/{} is listed in {at:?}'s help", spec.name);
+                    }
                     _ => assert!(listed, "/{} is missing from {at:?}'s help", spec.name),
                 }
             }
@@ -1584,7 +1588,7 @@ mod tests {
         let text = help_text(Surface::Gui);
         assert!(
             text.contains(
-                "/goal [text|clear|resume] — show the standing goal, or set one and work on it under an independent critic"
+                "/goal [text|clear|resume] — show the goal, or set one and work on it under an independent critic"
             )
         );
         assert!(text.contains("/diff"));
