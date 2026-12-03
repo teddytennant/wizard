@@ -48,7 +48,7 @@ use tokio::sync::mpsc;
 use crate::agent::dispatch::Dispatcher;
 use crate::agent::images::{ImageRef, ImageStore};
 use crate::agent::skills::Skill;
-use crate::config::{Config, Mode};
+use crate::config::{Config, Mode, ProviderConfig};
 use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::{McpConfig, McpManager};
 use crate::llm::provider::LlmProvider;
@@ -2433,16 +2433,10 @@ fn read_memory_index(project_root: &Path) -> Option<String> {
     }
 }
 
-/// Build a fully wired headless [`Agent`]: construct the active provider's
-/// client, health-check it, probe native tool support, assemble the tool
-/// registry (native + scripted + MCP + subagent spawner + evolve + publish),
-/// load skills, and open/create the session.
-///
-/// This is the shared agent-construction path used by the sovereign headless
-/// runner ([`crate::headless::run`]), the ACP server (`wizard acp`, a plugin) and the
-/// messaging gateway (`plugins::gateway`). `resume` reopens the latest session
-/// instead of starting a new one. Each builds exactly one agent, so each lets
-/// this path connect the MCP servers for it.
+/// Build an [`Agent`] for a surface with no client of its own (headless runs,
+/// fleet workers): build and health-check the active provider, probe native
+/// tool support, open the session, connect MCP, then [`assemble_agent`].
+/// `resume` reopens the latest session instead of starting a new one.
 pub async fn build_headless_agent(
     config: &Config,
     project_root: &Path,
@@ -2451,15 +2445,10 @@ pub async fn build_headless_agent(
     build_headless_agent_inner(config, project_root, resume, None, None).await
 }
 
-/// [`build_headless_agent`] with an explicit session instead of the
-/// latest-or-new resolution — the GUI server manages one session per task
-/// (created for a chosen workspace, or reopened by id) and hands it in.
-///
-/// `mcp` is the caller's already-connected manager. A process that builds more
-/// than one agent — the GUI, one per warm task — must connect its servers once
-/// and pass them here: connecting per build would run one copy of every
-/// configured MCP server *per agent*, each a real OS process. `None` connects a
-/// manager for this agent alone.
+/// [`build_headless_agent`] on a session the caller chose (ACP, the gateway,
+/// the GUI). `mcp` is the caller's connected manager: a process that builds
+/// many agents connects its servers once, or every agent would run its own
+/// copy of each server. `None` connects one for this agent alone.
 pub async fn build_headless_agent_for_session(
     config: &Config,
     project_root: &Path,
@@ -2469,37 +2458,19 @@ pub async fn build_headless_agent_for_session(
     build_headless_agent_inner(config, project_root, false, Some(session), mcp).await
 }
 
-/// The agent's whole tool set, freshly composed: native tools, scripted tools
-/// (`~/.wizard/tools`), the MCP tools `manager` is connected to, the plugin
-/// tools, the subagent spawner, and the config-dependent `evolve` tool.
+/// The agent's whole tool set: native, scripted (`~/.wizard/tools`), the MCP
+/// tools `manager` is connected to, plugin tools, the subagent spawner,
+/// workflows, `evolve`, and `run_code` when `config.code_mode` is on. A build
+/// and `/reload` both come here, so a reloaded session has exactly the tools a
+/// fresh one does.
 ///
-/// Returns the registry and the spawn tool's shared model slot, which the caller
-/// must hand to [`Agent::bind_subagent_model`] — a fresh spawn tool reads the
-/// *configured* model until it is bound, and would quietly ignore `/model`.
+/// Returns the registry and the spawn tool's model slot, which the caller must
+/// hand to [`Agent::bind_subagent_model`] or subagents ignore `/model`.
 ///
-/// This is what a build composes and what `/reload` recomposes, so a reloaded
-/// session has exactly the tools a fresh one does — no more (a second copy of
-/// every MCP server) and no fewer (`evolve` silently dropped).
-///
-/// `run_code` is registered whenever `config.code_mode` is on, and the *model's*
-/// half of the gate — it must never be advertised to a model without native tool
-/// calling — is [`Agent::sync_code_mode`]'s, which every path into an agent
-/// runs. That gate used to live here too, and having it in both places was the
-/// bug rather than the belt: a registry built for a fallback model omitted the
-/// tool, [`Agent::set_registry`] only refreshes its stash from a registry that
-/// has one, so a `/reload` performed while on a fallback model left the stash
-/// holding the *pre-reload* tool and its `Arc<ToolRegistry>` snapshot. Switching
-/// back to a native-tools model then restored a `run_code` whose `wizard.tools()`
-/// listed a roster the reload had already replaced. One gate, in the place that
-/// owns the flag it reads.
-///
-/// Why the gate exists at all: the JSON fallback protocol
-/// (`prompts::render_tool_protocol`) is the only place such a model learns a
-/// tool exists, and the argument would be a multi-line Lua program with quotes
-/// and backslashes inside a JSON string, hand-emitted by a model
-/// `parse_json_tool_call` already assumes misformats two-field calls. The
-/// failure there is not "the program errors", it is "the JSON does not parse
-/// and the turn stalls", on surfaces where nobody is watching.
+/// Whether the model sees `run_code` is [`Agent::sync_code_mode`]'s call, not
+/// this function's: a model without native tool calling would have to write a
+/// Lua program inside a JSON string, and a second gate here left a stale tool
+/// behind after `/reload` on a fallback model.
 pub async fn build_tool_registry(
     config: &Config,
     client: &Arc<dyn LlmProvider>,
@@ -2521,22 +2492,10 @@ pub async fn build_tool_registry(
     if let Err(err) = base.attach_mcp(manager).await {
         tracing::warn!("attaching MCP tools failed: {err}");
     }
-    // Plugin tools last of the three sources, so a plugin can deliberately take
-    // over a name — the same precedence a scripted tool already has over a
-    // native one, and the reason `docs/plugins.md` can call replacing a builtin
-    // a supported thing to do rather than a hack. Before the harness overrides
-    // rather than after, so a bundle's description rewrites apply to a plugin's
-    // tools exactly as they do to everything else.
-    //
-    // `base` rather than the scoped registry below: it is what subagents are
-    // scoped from and what a `run_code` program reaches, so putting them here
-    // is what gives every one of those surfaces the same tool set.
-    // The Lua plugins that ship in the binary have to be *loaded* before their
-    // tools can be copied out, and loading a Lua plugin is async, so it cannot
-    // happen inside the kernel's `OnceLock` the way the Rust half does. This is
-    // the call, and it is here rather than in `crate::run` because here is what
-    // a test reaches too: `boot` also calls it, but nothing calls `boot` in a
-    // test binary, and a first-party tool nobody could test is not shipped.
+    // Plugin tools come last, so a plugin may take over a name as a scripted
+    // tool can, and go into `base`, so subagents and `run_code` see them too.
+    // Bundled script plugins load here as well as in `boot`, because a test
+    // binary never calls `boot`.
     crate::ext::plugins::bundled::ensure().await;
     // Installed pi extensions start here, the first time a session needs
     // tools, and `/reload` comes back through to start or stop changed ones.
@@ -2580,18 +2539,9 @@ pub async fn build_tool_registry(
     registry.register(Arc::new(crate::tools::evolve::EvolveTool::new(
         config.clone(),
     )));
-    // Over `base`, which is composed before the spawn tool and `evolve`, and
-    // before `exit_plan` and `interview` (which `Agent::new` adds later). So a
-    // program reaches every native, scripted, MCP and plugin tool, and reaches
-    // none of those four or `run_code` itself: programs cannot nest, and there
-    // is no recursion to bound because there is no recursion.
-    //
-    // `publish` moved from this list into `base` when it became a plugin, and
-    // that is a real widening: a subagent is scoped from `base`, so one can
-    // now publish where before only the parent could. It is the architecture's
-    // stated precedence rather than an oversight — plugin tools go into the
-    // registry subagents and `run_code` see — and the gate that matters is
-    // unchanged, since `gh` still has to be authenticated by a person.
+    // Over `base`, so a program reaches every native, scripted, MCP and
+    // plugin tool but not the spawner, `evolve`, `exit_plan`, `interview` or
+    // `run_code` itself: programs cannot nest.
     if config.code_mode {
         registry.register(Arc::new(crate::tools::code::RunCodeTool::new(
             Arc::clone(&base),
@@ -2706,6 +2656,21 @@ pub async fn connect_mcp() -> McpManager {
     }
 }
 
+/// Build `provider`'s client and make it answer: whatever the backend needs
+/// first (llama.cpp starts its server, Ollama pulls the model), then its
+/// health check.
+pub async fn ready_client(provider: &ProviderConfig) -> Result<Arc<dyn LlmProvider>> {
+    let client = provider
+        .build()
+        .with_context(|| format!("building provider '{}'", provider.name))?;
+    provider.prepare(&provider.model).await?;
+    client
+        .health()
+        .await
+        .with_context(|| format!("LLM health check failed for {}", client.label()))?;
+    Ok(client)
+}
+
 async fn build_headless_agent_inner(
     config: &Config,
     project_root: &Path,
@@ -2717,19 +2682,7 @@ async fn build_headless_agent_inner(
     let mut boot = scope(Kind::Startup, "health");
     let active = config.active();
     let model = active.model.clone();
-    let client = active
-        .build()
-        .with_context(|| format!("building provider '{}'", active.name))?;
-    // Whatever this backend needs before it can answer: llama.cpp spawns its
-    // server when nothing answers, Ollama pulls a tag that is not on the
-    // server yet, every hosted backend needs nothing. `model` rather than
-    // `active.model` because a `/model` override has to pull the tag this
-    // agent will actually ask for.
-    active.prepare(&model).await?;
-    client
-        .health()
-        .await
-        .with_context(|| format!("LLM health check failed for {}", client.label()))?;
+    let client = ready_client(&active).await?;
 
     boot.advance(Kind::Startup, "probe");
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;

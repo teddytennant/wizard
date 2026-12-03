@@ -165,18 +165,9 @@ pub(super) fn spawn_session_rebuild(
     );
 }
 
-/// Re-arm `/ultra` on a freshly built agent, and a no-op when ultra is off.
-///
-/// [`build_agent`] hands back an agent with ultra unset, so every rebuild — a
-/// `/model` switch, a provider switch, a `/resume` — silently drops the
-/// mixture-of-agents pre-phase while [`App::ultra`] keeps the badge lit and the
-/// user keeps paying attention to a fan-out that is no longer happening. Call
-/// this at every site that installs a rebuilt agent.
-///
-/// The engine holds no client: the agent supplies the live one at run time. So
-/// the same handle re-arms unchanged across a model switch, and the candidates
-/// simply follow whatever model is now active — which is the whole point of
-/// ultra being agent-level rather than model-level.
+/// Re-arm `/ultra` on a rebuilt agent; a no-op when ultra is off. [`build_agent`]
+/// returns an agent with ultra unset, so every site that installs a rebuilt
+/// agent calls this, or the badge stays lit over a fan-out that stopped.
 pub(super) fn restore_ultra(app: &App, agent: &mut Agent) {
     agent.set_ultra(app.ultra.clone());
 }
@@ -190,26 +181,6 @@ pub(super) fn restore_ultra(app: &App, agent: &mut Agent) {
 pub(super) fn is_local_kind(kind: &ProviderKind) -> bool {
     crate::llm::registry::installed(kind)
         .is_some_and(|descriptor| descriptor.credentials().is_local())
-}
-
-/// Build `provider`'s client and prove it usable: run whatever readiness step
-/// the backend declares (llama.cpp spawns its server, Ollama pulls the model),
-/// then the provider's own health probe.
-///
-/// The readiness step used to be two open-coded `if provider.kind == …` blocks
-/// here and two identical ones in [`crate::agent::build_client`]. It is now
-/// [`ProviderConfig::prepare`], so the startup path no longer knows which
-/// backends have a local process at all.
-pub(super) async fn try_provider(provider: &ProviderConfig) -> Result<Arc<dyn LlmProvider>> {
-    let client = provider
-        .build()
-        .with_context(|| format!("building provider '{}'", provider.name))?;
-    provider.prepare(&provider.model).await?;
-    client
-        .health()
-        .await
-        .with_context(|| format!("LLM health check failed for {}", client.label()))?;
-    Ok(client)
 }
 
 /// Cloud providers synthesized from standard API-key env vars when the local
@@ -267,7 +238,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             .build()
             .with_context(|| format!("building provider '{}'", active.name));
     }
-    let local_err = match try_provider(&active).await {
+    let local_err = match crate::agent::ready_client(&active).await {
         Ok(client) => return Ok(client),
         Err(err) => err,
     };
@@ -278,7 +249,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
         if is_local_kind(&provider.kind) || provider.name == active.name {
             continue;
         }
-        match try_provider(&provider).await {
+        match crate::agent::ready_client(&provider).await {
             Ok(client) => {
                 println!(
                     "falling back to provider '{}' ({})",
@@ -316,7 +287,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             vision: None,
             model_pinned: None,
         };
-        match try_provider(&provider).await {
+        match crate::agent::ready_client(&provider).await {
             Ok(client) => {
                 println!("falling back to {model} via ${key_env}");
                 // Replace any same-named (failed) entry so active() resolves
@@ -335,7 +306,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
         println!("no working provider — opening setup so you can pick one (Esc to cancel).");
         if let Some((picked, _)) = crate::tui::onboarding::run().await? {
             let active = picked.active();
-            let client = try_provider(&active).await?;
+            let client = crate::agent::ready_client(&active).await?;
             // The first-run screen wrote a default config with that one
             // provider. Everything else here (gateway, mode, skin, the other
             // providers) still stands, so the pick is merged in and the file
