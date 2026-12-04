@@ -227,7 +227,9 @@ impl AcpSurface<'_> {
     /// first, so a refused key is never stored.
     async fn provider_connect(&mut self, what: String, args: Vec<String>) {
         if what.is_empty() {
-            return self.say(providers::add_usage());
+            let base = self.base_change.as_ref().unwrap_or(self.base);
+            let menu = providers::add_menu(base, &providers::process_env);
+            return self.say(menu);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let base = self.base_change.as_ref().unwrap_or(self.base);

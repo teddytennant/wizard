@@ -5696,3 +5696,67 @@ fn an_idle_tick_draws_nothing() {
     app.status.busy = true;
     assert!(app.animating(), "a running turn's spinner moves");
 }
+
+/// Two local servers nobody listens on: no key, no network.
+fn two_providers() -> Config {
+    let provider = |name: &str| crate::config::ProviderConfig {
+        name: name.to_string(),
+        kind: ProviderKind::OPENAI,
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "m".to_string(),
+        api_key_env: Some(String::new()),
+        ..crate::config::ProviderConfig::default()
+    };
+    Config {
+        providers: vec![provider("one"), provider("two")],
+        active_provider: Some("two".to_string()),
+        ..Config::default()
+    }
+}
+
+/// The picker opens on the provider in use and shows each one's state. Del
+/// asks once, in the title, and removes on the second press; any other key
+/// takes the question back.
+#[test]
+fn the_provider_picker_removes_on_a_second_del() {
+    let mut app = App::new(two_providers());
+    app.open_provider_picker();
+    let picker = app.picker.as_ref().expect("the picker");
+    assert_eq!(picker.items[picker.selected].value, "two");
+    assert_eq!(picker.items[0].detail, "m · not running");
+
+    assert!(press(&mut app, KeyCode::Delete).is_none());
+    let title = &app.picker.as_ref().expect("still open").title;
+    assert!(title.contains("del again removes two"), "{title}");
+    assert!(press(&mut app, KeyCode::Esc).is_none());
+    let picker = app
+        .picker
+        .as_ref()
+        .expect("esc keeps the provider and the picker");
+    assert_eq!(picker.title, " providers ");
+
+    press(&mut app, KeyCode::Delete);
+    assert!(matches!(
+        press(&mut app, KeyCode::Delete),
+        Some(AppAction::Command(SlashCommand::Provider(ProviderAction::Remove(name))))
+            if name == "two"
+    ));
+    assert!(app.picker.is_none());
+    assert!(app.back_to_providers, "the picker comes back afterwards");
+}
+
+/// Esc used to do nothing to a waiting sign-in, which then held its
+/// callback port for five minutes.
+#[tokio::test]
+async fn esc_stops_a_waiting_sign_in() {
+    let mut app = App::new(Config::default());
+    let task = tokio::spawn(std::future::pending::<()>());
+    app.sign_in = Some(task.abort_handle());
+    assert!(press(&mut app, KeyCode::Esc).is_none());
+    assert!(task.await.expect_err("aborted").is_cancelled());
+    assert!(app.sign_in.is_none());
+    // with nothing waiting, Esc is the usual Esc
+    type_str(&mut app, "draft");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.input, "");
+}

@@ -614,6 +614,14 @@ pub struct App {
     /// only on the first message. Cleared once a turn completes successfully,
     /// the provider has proven itself, so a transient blip self-heals.
     pub provider_health_error: Option<String>,
+    /// The provider a first Del in the provider picker asked to remove; a
+    /// second Del on the same row removes it.
+    remove_armed: Option<String>,
+    /// Set when the provider picker starts an add or a remove, so the picker
+    /// comes back once it is done.
+    pub(super) back_to_providers: bool,
+    /// A browser sign-in that is waiting; Esc stops it.
+    pub(super) sign_in: Option<tokio::task::AbortHandle>,
     /// This session's events on their way off this machine, when some plugin
     /// has somewhere to send them.
     ///
@@ -802,6 +810,9 @@ impl App {
             steer: None,
             mcp_connecting: false,
             provider_health_error: None,
+            remove_armed: None,
+            back_to_providers: false,
+            sign_in: None,
             // Joined by `run_tui` once the session has an id to stamp events
             // with, and only when `[mesh] listen` says a peer could watch.
             mesh: None,
@@ -1395,6 +1406,7 @@ impl App {
             detail: String::new(),
             current: false,
         });
+        self.remove_armed = None;
         self.picker = Some(Picker {
             kind: PickerKind::Provider,
             title: " providers ".to_string(),
@@ -1407,14 +1419,15 @@ impl App {
     /// Open the add-provider menu: the rows of [`provider_types`], which
     /// leaves out a backend this build was compiled without.
     pub fn open_provider_type_picker(&mut self) {
-        let items: Vec<PickerItem> = provider_types(&crate::config::providers::process_env)
-            .into_iter()
-            .map(|row| PickerItem {
-                value: row.label,
-                detail: row.detail,
-                current: false,
-            })
-            .collect();
+        let items: Vec<PickerItem> =
+            provider_types(&self.config, &crate::config::providers::process_env)
+                .into_iter()
+                .map(|row| PickerItem {
+                    value: row.label,
+                    detail: row.detail,
+                    current: false,
+                })
+                .collect();
         // Every backend is a plugin, so a build can have none of them, and
         // an empty picker looks like a hung key rather than an answer.
         if items.is_empty() {
@@ -1567,6 +1580,19 @@ impl App {
         }
     }
 
+    /// Stop a browser sign-in that is still waiting, which also frees its
+    /// callback port. False when none is.
+    fn cancel_sign_in(&mut self) -> bool {
+        match self.sign_in.take() {
+            Some(task) if !task.is_finished() => {
+                task.abort();
+                self.notice("sign-in cancelled");
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Cancel an in-progress provider-setup prompt and return to normal input.
     fn cancel_prompt(&mut self) {
         self.prompt = None;
@@ -1585,7 +1611,7 @@ impl App {
         let value = self.input.trim().to_string();
         let prompt = self.prompt.as_mut()?;
         let field = prompt.queue.pop_front()?;
-        if value.is_empty() && !(field == PromptField::ApiKey && prompt.key_is_optional()) {
+        if value.is_empty() && !(field == PromptField::ApiKey && prompt.server) {
             self.cancel_prompt();
             return None;
         }
@@ -1604,6 +1630,7 @@ impl App {
         let prompt = self.prompt.take().expect("prompt is set");
         self.input_mode = InputMode::Chat;
         self.sync_input_mode();
+        self.back_to_providers = true;
         Some(AppAction::Command(SlashCommand::Provider(prompt.command())))
     }
 
@@ -3212,6 +3239,13 @@ impl App {
     /// choose. [`None`] when no picker is open.
     fn picker_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
         let picker = self.picker.as_mut()?;
+        if key.code != KeyCode::Delete && self.remove_armed.take().is_some() {
+            picker.title = " providers ".to_string();
+            // Esc kept the provider; the picker stays.
+            if key.code == KeyCode::Esc {
+                return Some(None);
+            }
+        }
         let filterable = picker.filterable();
         let visible_len = picker.visible_items().count();
         let no_chord = !key
@@ -3272,18 +3306,30 @@ impl App {
                 self.picker = None;
                 self.feed = None;
             }
-            // Del on a configured provider removes it.
+            // Del on a configured provider asks once, in the title, and a
+            // second Del removes it.
             KeyCode::Delete if picker.kind == PickerKind::Provider => {
                 let name = picker
                     .items
                     .get(picker.selected)
-                    .map(|item| item.value.clone());
-                if let Some(name) = name.filter(|name| !name.starts_with(PROVIDER_FOUND_MARK)) {
-                    self.picker = None;
-                    return Some(Some(AppAction::Command(SlashCommand::Provider(
-                        ProviderAction::Remove(name),
-                    ))));
+                    .map(|item| item.value.clone())
+                    .filter(|name| !name.starts_with(PROVIDER_FOUND_MARK));
+                match name {
+                    Some(name) if self.remove_armed.as_ref() == Some(&name) => {
+                        self.picker = None;
+                        self.remove_armed = None;
+                        self.back_to_providers = true;
+                        return Some(Some(AppAction::Command(SlashCommand::Provider(
+                            ProviderAction::Remove(name),
+                        ))));
+                    }
+                    Some(name) => {
+                        picker.title = format!(" del again removes {name} · esc keeps it ");
+                        self.remove_armed = Some(name);
+                    }
+                    None => {}
                 }
+                return Some(None);
             }
             KeyCode::Enter => {
                 let picker = self.picker.take().expect("picker is open");
@@ -3478,10 +3524,13 @@ impl App {
                             return Some(None);
                         }
                         let action = match item.value.strip_prefix(PROVIDER_FOUND_MARK) {
-                            Some(found) => ProviderAction::Connect {
-                                what: found.to_string(),
-                                args: Vec::new(),
-                            },
+                            Some(found) => {
+                                self.back_to_providers = true;
+                                ProviderAction::Connect {
+                                    what: found.to_string(),
+                                    args: Vec::new(),
+                                }
+                            }
                             None => ProviderAction::Use(item.value.clone()),
                         };
                         AppAction::Command(SlashCommand::Provider(action))
@@ -3490,7 +3539,8 @@ impl App {
                         // Rebuilt rather than remembered from the open: the
                         // rows follow the build and the environment, neither
                         // of which changes inside one process.
-                        let rows = provider_types(&crate::config::providers::process_env);
+                        let rows =
+                            provider_types(&self.config, &crate::config::providers::process_env);
                         let Some(row) = rows.into_iter().nth(picker.selected) else {
                             return Some(None);
                         };
@@ -3502,15 +3552,12 @@ impl App {
                                     force: false,
                                 })));
                             }
-                            AddRow::ClaudeCode => {
-                                self.pending_setup = Some(SetupSection::ClaudeCode);
-                            }
-                            AddRow::Cursor => self.pending_setup = Some(SetupSection::Cursor),
                             AddRow::Ask(prompt) => self.begin_provider_prompt(prompt),
-                            AddRow::Ollama => {
+                            AddRow::Add(id) => {
+                                self.back_to_providers = true;
                                 return Some(Some(AppAction::Command(SlashCommand::Provider(
                                     ProviderAction::Connect {
-                                        what: "ollama".to_string(),
+                                        what: id.to_string(),
                                         args: Vec::new(),
                                     },
                                 ))));
@@ -3628,6 +3675,8 @@ impl App {
                     self.transcript.clear_group_focus();
                 } else if !self.transcript.follow {
                     self.scroll_to_bottom();
+                } else if self.input.is_empty() && self.cancel_sign_in() {
+                    // A browser sign-in nobody is going to finish.
                 } else if self.status.busy && self.input.is_empty() {
                     // Nothing is open and the draft is empty, at the live
                     // tail: Esc interrupts. Ctrl-C still interrupts even when

@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::agent::skills::Skill;
 use crate::agent::{Agent, session::Session};
-use crate::config::{Config, ProviderKind};
+use crate::config::{Config, ProviderConfig, ProviderKind};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::LlmProvider;
 use crate::tools::CommandDispatch;
@@ -292,18 +292,36 @@ fn adopt_provider(config: &mut Config, picked: &Config) {
     config.providers.push(provider);
 }
 
+/// `tag` read as `<provider>/<model>` on a configured provider that is not
+/// the active one, which is how the model picker names another provider's
+/// rows. `None` for a tag on the active provider, slashes and all
+/// (`anthropic/claude-sonnet-5` on OpenRouter).
+pub(super) fn on_another_provider<'a>(tag: &'a str, config: &Config) -> Option<(&'a str, &'a str)> {
+    let (name, model) = tag.split_once('/')?;
+    let other = name != config.active().name
+        && !model.is_empty()
+        && config.providers.iter().any(|p| p.name == name);
+    other.then_some((name, model))
+}
+
+/// What another provider lists for the model picker, at most 60 and never
+/// nothing: its configured model is offered even when it does not answer.
+pub(super) async fn models_of(provider: &ProviderConfig) -> Vec<String> {
+    let listed = async { provider.build()?.list_models().await };
+    let mut models = match tokio::time::timeout(std::time::Duration::from_secs(8), listed).await {
+        Ok(Ok(models)) => models,
+        _ => Vec::new(),
+    };
+    models.truncate(60);
+    if !models.contains(&provider.model) && !provider.model.is_empty() {
+        models.insert(0, provider.model.clone());
+    }
+    models
+}
+
 /// Why `/model <tag>` did not switch, and what would. Only Ollama pulls.
 fn unknown_model(tag: &str, config: &Config) -> String {
     let active = config.active();
-    if let Some((provider, _)) = tag.split_once('/')
-        && provider != active.name
-        && config.providers.iter().any(|p| p.name == provider)
-    {
-        return format!(
-            "'{provider}' is another provider: /provider use {provider} switches to it, then \
-             /model picks its model"
-        );
-    }
     match active.kind == ProviderKind::OLLAMA {
         true => format!("model '{tag}' is not installed (try `ollama pull {tag}`)"),
         false => format!(
@@ -383,7 +401,6 @@ pub(super) async fn switch_model_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProviderConfig;
 
     /// A provider the agent under test never has to call.
     struct IdleProvider;
@@ -505,7 +522,15 @@ mod tests {
             active_provider: Some("alpha".into()),
             ..Config::default()
         };
-        assert!(unknown_model("beta/m", &config).contains("/provider use beta"));
+        assert_eq!(on_another_provider("beta/m", &config), Some(("beta", "m")));
+        assert_eq!(
+            on_another_provider("beta/vendor/m", &config),
+            Some(("beta", "vendor/m"))
+        );
+        let active = config.active().name;
+        assert_eq!(on_another_provider(&format!("{active}/m"), &config), None);
+        assert_eq!(on_another_provider("vendor/m", &config), None);
+        assert_eq!(on_another_provider("gpt-9", &config), None);
         let other = unknown_model("gpt-9", &config);
         assert!(other.contains("not offered by provider 'alpha'"), "{other}");
         assert!(!other.contains("ollama"), "{other}");

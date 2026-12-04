@@ -27,6 +27,17 @@ pub const ANTHROPIC_MODELS: &[&str] = &[
     "claude-haiku-4-5",
 ];
 
+/// xAI models offered in pickers. The first is the offline floor,
+/// `llm::xai_oauth::DEFAULT_MODEL`: an unpinned provider replaces it with the
+/// newest flagship the next time a launch can reach the model list.
+pub const XAI_MODELS: &[&str] = &[
+    xai_oauth::DEFAULT_MODEL,
+    "grok-4.5",
+    "grok-4.3",
+    "grok-4.20-0309-reasoning",
+    "grok-build-0.1",
+];
+
 pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 pub const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
@@ -46,8 +57,16 @@ pub struct KeyProvider {
     pub name: &'static str,
     pub kind: ProviderKind,
     pub base_url: &'static str,
-    pub model: &'static str,
+    /// The models a picker offers; the first is the default.
+    pub models: &'static [&'static str],
     pub key_env: &'static str,
+}
+
+impl KeyProvider {
+    /// The default model.
+    pub fn model(&self) -> &'static str {
+        self.models.first().copied().unwrap_or_default()
+    }
 }
 
 /// The keyed clouds, then every OpenAI-compatible preset. Cloudflare has no
@@ -60,7 +79,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: "xai",
             kind: ProviderKind::XAI,
             base_url: xai_oauth::DEFAULT_BASE_URL,
-            model: xai_oauth::DEFAULT_MODEL,
+            models: XAI_MODELS,
             key_env: xai_oauth::DEFAULT_KEY_ENV,
         },
         KeyProvider {
@@ -69,7 +88,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: "claude",
             kind: ProviderKind::ANTHROPIC,
             base_url: ANTHROPIC_BASE_URL,
-            model: ANTHROPIC_MODELS[0],
+            models: ANTHROPIC_MODELS,
             key_env: ANTHROPIC_KEY_ENV,
         },
         KeyProvider {
@@ -78,7 +97,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: "openai",
             kind: ProviderKind::OPENAI,
             base_url: OPENAI_BASE_URL,
-            model: OPENAI_MODELS[0],
+            models: OPENAI_MODELS,
             key_env: OPENAI_KEY_ENV,
         },
         KeyProvider {
@@ -87,7 +106,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: "openrouter",
             kind: ProviderKind::OPENROUTER,
             base_url: defaults::OPENROUTER_BASE_URL,
-            model: OPENROUTER_MODEL,
+            models: &[OPENROUTER_MODEL, defaults::OPENROUTER_MODEL],
             key_env: defaults::OPENROUTER_KEY_ENV,
         },
         KeyProvider {
@@ -96,7 +115,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: "cloudflare",
             kind: ProviderKind::CLOUDFLARE,
             base_url: "",
-            model: defaults::CLOUDFLARE_MODEL,
+            models: &[defaults::CLOUDFLARE_MODEL, "@cf/zai-org/glm-4.7-flash"],
             key_env: defaults::CLOUDFLARE_KEY_ENV,
         },
     ];
@@ -110,7 +129,7 @@ pub fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
             name: preset.name,
             kind: ProviderKind::OPENAI,
             base_url: preset.base_url,
-            model: preset.default_model(),
+            models: preset.models,
             key_env: preset.key_env,
         });
     }
@@ -128,9 +147,9 @@ pub fn keyed_provider(name: &str) -> Option<ProviderConfig> {
         .find(|row| row.name == name && !row.base_url.is_empty())
         .map(|row| ProviderConfig {
             name: row.name.to_string(),
+            model: row.model().to_string(),
             kind: row.kind,
             base_url: row.base_url.to_string(),
-            model: row.model.to_string(),
             api_key_env: Some(String::new()),
             ..ProviderConfig::default()
         })
@@ -305,6 +324,110 @@ pub fn found(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Found
     found
 }
 
+/// What has to be typed before a provider can be added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    Nothing,
+    Key,
+    /// Cloudflare: the account id, then the token.
+    AccountAndKey,
+    /// A server: its base URL, then a key it may not want.
+    Url,
+}
+
+impl Needs {
+    /// The word for it in the answer to `/provider add`, which the looks read.
+    pub fn word(self) -> &'static str {
+        match self {
+            Needs::Nothing => "nothing",
+            Needs::Key => "key",
+            Needs::AccountAndKey => "account and key",
+            Needs::Url => "url",
+        }
+    }
+}
+
+/// The id of the add-menu row for a server given by its base URL.
+pub const SERVER: &str = "url";
+
+/// One row of the add menu, the same on every surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Addable {
+    /// What `/provider add` takes for it; [`SERVER`] stands for a typed URL.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub needs: Needs,
+    /// What is already on this machine for it, in which case nothing needs
+    /// typing: an exported key, a running Ollama, an installed program.
+    pub found: Option<String>,
+}
+
+/// Everything this build can add, with what was found on this machine
+/// first.
+pub fn addable(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Addable> {
+    let here = found(config, env);
+    let found = |id: &str| here.iter().find(|f| f.add == id).map(|f| f.why.clone());
+    let installed = registry::kinds();
+    let mut rows: Vec<Addable> = key_providers(&installed)
+        .into_iter()
+        .map(|row| Addable {
+            id: row.name,
+            label: row.label,
+            needs: match (found(row.name), row.kind == ProviderKind::CLOUDFLARE) {
+                (Some(_), _) => Needs::Nothing,
+                (None, true) => Needs::AccountAndKey,
+                (None, false) => Needs::Key,
+            },
+            found: found(row.name),
+        })
+        .collect();
+    let mut keyless = |kind: &ProviderKind, id: &'static str, label: &'static str| {
+        if installed.contains(kind) {
+            rows.push(Addable {
+                id,
+                label,
+                needs: Needs::Nothing,
+                found: found(id),
+            });
+        }
+    };
+    keyless(
+        &ProviderKind::CLAUDE_CODE,
+        "claude-code",
+        "Claude subscription",
+    );
+    keyless(&ProviderKind::CURSOR, "cursor", "Cursor subscription");
+    keyless(&ProviderKind::OLLAMA, "ollama", "Ollama");
+    if installed.contains(&ProviderKind::OPENAI) {
+        rows.push(Addable {
+            id: SERVER,
+            label: "OpenAI-compatible server",
+            needs: Needs::Url,
+            found: None,
+        });
+    }
+    rows.sort_by_key(|row| row.found.is_none());
+    rows
+}
+
+/// The answer to a bare `/provider add`: the add menu as a list the looks
+/// read (`- id · label · needs[ · found]`), then the usage for scripts.
+pub fn add_menu(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = "providers to add:".to_string();
+    for row in addable(config, env) {
+        out.push_str(&format!(
+            "\n- {} · {} · {}",
+            row.id,
+            row.label,
+            row.needs.word()
+        ));
+        if let Some(found) = row.found {
+            out.push_str(&format!(" · {found}"));
+        }
+    }
+    format!("{out}\n\n{}", add_usage())
+}
+
 /// The process environment, as [`found`] and [`plan_add`] read it.
 pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -381,12 +504,46 @@ fn exported(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> 
 
 /// Where Ollama listens: `$OLLAMA_HOST` the way Ollama reads it (a bare
 /// `host:port` is fine), else the configured `ollama_host`.
-fn ollama_url(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> String {
+pub fn ollama_url(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> String {
     match exported(env, "OLLAMA_HOST") {
         Some(host) if host.contains("://") => host.trim().trim_end_matches('/').to_string(),
         Some(host) => format!("http://{}", host.trim()),
         None => config.ollama_host.clone(),
     }
+}
+
+/// The models the Ollama at `base_url` has, asked over its HTTP API. Empty
+/// when nothing answers within a second or this build has no Ollama backend.
+/// Runs on a thread of its own so it can be called from anywhere, inside a
+/// runtime or not.
+pub fn ollama_models(base_url: &str) -> Vec<String> {
+    if host::local_port(base_url).is_some_and(|port| !listening(port)) {
+        return Vec::new();
+    }
+    let provider = ProviderConfig {
+        name: "ollama".to_string(),
+        kind: ProviderKind::OLLAMA,
+        base_url: base_url.to_string(),
+        ..ProviderConfig::default()
+    };
+    let ask = move || {
+        let client = provider.build().ok()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(1), client.list_models()).await
+            })
+            .ok()?
+            .ok()
+    };
+    std::thread::spawn(ask)
+        .join()
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// A provider about to be added: the entry, and a key to store under its name.
@@ -452,16 +609,24 @@ pub fn plan_add(
         });
     }
     match what {
-        "ollama" if registry::installed(&ProviderKind::OLLAMA).is_some() => Ok(Add {
-            provider: ProviderConfig {
-                name: "ollama".to_string(),
-                kind: ProviderKind::OLLAMA,
-                base_url: ollama_url(config, env),
-                model: arg(0).unwrap_or_default(),
-                ..ProviderConfig::default()
-            },
-            key: None,
-        }),
+        "ollama" if registry::installed(&ProviderKind::OLLAMA).is_some() => {
+            let base_url = ollama_url(config, env);
+            if host::local_port(&base_url).is_some_and(|port| !listening(port)) {
+                return Err(format!(
+                    "Ollama is not running at {base_url}: start it, then add it again"
+                ));
+            }
+            Ok(Add {
+                provider: ProviderConfig {
+                    name: "ollama".to_string(),
+                    kind: ProviderKind::OLLAMA,
+                    base_url,
+                    model: arg(0).unwrap_or_default(),
+                    ..ProviderConfig::default()
+                },
+                key: None,
+            })
+        }
         #[cfg(feature = "provider-claude-code")]
         "claude-code" => Ok(Add {
             provider: crate::llm::providers::claude_code::provider_config(),
@@ -795,13 +960,89 @@ mod tests {
     #[cfg(feature = "provider-ollama")]
     #[test]
     fn ollama_is_added_where_ollama_host_points() {
-        let env = |name: &str| (name == "OLLAMA_HOST").then(|| "127.0.0.1:9999".to_string());
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let host = format!("127.0.0.1:{port}");
+        let env = |name: &str| (name == "OLLAMA_HOST").then(|| host.clone());
         let add = plan_add("ollama", &["qwen3:8b"], &Config::default(), &env).expect("planned");
         assert_eq!(add.provider.kind, ProviderKind::OLLAMA);
-        assert_eq!(add.provider.base_url, "http://127.0.0.1:9999");
+        assert_eq!(add.provider.base_url, format!("http://{host}"));
         assert_eq!(add.provider.model, "qwen3:8b");
-        let default = plan_add("ollama", &[], &Config::default(), &no_env).expect("planned");
-        assert_eq!(default.provider.base_url, OLLAMA_BASE_URL);
+
+        let down = format!("127.0.0.1:{}", closed_port());
+        let env = |name: &str| (name == "OLLAMA_HOST").then(|| down.clone());
+        assert_eq!(
+            plan_add("ollama", &[], &Config::default(), &env).expect_err("not running"),
+            format!("Ollama is not running at http://{down}: start it, then add it again")
+        );
+    }
+
+    /// Serve one HTTP answer with `body` on a free port, and return the port.
+    fn serve_once(body: &'static str) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            // The first connection is the port probe; the second asks.
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.expect("accept");
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let _ = stream.read(&mut [0u8; 1024]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+
+    /// The first run used to run `ollama list`, which says nothing about an
+    /// Ollama in a container or on `$OLLAMA_HOST`.
+    #[cfg(feature = "provider-ollama")]
+    #[test]
+    fn ollama_models_come_from_its_http_api() {
+        let port = serve_once(r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3.3:latest"}]}"#);
+        assert_eq!(
+            ollama_models(&format!("http://127.0.0.1:{port}")),
+            ["qwen3:8b", "llama3.3:latest"]
+        );
+        let down = closed_port();
+        assert!(ollama_models(&format!("http://127.0.0.1:{down}")).is_empty());
+    }
+
+    #[test]
+    fn the_add_menu_puts_what_is_already_here_first_with_nothing_to_type() {
+        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "k".to_string());
+        let rows = addable(&Config::default(), &env);
+        assert_eq!(
+            rows[0],
+            Addable {
+                id: "groq",
+                label: "Groq",
+                needs: Needs::Nothing,
+                found: Some("$GROQ_API_KEY is set".to_string()),
+            }
+        );
+        let needs = |id: &str| rows.iter().find(|row| row.id == id).map(|row| row.needs);
+        assert_eq!(needs("openai"), Some(Needs::Key));
+        assert_eq!(needs(SERVER), Some(Needs::Url));
+        if cfg!(feature = "provider-cloudflare") {
+            assert_eq!(needs("cloudflare"), Some(Needs::AccountAndKey));
+        }
+        let text = add_menu(&Config::default(), &env);
+        assert!(
+            text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n- openai · OpenAI · key\n"), "{text}");
+        assert!(
+            text.contains("\n- url · OpenAI-compatible server · url\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n\nusage: /provider add <name>"), "{text}");
     }
 
     #[test]

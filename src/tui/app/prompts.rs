@@ -26,10 +26,8 @@ pub struct ProviderPrompt {
     pub(super) what: String,
     /// What the questions call it.
     pub(super) label: String,
-    /// The variable its key is already exported in, if it is: enter on an
-    /// empty key then uses it.
-    pub(super) exported: Option<&'static str>,
-    /// A server, which may take no key at all.
+    /// A server, which may take no key at all: enter on an empty key goes on
+    /// without one.
     pub(super) server: bool,
     pub(super) account: String,
     pub(super) key: String,
@@ -38,11 +36,6 @@ pub struct ProviderPrompt {
 }
 
 impl ProviderPrompt {
-    /// Whether enter on an empty key goes on without one.
-    pub(super) fn key_is_optional(&self) -> bool {
-        self.server || self.exported.is_some()
-    }
-
     /// The `/provider add` this prompt's answers make.
     pub(super) fn command(self) -> crate::commands::ProviderAction {
         let args = match self.what.as_str() {
@@ -75,16 +68,10 @@ pub(super) const ULTRA_JUDGE_ROW: &str = ultra::JUDGE_NAME;
 pub(super) enum AddRow {
     /// The xAI browser sign-in, which adds the provider itself on success.
     XaiSignIn,
-    /// Claude Code's own sign-in, on the plain terminal; see
-    /// [`SetupSection::ClaudeCode`](super::SetupSection::ClaudeCode).
-    ClaudeCode,
-    /// `cursor-agent`'s own sign-in, on the plain terminal; see
-    /// [`SetupSection::Cursor`](super::SetupSection::Cursor).
-    Cursor,
     /// Ask what this prompt asks, then `/provider add`.
     Ask(ProviderPrompt),
-    /// `/provider add ollama`: nothing to ask.
-    Ollama,
+    /// `/provider add <id>`: nothing to ask.
+    Add(&'static str),
 }
 
 /// One row of the add-provider menu.
@@ -94,86 +81,57 @@ pub(super) struct ProviderType {
     pub(super) row: AddRow,
 }
 
-/// The add-provider menu this build can carry out: the sign-ins, every
-/// provider on [`providers::key_providers`], Ollama, and any
-/// OpenAI-compatible server. A row whose backend is not compiled in is not
-/// offered. The detail says what is already here: an exported key, a running
-/// Ollama.
-pub(super) fn provider_types(env: &dyn Fn(&str) -> Option<String>) -> Vec<ProviderType> {
-    use std::collections::VecDeque;
-    let installed = crate::llm::registry::kinds();
-    let has = |kind: &ProviderKind| installed.contains(kind);
-    let row = |label: &str, detail: &str, row| ProviderType {
-        label: label.to_string(),
-        detail: detail.to_string(),
-        row,
-    };
-    let mut rows = Vec::new();
-    if has(&ProviderKind::XAI_OAUTH) {
-        rows.push(row(
-            "xAI (Grok) sign-in",
-            "in the browser",
-            AddRow::XaiSignIn,
-        ));
-    }
-    if has(&ProviderKind::CLAUDE_CODE) {
-        rows.push(row(
-            "Claude subscription",
-            "through Claude Code",
-            AddRow::ClaudeCode,
-        ));
-    }
-    if has(&ProviderKind::CURSOR) {
-        rows.push(row(
-            "Cursor subscription",
-            "through cursor-agent",
-            AddRow::Cursor,
-        ));
-    }
-    for keyed in providers::key_providers(&installed) {
-        let exported = env(keyed.key_env)
-            .filter(|value| !value.trim().is_empty())
-            .map(|_| keyed.key_env);
-        let mut queue = VecDeque::from([PromptField::ApiKey]);
-        let detail = if keyed.kind == ProviderKind::CLOUDFLARE {
-            queue.push_front(PromptField::AccountId);
-            "account id and API token".to_string()
-        } else if let Some(var) = exported {
-            format!("${var} is set")
-        } else {
-            "API key".to_string()
+/// The add-provider menu: [`providers::addable`], which every surface
+/// shows, and the xAI browser sign-in, which needs this terminal. A row's
+/// detail is what was found on this machine for it, or what it will ask.
+pub(super) fn provider_types(
+    config: &crate::config::Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ProviderType> {
+    use providers::Needs;
+    let mut rows: Vec<ProviderType> = providers::addable(config, env)
+        .into_iter()
+        .map(|item| {
+            let ask = |fields: &[PromptField]| {
+                AddRow::Ask(ProviderPrompt {
+                    what: match item.needs {
+                        Needs::Url => String::new(),
+                        _ => item.id.to_string(),
+                    },
+                    label: item.label.to_string(),
+                    server: item.needs == Needs::Url,
+                    account: String::new(),
+                    key: String::new(),
+                    queue: fields.iter().copied().collect(),
+                })
+            };
+            let (detail, row) = match item.needs {
+                Needs::Nothing => (item.found.unwrap_or_default(), AddRow::Add(item.id)),
+                Needs::Key => ("API key".to_string(), ask(&[PromptField::ApiKey])),
+                Needs::AccountAndKey => (
+                    "account id and API token".to_string(),
+                    ask(&[PromptField::AccountId, PromptField::ApiKey]),
+                ),
+                Needs::Url => (
+                    "llama.cpp, LM Studio, vLLM, any /v1".to_string(),
+                    ask(&[PromptField::BaseUrl, PromptField::ApiKey]),
+                ),
+            };
+            ProviderType {
+                label: item.label.to_string(),
+                detail,
+                row,
+            }
+        })
+        .collect();
+    let xai = ProviderKind::XAI_OAUTH;
+    if crate::llm::registry::installed(&xai).is_some() && !crate::llm::xai_oauth::signed_in() {
+        let sign_in = ProviderType {
+            label: "xAI (Grok) sign-in".to_string(),
+            detail: "in the browser".to_string(),
+            row: AddRow::XaiSignIn,
         };
-        rows.push(row(
-            keyed.label,
-            &detail,
-            AddRow::Ask(ProviderPrompt {
-                what: keyed.name.to_string(),
-                label: keyed.label.to_string(),
-                exported,
-                server: false,
-                account: String::new(),
-                key: String::new(),
-                queue,
-            }),
-        ));
-    }
-    if has(&ProviderKind::OLLAMA) {
-        rows.push(row("Ollama", "models on this machine", AddRow::Ollama));
-    }
-    if has(&ProviderKind::OPENAI) {
-        rows.push(row(
-            "OpenAI-compatible server",
-            "llama.cpp, LM Studio, vLLM, any /v1",
-            AddRow::Ask(ProviderPrompt {
-                what: String::new(),
-                label: "the server".to_string(),
-                exported: None,
-                server: true,
-                account: String::new(),
-                key: String::new(),
-                queue: VecDeque::from([PromptField::BaseUrl, PromptField::ApiKey]),
-            }),
-        ));
+        rows.insert(0, sign_in);
     }
     rows
 }
@@ -231,20 +189,13 @@ pub(super) fn prompt_question(field: PromptField, prompt: &ProviderPrompt) -> St
         PromptField::AccountId => {
             "Cloudflare account id (dashboard, Workers AI), then enter (esc cancels):".to_string()
         }
-        PromptField::ApiKey => match prompt.exported {
-            Some(var) => format!(
-                "Paste a key for {}, or enter alone to use ${var} (input hidden):",
-                prompt.label
-            ),
-            None if prompt.key_is_optional() => format!(
-                "Paste the key for {}, or enter alone if it takes none (input hidden):",
-                prompt.label
-            ),
-            None => format!(
-                "Paste your {} key, then enter (input hidden, esc cancels):",
-                prompt.label
-            ),
-        },
+        PromptField::ApiKey if prompt.server => {
+            "Paste the server's key, or enter alone if it takes none (input hidden):".to_string()
+        }
+        PromptField::ApiKey => format!(
+            "Paste your {} key, then enter (input hidden, esc cancels):",
+            prompt.label
+        ),
     }
 }
 
@@ -321,24 +272,25 @@ mod tests {
         None
     }
 
-    fn prompt_for(label: &str, env: &dyn Fn(&str) -> Option<String>) -> ProviderPrompt {
-        provider_types(env)
+    fn rows(env: &dyn Fn(&str) -> Option<String>) -> Vec<ProviderType> {
+        provider_types(&crate::config::Config::default(), env)
+    }
+
+    fn prompt_for(label: &str) -> ProviderPrompt {
+        rows(&no_env)
             .into_iter()
             .find_map(|row| match row.row {
                 AddRow::Ask(prompt) if row.label == label => Some(prompt),
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("no `{label}` row"))
+            .unwrap_or_else(|| panic!("no `{label}` row that asks"))
     }
 
     /// A row whose backend is not compiled in would collect a key and then
     /// fail at the first turn, with the key already on disk.
     #[test]
     fn the_add_provider_menu_offers_a_backend_exactly_when_its_plugin_is_compiled_in() {
-        let labels: Vec<String> = provider_types(&no_env)
-            .into_iter()
-            .map(|row| row.label)
-            .collect();
+        let labels: Vec<String> = rows(&no_env).into_iter().map(|row| row.label).collect();
         for (compiled_in, label) in [
             (cfg!(feature = "provider-anthropic"), "Anthropic (Claude)"),
             (
@@ -358,7 +310,6 @@ mod tests {
                 "OpenAI-compatible server",
             ),
             (cfg!(feature = "provider-xai"), "xAI (Grok)"),
-            (cfg!(feature = "provider-xai"), "xAI (Grok) sign-in"),
         ] {
             assert_eq!(
                 labels.iter().any(|row| row == label),
@@ -369,14 +320,14 @@ mod tests {
     }
 
     /// The menu asks for a key and nothing else: the model and the URL come
-    /// from the list, and an exported key needs no typing at all.
+    /// from the list, and a key that is already exported needs no typing.
     #[test]
     #[cfg(feature = "provider-openai")]
     fn a_keyed_row_asks_only_for_the_key() {
         use crate::commands::ProviderAction;
-        let mut prompt = prompt_for("OpenAI", &no_env);
+        let mut prompt = prompt_for("OpenAI");
         assert_eq!(prompt.queue, [PromptField::ApiKey]);
-        assert!(!prompt.key_is_optional());
+        assert!(!prompt.server);
         prompt.key = "sk-test".to_string();
         assert_eq!(
             prompt.command(),
@@ -387,16 +338,13 @@ mod tests {
         );
 
         let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "sk-env".to_string());
-        let exported = prompt_for("OpenAI", &env);
-        assert!(exported.key_is_optional());
-        assert!(prompt_question(PromptField::ApiKey, &exported).contains("$OPENAI_API_KEY"));
-        assert_eq!(
-            exported.command(),
-            ProviderAction::Connect {
-                what: "openai".to_string(),
-                args: Vec::new(),
-            }
-        );
+        let exported = rows(&env)
+            .into_iter()
+            .find(|row| row.row != AddRow::XaiSignIn)
+            .expect("a row");
+        assert_eq!(exported.label, "OpenAI", "what is here comes first");
+        assert_eq!(exported.detail, "$OPENAI_API_KEY is set");
+        assert_eq!(exported.row, AddRow::Add("openai"));
     }
 
     /// A server is asked for its URL and a key it may not want. The old
@@ -406,11 +354,11 @@ mod tests {
     #[cfg(feature = "provider-openai")]
     fn a_server_row_asks_for_the_url_and_an_optional_key() {
         use crate::commands::ProviderAction;
-        let mut prompt = prompt_for("OpenAI-compatible server", &no_env);
+        let mut prompt = prompt_for("OpenAI-compatible server");
         assert_eq!(prompt.queue, [PromptField::BaseUrl, PromptField::ApiKey]);
+        assert!(prompt.server);
         // as the URL answer leaves it
         prompt.what = "http://127.0.0.1:8080/v1".to_string();
-        assert!(prompt.key_is_optional());
         assert!(prompt_question(PromptField::ApiKey, &prompt).contains("if it takes none"));
         assert_eq!(
             prompt.command(),
@@ -425,7 +373,7 @@ mod tests {
     #[cfg(feature = "provider-cloudflare")]
     fn cloudflare_asks_for_the_account_then_the_token() {
         use crate::commands::ProviderAction;
-        let mut prompt = prompt_for("Cloudflare Workers AI", &no_env);
+        let mut prompt = prompt_for("Cloudflare Workers AI");
         assert_eq!(prompt.queue, [PromptField::AccountId, PromptField::ApiKey]);
         prompt.account = "acct".to_string();
         prompt.key = "token".to_string();

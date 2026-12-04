@@ -343,9 +343,9 @@ impl CommandContext<'_> {
     }
 
     /// Open the interactive model picker. It paints at once on the current
-    /// model and the rest of the provider's list follows when it answers, so a
-    /// slow or hanging `/models` never freezes the screen; Esc drops the
-    /// request.
+    /// model; the rest of the provider's list follows when it answers, then
+    /// each other ready provider's as `name/model` rows, so a slow or hanging
+    /// `/models` never freezes the screen. Esc drops the requests.
     async fn open_model_picker(&mut self) {
         if self.agent_unavailable("switch models") {
             return;
@@ -356,7 +356,25 @@ impl CommandContext<'_> {
         let client = Arc::clone(self.client);
         let tx = self.events.sender();
         let listed = current.clone();
+        let active = self.app.config.active().name;
+        let others: Vec<ProviderConfig> = self
+            .app
+            .config
+            .providers
+            .iter()
+            .filter(|p| p.name != active && providers::state(p) == providers::State::Ready)
+            .cloned()
+            .collect();
         let task = tokio::spawn(async move {
+            // The others are asked meanwhile; their rows go in after the
+            // active provider's, each provider's together.
+            let mut rest = tokio::task::JoinSet::new();
+            for provider in others {
+                rest.spawn(async move {
+                    let models = crate::tui::app::session::models_of(&provider).await;
+                    (provider.name, models)
+                });
+            }
             let (rows, notice) = match client.list_models().await {
                 Ok(models) => {
                     let notice = models
@@ -386,10 +404,26 @@ impl CommandContext<'_> {
                 .send(Event::PickerRows {
                     feed: id,
                     rows,
-                    done: true,
+                    done: rest.is_empty(),
                     notice,
                 })
                 .await;
+            while let Some(joined) = rest.join_next().await {
+                let Ok((name, models)) = joined else {
+                    continue;
+                };
+                let rows = models
+                    .iter()
+                    .map(|model| PickerItem {
+                        value: format!("{name}/{model}"),
+                        detail: name.clone(),
+                        current: false,
+                    })
+                    .collect();
+                let _ = tx
+                    .send(crate::tui::app::feed::rows(id, rows, rest.is_empty()))
+                    .await;
+            }
         });
         if let Some(feed) = self.app.feed.as_mut() {
             feed.abort_with(task.abort_handle());
@@ -1424,6 +1458,15 @@ impl CommandContext<'_> {
 
     /// Handle `/provider` subcommands: list, switch, add, or remove providers.
     async fn provider_command(&mut self, action: ProviderAction) {
+        self.run_provider_command(action).await;
+        // What the picker started ends back in the picker, on the provider
+        // that is now active.
+        if std::mem::take(&mut self.app.back_to_providers) && self.app.pending_setup.is_none() {
+            self.app.open_provider_picker();
+        }
+    }
+
+    async fn run_provider_command(&mut self, action: ProviderAction) {
         match action {
             // The bare `/provider` menu is a chooser, opened by the dispatcher.
             ProviderAction::Menu => self.app.open_provider_picker(),
@@ -1467,6 +1510,20 @@ impl CommandContext<'_> {
         self.app.keep(Setting::Provider);
         self.persist_config();
         self.rebuild_active_provider(format!("switched to provider '{name}'"))
+            .await;
+    }
+
+    /// A model on another provider, from the model picker: that provider
+    /// becomes the active one, on that model.
+    async fn switch_provider_model(&mut self, name: String, model: String) {
+        if self.agent_unavailable("switch models") {
+            return;
+        }
+        self.app.config.active_provider = Some(name.clone());
+        self.app.config.pin_active_model(&model);
+        self.app.keep(Setting::Provider);
+        self.persist_config();
+        self.rebuild_active_provider(format!("switched to {name}/{model}"))
             .await;
     }
 
@@ -1659,9 +1716,9 @@ impl CommandContext<'_> {
                 .notice("already signed in to xAI; run `/login xai force` to replace the session");
         } else {
             self.app
-                .notice("starting the xAI sign-in; your browser should open shortly");
+                .notice("starting the xAI sign-in; your browser should open shortly (esc cancels)");
         }
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let progress = {
                 let notify = notify.clone();
                 move |line: &str| {
@@ -1705,6 +1762,7 @@ impl CommandContext<'_> {
                 }
             }
         });
+        self.app.sign_in = Some(task.abort_handle());
     }
 
     /// `/plugins`: the gallery and the installed list are pickers; install
@@ -1941,7 +1999,12 @@ impl CommandSurface for CommandContext<'_> {
     }
 
     async fn set_model(&mut self, tag: String) {
-        self.switch_model(tag);
+        let other = super::session::on_another_provider(&tag, &self.app.config)
+            .map(|(name, model)| (name.to_string(), model.to_string()));
+        match other {
+            Some((name, model)) => self.switch_provider_model(name, model).await,
+            None => self.switch_model(tag),
+        }
     }
 
     async fn set_mode(&mut self, mode: Mode) -> bool {

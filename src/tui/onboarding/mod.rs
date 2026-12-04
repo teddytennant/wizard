@@ -21,9 +21,8 @@ use anyhow::{Context, Result};
 
 use crate::claude::import::ImportSelection;
 use crate::config::providers::{
-    ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, ANTHROPIC_MODELS, CHECK_TIMEOUT, Check, KeyProvider,
-    OLLAMA_BASE_URL, OPENAI_BASE_URL, OPENAI_KEY_ENV, OPENAI_MODELS, key_providers, rejection,
-    url_host,
+    CHECK_TIMEOUT, Check, KeyProvider, OPENAI_BASE_URL, OPENAI_KEY_ENV, XAI_MODELS, key_providers,
+    rejection, url_host,
 };
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
@@ -233,19 +232,6 @@ pub fn parse_chat_ids(input: &str) -> Result<Vec<i64>, String> {
     Ok(ids)
 }
 
-/// xAI (Grok) model options offered in the picker (first is the default).
-///
-/// The first entry is the offline floor, `llm::xai_oauth::DEFAULT_MODEL`. An
-/// unpinned provider replaces it with the newest flagship the next time a
-/// launch can reach the model list, so this list is a fallback, not a pin.
-const XAI_MODELS: &[&str] = &[
-    crate::llm::xai_oauth::DEFAULT_MODEL,
-    "grok-4.5",
-    "grok-4.3",
-    "grok-4.20-0309-reasoning",
-    "grok-build-0.1",
-];
-
 /// Ollama tier options offered alongside the hardware-suggested default. Must
 /// list every tag [`hardware::suggest_ollama_model`] can return, including the
 /// 4B tier: a machine below 8 GB is suggested `qwen3.5:4b`, and leaving it out
@@ -259,24 +245,6 @@ const LLAMACPP_BASE_URL: &str = crate::config::DEFAULT_LLAMACPP_HOST;
 
 /// Default base URL for the xAI API.
 const XAI_BASE_URL: &str = crate::llm::xai_oauth::DEFAULT_BASE_URL;
-
-/// Default base URL for the OpenRouter API.
-const OPENROUTER_BASE_URL: &str = crate::llm::registry::defaults::OPENROUTER_BASE_URL;
-
-/// Default env var name for the xAI key.
-const XAI_KEY_ENV: &str = crate::llm::xai_oauth::DEFAULT_KEY_ENV;
-
-/// Default env var name for the OpenRouter key.
-const OPENROUTER_KEY_ENV: &str = crate::llm::registry::defaults::OPENROUTER_KEY_ENV;
-
-/// Default OpenRouter model (the Auto Router).
-const OPENROUTER_MODEL: &str = crate::llm::registry::defaults::OPENROUTER_MODEL;
-
-/// Default env var name for the Cloudflare API token.
-const CLOUDFLARE_KEY_ENV: &str = crate::llm::registry::defaults::CLOUDFLARE_KEY_ENV;
-
-/// Default Cloudflare Workers AI model (GLM 5.2).
-const CLOUDFLARE_MODEL: &str = crate::llm::registry::defaults::CLOUDFLARE_MODEL;
 
 /// The one-screen first run. Returns the saved config and the card's
 /// [`FirstRun`] line, or `Ok(None)` on Esc at the first screen or Ctrl-C
@@ -426,7 +394,7 @@ fn first_run_choices(
     if let Some(row) = exported_key(&keyed, env) {
         all.push(ProviderChoice {
             label: "Use the key in your environment",
-            detail: format!("{}, {}, ${} is set", row.label, row.model, row.key_env),
+            detail: format!("{}, {}, ${} is set", row.label, row.model(), row.key_env),
             kinds: vec![row.kind.clone()],
             collect: first_exported_key,
         });
@@ -702,7 +670,7 @@ fn key_answers(
         provider_name: row.name.to_string(),
         kind: row.kind.clone(),
         base_url,
-        model: row.model.to_string(),
+        model: row.model().to_string(),
         api_key_env,
         api_key: pasted,
         gguf_path: None,
@@ -755,9 +723,9 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
         .zip(&env)
         .map(|(row, value)| {
             let detail = if value.is_some() {
-                format!("{} · ${} is set", row.model, row.key_env)
+                format!("{} · ${} is set", row.model(), row.key_env)
             } else {
-                format!("{} · ${}", row.model, row.key_env)
+                format!("{} · ${}", row.model(), row.key_env)
             };
             Opt::new(row.label, detail)
         })
@@ -1214,24 +1182,15 @@ pub fn plan_local_auto(
     })
 }
 
-/// Model tags an installed Ollama already has pulled (empty when Ollama is
-/// absent, its server is down, or the listing fails).
+/// Where this machine's Ollama listens: `$OLLAMA_HOST`, else the default.
+fn ollama_url() -> String {
+    crate::config::providers::ollama_url(&Config::default(), &crate::config::providers::process_env)
+}
+
+/// Model tags the Ollama on this machine already has pulled, asked over its
+/// HTTP API (empty when no server answers).
 fn installed_ollama_models() -> Vec<String> {
-    if !crate::platform::host::on_path("ollama") {
-        return Vec::new();
-    }
-    let Ok(output) = std::process::Command::new("ollama").arg("list").output() else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .skip(1) // header row
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_string)
-        .collect()
+    crate::config::providers::ollama_models(&ollama_url())
 }
 
 /// The one-click "Local" pick: no questions. Resolve the plan from what is
@@ -1277,7 +1236,7 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
         LocalPlan::Ollama { model } => ProviderAnswers {
             provider_name: "local".to_string(),
             kind: ProviderKind::OLLAMA,
-            base_url: OLLAMA_BASE_URL.to_string(),
+            base_url: ollama_url(),
             model,
             api_key_env: None,
             api_key: None,
@@ -1290,12 +1249,18 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::providers::{ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, OPENAI_MODELS};
+    use crate::llm::registry::defaults::{
+        CLOUDFLARE_KEY_ENV, CLOUDFLARE_MODEL, OPENROUTER_BASE_URL, OPENROUTER_KEY_ENV,
+        OPENROUTER_MODEL,
+    };
+    use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
 
     pub(super) fn base_answers() -> Answers {
         Answers {
             provider_name: "local".to_string(),
             kind: ProviderKind::OLLAMA,
-            base_url: OLLAMA_BASE_URL.to_string(),
+            base_url: crate::config::providers::OLLAMA_BASE_URL.to_string(),
             model: "qwen3.6:27b".to_string(),
             api_key_env: None,
             provider_api_key: None,
@@ -2024,7 +1989,7 @@ mod tests {
     fn the_key_list_leads_with_xai_and_carries_every_preset() {
         let rows = key_providers(&all_shipped_kinds());
         assert_eq!(rows[0].name, "xai");
-        assert_eq!(rows[0].model, XAI_MODELS[0]);
+        assert_eq!(rows[0].model(), XAI_MODELS[0]);
         for preset in crate::llm::compat::PRESETS {
             assert!(
                 rows.iter().any(|row| row.name == preset.name),
@@ -2044,8 +2009,11 @@ mod tests {
         // OpenRouter is not left on the Auto Router, which may pick a model
         // that cannot call tools.
         let openrouter = rows.iter().find(|row| row.name == "openrouter").unwrap();
-        assert_eq!(openrouter.model, crate::config::providers::OPENROUTER_MODEL);
-        assert_ne!(openrouter.model, "openrouter/auto");
+        assert_eq!(
+            openrouter.model(),
+            crate::config::providers::OPENROUTER_MODEL
+        );
+        assert_ne!(openrouter.model(), "openrouter/auto");
     }
 
     #[test]
