@@ -1,6 +1,5 @@
 //! Anthropic, as a plugin: a streaming HTTP client for the **Messages** API
-//! (`POST {base_url}/v1/messages`), registered through [`Ctx::provider`] and
-//! compiled behind `--features provider-anthropic`.
+//! (`POST {base_url}/v1/messages`), registered through [`Ctx::provider`].
 //!
 //! This was the first provider to come out of `src/llm/builtin.rs`'s hardcoded
 //! table, and it was picked because it was the only one with no dependency edge
@@ -1417,12 +1416,7 @@ impl AnthropicPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Anthropic Messages API".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec![
-                    "minimal".to_string(),
-                    "server".to_string(),
-                    "default".to_string(),
-                ],
+                ..Default::default()
             },
         }
     }

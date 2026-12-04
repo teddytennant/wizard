@@ -15,8 +15,3 @@ description = "Fork Wizard to your GitHub account and hand back a one-line insta
 #
 # Not `model` and not `agent`: publishing decides nothing and asks nobody.
 capabilities = ["process", "filesystem"]
-
-# Not in `minimal` or `pi`. Publishing forks a repository to somebody's GitHub
-# account, and a CI container and a Raspberry Pi are the two places where
-# nobody is there to have meant it — `gh` is authenticated on neither.
-profiles = ["server", "default"]

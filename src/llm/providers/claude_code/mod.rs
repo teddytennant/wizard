@@ -1,5 +1,4 @@
-//! Claude on a Pro or Max subscription, as a plugin: `kind = "claudecode"`
-//! behind `--features provider-claude-code`.
+//! Claude on a Pro or Max subscription, as a plugin: `kind = "claudecode"`.
 //!
 //! Anthropic allows subscription sign-in only through Claude Code itself, so
 //! this provider never holds a credential and never opens a connection. Each
@@ -766,8 +765,7 @@ impl ClaudeCodePlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Claude on a subscription, through Claude Code".to_string(),
                 capabilities: vec![Capability::Process],
-                optional_deps: Vec::new(),
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

@@ -53,7 +53,6 @@ pub fn methods() -> Vec<AuthMethod> {
              and waits for its redirect to 127.0.0.1.",
         ));
     }
-    #[cfg(feature = "provider-chatgpt")]
     methods.push(method(
         CHATGPT_OAUTH,
         "Sign in with ChatGPT",
@@ -88,7 +87,6 @@ pub async fn authenticate(
     let meta = args.meta.clone().unwrap_or_default();
     let provider = match args.method_id.0.as_ref() {
         XAI_OAUTH => xai(&meta, connection, cancel).await?,
-        #[cfg(feature = "provider-chatgpt")]
         CHATGPT_OAUTH => chatgpt(connection, cancel).await?,
         API_KEY => api_key(&meta)?,
         other => {
@@ -118,7 +116,6 @@ async fn xai(
     Ok(xai_oauth::provider_config())
 }
 
-#[cfg(feature = "provider-chatgpt")]
 async fn chatgpt(
     connection: &ConnectionTo<Client>,
     cancel: Cancel,
@@ -208,7 +205,6 @@ mod tests {
         assert!(unknown.is_err());
     }
 
-    #[cfg(feature = "provider-openai")]
     #[test]
     fn an_api_key_request_can_point_a_known_provider_elsewhere() {
         let provider = api_key_provider(&meta(serde_json::json!({

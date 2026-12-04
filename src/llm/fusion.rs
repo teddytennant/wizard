@@ -888,7 +888,6 @@ mod tests {
         );
     }
 
-    #[cfg_attr(not(feature = "provider-ollama"), allow(dead_code))]
     fn provider_config(name: &str, model: &str) -> ProviderConfig {
         ProviderConfig {
             name: name.to_string(),
@@ -912,7 +911,6 @@ mod tests {
     /// providers are `kind = "ollama"`, the one client that needs neither a
     /// key nor a reachable endpoint to construct. Without that plugin there is
     /// no such kind and `build()` correctly refuses.
-    #[cfg(feature = "provider-ollama")]
     #[test]
     fn panel_seats_name_a_provider_and_its_model() {
         let providers = vec![

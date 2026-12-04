@@ -372,9 +372,7 @@ struct FirstRunPick {
 /// A browser sign-in the first screen can ask for.
 enum Login {
     Xai,
-    #[cfg(feature = "provider-chatgpt")]
     ChatGpt,
-    #[cfg(feature = "provider-claude-code")]
     ClaudeCode,
 }
 
@@ -405,7 +403,6 @@ fn first_run_choices(
         kinds: vec![ProviderKind::XAI_OAUTH],
         collect: first_xai_oauth,
     });
-    #[cfg(feature = "provider-chatgpt")]
     all.push(ProviderChoice {
         label: "Sign in with ChatGPT",
         detail: format!(
@@ -415,7 +412,6 @@ fn first_run_choices(
         kinds: vec![ProviderKind::CHATGPT_OAUTH],
         collect: first_chatgpt,
     });
-    #[cfg(feature = "provider-claude-code")]
     all.push(ProviderChoice {
         label: "Use your Claude subscription",
         detail: "Pro or Max, through Claude Code".to_string(),
@@ -560,7 +556,6 @@ fn first_xai_oauth(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     }))
 }
 
-#[cfg(feature = "provider-chatgpt")]
 fn first_chatgpt(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     let provider = crate::llm::providers::chatgpt::oauth::provider_config();
     Ok(Some(FirstRunPick {
@@ -578,7 +573,6 @@ fn first_chatgpt(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     }))
 }
 
-#[cfg(feature = "provider-claude-code")]
 fn first_claude_code(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     let provider = crate::llm::providers::claude_code::provider_config();
     Ok(Some(FirstRunPick {
@@ -920,7 +914,6 @@ async fn sign_in(login: Login) -> Result<()> {
     };
     let report = |line: &str| println!("{line}");
     let (name, outcome) = match login {
-        #[cfg(feature = "provider-claude-code")]
         Login::ClaudeCode => (
             "claude",
             tokio::task::spawn_blocking(crate::llm::providers::claude_code::setup::ensure_ready)
@@ -933,7 +926,6 @@ async fn sign_in(login: Login) -> Result<()> {
             "xai",
             crate::llm::xai_oauth::login(report, paste, false).await,
         ),
-        #[cfg(feature = "provider-chatgpt")]
         Login::ChatGpt => (
             "chatgpt",
             crate::llm::providers::chatgpt::oauth::login(report, paste).await,
@@ -1875,7 +1867,6 @@ mod tests {
     /// With `OPENAI_API_KEY` exported the first screen used to say nothing
     /// about it: the key showed two screens in, under "Paste an API key".
     #[test]
-    #[cfg(feature = "provider-openai")]
     fn an_exported_key_is_the_first_row_of_the_first_screen() {
         let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "sk-env".to_string());
         let choices = first_run_choices(&all_shipped_kinds(), None, &env);
@@ -1896,7 +1887,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_screen_offers_only_what_this_build_installed() {
+    fn the_first_screen_offers_only_what_is_installed() {
         assert!(first_run_choices(&[], None, &|_| None).is_empty());
         let labels = |kinds: &[ProviderKind]| -> Vec<&str> {
             first_run_choices(kinds, None, &|_| None)
@@ -1907,15 +1898,16 @@ mod tests {
         assert_eq!(labels(&[ProviderKind::XAI_OAUTH]), ["Sign in with xAI"]);
         assert_eq!(labels(&[ProviderKind::ANTHROPIC]), ["Paste an API key"]);
         assert_eq!(labels(&[ProviderKind::OLLAMA]), ["Run a model locally"]);
-        let mut expected = vec!["Sign in with xAI"];
-        if cfg!(feature = "provider-chatgpt") {
-            expected.push("Sign in with ChatGPT");
-        }
-        if cfg!(feature = "provider-claude-code") {
-            expected.push("Use your Claude subscription");
-        }
-        expected.extend(["Paste an API key", "Run a model locally"]);
-        assert_eq!(labels(&all_shipped_kinds()), expected);
+        assert_eq!(
+            labels(&all_shipped_kinds()),
+            [
+                "Sign in with xAI",
+                "Sign in with ChatGPT",
+                "Use your Claude subscription",
+                "Paste an API key",
+                "Run a model locally",
+            ]
+        );
     }
 
     /// The label on a sign-in row names the model that lands in config.toml.
@@ -1927,7 +1919,6 @@ mod tests {
             .find(|choice| choice.label == "Sign in with xAI")
             .expect("xai row");
         assert!(xai.detail.starts_with(XAI_MODELS[0]), "{}", xai.detail);
-        #[cfg(feature = "provider-chatgpt")]
         {
             let chatgpt = choices
                 .iter()

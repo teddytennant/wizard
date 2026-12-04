@@ -286,34 +286,22 @@ mod tests {
             .unwrap_or_else(|| panic!("no `{label}` row that asks"))
     }
 
-    /// A row whose backend is not compiled in would collect a key and then
-    /// fail at the first turn, with the key already on disk.
     #[test]
-    fn the_add_provider_menu_offers_a_backend_exactly_when_its_plugin_is_compiled_in() {
+    fn the_add_provider_menu_offers_every_backend() {
         let labels: Vec<String> = rows(&no_env).into_iter().map(|row| row.label).collect();
-        for (compiled_in, label) in [
-            (cfg!(feature = "provider-anthropic"), "Anthropic (Claude)"),
-            (
-                cfg!(feature = "provider-claude-code"),
-                "Claude subscription",
-            ),
-            (
-                cfg!(feature = "provider-cloudflare"),
-                "Cloudflare Workers AI",
-            ),
-            (cfg!(feature = "provider-cursor"), "Cursor subscription"),
-            (cfg!(feature = "provider-ollama"), "Ollama"),
-            (cfg!(feature = "provider-openai"), "OpenAI"),
-            (cfg!(feature = "provider-openai"), "OpenRouter"),
-            (
-                cfg!(feature = "provider-openai"),
-                "OpenAI-compatible server",
-            ),
-            (cfg!(feature = "provider-xai"), "xAI (Grok)"),
+        for label in [
+            "Anthropic (Claude)",
+            "Claude subscription",
+            "Cloudflare Workers AI",
+            "Cursor subscription",
+            "Ollama",
+            "OpenAI",
+            "OpenRouter",
+            "OpenAI-compatible server",
+            "xAI (Grok)",
         ] {
-            assert_eq!(
+            assert!(
                 labels.iter().any(|row| row == label),
-                compiled_in,
                 "`{label}` in the add-provider menu"
             );
         }
@@ -322,7 +310,6 @@ mod tests {
     /// The menu asks for a key and nothing else: the model and the URL come
     /// from the list, and a key that is already exported needs no typing.
     #[test]
-    #[cfg(feature = "provider-openai")]
     fn a_keyed_row_asks_only_for_the_key() {
         use crate::commands::ProviderAction;
         let mut prompt = prompt_for("OpenAI");
@@ -351,7 +338,6 @@ mod tests {
     /// prompt cancelled on an empty key, so a keyless local server could not
     /// be added from the menu at all.
     #[test]
-    #[cfg(feature = "provider-openai")]
     fn a_server_row_asks_for_the_url_and_an_optional_key() {
         use crate::commands::ProviderAction;
         let mut prompt = prompt_for("OpenAI-compatible server");
@@ -370,7 +356,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "provider-cloudflare")]
     fn cloudflare_asks_for_the_account_then_the_token() {
         use crate::commands::ProviderAction;
         let mut prompt = prompt_for("Cloudflare Workers AI");

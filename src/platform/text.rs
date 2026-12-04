@@ -2,25 +2,13 @@
 //! screen.
 //!
 //! There is one question here, *is a conforming renderer entitled to draw this
-//! character as nothing at all*, and three callers that have to agree about
-//! the answer: the mesh plugin sanitising a peer-chosen name at the wire
-//! boundary, [`crate::agent::memory`] storing a note, and [`crate::tools::http`]
-//! defanging a fetched page. They agreed by accident before, because the table
-//! lived in `mesh` and the other two reached across for it.
-//!
-//! That accident does not survive the plugin boundary. `mesh` is a subsystem on
-//! its way out of core and the web tools are already out; an edge from one to
-//! the other is a plugin-to-plugin dependency, which `docs/plugins.md` rules
-//! out for the reason it always gives, deleting one plugin would break the
-//! other. So the predicate moves down instead of sideways. Core holds the one
-//! audited answer and everybody asks core.
-//!
-//! Nothing about the table changed in the move. What is invisible is a property
-//! of Unicode, not of the mesh.
+//! character as nothing at all*, and two callers that have to agree about the
+//! answer: [`crate::agent::memory`] storing a note and [`crate::tools::http`]
+//! defanging a fetched page. Core holds the one audited answer and both ask
+//! core; what is invisible is a property of Unicode.
 //!
 //! [`panic_message`] and [`hex_lower`] live here too: two small text helpers
-//! that three modules each carried a copy of, and that must be compiled
-//! whichever plugin features are on.
+//! that three modules each carried a copy of.
 
 /// Whether a conforming renderer is entitled to draw `ch` as nothing at all.
 ///
@@ -29,7 +17,7 @@
 /// [`char::is_whitespace`] is the `White_Space` property; between them they
 /// miss every zero-width character there is. `U+200B`, `U+FEFF`, `U+2060`,
 /// `U+00AD` and the whole `U+E0000` Tag block are `Cf`, are not `White_Space`,
-/// and used to walk straight through the mesh's boundary.
+/// and are not caught by either.
 ///
 /// The tables below are by Unicode *category and property*, not by a list of
 /// characters somebody remembered:
@@ -201,9 +189,7 @@ mod tests {
     }
 
     /// The trojan-source set, verified against the hand-written table rather
-    /// than against the `Cf` block that also happens to cover it. Lives here
-    /// rather than beside the mesh's sanitiser because this is where the table
-    /// is: a test of a table belongs next to the table.
+    /// than against the `Cf` block that also happens to cover it.
     #[test]
     fn every_bidi_control_is_invisible() {
         for bidi in [

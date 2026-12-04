@@ -44,9 +44,6 @@ async fn call(kernel: &Kernel, tool: &str, args: Value, cwd: &Path) -> ToolOutpu
         .expect("the tool ran")
 }
 
-#[cfg(feature = "tool-git")]
 mod git;
-#[cfg(feature = "tool-json")]
 mod json;
-#[cfg(feature = "tool-publish")]
 mod publish;

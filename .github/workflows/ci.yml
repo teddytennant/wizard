@@ -56,20 +56,10 @@ jobs:
       - name: File-size ratchet
         run: contrib/check-file-size.sh
 
-      # Four properties of this file that no run of it can report on, because
-      # every one of the failure modes looks green: a required check that stops
-      # being reported (every pull request then sits forever at "Expected -
-      # Waiting for status to be reported", with no failing job to point at), a
-      # compile step that stops being able to fail (a broken build reports
-      # success), a gate that stops gating one of the legs it fronts for, and a
-      # macOS suite that quietly stops existing.
-      #
-      # The second is not hypothetical: the macOS leg shipped with
-      # `continue-on-error` on both of its `cargo check` steps and reported
-      # green with no blocking compile left, which is why it is asserted here
-      # now rather than left to whoever reads the diff. The third and fourth
-      # arrived with the job split, which took one job that could only be
-      # wholly red or wholly green and turned it into five that can disagree.
+      # Properties of this file that no run of it can report on, because every
+      # failure mode looks green: a required check that stops being reported, a
+      # compile step that cannot fail, a gate that stops gating one of its
+      # legs, and a macOS suite that quietly stops existing.
       #
       # Deliberately narrow. It checks those invariants and holds no opinion
       # about anything else in the file, so ordinary edits (a new job, a renamed
@@ -198,16 +188,9 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
 
-      # `save-if` on this and every other build job the split touched: only
-      # pushes to main write a cache, pull requests read one. One job became
-      # six across two platforms and two feature sets, and six per-branch
-      # copies of the same 729 dependencies is how a repository spends its
-      # 10 GB cache budget on evictions that cost every job a cold build. It
-      # also drops the ~25s save from the end of every pull-request job, which
-      # is most of what the split's extra setup costs.
-      #
-      # `coverage` still saves unconditionally. It is an instrumented build
-      # nothing else can reuse, and it was never on the critical path.
+      # Only pushes to main write a cache; pull requests read one, so per-branch
+      # copies of the dependencies do not evict everything else. `coverage`
+      # saves unconditionally: its instrumented build is reusable by nothing else.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -701,9 +684,6 @@ jobs:
   # cannot ship under, and dependencies arriving from an unexpected source.
   # Policy, and every exception with its reason, lives in deny.toml.
   #
-  # `--all-features` so an off-by-default feature cannot bring in a crate
-  # nobody looked at.
-  #
   # Note for whoever finds this job red on a commit that changed nothing: the
   # advisory database is fetched live, so a newly published advisory can turn
   # it red on its own. That is the job working. Fix it by updating the
@@ -722,7 +702,7 @@ jobs:
           tool: cargo-deny
 
       - name: cargo deny
-        run: cargo deny --locked --all-features check
+        run: cargo deny --locked check
 
   # install.sh is the documented way to get Wizard, it is 1,900+ lines of
   # branching, and the only other things that look at it are shellcheck and the

@@ -2275,7 +2275,7 @@ mod tests {
         );
     }
 
-    /// A ticket that came off a wire (the mesh voids `gate` to 0 on the way
+    /// A ticket that came off a wire (a recording voids `gate` to 0 on the way
     /// out) claims nothing, so watching a peer never becomes typing into a
     /// peer's shell.
     #[test]

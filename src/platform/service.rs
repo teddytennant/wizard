@@ -1,9 +1,8 @@
 //! Installing Wizard's long-running surfaces as background services.
 //!
-//! Three things Wizard does never end on their own: the messaging gateway
-//! (`wizard --gateway`), the cron daemon (`wizard scheduler`), and, once it
-//! has a headless spelling, the mesh listener. Until now every one of them
-//! was documented as "run it and keep the terminal open", with a unit file
+//! Two things Wizard does never end on their own: the messaging gateway
+//! (`wizard --gateway`) and the cron daemon (`wizard scheduler`). Each was
+//! documented as "run it and keep the terminal open", with a unit file
 //! pasted into `docs/` for the reader to copy, edit, and get subtly wrong: the
 //! shipped `contrib/wizard-gateway.service` pointed at `%h/.local/bin/wizard`
 //! whether or not the binary was there, defaulted `WorkingDirectory` to the
@@ -1709,7 +1708,7 @@ mod tests {
     }
 
     /// Live systemd, when this host has one. Skipped in CI containers, which
-    /// have no session bus, the same shape as the root skip in `mesh::node`.
+    /// have no session bus,
     #[test]
     fn a_live_systemd_agrees_that_an_uninstalled_service_is_not_there() {
         let Ok(installer) = Installer::detect() else {

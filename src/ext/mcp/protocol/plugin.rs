@@ -13,12 +13,9 @@ use crate::ext::mcp::{self, McpConnectorHandle};
 
 /// The Model Context Protocol, in both directions, as a plugin.
 ///
-/// Behind `--features mcp`, on by default. Leaving it out removes the client
-/// (so `mcp.toml` reaches nothing and the model is offered no MCP tools) and
-/// `wizard mcp-serve` (which then says which feature it needs). `mcp.toml` itself still parses, still round-trips, and is still
-/// written by `wizard import-claude` and by `/evolve`, the same promise
-/// `[web]`, `[mesh]`, `[fleet]` and `[gateway]` make about a config section,
-/// applied to a config *file*.
+/// Owns the client (the servers in `mcp.toml`) and `wizard mcp-serve`.
+/// `mcp.toml` itself is parsed by core: `wizard import-claude` and `/evolve`
+/// write it without dialing anything.
 pub struct McpPlugin {
     manifest: PluginManifest,
 }
@@ -47,11 +44,7 @@ impl McpPlugin {
                     Capability::Filesystem,
                 ],
                 optional_deps: Vec::new(),
-                // `server` as much as `full`: a headless box serving its tools
-                // to an editor over stdio is exactly what `mcp-serve` is for,
-                // and a gateway turn reaching a browser-automation server is
-                // what the client is for.
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

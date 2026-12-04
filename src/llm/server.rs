@@ -4,7 +4,7 @@
 //! The lifecycle itself, finding `llama-server`, downloading a GGUF, spawning
 //! the process detached in its own group, recording its PID so a later stop
 //! kills that process and never an unrelated one, is llama.cpp's plugin
-//! (`crate::llm::providers::llamacpp::server`, `--features provider-llamacpp`). What
+//! (`crate::llm::providers::llamacpp::server`). What
 //! stays here is the two things core needs to hold: the *shape* of "something
 //! that starts and stops a local model server", and the lookup that finds one
 //! without naming the plugin that registered it.
@@ -128,10 +128,9 @@ pub trait LocalServer: Send + Sync {
 /// A newtype for a mechanical reason: `inject_as` is an `Arc<dyn Any>` downcast and
 /// `Arc::downcast` needs a `Sized` target, so publishing an
 /// `Arc<dyn LocalServer>` would mean the injector naming
-/// `Arc<Arc<dyn LocalServer>>` to get it back. The mesh solved the same problem
-/// by injecting a *factory*; there is nothing to build here, a process manager
-/// reads a PID file and probes a URL, it holds no state a constructor would set
-/// up, so the wrapper is the whole of it.
+/// `Arc<Arc<dyn LocalServer>>` to get it back. There is nothing to build
+/// here: a process manager reads a PID file and probes a URL, so the wrapper is
+/// the whole of it.
 pub struct LocalServerHandle(Box<dyn LocalServer>);
 
 impl LocalServerHandle {
@@ -201,7 +200,7 @@ pub fn not_managed(name: &str, kind: &str) -> String {
 /// that it is never either.
 pub fn absent() -> String {
     "the active provider says it manages a local server, but this build has no code that \
-     runs one — rebuild with `--features provider-llamacpp`, which is on by default."
+     runs one."
         .to_string()
 }
 
@@ -209,14 +208,9 @@ pub fn absent() -> String {
 mod tests {
     use super::*;
 
-    /// The manager is registered exactly when the plugin that registers it is
-    /// compiled in. Both directions: a `provider-llamacpp` build whose manager
-    /// did not register is a `/server start` that reports no spawner while the
-    /// whole spawner sits in the binary, and that failure reads exactly like a
-    /// build with the feature off.
     #[test]
-    fn the_local_server_is_present_exactly_when_its_plugin_is() {
-        assert_eq!(installed().is_some(), cfg!(feature = "provider-llamacpp"));
+    fn the_local_server_is_registered() {
+        assert!(installed().is_some());
     }
 
     /// The sentence core owns names no backend, which is the property that lets

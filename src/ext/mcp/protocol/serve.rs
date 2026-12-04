@@ -112,14 +112,8 @@ fn drop_unservable(registry: &mut ToolRegistry, x_search: bool) {
     }
 }
 
-#[cfg(feature = "tool-web")]
 fn x_search_signed_in(ctx: &ToolContext) -> bool {
     crate::tools::web::xai_auth_available(ctx)
-}
-
-#[cfg(not(feature = "tool-web"))]
-fn x_search_signed_in(_: &ToolContext) -> bool {
-    false
 }
 
 /// Answer one JSON-RPC request. Returns `None` for a notification (no `id`),

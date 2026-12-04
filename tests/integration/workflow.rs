@@ -2,7 +2,6 @@
 //! server. The mock answers the main loop with a `Workflow` tool call, and the
 //! workflow's subagents with canned text and a `StructuredOutput` call, so the
 //! whole path runs: tool, QuickJS script, `agent()`, subagent loop, result.
-#![cfg(feature = "plugin-js")]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

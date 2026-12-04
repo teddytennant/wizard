@@ -1,8 +1,7 @@
 //! The seam between Wizard and the Model Context Protocol: the `mcp.toml`
 //! format, and the lookup that finds whatever can speak the protocol.
 //!
-//! The protocol itself is not here. `src/ext/mcp/protocol/` is, behind
-//! `--features mcp`: the JSON-RPC framing, the stdio child and its
+//! The protocol itself is not here. `src/ext/mcp/protocol/` is: the JSON-RPC framing, the stdio child and its
 //! environment scrub, the streamable-HTTP transport, the `tools/list`
 //! pagination, the image decoding, the reserved-name table, and the
 //! `wizard mcp-serve` surface that points all of it the other way. What is
@@ -22,27 +21,18 @@
 //!   these types and writes the file, on a machine that may never run one.
 //! - [`crate::platform::doctor`] lists what is configured before it probes anything.
 //!
-//! That is the `[web]`/`[mesh]`/`[fleet]` rule with one more consumer than
-//! usual: a config file that was valid yesterday does not stop parsing
-//! because somebody built without a feature, and `wizard import-claude` on a
-//! build with no MCP client still writes a file the *next* build can use.
-//! Pushing the format down into the plugin would have made two of those three
-//! modules unbuildable without it, which is a plugin-to-plugin edge in
-//! everything but name, and `evolve` would additionally have had to construct
-//! a plugin's type to name a channel, which is the objection
-//! `docs/plugins.md` records against `schedule`'s `ServiceSpec`.
+//! Pushing the format down into the plugin would make `import-claude` and
+//! `evolve` depend on it, and `evolve` would have to construct a plugin's type
+//! to name a channel, which is the objection `docs/plugins.md` records against
+//! `schedule`'s `ServiceSpec`.
 //!
-//! # Why [`McpManager`] stayed, and is now a holder rather than a manager
+//! # Why [`McpManager`] is a holder
 //!
 //! Four surfaces hold this type across a whole process, the TUI in an
 //! `Arc<Mutex<_>>`, the window and the ACP server in an `Arc<RwLock<_>>`, the
 //! gateway by `&mut`, and three of those four are themselves plugins. Had
-//! they held the plugin's own type, `mcp` would not be removable without
-//! removing them too: four plugin-to-plugin edges to buy nothing. So the
-//! holder is core's and what it holds is a `dyn` trait object, exactly as
-//! `App::mesh` holds a [`SessionTee`](crate::tui::app::SessionTee) and for exactly
-//! the same reason. Every one of those four call sites is unchanged by the
-//! split, which is the receipt on the boundary being in the right place.
+//! they held the plugin's own type they would be four plugin-to-plugin edges.
+//! So the holder is core's and what it holds is a `dyn` trait object.
 //!
 //! # What an absent plugin looks like
 //!
@@ -55,7 +45,6 @@
 //! failure is loud exactly when somebody asked for something this binary
 //! cannot do, and silent when they did not.
 
-#[cfg(feature = "mcp")]
 pub mod protocol;
 
 use std::ffi::OsStr;
@@ -72,18 +61,10 @@ use crate::tools::Tool;
 /// The service name the MCP plugin registers its connector under, and the one
 /// this module injects.
 ///
-/// A `const` because the two ends are core and a feature-gated plugin, and a
+/// A `const` because the two ends are core and a plugin, and a
 /// typo in either compiles into a build where every `mcp.toml` server silently
 /// fails to connect while the whole client sits in the binary.
 pub const MCP_CONNECTOR: &str = "mcp-connector";
-
-/// The cargo feature that brings the client and `wizard mcp-serve` back.
-///
-/// Named here rather than at each call site because, unlike a tool's feature
-/// (which [`crate::ext::plugins::run_tool`] takes as an argument so core holds no
-/// table), this one has four call sites in two files and they must all print
-/// the same flag.
-const FEATURE: &str = "mcp";
 
 /// A live set of connections to the servers in `mcp.toml`.
 ///
@@ -128,8 +109,7 @@ pub trait McpClient: Send + Sync {
 /// Owned arguments because both futures are `'static`: the TUI runs the
 /// connect on a background task, off the draw path, and a borrowed config
 /// would have to outlive a task nobody holds. Same trade
-/// [`crate::tui::app::tee::TeeFactory`] and [`crate::llm::server::LocalServer::start`]
-/// make.
+/// [`crate::llm::server::LocalServer::start`] makes.
 #[async_trait]
 pub trait McpConnector: Send + Sync {
     /// Dial every server in `config`, skipping the ones that will not come up.
@@ -197,21 +177,10 @@ pub fn installed() -> Option<Arc<McpConnectorHandle>> {
         .inject_as::<McpConnectorHandle>(MCP_CONNECTOR)
 }
 
-/// The error a caller gets when it asked this build to reach an MCP server
-/// and this build has no client.
-///
-/// It reads like [`crate::cli::not_built`] because it is the same situation
-/// one subcommand further in: the config was written by a person who meant
-/// it, so the only useful answer is which flag makes it work.
+/// The error for an MCP server asked for while no client is registered, which
+/// only happens inside plugin loading.
 fn absent() -> anyhow::Error {
-    anyhow::anyhow!(
-        "this build has no MCP client — it was compiled without the `{FEATURE}` feature, so \
-         the servers in mcp.toml cannot be reached.\n\
-         \n\
-         To get it: `cargo build --release --features {FEATURE}` from a checkout, or install \
-         a stock release binary, which has it — `{FEATURE}` is on by default and every \
-         published `wizard` carries it."
-    )
+    anyhow::anyhow!("the MCP client is not loaded, so the servers in mcp.toml cannot be reached")
 }
 
 /// Handshake with one configured server and say what answered.
@@ -721,63 +690,15 @@ Authorization = "Bearer abc"
         );
     }
 
-    /// Reloading an empty config is a successful disconnect whether or not
-    /// this build has a client, because a user with no `[[server]]` entries
-    /// has asked for nothing. This is the half of the degrade path that must
-    /// stay *quiet*; the loud half is below.
+    /// Reloading an empty config is a successful disconnect: a user with no
+    /// `[[server]]` entries has asked for nothing.
     #[tokio::test]
-    async fn reloading_an_empty_config_never_mentions_the_feature() {
+    async fn reloading_an_empty_config_is_quiet() {
         let mut manager = McpManager::empty();
         manager
             .reload(&McpConfig::default())
             .await
             .expect("nothing configured, nothing to say");
         assert_eq!(manager.connection_count(), 0);
-    }
-
-    /// The other half: a build with no client, asked to reach a configured
-    /// server, says which feature would let it. Skipped when the plugin *is*
-    /// compiled in, because then the call really does try to spawn `uvx`.
-    #[tokio::test]
-    #[cfg(not(feature = "mcp"))]
-    async fn a_configured_server_on_a_build_with_no_client_names_the_feature() {
-        let mut manager = McpManager::empty();
-        let config = McpConfig {
-            servers: vec![McpServerConfig {
-                name: "somewhere".to_string(),
-                transport: McpTransport::Stdio,
-                command: Some("uvx".to_string()),
-                args: Vec::new(),
-                url: None,
-                env: std::collections::HashMap::new(),
-                headers: std::collections::HashMap::new(),
-            }],
-        };
-        let err = manager
-            .reload(&config)
-            .await
-            .expect_err("no client")
-            .to_string();
-        assert!(err.contains("--features mcp"), "{err}");
-        assert!(err.contains("mcp.toml"), "{err}");
-    }
-
-    /// And `wizard doctor`'s half says the same thing, for the same reason:
-    /// somebody configured a server this binary cannot reach, and the useful
-    /// answer is the flag rather than a connection error.
-    #[tokio::test]
-    #[cfg(not(feature = "mcp"))]
-    async fn probing_a_server_on_a_build_with_no_client_names_the_feature() {
-        let server = McpServerConfig {
-            name: "somewhere".to_string(),
-            transport: McpTransport::Http,
-            command: None,
-            args: Vec::new(),
-            url: Some("https://example.com/mcp".to_string()),
-            env: std::collections::HashMap::new(),
-            headers: std::collections::HashMap::new(),
-        };
-        let err = probe(&server).await.expect_err("no client").to_string();
-        assert!(err.contains("--features mcp"), "{err}");
     }
 }

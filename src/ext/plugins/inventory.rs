@@ -1,57 +1,17 @@
-//! `wizard builtins`: what this binary has, what it does not, and how to change
-//! either.
+//! `wizard builtins`: a read-only report of the plugins the running kernel
+//! holds. Every number comes from the kernel, not from a `#[cfg]` at the print
+//! site, so a plugin that panicked in `apply` (see [`super::load_rust`]) is
+//! missing from the listing.
 //!
-//! # Why this surface exists
-//!
-//! The tree grew eighteen cargo features, three plugin backends and a rule that
-//! any one plugin can be deleted, and none of it was reachable by a person.
-//! `wizard --help` lists the subcommands a build happens to have, which answers
-//! one corner of one question; everything else, which backend a tool is
-//! written in, what a script plugin was granted, why `kind = "ollama"` is not
-//! recognised on this machine, was readable only in the source of the binary
-//! you are not holding. A feature flag nobody can see the effect of is
-//! indistinguishable from no feature flag.
-//!
-//! So this is a read-only report, and the honesty is the point: every number in
-//! it comes from the running kernel rather than from a `#[cfg]` at the print
-//! site. `wizard builtins list` asks the kernel what loaded, not what should have
-//! loaded, which is why a plugin that panicked in `apply` (see
-//! [`super::load_rust`], which survives one) is missing from the listing and
-//! present in [`super::catalogue`], exactly the discrepancy somebody
-//! debugging that would need to see.
-//!
-//! # Why there is no `wizard builtins install`
-//!
-//! Deliberately deferred, and not for lack of a mechanism: `~/.wizard/plugins/`
-//! already loads a `plugin.lua` or `plugin.js` dropped into it, bounded, as
-//! [`PluginSource::Registry`](crate::ext::kernel::PluginSource::Registry). An
-//! `install` verb would be a downloader in front of a `cp`, and the three
-//! things that make it worth having are all missing:
-//!
-//! - **There is nowhere to install from.** `crate::ext::registry` publishes
-//!   skills and scripted tools, not plugins; a plugin index is a server-side
-//!   change, not a client one.
-//! - **The grant decision would have nowhere to be recorded.**
-//!   [`crate::ext::registry::decide_trust`] persists a yes against an exact
-//!   author, version, checksum and capability list. A plugin installer that
-//!   printed a capability list and then wrote the files would be asking a
-//!   question it does not keep the answer to, so every subsequent load would
-//!   either re-ask or silently not ask.
-//! - **A `cp` needs no verb.** Today somebody installs a plugin by putting a
-//!   directory in a directory. That is worse than a command and much better
-//!   than a command that pretends to have verified something.
-//!
-//! What is here instead is the half that makes the other half safe to write
-//! later: `wizard builtins show` prints the capabilities a plugin declared and
-//! what each one grants, in the same words
-//! [`crate::ext::registry::grant_prompt`] uses, so the sentence an installer
-//! would have to put in front of a yes/no already exists and is already read
-//! off the manifest rather than restated.
+//! There is no `install` verb: `~/.wizard/plugins/` already loads a
+//! `plugin.lua` or `plugin.js` dropped into it, bounded, as
+//! [`PluginSource::Registry`](crate::ext::kernel::PluginSource::Registry), and
+//! there is no plugin index to install from. `show` prints the capabilities a
+//! plugin declared in the same words [`crate::ext::registry::grant_prompt`] uses.
 
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::{catalogue, profile};
 use crate::cli::PluginCmd;
 use crate::ext::kernel::PluginReport;
 use crate::ext::kernel::manifest::PluginSource;
@@ -66,14 +26,6 @@ pub async fn run(cmd: PluginCmd) -> Result<i32> {
     match cmd {
         PluginCmd::List { json } => {
             print_or_json(json, list_json, list_text);
-            Ok(0)
-        }
-        PluginCmd::Missing { json } => {
-            print_or_json(json, missing_json, missing_text);
-            Ok(0)
-        }
-        PluginCmd::Profiles { json } => {
-            print_or_json(json, profiles_json, profiles_text);
             Ok(0)
         }
         PluginCmd::Show { name, json } => show(&name, json),
@@ -101,15 +53,11 @@ fn print_or_json(json: bool, as_json: fn() -> Value, as_text: fn()) {
 /// Every plugin the kernel is holding, one row each.
 fn list_text() {
     let reports = super::kernel().reports();
-    println!("{}", header());
+    println!("{}", header(reports.len()));
     println!();
 
     if reports.is_empty() {
-        println!(
-            "No plugins. This binary was built with `--no-default-features`, so it has no\n\
-             provider transport, no tools beyond core's, and no plugin-owned subcommands.\n\
-             `wizard plugin builtins missing` lists what a flag would bring back."
-        );
+        println!("No plugins loaded.");
         return;
     }
 
@@ -137,49 +85,18 @@ fn list_text() {
     println!("{}", tail());
 }
 
-/// `wizard 2.1.2 · profile: default · 17 of 18 plugin features`.
-///
-/// The profile line is the first thing somebody triaging "why does my config
-/// not work here" wants, and it is the one fact no other surface prints.
-fn header() -> String {
-    let present = catalogue::compiled_features().len();
-    let total = catalogue::CATALOGUE.len();
-    let named = match profile::active() {
-        Some(profile) => profile.name.to_string(),
-        // A hand-rolled `--features` list is not a mistake, it is most of what
-        // `contrib/check-tool-plugins.sh` builds, so it gets a word rather
-        // than the nearest profile's name.
-        None => "custom".to_string(),
-    };
-    format!(
-        "wizard {}  ·  profile: {named}  ·  {present} of {total} plugin features",
-        env!("CARGO_PKG_VERSION"),
-    )
+/// `wizard 2026.12.4  ·  18 plugins`.
+fn header(plugins: usize) -> String {
+    format!("wizard {}  ·  {plugins} plugins", env!("CARGO_PKG_VERSION"))
 }
 
 /// What to read next, and where the user's own plugins would be.
 fn tail() -> String {
-    let missing = catalogue::CATALOGUE.iter().filter(|e| !e.present).count();
-    let mut lines = Vec::new();
-    match missing {
-        0 => lines.push("Every plugin feature in the tree is in this build.".to_string()),
-        1 => lines.push(
-            "One plugin feature is not in this build; `wizard plugin builtins missing` names it."
-                .to_string(),
-        ),
-        n => lines.push(format!(
-            "{n} plugin features are not in this build; `wizard plugin builtins missing` names them."
-        )),
-    }
-    lines.push(format!(
-        "Third-party plugins load from {}.",
+    format!(
+        "Third-party plugins load from {}.\n\
+         `wizard plugin builtins show <name>` for one plugin's capabilities and registrations.",
         super::kernel().plugin_root().display()
-    ));
-    lines.push(
-        "`wizard plugin builtins show <name>` for one plugin's capabilities and registrations."
-            .to_string(),
-    );
-    lines.join("\n")
+    )
 }
 
 /// The command-line surfaces a compiled-in plugin's code answers, as typed
@@ -190,14 +107,14 @@ fn surfaces(plugin: &str) -> &'static [&'static str] {
         "fleet" => &["fleet"],
         "gateway" => &["--gateway", "gateway"],
         "mcp" => &["mcp-serve"],
-        "mesh" => &["peers"],
         _ => &[],
     }
 }
 
 /// What `wizard --help` says about a surface.
 fn surface_about(surface: &str) -> Option<String> {
-    let command = crate::cli::command();
+    use clap::CommandFactory;
+    let command = crate::cli::Cli::command();
     match surface.strip_prefix("--") {
         Some(flag) => command
             .get_arguments()
@@ -261,8 +178,6 @@ fn list_json() -> Value {
     let reports = super::kernel().reports();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "profile": profile::active().map(|p| p.name),
-        "features": catalogue::compiled_features(),
         "plugins": reports.iter().map(report_json).collect::<Vec<_>>(),
         "plugin_root": super::kernel().plugin_root().display().to_string(),
     })
@@ -275,7 +190,6 @@ fn report_json(report: &PluginReport) -> Value {
         "description": report.manifest.description,
         "backend": report.language,
         "source": source_word(report.source),
-        "feature": catalogue::plugin(report.id.as_str()).map(|entry| entry.feature),
         "capabilities": report
             .manifest
             .capabilities
@@ -298,13 +212,7 @@ fn report_json(report: &PluginReport) -> Value {
 
 // -- show ------------------------------------------------------------------
 
-/// One plugin in full, or the reason there is nothing to print.
-///
-/// Three outcomes, and they are three different answers: a loaded plugin, a
-/// plugin this build left out (which is not a typo and gets the flag that
-/// brings it back), and a name nothing in the tree has ever answered to.
-/// Collapsing the middle case into the last is the failure this surface exists
-/// to prevent.
+/// One plugin in full, or exit 1 for a name the kernel does not hold.
 fn show(name: &str, as_json: bool) -> Result<i32> {
     if let Some(report) = super::kernel().describe(&crate::ext::kernel::PluginId::new(name)) {
         if as_json {
@@ -315,36 +223,16 @@ fn show(name: &str, as_json: bool) -> Result<i32> {
         return Ok(0);
     }
 
-    if let Some(entry) = catalogue::plugin(name) {
-        if as_json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&missing_entry_json(entry))?
-            );
-        } else {
-            println!("`{name}` is a plugin, but not in this build.\n");
-            println!("{}", wrapped(entry.summary, 2, 78));
-            println!();
-            println!("{}", wrapped(&how_to_get(entry), 2, 78));
-        }
-        return Ok(1);
-    }
-
     eprintln!(
-        "no plugin called `{name}`. `wizard plugin builtins list` shows what this build has, and \
-         `wizard plugin builtins missing` what it does not."
+        "no plugin called `{name}`. `wizard plugin builtins list` shows what this build has."
     );
     Ok(1)
 }
 
 /// Word-wrap `text` to `width` columns, every line indented by `indent`.
 ///
-/// Local and eight lines rather than a crate, because the whole requirement is
-/// that a surface's own `about` — `wizard peers` writes a paragraph, because
-/// that paragraph is also the first thing `wizard peers --help` prints, does
-/// not run off the side of a terminal here. Splits on spaces only; a single
-/// word longer than the budget is left long, which is what a URL or a path
-/// should do.
+/// Splits on spaces only; a single word longer than the budget is left long,
+/// which is what a URL or a path should do.
 fn wrapped(text: &str, indent: usize, width: usize) -> String {
     let pad = " ".repeat(indent);
     let budget = width.saturating_sub(indent).max(20);
@@ -368,16 +256,8 @@ fn wrapped(text: &str, indent: usize, width: usize) -> String {
 }
 
 fn show_text(report: &PluginReport) {
-    let feature = catalogue::plugin(report.id.as_str());
     println!("{} {}", report.id.as_str(), report.manifest.version);
-    // The manifest's own sentence first, because it is the plugin author's,
-    // and the catalogue's only when there is none. They are usually the same
-    // claim in two voices and printing both would be noise.
-    let description = if report.manifest.description.trim().is_empty() {
-        feature.map(|entry| entry.summary).unwrap_or_default()
-    } else {
-        report.manifest.description.trim()
-    };
+    let description = report.manifest.description.trim();
     if !description.is_empty() {
         println!("{}", wrapped(description, 2, 78));
     }
@@ -391,17 +271,6 @@ fn show_text(report: &PluginReport) {
             PluginSource::Registry => "bounded: interpreted, under a per-call deadline",
         }
     );
-    if let Some(entry) = feature {
-        println!(
-            "  feature  {} ({})",
-            entry.feature,
-            if entry.default_on {
-                "on by default"
-            } else {
-                "off by default"
-            }
-        );
-    }
     if let Some(parent) = &report.parent {
         println!("  loaded by  {parent}");
     }
@@ -466,141 +335,9 @@ fn show_text(report: &PluginReport) {
     }
 }
 
-// -- missing ---------------------------------------------------------------
-
-/// What this build left out, and the flag for each.
-fn missing_text() {
-    let missing: Vec<&catalogue::Entry> = catalogue::CATALOGUE
-        .iter()
-        .filter(|entry| !entry.present)
-        .collect();
-    println!("{}", header());
-    println!();
-    if missing.is_empty() {
-        println!("Nothing. Every plugin feature in the tree is in this build.");
-        return;
-    }
-    for entry in &missing {
-        println!("{}", entry.feature);
-        println!("{}", wrapped(entry.summary, 2, 78));
-        println!("{}", wrapped(&how_to_get(entry), 2, 78));
-        println!();
-    }
-    println!(
-        "A profile is the shorter way to ask for a set of these: `wizard plugin builtins profiles`."
-    );
-}
-
-/// The two routes back, and which one is offered depends on whether a stock
-/// binary already has it.
-///
-/// This is [`crate::cli::not_built`]'s rule generalised: a feature that is
-/// on by default is missing because somebody built it out, so the useful
-/// sentence is "a stock release has it".
-fn how_to_get(entry: &catalogue::Entry) -> String {
-    if entry.default_on {
-        format!(
-            "cargo build --release --features {} — or install a stock release binary, \
-             which has it: it is on by default",
-            entry.feature
-        )
-    } else {
-        format!("cargo build --release --features {}", entry.feature)
-    }
-}
-
-fn missing_json() -> Value {
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "profile": profile::active().map(|p| p.name),
-        "missing": catalogue::CATALOGUE
-            .iter()
-            .filter(|entry| !entry.present)
-            .map(missing_entry_json)
-            .collect::<Vec<_>>(),
-    })
-}
-
-fn missing_entry_json(entry: &catalogue::Entry) -> Value {
-    json!({
-        "feature": entry.feature,
-        "plugin": entry.plugin,
-        "backend": entry.backend.map(catalogue::Backend::name),
-        "summary": entry.summary,
-        "default_on": entry.default_on,
-        "present": entry.present,
-        "how_to_get": how_to_get(entry),
-    })
-}
-
-// -- profiles --------------------------------------------------------------
-
-/// The five named builds, and which one this binary is.
-fn profiles_text() {
-    let active = profile::active().map(|p| p.name);
-    println!("{}", header());
-    println!();
-    for profile in profile::PROFILES {
-        let marker = if active == Some(profile.name) {
-            "*"
-        } else {
-            " "
-        };
-        println!("{marker} {:<8} {}", profile.name, profile.audience);
-        let flags = profile.cargo_flags();
-        let flags = if flags.is_empty() {
-            "(no flags — the stock build)".to_string()
-        } else {
-            flags.join(" ")
-        };
-        println!("    cargo build --release {flags}");
-        println!("    install.sh: WIZARD_PROFILE={}", profile.name);
-        println!();
-    }
-    if active.is_none() {
-        println!(
-            "This binary matches no profile: it was built with a hand-picked feature list.\n\
-             `wizard plugin builtins list` shows what it has."
-        );
-    }
-}
-
-fn profiles_json() -> Value {
-    let active = profile::active().map(|p| p.name);
-    json!({
-        "active": active,
-        "profiles": profile::PROFILES
-            .iter()
-            .map(|profile| json!({
-                "name": profile.name,
-                "audience": profile.audience,
-                "features": profile.features(),
-                "cargo_flags": profile.cargo_flags(),
-                "active": active == Some(profile.name),
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The header names a profile on every build, including one that matches
-    /// none.
-    ///
-    /// `custom` is the arm that matters: `contrib/check-tool-plugins.sh` runs
-    /// this suite under a dozen leave-one-out feature sets, and a header that
-    /// printed `None` or panicked on those would be a surface that only works
-    /// on the builds nobody needs to inspect.
-    #[test]
-    fn the_header_names_a_profile_on_any_feature_set() {
-        let header = header();
-        assert!(header.contains("profile: "), "{header}");
-        assert!(header.contains(env!("CARGO_PKG_VERSION")), "{header}");
-        let named = profile::active().map(|p| p.name).unwrap_or("custom");
-        assert!(header.contains(named), "{header}");
-    }
 
     /// Every loaded plugin renders, and the row says what the kernel says.
     ///
@@ -625,13 +362,9 @@ mod tests {
     /// Wrapping keeps every line inside the budget, indents all of them, and
     /// never drops or splits a word.
     ///
-    /// The input that made this necessary is `wizard peers`' own `about`: it is
-    /// a paragraph, because the same string is the first thing
-    /// `wizard peers --help` prints, and unwrapped it ran a hundred and sixty
-    /// columns off the side of `wizard builtins show mesh`.
     #[test]
     fn wrapping_respects_the_budget_and_keeps_every_word() {
-        let text = "Mesh peers: other machines running Wizard, and what this one \
+        let text = "Other machines running Wizard, and what this one \
                     has decided about each of them";
         let out = wrapped(text, 4, 40);
         for line in out.lines() {
@@ -648,28 +381,9 @@ mod tests {
         assert_eq!(wrapped(long, 2, 20), format!("  {long}"));
     }
 
-    /// `show` distinguishes a plugin that is absent from a name that never
-    /// existed, and neither is a crash.
-    ///
-    /// Both return 1, which is what a script branches on, and the difference is
-    /// what is printed. Asserted here because the two paths look identical from
-    /// the exit code and it is the message that carries the whole value.
     #[test]
-    fn showing_an_unknown_name_fails_without_pretending_it_is_a_missing_plugin() {
+    fn showing_an_unknown_name_exits_1() {
         assert_eq!(show("definitely-not-a-plugin", false).expect("ran"), 1);
-    }
-
-    /// Every catalogue row renders a route back, and it names its own feature.
-    ///
-    /// The sentence is the only thing a person on a stripped build has, so an
-    /// empty or wrong one is the whole surface failing quietly.
-    #[test]
-    fn every_missing_feature_says_how_to_get_it() {
-        for entry in catalogue::CATALOGUE {
-            let advice = how_to_get(entry);
-            assert!(advice.contains(entry.feature), "{advice}");
-            assert!(advice.contains("cargo build"), "{advice}");
-        }
     }
 
     /// The JSON is JSON, on whatever this build is.
@@ -680,17 +394,13 @@ mod tests {
     #[tokio::test]
     async fn the_json_shapes_are_well_formed_on_any_build() {
         super::super::bundled::ensure().await;
-        for value in [list_json(), missing_json(), profiles_json()] {
-            assert!(value.is_object());
-            assert!(serde_json::to_string(&value).is_ok());
-        }
+        let value = list_json();
+        assert!(value.is_object());
+        assert!(serde_json::to_string(&value).is_ok());
         assert!(list_json()["plugins"].is_array());
         assert_eq!(
             list_json()["plugins"].as_array().map(Vec::len),
             Some(super::super::kernel().reports().len())
-        );
-        assert!(
-            profiles_json()["profiles"].as_array().map(Vec::len) == Some(profile::PROFILES.len())
         );
     }
 }

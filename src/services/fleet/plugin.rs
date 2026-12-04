@@ -41,13 +41,7 @@ impl FleetPlugin {
                     Capability::Agent,
                 ],
                 optional_deps: Vec::new(),
-                // In `server` as well as `full`: a fleet run is headless by
-                // construction, its workers are `wizard --mode sovereign`
-                // children with no terminal, so a box with no display is
-                // where it makes the most sense, not the least. Out of `pi`
-                // and `minimal`, where N parallel agents and N git worktrees
-                // are not what the machine is for.
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

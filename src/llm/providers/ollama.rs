@@ -1,5 +1,4 @@
-//! Ollama's native `/api/chat` endpoint, as a plugin, behind `--features
-//! provider-ollama`.
+//! Ollama's native `/api/chat` endpoint.
 //!
 //! The readiness hook is the half worth knowing about: `prepare` pulls a
 //! missing model before the first health probe and reports bytes through
@@ -925,12 +924,7 @@ impl OllamaPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Local Ollama, native /api/chat".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec![
-                    "pi".to_string(),
-                    "server".to_string(),
-                    "default".to_string(),
-                ],
+                ..Default::default()
             },
         }
     }

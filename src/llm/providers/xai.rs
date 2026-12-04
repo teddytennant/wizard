@@ -1,5 +1,5 @@
 //! xAI (Grok), as a plugin: two kinds, `xai` with a plain API key,
-//! `xaioauth` with an account sign-in — behind `--features provider-xai`.
+//! `xaioauth` with an account sign-in.
 //!
 //! # Why this file is forty lines when `xai_oauth.rs` is a thousand
 //!
@@ -131,8 +131,7 @@ impl XaiPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "xAI Grok, by API key or account sign-in".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

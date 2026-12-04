@@ -1,4 +1,4 @@
-//! The Model Context Protocol, in both directions, behind `--features mcp`.
+//! The Model Context Protocol, in both directions.
 //!
 //! **Client** (this file): connects to the external servers declared in
 //! `~/.wizard/mcp.toml` over stdio or streamable HTTP, lists their tools, and
@@ -117,16 +117,9 @@ const STDIO_ENV_DENYLIST: &[&str] = &[
 /// server's tool rather than colliding with it, so the server's tool goes
 /// unreachable with no warning to anyone. A unit test enforces the list.
 ///
-/// The web tools, the two git tools, `publish` and `json_query` are on it
-/// unconditionally although each is a plugin, because this list is about
-/// *names*: a name Wizard itself can register must not be claimable by an MCP
-/// server on a build that happens to have left the plugin out, or the server's
-/// `web_fetch` would work until somebody rebuilt with the feature on and then
-/// collide. Holding the string is what core is allowed to do with a plugin,
-/// see the `ProviderKind::ANTHROPIC` argument in `docs/plugins.md`; what it may
-/// not do is name the type. It is also why the list says nothing about which
-/// *language* a plugin is written in: `git_status` is Lua and `json_query` is
-/// JavaScript and the reservation is identical.
+/// The web tools, the two git tools, `publish` and `json_query` are plugin
+/// tools; they are reserved all the same, because this list is about names.
+///
 const RESERVED_TOOL_NAMES: &[&str] = &[
     "read_file",
     "write_file",
@@ -1435,31 +1428,13 @@ mod tests {
             "RESERVED_TOOL_NAMES must track every tool this build registers; missing {unreserved:?}"
         );
 
-        // The other direction is not equality, because a plugin tool stays
-        // reserved on a build that left the plugin out, see the constant. So
-        // the extras have to be exactly the tools of the plugins this build
-        // does not have, and nothing else.
-        let extra: BTreeSet<&str> = reserved.difference(&compiled).copied().collect();
         // The two resource tools are this plugin's own: they come from
         // `Connections::tools`, never from the native registry.
-        let mut absent: BTreeSet<&str> =
-            BTreeSet::from([resources::LIST_NAME, resources::READ_NAME]);
-        if !cfg!(feature = "tool-web") {
-            absent.extend(["web_fetch", "web_search", "x_search"]);
-        }
-        if !cfg!(feature = "tool-git") {
-            absent.extend(["git_status", "git_diff"]);
-        }
-        if !cfg!(feature = "tool-publish") {
-            absent.extend(["publish"]);
-        }
-        if !cfg!(feature = "tool-json") {
-            absent.extend(["json_query"]);
-        }
+        let extra: BTreeSet<&str> = reserved.difference(&compiled).copied().collect();
         assert_eq!(
-            extra, absent,
-            "a reserved name that no compiled-in tool claims must be a plugin tool this \
-             build left out"
+            extra,
+            BTreeSet::from([resources::LIST_NAME, resources::READ_NAME]),
+            "a reserved name that no registered tool claims must be one of the resource tools"
         );
     }
 

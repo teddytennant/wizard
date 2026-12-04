@@ -52,11 +52,6 @@ thread_local! {
 /// runs to completion synchronously on this thread, so the scope covers
 /// exactly the clients it creates, and the previous locality is restored even
 /// if `build` panics.
-///
-/// The only caller is the llama.cpp plugin, so a build without it has nothing
-/// to flip the locality for, dead code, not a mistake. The tests below still
-/// exercise the scope itself either way.
-#[cfg_attr(not(feature = "provider-llamacpp"), allow(dead_code))]
 pub(crate) fn with_local_inference_timeouts<T>(build: impl FnOnce() -> T) -> T {
     struct Restore(Locality);
     impl Drop for Restore {

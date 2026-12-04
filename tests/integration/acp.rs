@@ -530,7 +530,6 @@ fn new_session_in(
 /// prompt is answered with what is wrong and how to fix it. `session/new`
 /// used to fail there, which left a look with a dead screen: no session, so
 /// no `/provider` to switch away with.
-#[cfg(feature = "provider-xai")]
 #[test]
 fn acp_a_signed_out_provider_gets_a_session_that_says_what_to_do() {
     let home = TempDir::new();
@@ -1163,7 +1162,6 @@ fn acp_a_path_goes_to_the_model() {
 /// A client with no terminal to run `wizard --login` in signs in over ACP:
 /// `initialize` lists the methods, and `api-key` makes the key's provider the
 /// active one, with the key in `credentials.toml` and not in `config.toml`.
-#[cfg(feature = "provider-openai")]
 #[test]
 fn acp_api_key_sign_in_makes_its_provider_active() {
     let mut acp = AcpSession::start("auth");

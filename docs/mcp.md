@@ -36,8 +36,6 @@ New servers are picked up on `/reload`. `/evolve` can add one for you ([Self-ext
 
 A stdio server does not inherit Wizard's environment. It gets `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `USER`, `SHELL` and `TMPDIR`, plus its own `[server.env]`, so pass any key it needs there. In `[server.headers]`, an `env:VAR` value is read from the environment when the server connects. `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and `DYLD_LIBRARY_PATH` are dropped from `[server.env]` with a warning. Starting and `initialize` get 20 s (`MCP_TIMEOUT`, in milliseconds), one `tools/list` page 30 s, one `tools/call` 120 s (`MCP_TOOL_TIMEOUT`). A server runs with your privileges, like any shell command.
 
-MCP support is the `mcp` cargo feature, on in every published binary. A build without it connects to nothing, says so when `mcp.toml` lists servers, and `wizard mcp-serve` names the feature to turn back on ([Plugins](plugins.md)).
-
 ## Resources
 
 When at least one server is connected, two more tools join the MCP tools:

@@ -1,9 +1,8 @@
 //! The HTTP plumbing every outbound fetch in Wizard goes through: one client,
 //! one SSRF guard, one hand-walked redirect chain, one body cap.
 //!
-//! This is core, and the `web_fetch` / `web_search` / `x_search` tools that
-//! used to live in the same file are not, they are `src/tools/web.rs` now,
-//! behind `--features tool-web`. The line between them is *who the caller is*,
+//! This is core, and the `web_fetch` / `web_search` / `x_search` tools are not:
+//! they are `src/tools/web.rs`. The line between them is *who the caller is*,
 //! and it is the same line `src/llm/wire.rs` draws against
 //! `src/llm/providers/openai/`: protocol machinery that several unrelated callers
 //! share stays in core, and the vendor-facing thing built on top of it is the
@@ -370,7 +369,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// `print!` has no such cover. Either way the escape belongs nowhere
 /// downstream, so it is removed at the boundary it enters through.
 ///
-/// Deliberately gentler than the mesh's sanitiser: this keeps newlines and
+/// This keeps newlines and
 /// tabs, because a fetched page is *content* the model is meant to read and
 /// collapsing its layout would damage the thing the tool exists to deliver.
 /// What goes is the set that draws nothing and moves things: C0 and C1 controls
@@ -378,12 +377,6 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// [`crate::platform::text::is_invisible`] already defines, reused rather than
 /// re-listed, so there is one audited answer to "what is invisible" instead of
 /// three that can drift.
-///
-/// That table used to live in `crate::services::mesh` and this function reached across
-/// for it. Once the web tools became a plugin that was an edge from a plugin
-/// into a subsystem on its own way out of core, so the table moved down rather
-/// than sideways: core holds the one answer and the mesh, `memory` and this all
-/// ask core.
 pub(crate) fn defang(text: &str) -> String {
     text.chars()
         .filter(|ch| !crate::platform::text::is_invisible(*ch))
