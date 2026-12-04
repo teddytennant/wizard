@@ -1186,9 +1186,8 @@ impl Tool for ExecuteTool {
                     .await;
             }
             return Ok(ToolOutput::ok(format!(
-                "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it.",
-                args.command,
+                "Background task #{id} started. You will be notified when it finishes; \
+                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it."
             )));
         }
 
@@ -1731,8 +1730,7 @@ mod tests {
             .unwrap();
         assert!(!out.is_error);
         assert!(
-            out.content
-                .contains("Background task #1 started: echo bg-marker"),
+            out.content.contains("Background task #1 started."),
             "{}",
             out.content
         );

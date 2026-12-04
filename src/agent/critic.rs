@@ -972,13 +972,27 @@ pub fn ends_checked(history: &[ChatMessage], access: impl Fn(&str) -> Option<Too
     if results[at].is_error == Some(true) {
         return false;
     }
-    if args.get("run_in_background").and_then(Value::as_bool) != Some(true) {
-        return true;
-    }
-    let finished = format!("[exit 0]: {command}");
-    results[at + 1..].iter().any(|result| {
-        result.content.starts_with("Background task #") && result.content.contains(&finished)
-    })
+    // Started in the background or handed over at its budget: it passed only
+    // if a later `task_output` showed that task's exit 0.
+    let Some(id) = background_id(&results[at].content) else {
+        return args.get("run_in_background").and_then(Value::as_bool) != Some(true);
+    };
+    let passed = format!("Background task #{id} [exit 0]");
+    results[at + 1..]
+        .iter()
+        .any(|result| result.content.starts_with(&passed))
+}
+
+/// The task id an `execute` result names when the command went to the
+/// background, from the start or at its budget.
+fn background_id(result: &str) -> Option<u32> {
+    let rest = result
+        .strip_prefix("Background task #")
+        .or_else(|| Some(result.split_once("moved to background task #")?.1))?;
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..digits].parse().ok()
 }
 
 /// Programs that change files.
@@ -1687,16 +1701,42 @@ mod tests {
             let output = ToolCall::new("task_output", json!({"id": 1}));
             let mut history = vec![
                 ChatMessage::assistant_turn("", vec![], vec![background.clone()]),
-                answered(&background, "Background task #1 started: ./check.sh", false),
+                answered(&background, "Background task #1 started.", false),
                 ChatMessage::assistant_turn("", vec![], vec![output.clone()]),
             ];
-            let text = format!("Background task #1 [{status}]: ./check.sh\nCHECK-OK");
+            let text = format!("Background task #1 [{status}]\nCHECK-OK");
             history.push(answered(&output, &text, false));
             ends_checked(&history, access)
         };
         assert!(waited("exit 0"), "a background check seen passing");
         assert!(!waited("exit 1"));
         assert!(!waited("running"));
+
+        let foreground = ToolCall::new("execute", json!({"command": "./check.sh"}));
+        let handed_over = "[still running after 120s; moved to background task #3. Output above \
+                           is what it had produced by then]";
+        let output = ToolCall::new("task_output", json!({"id": 3, "wait": true}));
+        let history = |last: Option<&str>| {
+            let mut history = vec![
+                ChatMessage::assistant_turn("", vec![], vec![foreground.clone()]),
+                answered(&foreground, handed_over, false),
+            ];
+            if let Some(text) = last {
+                history.push(ChatMessage::assistant_turn(
+                    "",
+                    vec![],
+                    vec![output.clone()],
+                ));
+                history.push(answered(&output, text, false));
+            }
+            ends_checked(&history, access)
+        };
+        assert!(
+            !history(None),
+            "a check handed over at its budget never finished"
+        );
+        assert!(history(Some("Background task #3 [exit 0]\nok")));
+        assert!(!history(Some("Background task #3 [exit 101]\nFAILED")));
     }
 
     #[test]
