@@ -347,6 +347,8 @@ pub struct App {
     pub cursor: Option<(u16, u16)>,
     /// Rows of the last transcript draw: content height and viewport height.
     pub last_view: (usize, usize),
+    /// Transcript text selected with the mouse.
+    pub sel: tuikit::selection::Selection,
     pending_prompts: Vec<String>,
     /// Link texts and their targets in the last transcript draw, wrapped in OSC 8 after it.
     pub links: std::cell::RefCell<Vec<(String, String)>>,
@@ -504,6 +506,7 @@ impl App {
             resume_all: false,
             cursor: None,
             last_view: (0, 0),
+            sel: Default::default(),
             pending_prompts,
             links: Default::default(),
             link_spots: Vec::new(),
@@ -1804,6 +1807,7 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        self.sel.clear();
         if self.providers.key(key) {
             return self.pump_providers();
         }
@@ -3141,13 +3145,58 @@ impl App {
         self.effort_preview = Some(self.cfg.efforts[(at + step).clamp(0, n - 1) as usize].clone());
     }
 
-    pub fn on_mouse(&mut self, m: MouseEvent) {
+    /// The wheel scrolls; a drag over the transcript selects, and the text it returns is for the
+    /// clipboard.
+    pub fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
+        use crossterm::event::MouseButton::Left;
+        let view = self.last_view.1;
+        let (row, col) = (m.row as usize, m.column as usize);
         match m.kind {
             MouseEventKind::ScrollUp => self.scroll_by(3),
             MouseEventKind::ScrollDown => self.scroll_by(-3),
-            _ => return,
+            MouseEventKind::Down(Left) => {
+                self.sel.clear();
+                if row < view {
+                    self.sel.down((self.top_row() + row, col));
+                }
+            }
+            MouseEventKind::Drag(Left) => {
+                // a drag held at the top or bottom edge takes the transcript along
+                match row {
+                    0 => self.scroll_by(1),
+                    r if r >= view => self.scroll_by(-1),
+                    _ => {}
+                }
+                let row = row.min(view.saturating_sub(1));
+                self.sel.drag((self.top_row() + row, col));
+            }
+            MouseEventKind::Up(Left) => {
+                self.dirty = true;
+                if !self.sel.up() {
+                    return None;
+                }
+                let text = self.selected_text();
+                return (!text.trim().is_empty()).then_some(text);
+            }
+            _ => return None,
         }
         self.dirty = true;
+        None
+    }
+
+    /// The transcript row on screen row 0 of the last draw.
+    fn top_row(&self) -> usize {
+        let (rows, view) = self.last_view;
+        rows.saturating_sub(view).saturating_sub(self.scroll)
+    }
+
+    fn selected_text(&self) -> String {
+        let w = self.size.0 as usize;
+        let rows = crate::ui::transcript::rows(self, w, self.detail);
+        let first = self.sel.first_row();
+        // rows are wrapped to the width less the bullet's column
+        let text = rows.iter().skip(first).map(|r| r.text());
+        self.sel.text(text, w.saturating_sub(1))
     }
 
     pub fn on_paste(&mut self, s: &str) {
@@ -3184,6 +3233,7 @@ impl App {
     pub fn on_resize(&mut self, w: u16, h: u16) {
         self.size = (w, h);
         self.scroll = 0;
+        self.sel.clear();
         self.dirty = true;
     }
 
@@ -3850,7 +3900,11 @@ pub async fn run(
 fn handle(app: &mut App, ev: TermEvent<Msg>) {
     match ev {
         TermEvent::Key(k) => app.on_key(k),
-        TermEvent::Mouse(m) => app.on_mouse(m),
+        TermEvent::Mouse(m) => {
+            if let Some(text) = app.on_mouse(m) {
+                tuikit::selection::copy(&text);
+            }
+        }
         TermEvent::Paste(s) => app.on_paste(&s),
         TermEvent::Resize(w, h) => app.on_resize(w, h),
         TermEvent::FocusGained => app.repaint = true,

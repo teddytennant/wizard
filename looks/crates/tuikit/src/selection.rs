@@ -1,15 +1,16 @@
-//! Selecting transcript text with the mouse. Piw takes the mouse for the wheel and for clicking
-//! a block open, which takes the terminal's own selection away, so a drag is handled here: the
-//! cells go in reverse, and when the button comes up the text goes to the clipboard.
+//! Selecting transcript text with the mouse, for the looks that lay the transcript out already
+//! wrapped. A look that takes the mouse for the wheel loses the terminal's own selection, so a
+//! drag is handled here: the cells go in reverse, and when the button comes up the text goes to
+//! the clipboard ([`copy`]).
 //!
-//! The transcript is laid out already wrapped, so a row that went on from the one above it has
+//! Rows are wrapped by the time they are copied, so a row that went on from the one above it has
 //! to be recognised when the text is put back together. A row goes on when the word it starts
 //! with would not have fitted at the end of the row above.
 
+use crate::width::display_width;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 use ratatui::text::Line;
-use tuikit::width::display_width;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A row of the transcript and a display column.
@@ -77,11 +78,14 @@ impl Selection {
 
     /// What is selected, as written: `rows` start at the first selected row, and a wrapped row
     /// is joined to the one above it. `limit` is the column a wrapped row ends at or before.
-    pub fn text<'a>(&self, rows: impl Iterator<Item = &'a Line<'static>>, limit: usize) -> String {
+    pub fn text<S: AsRef<str>>(&self, rows: impl Iterator<Item = S>, limit: usize) -> String {
         let Some((a, b)) = self.range() else {
             return String::new();
         };
-        let rows: Vec<String> = rows.take(b.0 - a.0 + 1).map(|l| plain(l)).collect();
+        let rows: Vec<String> = rows
+            .take(b.0 - a.0 + 1)
+            .map(|r| r.as_ref().trim_end().to_string())
+            .collect();
         // the margin the transcript is padded with is not part of the text
         let margin = rows
             .iter()
@@ -108,10 +112,22 @@ impl Selection {
     }
 }
 
-/// The row's text without its trailing spaces.
-fn plain(l: &Line<'_>) -> String {
-    let s: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-    s.trim_end().to_string()
+/// The text of a styled line, for [`Selection::text`].
+pub fn plain(l: &Line<'_>) -> String {
+    l.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+/// Put `text` on the system clipboard with OSC 52.
+pub fn copy(text: &str) {
+    use base64::Engine;
+    use std::io::Write;
+    if crate::term::leaving() {
+        return;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    let mut out = std::io::stdout().lock();
+    let _ = write!(out, "\x1b]52;c;{b64}\x07");
+    let _ = out.flush();
 }
 
 fn indent(row: &str) -> usize {
@@ -164,14 +180,14 @@ mod tests {
         s.down(a);
         s.drag(b);
         assert!(s.up());
-        s.text(lines[a.0.min(b.0)..].iter(), limit)
+        s.text(lines[a.0.min(b.0)..].iter().map(plain), limit)
     }
 
     #[test]
     fn a_wrapped_paragraph_is_copied_as_one_line() {
         let src = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
         for w in [14, 20, 33] {
-            let wrapped = tuikit::width::wrap(src, w);
+            let wrapped = crate::width::wrap(src, w);
             assert!(wrapped.len() > 1);
             let lines: Vec<Line<'static>> = wrapped
                 .iter()
@@ -215,7 +231,7 @@ mod tests {
         let mut s = Selection::default();
         s.down((0, 3));
         assert!(!s.up(), "a click selects nothing");
-        assert_eq!(s.text(lines.iter(), 40), "");
+        assert_eq!(s.text(lines.iter().map(plain), 40), "");
     }
 
     #[test]
