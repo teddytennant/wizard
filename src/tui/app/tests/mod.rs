@@ -5475,3 +5475,55 @@ async fn esc_stops_a_waiting_sign_in() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.input, "");
 }
+
+fn record(
+    id: &str,
+    state: crate::agent::session_registry::SessionState,
+    pid: u32,
+) -> crate::agent::session_registry::SessionRecord {
+    crate::agent::session_registry::SessionRecord {
+        id: id.into(),
+        name: id.into(),
+        cwd: "/".into(),
+        model: "m".into(),
+        mode: "genie".into(),
+        state,
+        activity: String::new(),
+        pid,
+        started_unix: 0,
+        updated_unix: 0,
+    }
+}
+
+#[test]
+fn stopping_a_finished_dashboard_row_leaves_the_reused_pid_alone() {
+    use crate::agent::session_registry::SessionState;
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let mut app = app();
+    app.sessions = vec![record("done-1", SessionState::Completed, bystander.id())];
+    app.dashboard_selected = 0;
+    app.stop_selected_session();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let alive = bystander.try_wait().unwrap().is_none();
+    let _ = bystander.kill();
+    assert!(alive, "a finished row's stale pid was signalled");
+}
+
+#[test]
+fn the_dashboard_selection_follows_its_session_when_the_list_reorders() {
+    use crate::agent::session_registry::SessionState;
+    let mut app = app();
+    app.sessions = vec![
+        record("a", SessionState::Working, 2),
+        record("b", SessionState::Working, 3),
+    ];
+    app.dashboard_selected = 1;
+    app.adopt_sessions(vec![
+        record("b", SessionState::Working, 3),
+        record("a", SessionState::Working, 2),
+    ]);
+    assert_eq!(app.sessions[app.dashboard_selected].id, "b");
+}

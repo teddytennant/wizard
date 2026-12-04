@@ -1959,8 +1959,20 @@ impl App {
     /// in range. Cheap (a few small files); safe to poll. The peek panel is
     /// refreshed separately on a slower cadence, see [`App::refresh_peek`].
     pub fn refresh_sessions(&mut self) {
-        self.sessions = session_registry::list();
-        if self.dashboard_selected >= self.sessions.len() {
+        self.adopt_sessions(session_registry::list());
+    }
+
+    /// Show `list`, keeping the selection on the same session when the list
+    /// re-sorts under it (the order moves with state and heartbeat time).
+    fn adopt_sessions(&mut self, list: Vec<session_registry::SessionRecord>) {
+        let selected = self
+            .sessions
+            .get(self.dashboard_selected)
+            .map(|s| s.id.clone());
+        self.sessions = list;
+        if let Some(at) = selected.and_then(|id| self.sessions.iter().position(|s| s.id == id)) {
+            self.dashboard_selected = at;
+        } else if self.dashboard_selected >= self.sessions.len() {
             self.dashboard_selected = self.sessions.len().saturating_sub(1);
         }
     }
@@ -2023,6 +2035,14 @@ impl App {
             return;
         }
         let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid as i32);
+        // A finished row keeps its old pid for a day, and the system may have given it
+        // to something else. Nothing runs behind it, so only the row goes.
+        if session.state.is_terminal() || pid <= 1 {
+            session_registry::remove(&id);
+            self.notice(format!("removed session: {name}"));
+            self.refresh_sessions();
+            return;
+        }
         // Signal the whole group (dispatched sessions are group leaders, so
         // their tool subprocesses die too); fall back to the bare pid.
         unsafe {
