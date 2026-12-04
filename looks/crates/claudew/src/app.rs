@@ -3615,7 +3615,7 @@ pub fn spawn_backend(
     let BackendHandle { tx, mut rx } = match &opts.backend {
         BackendKind::Mock => agent_core::mock::MockBackend::spawn(cwd, resume)?,
         BackendKind::Replay(path) => crate::replay::spawn(path)?,
-        BackendKind::Wizard => backend_wizard::WizardBackend::spawn_with(cwd, resume, true, true)?,
+        BackendKind::Wizard => backend_wizard::WizardBackend::spawn_with(cwd, resume, true)?,
     };
     let fwd = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {

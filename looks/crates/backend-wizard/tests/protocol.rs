@@ -477,10 +477,41 @@ fn agent_requests_get_answers() {
         (r["id"].as_u64(), r["error"]["code"].as_i64()),
         (Some(77), Some(-32601))
     );
-    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}}));
+}
+
+/// A look does not answer for the person: a call to approve goes to the frontend, and "always"
+/// takes the rule wizard offered.
+#[test]
+fn a_permission_request_waits_for_the_frontend_and_always_takes_the_offered_rule() {
+    let mut run = ready();
+    let before = run.sent.len();
+    run.line(&json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"c9","title":"execute: rm -rf build","kind":"execute","rawInput":{"command":"rm -rf build"}},
+        "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
+            {"optionId":"allow-always","name":"Yes, and don't ask again for rm -rf build commands during this session","kind":"allow_always"},
+            {"optionId":"reject","name":"No","kind":"reject_once"}]}}));
+    assert_eq!(
+        run.sent.len(),
+        before,
+        "nothing answers it but the frontend"
+    );
+    let Some(Event::Permission(req)) = run.events.last() else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!(
+        (req.tool.as_str(), req.title.as_str()),
+        ("execute", "rm -rf build")
+    );
+    assert_eq!(req.rule, "rm -rf build");
+    run.request(Request::Decide {
+        id: "78".into(),
+        allow: true,
+        scope: DecideScope::Always,
+        note: String::new(),
+    });
     assert_eq!(
         run.sent.last().unwrap()["result"]["outcome"]["optionId"],
-        "yes"
+        "allow-always"
     );
 }
 
@@ -616,7 +647,6 @@ fn command_turn_is_recognized_even_when_the_prompt_beat_the_commands_list() {
 #[test]
 fn an_asking_core_puts_a_finished_plan_to_the_frontend() {
     let mut run = ready();
-    run.core.set_asking(true);
     run.events.clear();
     run.line(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
         "sessionUpdate":"tool_call","toolCallId":"call-3","title":"exit_plan","kind":"other","status":"in_progress","rawInput":{"plan":"1. edit"}}}}));
@@ -655,7 +685,6 @@ fn an_asking_core_puts_a_finished_plan_to_the_frontend() {
 #[test]
 fn a_request_for_a_call_that_has_not_started_says_which_tool_it_is() {
     let mut run = ready();
-    run.core.set_asking(true);
     let mut ask = |id: &str, title: &str, input: serde_json::Value| {
         run.line(&json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":"s1",
             "toolCall":{"toolCallId":id,"title":title,"kind":"edit","rawInput":input},
@@ -684,7 +713,6 @@ fn a_request_for_a_call_that_has_not_started_says_which_tool_it_is() {
 #[test]
 fn a_cancel_answers_an_open_question() {
     let mut run = ready();
-    run.core.set_asking(true);
     run.line(&json!({"jsonrpc":"2.0","id":10,"method":"session/request_permission","params":{"sessionId":"s1",
         "toolCall":{"toolCallId":"x"},"options":[{"optionId":"approve","kind":"allow_once"}]}}));
     run.request(Request::Cancel);

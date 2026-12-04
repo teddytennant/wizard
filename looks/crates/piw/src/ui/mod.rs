@@ -301,6 +301,12 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
     }
     // widgets above the editor: only the spacer
     out.push(blank());
+    if let Some(what) = tuikit::ask::what(&app.asks, (w as usize).saturating_sub(1)) {
+        out.push(Line::from(vec![
+            span(format!(" {what}"), th.fg(Tok::Warning)),
+            span(app.asks.keys(), th.fg(Tok::Dim)),
+        ]));
+    }
     match &mut app.dock {
         Dock::Editor => {
             let max_rows = ((screen_h as usize * 3) / 10).max(5);

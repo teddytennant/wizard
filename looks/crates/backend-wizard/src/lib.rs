@@ -314,21 +314,16 @@ fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
 
 impl Backend for WizardBackend {
     fn spawn(cwd: PathBuf, resume: Option<String>) -> anyhow::Result<BackendHandle> {
-        Self::spawn_with(cwd, resume, false, true)
+        Self::spawn_with(cwd, resume, true)
     }
 }
 
 impl WizardBackend {
-    /// [`Backend::spawn`], with wizard's questions (a finished plan) shown to the frontend as
-    /// [`Event::Permission`] when `ask` is set. Without it they are answered "allow" here, so a
-    /// frontend with no prompt to show never leaves a turn waiting.
-    ///
-    /// With `answer_unknown`, wizard answers a `/name` nothing runs as unknown rather than
-    /// sending it to the model.
+    /// [`Backend::spawn`]. With `answer_unknown`, wizard answers a `/name` nothing runs as
+    /// unknown rather than sending it to the model.
     pub fn spawn_with(
         cwd: PathBuf,
         resume: Option<String>,
-        ask: bool,
         answer_unknown: bool,
     ) -> anyhow::Result<BackendHandle> {
         let cwd = std::path::absolute(&cwd).unwrap_or(cwd);
@@ -341,7 +336,7 @@ impl WizardBackend {
         agent_core::spawn_supervised(
             "the wizard driver",
             ev_tx.clone(),
-            run(proc, bin, cwd, resume, req_rx, ev_tx, (ask, answer_unknown)),
+            run(proc, bin, cwd, resume, req_rx, ev_tx, answer_unknown),
         );
         Ok(BackendHandle {
             tx: req_tx,
@@ -764,7 +759,7 @@ async fn run(
     resume: Option<String>,
     mut req_rx: UnboundedReceiver<Request>,
     ev_tx: UnboundedSender<Event>,
-    (ask, answer_unknown): (bool, bool),
+    answer_unknown: bool,
 ) {
     let version = wizard_version(&bin).await;
     let grace = cancel_grace();
@@ -779,7 +774,6 @@ async fn run(
     };
     let cwd_s = cwd.to_string_lossy().into_owned();
     let mut core = Core::new(cwd_s.clone(), resume, version.clone());
-    core.set_asking(ask);
     core.set_answer_unknown(answer_unknown);
     let mut lister: Option<Lister> = None;
     let graceful = loop {
@@ -816,7 +810,6 @@ async fn run(
                                 .to_string(),
                         );
                         core = Core::new(cwd_s.clone(), session, version.clone());
-                        core.set_asking(ask);
                         core.set_answer_unknown(answer_unknown);
                     }
                     Err(e) => {

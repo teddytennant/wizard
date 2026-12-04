@@ -246,6 +246,8 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     if dialogs::is_open(app) {
         app.cursor = None;
     }
+    // it has the keys, so nothing covers it
+    footer::draw_ask(buf, app, &lay);
     if app.theme.bandless {
         resolve_dim(buf);
     }

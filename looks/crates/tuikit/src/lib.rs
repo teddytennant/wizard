@@ -15,6 +15,7 @@
 //! - [`term`]: terminal guard and event pump; [`testing`]: render to text/ANSI for snapshots
 
 pub mod ansi;
+pub mod ask;
 pub mod border;
 #[cfg(unix)]
 mod crash;

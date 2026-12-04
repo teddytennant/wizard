@@ -189,7 +189,7 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     }
 
     let queued_h = app.queue.len().min(3) as u16;
-    let notif_h = u16::from(app.notice.is_some() || app.hotkey_note.is_some());
+    let notif_h = u16::from(app.asks.open() || app.notice.is_some() || app.hotkey_note.is_some());
     let input_h = input::input_height(app, w);
     let runs = agent_core::subagents::lines(&app.tr.subagents, (w as usize).saturating_sub(2));
     let runs_h = runs.len() as u16;

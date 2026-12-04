@@ -10,6 +10,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Changed
 
+- Every look shows Wizard's permission prompts once you turn them on (`--permission-mode default`, `[permissions]`, Shift+Tab). The codex, opencode, pi, grok and jcode looks answered yes for you without showing them, a finished plan included. The pi, grok and jcode looks draw one line, `? run rm -rf build  y yes · n no`. Wizard still runs every tool call without asking by default ([docs/permissions.md](docs/permissions.md)).
 - The transcript shows what the agent did. Each command stays on screen with the first lines of its output, and each edit with a line diff of the whole lines it changed. Reads and searches still fold into one line, and so do a turn's older commands once it has more than five. Before, the default view said `ran 1 command` and `edited main.rs` and showed neither.
 - Saying no at a permission prompt without typing anything ends the turn. Before, the model was called again at once. Type what to do instead and it reads that and carries on.
 - "Don't ask again" for a destructive command allows that command, for the session, and not every `rm`.

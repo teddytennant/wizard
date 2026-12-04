@@ -207,6 +207,9 @@ pub struct App {
     pub toast: Option<Toast>,
     pub banner: Option<Banner>,
     pub pending: Option<Pending>,
+    /// Wizard's permission requests, one line over the foot of the transcript. Grok asks
+    /// nothing of its own to copy; it owns the keyboard while one is up.
+    pub asks: agent_core::ask::Asks,
     pub esc_armed: Option<Duration>,
     pub modal: Option<Modal>,
     pub compact_mode: bool,
@@ -299,6 +302,7 @@ impl App {
             toast: None,
             banner: None,
             pending: None,
+            asks: Default::default(),
             esc_armed: None,
             modal: None,
             compact_mode: false,
@@ -661,7 +665,12 @@ impl App {
                 self.view.follow_if_flipped();
                 return;
             }
+            Event::Permission(request) => {
+                self.asks.push(request.clone());
+                return;
+            }
             Event::TurnEnd(_) => {
+                self.asks.clear();
                 self.retry = None;
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
@@ -669,6 +678,7 @@ impl App {
                 return;
             }
             Event::Fatal(_) => {
+                self.asks.clear();
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
                 return;
