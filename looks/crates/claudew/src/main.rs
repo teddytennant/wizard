@@ -40,50 +40,45 @@ const LOOK: Look = Look {
 ",
 };
 
-enum Parsed {
-    Run(Box<AppOpts>, Option<String>),
-    Exit(String),
-}
+type Parsed = flags::Parsed<(Box<AppOpts>, Option<String>)>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let f = match flags::parse(&LOOK, args)? {
-        flags::Parsed::Run(f) => f,
-        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
-    };
-    let mut o = AppOpts {
-        light: light_terminal(),
-        model: f.model.clone(),
-        effort: f.effort.clone(),
-        plan: f.plan,
-        // a bare --resume is the latest session; this look has no picker
-        continue_latest: f.continue_latest || f.resume_bare,
-        resume: f.resume.clone(),
-        cwd: f.cwd()?,
-        ..AppOpts::default()
-    };
-    match f.extra("--theme") {
-        None | Some("auto") => {}
-        Some("light") => o.light = true,
-        Some("dark") => o.light = false,
-        Some(other) => return Err(format!("unknown theme {other}")),
-    }
-    let task = f.task();
-    if f.print && task.is_none() {
-        return Err("--print needs a prompt".into());
-    }
-    let single = f.print.then(|| task.clone().unwrap_or_default());
-    if !f.print {
-        o.prompts = task.into_iter().collect();
-    }
-    o.backend = match std::env::var("CLAUDEW_BACKEND").as_deref() {
-        Ok("mock") => BackendKind::Mock,
-        Ok("replay") => match std::env::var_os("CLAUDEW_REPLAY") {
-            Some(p) => BackendKind::Replay(PathBuf::from(p)),
-            None => return Err("CLAUDEW_BACKEND=replay needs CLAUDEW_REPLAY=<file>".into()),
-        },
-        _ => BackendKind::Wizard,
-    };
-    Ok(Parsed::Run(Box::new(o), single))
+    flags::parse(&LOOK, args)?.build(|f| {
+        let mut o = AppOpts {
+            light: light_terminal(),
+            model: f.model.clone(),
+            effort: f.effort.clone(),
+            plan: f.plan,
+            // a bare --resume is the latest session; this look has no picker
+            continue_latest: f.continue_latest || f.resume_bare,
+            resume: f.resume.clone(),
+            cwd: f.cwd()?,
+            ..AppOpts::default()
+        };
+        match f.extra("--theme") {
+            None | Some("auto") => {}
+            Some("light") => o.light = true,
+            Some("dark") => o.light = false,
+            Some(other) => return Err(format!("unknown theme {other}")),
+        }
+        let task = f.task();
+        if f.print && task.is_none() {
+            return Err("--print needs a prompt".into());
+        }
+        let single = f.print.then(|| task.clone().unwrap_or_default());
+        if !f.print {
+            o.prompts = task.into_iter().collect();
+        }
+        o.backend = match std::env::var("CLAUDEW_BACKEND").as_deref() {
+            Ok("mock") => BackendKind::Mock,
+            Ok("replay") => match std::env::var_os("CLAUDEW_REPLAY") {
+                Some(p) => BackendKind::Replay(PathBuf::from(p)),
+                None => return Err("CLAUDEW_BACKEND=replay needs CLAUDEW_REPLAY=<file>".into()),
+            },
+            _ => BackendKind::Wizard,
+        };
+        Ok((Box::new(o), single))
+    })
 }
 
 /// A light background, as the terminal reports it in `COLORFGBG` (`15;0` is light on dark,
@@ -205,7 +200,7 @@ fn main() -> ExitCode {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
     let (opts, single) = match parse_args(std::env::args().skip(1)) {
-        Ok(Parsed::Run(o, s)) => (*o, s),
+        Ok(Parsed::Run((o, s))) => (*o, s),
         Ok(Parsed::Exit(text)) => {
             println!("{text}");
             return ExitCode::SUCCESS;
@@ -249,7 +244,7 @@ mod tests {
 
     #[test]
     fn flags_parse() {
-        let Ok(Parsed::Run(o, single)) = parse_args(args(&[
+        let Ok(Parsed::Run((o, single))) = parse_args(args(&[
             "-c", "--model", "a/b", "--effort", "high", "fix", "the", "bug",
         ])) else {
             panic!("did not parse")
@@ -258,7 +253,8 @@ mod tests {
         assert_eq!(o.model.as_deref(), Some("a/b"));
         assert_eq!(o.effort.as_deref(), Some("high"));
         assert_eq!(o.prompts, ["fix the bug"]);
-        let Ok(Parsed::Run(o, single)) = parse_args(args(&["--permission-mode=plan", "-p", "hi"]))
+        let Ok(Parsed::Run((o, single))) =
+            parse_args(args(&["--permission-mode=plan", "-p", "hi"]))
         else {
             panic!()
         };
@@ -268,11 +264,11 @@ mod tests {
 
     #[test]
     fn resume_takes_an_id_or_means_the_latest() {
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["-r", "0123456789abcdef"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["-r", "0123456789abcdef"])) else {
             panic!()
         };
         assert_eq!(o.resume.as_deref(), Some("0123456789abcdef"));
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["--resume"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["--resume"])) else {
             panic!()
         };
         assert!(o.continue_latest && o.resume.is_none());

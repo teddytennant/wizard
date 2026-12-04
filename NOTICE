@@ -16,10 +16,8 @@ Copyright (c) OpenAI
 Licensed under the Apache License, Version 2.0.
 
 Ported from codex-rs/tui/src/ into src/tui/ui/looks/codex.rs, src/tui/ui/mod.rs,
-src/tui/skin/blend.rs, src/tui/skin/motion.rs and src/tui/skin/layout.rs, and into
-looks/crates/codexw/ (the codex full look, wizard-ui-codex), which follows
-Codex 0.174.0-alpha.6 (openai/codex commit 06f334aa) with the modifications
-noted at each ported site.
+src/tui/skin/blend.rs, src/tui/skin/motion.rs and src/tui/skin/layout.rs, with the
+modifications noted at each ported site.
 
 --------------------------------------------------------------------------------
 

@@ -462,6 +462,26 @@ pub struct BackendHandle {
     pub rx: UnboundedReceiver<Event>,
 }
 
+impl BackendHandle {
+    /// Forward the backend's events into a frontend's own message queue as `wrap(event)`.
+    /// Returns the request sender and the forwarding task, which ends when the backend does.
+    pub fn forward<M: Send + 'static>(
+        self,
+        msg_tx: UnboundedSender<M>,
+        wrap: fn(Event) -> M,
+    ) -> (UnboundedSender<Request>, tokio::task::JoinHandle<()>) {
+        let BackendHandle { tx, mut rx } = self;
+        let fwd = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if msg_tx.send(wrap(ev)).is_err() {
+                    break;
+                }
+            }
+        });
+        (tx, fwd)
+    }
+}
+
 /// Implemented once per backend crate: `spawn(cwd, resume)` starts the process
 /// and returns the channel pair. Must be callable from inside a tokio runtime.
 pub trait Backend {

@@ -5,6 +5,7 @@
 //! than editing (Enter, Tab, Up, Esc) stay with the composer's other keys in `App::handle_key`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Where an edit reaches from the caret. The caret is a character index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,8 +99,20 @@ pub(super) fn target(text: &[char], at: usize, motion: Motion) -> usize {
         i
     };
     match motion {
-        Motion::Left => at.saturating_sub(1),
-        Motion::Right => (at + 1).min(text.len()),
+        Motion::Left => {
+            let before: String = text[..at].iter().collect();
+            at - before
+                .graphemes(true)
+                .next_back()
+                .map_or(0, |g| g.chars().count())
+        }
+        Motion::Right => {
+            let after: String = text[at..].iter().collect();
+            at + after
+                .graphemes(true)
+                .next()
+                .map_or(0, |g| g.chars().count())
+        }
         Motion::WordLeft => back(&|c| !is_word(c)),
         Motion::BlankLeft => back(&|c| c.is_whitespace()),
         Motion::WordRight => {
@@ -144,6 +157,21 @@ mod tests {
         assert_eq!(at(s, s.len(), Motion::WordRight), s.len());
         assert_eq!(at(s, 16, Motion::BlankLeft), 6);
         assert_eq!(at("a/b/c ", 6, Motion::BlankLeft), 0);
+    }
+
+    #[test]
+    fn left_and_right_step_over_a_whole_grapheme() {
+        // a ZWJ family (5 scalars), a letter with a combining accent (2), a flag (2)
+        let s = "x👨\u{200d}👩\u{200d}👧e\u{301}🇫🇷!";
+        let n = s.chars().count();
+        let mut stops = vec![0];
+        while *stops.last().unwrap() < n {
+            stops.push(at(s, *stops.last().unwrap(), Motion::Right));
+        }
+        assert_eq!(stops, [0, 1, 6, 8, 10, 11]);
+        for pair in stops.windows(2).rev() {
+            assert_eq!(at(s, pair[1], Motion::Left), pair[0]);
+        }
     }
 
     #[test]

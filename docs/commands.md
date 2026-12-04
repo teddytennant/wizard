@@ -56,7 +56,7 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/ui [name]` | List the looks, or switch to one: `rune`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` ([usage.md](usage.md#the-interface)) | no |
+| `/ui [name]` | List the looks, or switch to one: `rune`, `codex`, `grok`, `pi`, `claude` ([usage.md](usage.md#the-interface)) | no |
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
@@ -203,7 +203,7 @@ gateway, a command that needs a screen or a picker is refused, and `/help` there
 and names the rest. Headless `wizard -p` does not run built-ins: a `/word` there goes to the model
 unless it names one of your commands.
 
-The full looks (`/ui opencode` and the rest) have Wizard's commands plus a few of their own; see
+The full looks (`/ui pi` and the rest) have Wizard's commands plus a few of their own; see
 [ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks).
 
 ## What the agent may run

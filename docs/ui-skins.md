@@ -1,14 +1,14 @@
 # UI skins
 
-`/ui` switches between seven looks: `rune` (Wizard's own, the default), `codex`, `grok`,
-`opencode`, `pi`, `jcode` and `claude`. [usage.md](usage.md#the-interface) has what each
+`/ui` switches between five looks: `rune` (Wizard's own, the default), `codex`, `grok`,
+`pi` and `claude`. A saved `opencode` or `jcode` opens `rune` with a one-line notice. [usage.md](usage.md#the-interface) has what each
 looks like, how to switch, and where the choice is saved. This page covers what a look controls,
 the commands the full looks add, and where the borrowed looks come from.
 
 Each look is its own program, `wizard-ui-<name>`, built from the cargo workspace in `looks/`,
-which `wizard` starts and which talks to `wizard acp`. `codex` and `grok` are also drawn by the
-TUI inside `wizard` itself (`src/tui/ui/looks/codex.rs` and `src/tui/ui/looks/grok/`), for when their
-program is missing; a missing program of any other look, rune included, falls back to the `codex` frame.
+which `wizard` starts and which talks to `wizard acp`. `codex` is also drawn by the TUI inside
+`wizard` itself (`src/tui/ui/looks/codex.rs`); a missing or unstartable program of any look, `grok`
+and rune included, falls back to that `codex` frame with a one-line warning.
 
 ## What a skin controls
 
@@ -30,7 +30,7 @@ Colors come from the skin's own palette ([usage.md](usage.md#color)).
 
 ### Background tints
 
-`codex` and `grok` sit blocks on slabs, computed as a blend over the terminal's own background so
+`codex` sits blocks on slabs, computed as a blend over the terminal's own background so
 they lift off a dark terminal and settle onto a light one. Wizard takes the background from
 `WIZARD_BG` (an `#rrggbb` you set), then from `COLORFGBG`. When neither says, nothing is tinted.
 
@@ -50,18 +50,15 @@ its process or its screen:
 
 Anything else typed as `/name` goes to Wizard as typed, which runs it or answers
 `Unknown slash command`. With no argument, `/effort`, `/mode` and `/rewind` open a picker in the
-looks that have one (opencode: effort and mode; codex: rewind; grok and pi: effort; claude: all
+looks that have one (codex: rewind; grok and pi: effort; claude: all
 three); elsewhere Wizard answers with the choices.
 
 Each look also keeps a few commands that change only how it draws or takes input:
 
 | Look | Its own commands |
 |------|------------------|
-| `opencode` | `/theme`, `/timestamps`, `/thinking` (show or collapse thinking), `/copy` |
-| `codex` | `/theme`, `/raw`, `/vim`, `/statusline`, `/title`, `/keymap`, `/copy` |
 | `grok` | `/theme`, `/timestamps`, `/compact-mode`, `/scroll-keys` (vim keys in the scrollback), `/multiline`, `/copy` |
 | `pi` | `/scoped-models`, `/copy` |
-| `jcode` | `/cls` (clear the view, keep the conversation) |
 | `claude` | `/vim` (editor mode, kept in `~/.claude/settings.json`) |
 | `rune` | `/copy`, `/view` (the whole session uncut), `/rewind`, `/keys` |
 
@@ -87,29 +84,6 @@ Ported from `codex-rs/tui/src/` into the in-process skin:
 | `bottom_pane/chat_composer.rs`: the unframed composer, `LIVE_PREFIX_COLS = 2`, the bold and dim `›` prompt | `src/tui/ui/looks/codex.rs::draw_composer` |
 | `status_indicator_widget.rs`: `Working (… • esc to interrupt)` | `src/tui/ui/looks/codex.rs` (the status row) |
 
-The codex full look (`looks/crates/codexw`, `wizard-ui-codex`) follows Codex 0.174.0-alpha.6
-(`openai/codex` commit `06f334aa`); its rows and colors are still checked against captures of
-0.147.0 where the two did not change. Its screen layer came from the newer release:
-
-| Upstream (`codex-rs/`) | Here (`looks/crates/codexw/src/`) |
-|---|---|
-| `tui/src/lib.rs` (`determine_alt_screen_mode`), `protocol/src/config_types.rs` (`AltScreenMode`), `tui/src/transcript_mode.rs` | `term/alt_screen.rs` |
-| `tui/src/tui/alternate_screen.rs`: entry and leave order, the screen's own keyboard frame, pointer capture, release for an editor, restore from the panic hook | `term/alt_screen.rs`, `term/inline.rs`, `term/modes.rs` |
-| `tui/src/tui.rs`: `enter_alt_screen`, `leave_alt_screen`, `leave_alt_screen_for_handoff` | `term/inline.rs`, `app.rs` |
-| `tui/src/transcript_view.rs`, `transcript_view/input.rs`, `transcript_view/follow_control.rs`: reading position, scrolling, wheel accumulation, the `↓ Back to bottom` control | `ui/transcript_view.rs` |
-| `tui/src/app/owned_transcript.rs`: composer at the bottom, gap row, transcript above | `app.rs` (`draw_owned`) |
-| `tui/src/terminal_capabilities.rs` and its `terminal_identity.rs`, `tmux_clipboard.rs`, `terminal_probe.rs`: Terminal.app over SSH, clipboard route, OSC 52 targets | `term/capabilities.rs`, `term/probe.rs`, `clipboard.rs` |
-| `terminal-detection/src/color.rs`: `ansi_color_level` (Ghostty over SSH is truecolor without `COLORTERM`) | `term/capabilities.rs`, `style.rs` |
-
-By default the codex full look owns the alternate screen and scrolls its own transcript (wheel,
-PgUp/PgDn, Ctrl+Home/Ctrl+End or Alt+</Alt+>, Esc or `↓ Back to bottom` to return). The inline
-renderer from 0.147 is kept for `--no-alt-screen`, `alternate_screen = "never"` in
-`~/.config/codexw/config.toml` (also read under `[tui]`), or `-c tui.alternate_screen=never`.
-`auto` also stays inline for Terminal.app over SSH, and `fullscreen_transcript = false` keeps the
-chat inline but opens overlays on the alternate screen. Not ported: upstream's selection and copy
-inside the transcript (hold Shift to select with the terminal), search, copy mode, collapsed turn
-details, the sidebar, OSC 22 pointer shapes and tmux mouse-policy sampling.
-
 ### xAI Grok Build, <https://github.com/xai-org/grok-build> (Apache-2.0)
 
 Ported from `crates/codegen/`:
@@ -119,7 +93,7 @@ Ported from `crates/codegen/`:
 | `xai-grok-pager/src/scrollback/layout.rs`: the accent, pad, content, pad columns and their widths (left 2, right 2; the doc comment there says 1 and is stale) | `src/tui/skin/layout.rs` |
 | `xai-grok-pager/src/scrollback/scrollback_pane.rs`: the `┃` accent column down a block's full height | `src/tui/skin/layout.rs::decorate` |
 | `xai-grok-pager-render/src/theme/tokyonight.rs`: `wave_brightness`, `pulse_brightness` | `src/tui/skin/motion.rs::wave`, `::pulse` |
-| `theme/groknight.rs`: the neutral-gray base with violet and steel accents | `assets/themes/grok.toml` (approximated in xterm-256) |
+| `theme/groknight.rs`: the neutral-gray base with violet and steel accents | the `grokw` look (`looks/crates/grokw`) |
 
 Two differences from Grok Build, both so meaning never rests on hue alone: upstream shows tool
 status in color only, and Wizard keeps a distinct glyph for failure; upstream tints tool-output

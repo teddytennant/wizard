@@ -165,8 +165,7 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 ///
 /// Every look is a different process (`wizard-ui-*`). The binary is found
 /// before the config is written, then the TUI quits the way `/quit` does and
-/// the look starts once the terminal is restored. Codex and grok without
-/// their binary are drawn here instead; any other missing binary is an error.
+/// the look starts once the terminal is restored. Codex is drawn here; any other missing binary is an error.
 ///
 /// Switching brings the new skin's palette with it, unconditionally. It used
 /// to do so only for a user who had never set `[ui] theme` or `WIZARD_THEME`,
@@ -182,10 +181,12 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
         return format!("error: unknown skin '{name}'. /ui lists them.");
     };
 
-    // A full look with no in-process frame has to leave. Codex and Grok leave
-    // only when their binary is installed; otherwise they stay drawn here.
+    // A full look with no in-process frame has to leave.
+    if let Some(gone) = skin::retired(name) {
+        return format!("error: the {gone} look is gone. /ui lists the rest.");
+    }
     let bin = switched.companion_bin();
-    if !switched.in_process() || skin::launch::companion_installed(bin) {
+    if !switched.in_process() {
         let wizard = match std::env::current_exe() {
             Ok(path) => path,
             Err(err) => return format!("error: finding this wizard binary: {err}"),

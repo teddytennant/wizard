@@ -1959,15 +1959,15 @@ build_from_source() {
 
 # --- full looks ---------------------------------------------------------
 #
-# Current releases ship wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
-# wizard-ui-grok, wizard-ui-jcode, wizard-ui-claude and wizard-ui-rune in the same tarball as
+# Current releases ship wizard-ui-pi, wizard-ui-grok, wizard-ui-claude
+# and wizard-ui-rune in the same tarball as
 # wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
 # source install, or a tarball that did not contain them. A missing toolchain
 # or a failed build is a warning: wizard itself is already installed, and /ui
 # says which look is missing.
 
 # Names already placed from the release tarball, space-padded so a substring
-# match cannot accept "pi" inside "opencode".
+# match is exact.
 BUNDLED_LOOKS=" "
 
 look_bundled() {
@@ -1979,7 +1979,7 @@ look_bundled() {
 
 install_bundled_looks() {
     local unpack="$1" name bin
-    for name in opencode pi codex grok jcode claude rune; do
+    for name in pi grok claude rune; do
         bin="$(find "$unpack" -type f -name "wizard-ui-${name}" | head -n1 || true)"
         if [ -z "$bin" ]; then
             continue
@@ -1997,7 +1997,7 @@ install_bundled_looks() {
 
 install_looks() {
     # rune is the look wizard opens, so a minimal install still gets it
-    local wanted="codex grok jcode opencode pi claude rune"
+    local wanted="grok pi claude rune"
     if [ "$WIZARD_MINIMAL" = "1" ]; then
         say "Minimal install: only the rune look (wizard-ui-rune)"
         wanted="rune"
@@ -2011,7 +2011,7 @@ install_looks() {
     fi
     if ! cargo_works; then
         warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-jcode, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-ui-rune next to wizard."
+        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-grok, wizard-ui-pi, wizard-ui-claude, wizard-ui-rune next to wizard."
         return
     fi
     # A source install has already cloned the tree the looks are in.
@@ -2037,10 +2037,7 @@ install_looks() {
     fi
     local packages=""
     for name in $wanted; do
-        case "$name" in
-            opencode) packages="$packages -p openw" ;;
-            *) packages="$packages -p ${name}w" ;;
-        esac
+        packages="$packages -p ${name}w"
     done
     say "Building the looks ($wanted) ..."
     # shellcheck disable=SC2086 # one word per package flag
@@ -2053,10 +2050,7 @@ install_looks() {
         if look_bundled "$name"; then
             continue
         fi
-        case "$name" in
-            opencode) bin="${src}/looks/target/release/openw" ;;
-            *) bin="${src}/looks/target/release/${name}w" ;;
-        esac
+        bin="${src}/looks/target/release/${name}w"
         if [ ! -f "$bin" ]; then
             warn "build produced no ${name} binary"
             continue

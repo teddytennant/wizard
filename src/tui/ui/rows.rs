@@ -32,9 +32,6 @@ pub(super) struct ItemRows {
     pub indents: Vec<u16>,
     /// What this item's [`RowTag::Image`] slots point at.
     pub images: Vec<ImageBlock>,
-    /// Sits flush against a neighbour that also joins, with no blank row
-    /// between. The grok skin packs runs of folded tool calls this way.
-    pub joins: bool,
 }
 
 impl ItemRows {
@@ -148,11 +145,6 @@ impl Stack {
 
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
-    }
-
-    /// The last item pushed.
-    pub fn last(&self) -> Option<&ItemRows> {
-        self.parts.last().map(|(_, rows)| &**rows)
     }
 
     /// Rows `start..end`, with image slots renumbered into the window's own

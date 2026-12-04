@@ -100,10 +100,113 @@ pub fn project_files(cwd: &Path, max: usize) -> Vec<String> {
     v
 }
 
+/// What `HEAD` points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    Branch(String),
+    /// A checked-out commit; the hash is as long as `HEAD` holds it.
+    Detached(String),
+}
+
+impl Head {
+    /// The branch name, or `detached`.
+    pub fn name(&self) -> &str {
+        match self {
+            Head::Branch(b) => b,
+            Head::Detached(_) => "detached",
+        }
+    }
+
+    /// The branch name, or the first seven characters of the hash.
+    pub fn short(&self) -> String {
+        match self {
+            Head::Branch(b) => b.clone(),
+            Head::Detached(hash) => hash.chars().take(7).collect(),
+        }
+    }
+}
+
+/// `HEAD` of the repository holding `cwd`, read from the files without running `git`. The
+/// nearest `.git` wins. A `.git` file (a linked worktree or a submodule) holds `gitdir: <path>`,
+/// and a relative path is relative to the directory holding that file, not to this process.
+pub fn head(cwd: &Path) -> Option<Head> {
+    for dir in cwd.ancestors() {
+        let dot_git = dir.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let pointer = std::fs::read_to_string(&dot_git).ok()?;
+            dir.join(pointer.trim().strip_prefix("gitdir:")?.trim())
+        } else {
+            continue;
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let head = head.trim();
+        return Some(match head.strip_prefix("ref: refs/heads/") {
+            Some(branch) => Head::Branch(branch.to_string()),
+            None => Head::Detached(head.to_string()),
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "tuikit-head-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn branch(head: Option<Head>) -> Option<String> {
+        head.map(|h| h.short())
+    }
+
+    #[test]
+    fn a_submodules_relative_gitdir_is_relative_to_its_dot_git_file() {
+        let d = scratch("sub");
+        std::fs::create_dir_all(d.join(".git/modules/sub")).unwrap();
+        std::fs::create_dir_all(d.join("sub/src")).unwrap();
+        std::fs::write(d.join(".git/HEAD"), "ref: refs/heads/outer\n").unwrap();
+        std::fs::write(d.join(".git/modules/sub/HEAD"), "ref: refs/heads/inner\n").unwrap();
+        std::fs::write(d.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert_eq!(branch(head(&d.join("sub"))).as_deref(), Some("inner"));
+        // and from below it, where the nearest `.git` is still the submodule's
+        assert_eq!(branch(head(&d.join("sub/src"))).as_deref(), Some("inner"));
+        assert_eq!(branch(head(&d)).as_deref(), Some("outer"));
+    }
+
+    #[test]
+    fn a_worktree_inside_another_repository_reports_its_own_branch() {
+        let d = scratch("wt");
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let admin = d.join(".git/worktrees/w");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+        std::fs::create_dir_all(d.join("w")).unwrap();
+        std::fs::write(d.join("w/.git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        assert_eq!(branch(head(&d.join("w"))).as_deref(), Some("topic"));
+    }
+
+    #[test]
+    fn a_detached_head_is_a_hash_and_no_repository_is_none() {
+        let d = scratch("det");
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        let h = head(&d).unwrap();
+        assert_eq!((h.name(), h.short().as_str()), ("detached", "0123456"));
+        assert_eq!(head(&scratch("none").join("x")), None);
+    }
 
     fn repo(tag: &str) -> std::path::PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);

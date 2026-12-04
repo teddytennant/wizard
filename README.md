@@ -2,7 +2,7 @@
 
 A coding agent for the terminal. One Rust binary that works with any model provider, runs interactively or headless, and reads the skills, subagents, hooks, MCP servers and settings Claude Code leaves on disk.
 
-[![Wizard fixing a failing test, then the same conversation in the codex, grok, opencode, pi, jcode and claude looks](demo/wizard.webp)](demo/wizard.mp4)
+[![Wizard fixing a failing test, then the same conversation in the codex, grok, pi and claude looks](demo/wizard.webp)](demo/wizard.mp4)
 
 ## Install
 

@@ -13,12 +13,10 @@ use super::handoff::{self, Handoff};
 
 /// Env vars the full UIs read to find the wizard binary they should spawn as
 /// `wizard acp`. Set all of them so a renamed binary still finds this one.
-const WIZARD_BIN_ENVS: [&str; 7] = [
+const WIZARD_BIN_ENVS: [&str; 5] = [
     "OPENW_WIZARD_BIN",
     "PIW_WIZARD_BIN",
     "GROKW_WIZARD_BIN",
-    "CODEXW_WIZARD_BIN",
-    "JCODEW_WIZARD_BIN",
     "CLAUDEW_WIZARD_BIN",
     "RUNEW_WIZARD_BIN",
 ];
@@ -152,14 +150,6 @@ impl Drop for IgnoreInterrupts {
     }
 }
 
-/// True when `wizard-ui-*` is beside this binary or on `PATH`.
-pub fn companion_installed(name: &str) -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|wizard| find_companion(&wizard, name).ok())
-        .is_some()
-}
-
 /// `wizard-ui-*` beside `wizard`, then on `PATH`.
 pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
     if let Some(found) = search_dirs(wizard)
@@ -276,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn the_handoff_reaches_the_look() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let look = dir.path().join("wizard-ui-jcode");
+        let look = dir.path().join("wizard-ui-pi");
         let seen = dir.path().join("seen");
         std::fs::write(
             &look,
@@ -298,7 +288,7 @@ mod tests {
             plan: false,
             omakase: false,
         };
-        run(Skin::Jcode, &[], Some(&handoff), None)
+        run(Skin::Pi, &[], Some(&handoff), None)
             .await
             .expect("the look runs");
         let seen = std::fs::read_to_string(&seen).expect("the look wrote it");
@@ -309,11 +299,11 @@ mod tests {
     async fn a_missing_look_names_where_it_should_be() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
-        let err = run(Skin::Opencode, &[], None, None)
+        let err = run(Skin::Grok, &[], None, None)
             .await
             .expect_err("nothing is installed");
-        assert!(format!("{err:#}").contains("wizard-ui-opencode"), "{err:#}");
-        assert!(format!("{err:#}").contains("the opencode look"), "{err:#}");
+        assert!(format!("{err:#}").contains("wizard-ui-grok"), "{err:#}");
+        assert!(format!("{err:#}").contains("the grok look"), "{err:#}");
         assert!(
             !format!("{err:#}").contains("wizard-ui-wizard-ui"),
             "{err:#}"

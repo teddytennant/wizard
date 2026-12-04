@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
 use agent_core::{
-    place_diff, Backend, BackendHandle, Config, DecideScope, Event, HistoryItem, NoticeLevel,
-    PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
-    ToolStatus, Usage,
+    place_diff, Backend, Config, DecideScope, Event, HistoryItem, NoticeLevel, PermissionRequest,
+    Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind, ToolStatus, Usage,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -3651,19 +3650,12 @@ pub fn spawn_backend(
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
     let cwd = opts.cwd.clone();
     let resume = opts.resume.clone();
-    let BackendHandle { tx, mut rx } = match &opts.backend {
+    let handle = match &opts.backend {
         BackendKind::Mock => agent_core::mock::MockBackend::spawn(cwd, resume)?,
         BackendKind::Replay(path) => crate::replay::spawn(path)?,
         BackendKind::Wizard => backend_wizard::WizardBackend::spawn_with(cwd, resume, true)?,
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 fn draw_frame(terminal: &mut Terminal, app: &mut App) -> Result<()> {

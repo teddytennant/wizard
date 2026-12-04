@@ -120,10 +120,24 @@ pub struct Flags {
 }
 
 #[derive(Debug)]
-pub enum Parsed {
-    Run(Box<Flags>),
+pub enum Parsed<T = Box<Flags>> {
+    Run(T),
     /// `--help` or `--version`: print this and exit 0.
     Exit(String),
+}
+
+impl Parsed {
+    /// Turn the flags of a run into a look's own options, and pass an exit through. Every look's
+    /// `parse_args` is `flags::parse(&LOOK, args)?.build(|f| ...)`.
+    pub fn build<T>(
+        self,
+        build: impl FnOnce(Box<Flags>) -> Result<T, String>,
+    ) -> Result<Parsed<T>, String> {
+        match self {
+            Parsed::Run(f) => build(f).map(Parsed::Run),
+            Parsed::Exit(text) => Ok(Parsed::Exit(text)),
+        }
+    }
 }
 
 impl Flags {

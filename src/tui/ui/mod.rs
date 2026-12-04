@@ -1,6 +1,6 @@
 //! Ratatui rendering: pure functions from [`App`] state to widgets. The
-//! frames are the codex and grok looks in [`looks`]; what is here is shared by
-//! both: the transcript's blocks and tool cards, markdown, the pickers, the
+//! frame is the codex look in [`looks`]; what is here is shared with it:
+//! the transcript's blocks and tool cards, markdown, the pickers, the
 //! overlays, a subagent pane and the session dashboard.
 //!
 //! Design rules (do not regress):
@@ -127,19 +127,12 @@ pub(super) fn warning() -> Style {
 
 /// Render one frame. The only entry point the main loop calls.
 ///
-/// Each skin owns its *whole* frame, not just the glyphs inside it: Codex and
-/// Grok Build lay the screen out differently enough, where the turn status
-/// goes, whether there is a status bar at all, what the composer's border
-/// carries, that sharing one layout and swapping markers cannot reach either
-/// of them. The shared parts (the transcript blocks, the pickers, the diff
-/// sidebar, a subagent pane) are helpers both call.
+/// The frame is [`looks::codex`]'s; the transcript blocks, pickers, diff sidebar
+/// and subagent pane it calls are helpers here.
 pub fn draw(frame: &mut Frame, app: &App) {
     app.text_origins.borrow_mut().clear();
     app.rows.borrow_mut().begin();
-    match skin::active().frame() {
-        skin::Skin::Grok => looks::grok::draw(frame, app),
-        _ => looks::codex::draw(frame, app),
-    }
+    looks::codex::draw(frame, app);
     // A drag over an overlay copies the overlay, which has no gutter.
     if overlay_open(app) {
         app.text_origins.borrow_mut().clear();
@@ -1438,110 +1431,6 @@ pub(super) fn cursor_visual(rows: &[(usize, usize)], cursor: usize) -> (usize, u
     (rows.len().saturating_sub(1), 0)
 }
 
-/// Centered modal for the model / mode / rewind / subagent picker, inside
-/// `body`, the transcript: centred in the frame, a long list ran into the
-/// composer below it.
-pub(super) fn draw_picker(frame: &mut Frame, app: &App, body: Rect) {
-    let Some(picker) = &app.picker else {
-        return;
-    };
-    let frame_area = frame.area();
-    let width = (body.width.saturating_sub(8)).clamp(24, 56);
-    let visible: Vec<&crate::tui::app::PickerItem> =
-        picker.visible_items().map(|(_, item)| item).collect();
-    // Two rows for the border. One more so a full-height picker does not sit
-    // flush against the transcript's edges.
-    let max_rows = body.height.saturating_sub(3).max(1) as usize;
-    let height = visible.len().min(max_rows).max(1) as u16 + 2;
-    let area = Rect {
-        x: body.x + (body.width.saturating_sub(width)) / 2,
-        y: body.y + (body.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    }
-    .intersection(frame_area);
-    if area.height < 3 || area.width < 4 {
-        return;
-    }
-    frame.render_widget(Clear, area);
-
-    // Window the items so the selection stays visible when the list
-    // overflows (selection pinned to the bottom edge while scrolling down).
-    let rows = area.height.saturating_sub(2) as usize;
-    let start = if picker.selected >= rows {
-        picker.selected + 1 - rows
-    } else {
-        0
-    };
-    let inner_width = area.width.saturating_sub(2) as usize;
-
-    let lines: Vec<Line<'static>> = visible
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(rows)
-        .map(|(index, item)| {
-            let selected = index == picker.selected;
-            let marker = if selected { "❯ " } else { "  " };
-            let value_style = if selected {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                muted()
-            };
-            // Ellipsize long model tags so the current marker stays visible.
-            let suffix = if item.current { " ●".width() } else { 0 };
-            let value_room = inner_width.saturating_sub(2 + suffix + 1);
-            let value = truncate_width(&item.value, value_room);
-            // Width consumed so far: marker (2) + value + the current-marker.
-            let consumed = 2 + value.width() + suffix;
-            let mut spans = vec![
-                Span::styled(marker, accent()),
-                Span::styled(value, value_style),
-            ];
-            if item.current {
-                spans.push(Span::styled(" ●", accent()));
-            }
-            // Truncate the detail to the room left on the line (after a two-space
-            // gap) so long descriptions never spill past the modal border.
-            if !item.detail.is_empty() {
-                let room = inner_width.saturating_sub(consumed + 2);
-                if room > 0 {
-                    let detail = truncate_width(&item.detail, room);
-                    spans.push(Span::styled(format!("  {detail}"), dim()));
-                }
-            }
-            Line::from(spans)
-        })
-        .collect();
-
-    let title = if picker.filter.is_empty() {
-        format!(" {} ", picker.title)
-    } else {
-        format!(" {} · {} ", picker.title.trim(), picker.filter)
-    };
-    let block = Block::bordered()
-        .border_type(theme::border_type())
-        .border_style(theme::style(Token::Border))
-        // Both bounded by the box. A `Block` title is clipped by ratatui with
-        // no ellipsis, so at 50 columns the settings picker read
-        // "╭  settings · ↑/↓ move · enter select · e╮" — "esc close" cut to a
-        // lone "e" running into the corner glyph, which looks like a drawing
-        // bug rather than a title too long for its box. Two columns for the
-        // corners, two more so the title never touches them.
-        .title(Line::from(vec![Span::styled(
-            truncate_width(&title, area.width.saturating_sub(4) as usize),
-            muted(),
-        )]))
-        .title_bottom(
-            Line::from(Span::styled(
-                truncate_width(picker.footer_hint(), area.width.saturating_sub(4) as usize),
-                dim(),
-            ))
-            .centered(),
-        );
-    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
-}
-
 /// A dim "· text" placeholder row for an empty modal section.
 fn dash_bullet(text: &str, style: Style) -> Line<'static> {
     Line::from(Span::styled(format!("· {text}"), style))
@@ -1920,218 +1809,6 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
     }
 }
 
-/// Plan-review modal (plan mode): the plan markdown with a verdict footer.
-/// The turn is paused inside `exit_plan` until the user answers, so this
-/// floats above everything else. While rejecting, a feedback line replaces
-/// the bottom edge of the body.
-pub(super) fn draw_plan_review(frame: &mut Frame, app: &App) {
-    let Some(review) = &app.plan_review else {
-        return;
-    };
-
-    let frame_area = frame.area();
-    let width = frame_area.width.saturating_sub(6).clamp(24, 100);
-    let height = frame_area.height.saturating_sub(2).max(5);
-    let area = Rect {
-        x: frame_area.x + (frame_area.width.saturating_sub(width)) / 2,
-        y: frame_area.y + (frame_area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    }
-    .intersection(frame_area);
-    if area.height < 5 || area.width < 10 {
-        return;
-    }
-    frame.render_widget(Clear, area);
-
-    let hints = if review.feedback.is_some() {
-        " feedback · enter reject · esc back "
-    } else {
-        " y approve · n reject · ↑↓ scroll "
-    };
-    let block = Block::bordered()
-        .border_type(theme::border_type())
-        .border_style(theme::style(Token::Border))
-        .title(Line::from(vec![Span::styled(" plan review ", muted())]))
-        .title_bottom(Line::from(Span::styled(hints, dim())).centered());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    // Body: the plan, wrapped and scrolled; the bottom line is reserved for
-    // the feedback input while rejecting.
-    let body_area = if review.feedback.is_some() {
-        Rect {
-            height: inner.height.saturating_sub(1),
-            ..inner
-        }
-    } else {
-        inner
-    };
-    if body_area.height > 0 {
-        let width = body_area.width as usize;
-        // Plan markdown (incl. tables) lays out to the review body width so
-        // tables don't soft-wrap mid-grid.
-        let lines = wrap_lines(render_markdown_at(&review.plan, width), width);
-        let max_scroll = lines.len().saturating_sub(body_area.height as usize);
-        let scroll = (review.scroll as usize).min(max_scroll);
-        let visible: Vec<Line<'static>> = lines
-            .into_iter()
-            .skip(scroll)
-            .take(body_area.height as usize)
-            .collect();
-        frame.render_widget(Paragraph::new(Text::from(visible)), body_area);
-    }
-
-    if let Some(feedback) = &review.feedback {
-        let feedback_area = Rect {
-            y: inner.bottom().saturating_sub(1),
-            height: 1,
-            ..inner
-        };
-        let budget =
-            (feedback_area.width as usize).saturating_sub("rejection feedback ❯  ".width());
-        let shown: String = feedback
-            .chars()
-            .rev()
-            .take(budget)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("rejection feedback ❯ ", accent().bold()),
-                Span::raw(shown),
-                Span::styled("▍", dim()),
-            ])),
-            feedback_area,
-        );
-    }
-}
-
-/// Centered modal for the plan-mode interview: the agent's clarifying
-/// questions with their answer-so-far status, and a free-text input for the
-/// current question. The turn is paused inside the `interview` tool until the
-/// user answers every question or dismisses the modal.
-pub(super) fn draw_interview(frame: &mut Frame, app: &App) {
-    let Some(interview) = &app.interview else {
-        return;
-    };
-
-    let frame_area = frame.area();
-    let width = frame_area.width.saturating_sub(6).clamp(24, 92);
-    let height = frame_area.height.saturating_sub(2).max(5);
-    let area = Rect {
-        x: frame_area.x + (frame_area.width.saturating_sub(width)) / 2,
-        y: frame_area.y + (frame_area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    }
-    .intersection(frame_area);
-    if area.height < 5 || area.width < 10 {
-        return;
-    }
-    frame.render_widget(Clear, area);
-
-    let total = interview.questions.len();
-    let title = format!(
-        " question {} of {total} ",
-        (interview.current + 1).min(total)
-    );
-    let block = Block::bordered()
-        .border_type(theme::border_type())
-        .border_style(theme::style(Token::Border))
-        .title(Line::from(vec![
-            Span::styled(" interview ", muted()),
-            Span::styled(title, dim()),
-        ]))
-        .title_bottom(
-            Line::from(Span::styled(
-                " 1-9 pick · type answer · enter next · esc skip ",
-                dim(),
-            ))
-            .centered(),
-        );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height < 2 {
-        return;
-    }
-
-    // Body: every question with its status; the current one gets its options
-    // and the live answer input. The input occupies the bottom line.
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (i, q) in interview.questions.iter().enumerate() {
-        if i < interview.current {
-            // Answered: show the question dimmed with its answer.
-            let answer = interview.answers.get(i).map(String::as_str).unwrap_or("");
-            let answer = if answer.trim().is_empty() {
-                "(skipped)".to_string()
-            } else {
-                answer.to_string()
-            };
-            lines.push(Line::from(vec![
-                Span::styled("✓ ", theme::style(Token::Success)),
-                Span::styled(q.question.clone(), dim()),
-            ]));
-            lines.push(Line::from(Span::styled(
-                format!("    {answer}"),
-                dim().italic(),
-            )));
-        } else if i == interview.current {
-            lines.push(Line::from(vec![
-                Span::styled("▶ ", accent().bold()),
-                Span::styled(q.question.clone(), theme::style(Token::Heading).bold()),
-            ]));
-            for (n, option) in q.options.iter().enumerate() {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("    {}) ", n + 1), accent()),
-                    Span::raw(option.clone()),
-                ]));
-            }
-        } else {
-            lines.push(Line::from(Span::styled(format!("  {}", q.question), dim())));
-        }
-    }
-
-    let body_area = Rect {
-        height: inner.height.saturating_sub(2),
-        ..inner
-    };
-    if body_area.height > 0 {
-        let wrapped = wrap_lines(Text::from(lines), body_area.width as usize);
-        let skip = wrapped.len().saturating_sub(body_area.height as usize);
-        let visible: Vec<Line<'static>> = wrapped.into_iter().skip(skip).collect();
-        frame.render_widget(Paragraph::new(Text::from(visible)), body_area);
-    }
-
-    // Answer input on the bottom line, scrolled to keep the tail visible.
-    let input_area = Rect {
-        y: inner.bottom().saturating_sub(1),
-        height: 1,
-        ..inner
-    };
-    let prompt = "answer ❯ ";
-    let budget = (input_area.width as usize).saturating_sub(prompt.width() + 1);
-    let shown: String = interview
-        .input
-        .chars()
-        .rev()
-        .take(budget)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(prompt, accent().bold()),
-            Span::raw(shown),
-            Span::styled("▍", dim()),
-        ])),
-        input_area,
-    );
-}
-
 /// Paint the image blocks whose rows are on screen, into exactly those rows.
 ///
 /// `tags` are the rows of `inner` that survived the scroll, in order, so a block
@@ -2428,57 +2105,6 @@ fn take_width(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-/// Format the working directory for the status bar: abbreviate `$HOME` to
-/// `~`, and when wider than `max` columns drop leading components (prefixing
-/// `…/`) so the leaf directory, the part you actually care about, stays
-/// visible instead of being clipped off the end.
-/// The checked-out branch of `root`, read from `.git/HEAD` (following a
-/// worktree's `gitdir:` pointer), or the short hash when detached. `None`
-/// outside a repository. Re-read at most every two seconds: the file is tiny,
-/// but the status line asks on every frame.
-pub(super) fn git_branch(root: &std::path::Path) -> Option<String> {
-    type Cached = (std::path::PathBuf, std::time::Instant, Option<String>);
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((path, at, branch)) = cache.as_ref()
-        && path == root
-        && at.elapsed() < std::time::Duration::from_secs(2)
-    {
-        return branch.clone();
-    }
-    let branch = read_git_head(root);
-    *cache = Some((
-        root.to_path_buf(),
-        std::time::Instant::now(),
-        branch.clone(),
-    ));
-    branch
-}
-
-fn read_git_head(root: &std::path::Path) -> Option<String> {
-    let dot_git = root.join(".git");
-    let git_dir = if dot_git.is_file() {
-        let pointer = std::fs::read_to_string(&dot_git).ok()?;
-        let target = pointer.trim().strip_prefix("gitdir:")?.trim();
-        let target = std::path::Path::new(target);
-        if target.is_absolute() {
-            target.to_path_buf()
-        } else {
-            root.join(target)
-        }
-    } else {
-        dot_git
-    };
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    let head = head.trim();
-    Some(match head.strip_prefix("ref: refs/heads/") {
-        Some(branch) => branch.to_string(),
-        None => head.chars().take(7).collect(),
-    })
-}
-
 pub(super) fn format_cwd(root: &std::path::Path, max: usize) -> String {
     format_cwd_from(root, dirs::home_dir().as_deref(), max)
 }
@@ -2626,12 +2252,6 @@ fn diff_line_style(line: &str) -> Style {
 /// 16-color code.
 fn highlight_code_block(lang: &str, code: &str) -> Vec<Line<'static>> {
     highlight_with(lang, None, code, self::code())
-}
-
-/// Highlight a file body the way a Read card does, by its path. Text no
-/// scope claims keeps `fallback`.
-pub(super) fn highlight_source(path: &str, code: &str, fallback: Style) -> Vec<Line<'static>> {
-    highlight_with("", Some(path), code, fallback)
 }
 
 /// Memoized: a finished block is drawn again every frame. The cached lines
