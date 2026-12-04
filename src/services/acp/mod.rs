@@ -415,15 +415,21 @@ async fn sign_in(
         previous.cancel();
     }
     let config = auth::authenticate(args, connection, &state.config(), cancel).await?;
+    refresh_catalog(state, &config).await;
+    *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
+    Ok(())
+}
+
+/// List the models of `config`'s providers again, bounded like a first `session/new`, so a
+/// provider that was just added shows all of its models and not only the configured one.
+async fn refresh_catalog(state: &State, config: &Config) {
     let current = state.catalog().clone();
-    if let Ok(next) = tokio::time::timeout(CATALOG_WAIT, current.refresh(&config)).await {
+    if let Ok(next) = tokio::time::timeout(CATALOG_WAIT, current.refresh(config)).await {
         if let Err(err) = next.save() {
             tracing::debug!("acp: could not cache the model catalog: {err:#}");
         }
         *state.catalog() = next;
     }
-    *state.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
-    Ok(())
 }
 
 /// A session file that holds nothing but its header line.
@@ -1448,6 +1454,9 @@ async fn run_slash_command(
         ))?;
     }
     if next != selection || providers_changed {
+        if providers_changed {
+            refresh_catalog(state, &state.config()).await;
+        }
         let options = state.config_options(&next).await;
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
