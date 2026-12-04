@@ -157,8 +157,8 @@ impl Extension {
                 if let Some(message) = reply.get("message").and_then(Value::as_str) {
                     if !to_user(ToUser::Message(message.to_string())) {
                         tracing::warn!(
-                            "pi extension {label} called pi.sendUserMessage, which only the \
-                             TUI delivers; dropped: {message}"
+                            "pi extension {label} called pi.sendUserMessage, which this \
+                             front end can't deliver; dropped: {message}"
                         );
                     }
                     continue;
