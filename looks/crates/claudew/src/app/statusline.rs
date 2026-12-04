@@ -30,7 +30,7 @@ fn home() -> PathBuf {
 impl App {
     /// Read the `statusLine` setting again and ask for a run.
     pub fn load_status_line(&mut self) {
-        self.status_line.reload(&home(), &self.opts.cwd);
+        self.status_line.reload(&home());
     }
 
     fn statusline_seen(&self) -> Seen {

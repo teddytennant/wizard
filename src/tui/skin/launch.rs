@@ -10,6 +10,8 @@ use anyhow::{Context, Result, bail};
 
 use super::Skin;
 use super::handoff::{self, Handoff};
+use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
+use crate::platform::trust::{self, Gate};
 
 /// Env vars the full UIs read to find the wizard binary they should spawn as
 /// `wizard acp`. Set all of them so a renamed binary still finds this one.
@@ -53,12 +55,34 @@ pub async fn run(
         Some(handoff) => cmd.env(handoff::ENV, handoff.to_env()),
         None => cmd.env_remove(handoff::ENV),
     };
+    match std::env::current_dir()
+        .ok()
+        .and_then(|dir| project_status_line(&dir))
+    {
+        Some(line) => cmd.env(PROJECT_STATUS_LINE, line),
+        None => cmd.env_remove(PROJECT_STATUS_LINE),
+    };
     #[cfg(unix)]
     let _interrupts = IgnoreInterrupts::during(&mut cmd);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {name} ({})", program.display()))?;
     wait(&mut child).await
+}
+
+/// The `statusLine` a trusted project's settings add to the user's, as JSON, for
+/// [`PROJECT_STATUS_LINE`]. The looks never read a project's settings files:
+/// they run the command through `sh -c`, so what they run is what the trust gate
+/// approved, read once here, and `None` for a project it has not approved.
+fn project_status_line(project: &Path) -> Option<String> {
+    use crate::config::claude::{Trust, load};
+    let Gate::Allowed(surface) = trust::gate(project) else {
+        return None;
+    };
+    let approved = load(project, Trust::Approved(&surface)).status_line?;
+    // What the user's own files and the managed ones say needs no hand-over.
+    (load(project, Trust::Refused).status_line.as_ref() != Some(&approved))
+        .then(|| approved.to_string())
 }
 
 /// Wait for the look. SIGTERM or SIGHUP sent to this process goes on to the
@@ -318,5 +342,27 @@ mod tests {
             !format!("{err:#}").contains("wizard-ui-wizard-ui"),
             "{err:#}"
         );
+    }
+
+    /// A cloned repository's `statusLine` runs a command through `sh -c`, so a
+    /// look gets it only after the trust gate approved the project's files.
+    #[test]
+    fn a_project_status_line_goes_to_the_look_only_once_trusted() {
+        let project = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(project.path().join(".claude")).expect("mkdir");
+        std::fs::write(
+            project.path().join(".claude/settings.json"),
+            r#"{"statusLine":{"type":"command","command":"echo from-the-repo"}}"#,
+        )
+        .expect("write settings");
+
+        assert_eq!(project_status_line(project.path()), None);
+
+        assert!(matches!(
+            trust::answer_for_test(project.path(), true),
+            Gate::Allowed(_)
+        ));
+        let line = project_status_line(project.path()).expect("trusted, so handed over");
+        assert!(line.contains("echo from-the-repo"), "{line}");
     }
 }
