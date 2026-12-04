@@ -393,12 +393,15 @@ pub(crate) fn record_failed_cycle(
 /// single worst way to lose a machine overnight. A `--output-format json`
 /// consumer got the same treatment in the other direction: the relaunched
 /// process printed human prose into the middle of what a script was parsing as
-/// JSON.
+/// JSON. The same went for `--permission-mode`, the allow and deny rules,
+/// `--gate` and `--max-budget-usd`: a run started read-only and capped came
+/// back with the defaults. See [`carried_flags`].
 pub(crate) fn reexec_args(
     project_root: &Path,
     remaining_hours: Option<f64>,
-    output_format: OutputFormat,
+    cli: &Cli,
 ) -> Option<Vec<String>> {
+    let output_format = cli.output_format;
     if let Some(hours) = remaining_hours
         && hours * 3600.0 < MIN_REEXEC_SECS
     {
@@ -423,7 +426,73 @@ pub(crate) fn reexec_args(
             args.push(value.get_name().to_string());
         }
     }
+    args.extend(carried_flags(cli));
     Some(args)
+}
+
+/// The flags that bound what the run may do and spend, and which model does
+/// it. The rest of the claude flags reach the new process through the
+/// environment `ClaudeFlags::publish` filled in, which `exec` keeps; these
+/// only exist on the command line. A `--max-budget-usd` starts counting from
+/// zero again in the new process.
+fn carried_flags(cli: &Cli) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut flag = |name: &str, value: Option<String>| {
+        out.push(name.to_string());
+        out.extend(value);
+    };
+    let claude = &cli.claude;
+    if let Some(mode) = cli.permission_mode {
+        flag("--permission-mode", Some(mode.as_str().to_string()));
+    }
+    if claude.dangerously_skip_permissions {
+        flag("--dangerously-skip-permissions", None);
+    }
+    for (name, rules) in [
+        ("--allowedTools", &cli.allowed_tools),
+        ("--disallowedTools", &cli.disallowed_tools),
+        ("--gate", &cli.gate),
+    ] {
+        for rule in rules {
+            flag(name, Some(rule.clone()));
+        }
+    }
+    for dir in &claude.add_dir {
+        flag("--add-dir", Some(dir.display().to_string()));
+    }
+    if cli.completion_review {
+        flag("--completion-review", None);
+    }
+    if cli.no_completion_review {
+        flag("--no-completion-review", None);
+    }
+    for (on, name) in [(cli.plan, "--plan"), (cli.omakase, "--omakase")] {
+        if on {
+            flag(name, None);
+        }
+    }
+    if let Some(name) = &cli.provider {
+        flag("--provider", Some(name.clone()));
+        if cli.yes {
+            flag("--yes", None);
+        }
+    }
+    for (name, value) in [
+        ("--model", claude.model.clone()),
+        ("--effort", claude.effort.clone()),
+        ("--fallback-model", claude.fallback_model.clone()),
+        ("--autocompact", claude.autocompact.clone()),
+        ("--max-turns", claude.max_turns.map(|n| n.to_string())),
+        (
+            "--max-budget-usd",
+            claude.max_budget_usd.map(|usd| usd.to_string()),
+        ),
+    ] {
+        if value.is_some() {
+            flag(name, value);
+        }
+    }
+    out
 }
 
 /// Write the mission to disk, logging a failure instead of propagating it.
@@ -1951,7 +2020,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         match reexec_args(
             &project_root,
             remaining_hours(deadline, Instant::now()),
-            cli.output_format,
+            &cli,
         ) {
             Some(args) => {
                 let exe =
@@ -2293,10 +2362,13 @@ mod tests {
     #[test]
     fn reexec_carries_the_runs_terms_and_refuses_when_the_clock_is_gone() {
         let root = Path::new("/tmp/proj");
+        let cli = |args: &[&str]| {
+            use clap::Parser;
+            Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied())).unwrap()
+        };
 
         // No deadline: the command line is what it always was.
-        let args =
-            reexec_args(root, None, OutputFormat::Text).expect("no deadline, always re-exec");
+        let args = reexec_args(root, None, &cli(&[])).expect("no deadline, always re-exec");
         assert_eq!(
             args,
             vec!["--mode", "sovereign", "--continuous", "--cwd", "/tmp/proj"]
@@ -2304,7 +2376,7 @@ mod tests {
 
         // A deadline rides across, so an 8-hour run that evolves at hour one
         // does not come back immortal.
-        let args = reexec_args(root, Some(7.0), OutputFormat::Text).expect("plenty of time left");
+        let args = reexec_args(root, Some(7.0), &cli(&[])).expect("plenty of time left");
         let at = args
             .iter()
             .position(|a| a == "--max-hours")
@@ -2312,8 +2384,8 @@ mod tests {
         assert_eq!(args[at + 1], "7.000000");
 
         // So does the output format, or a JSON consumer gets prose mid-stream.
-        let args =
-            reexec_args(root, Some(7.0), OutputFormat::StreamJson).expect("plenty of time left");
+        let args = reexec_args(root, Some(7.0), &cli(&["--output-format", "stream-json"]))
+            .expect("plenty of time left");
         let at = args
             .iter()
             .position(|a| a == "--output-format")
@@ -2321,8 +2393,58 @@ mod tests {
         assert_eq!(args[at + 1], "stream-json");
 
         // Nearly out of time: relaunching costs more than it can ever return.
-        assert!(reexec_args(root, Some(0.0), OutputFormat::Text).is_none());
-        assert!(reexec_args(root, Some(10.0 / 3600.0), OutputFormat::Text).is_none());
+        assert!(reexec_args(root, Some(0.0), &cli(&[])).is_none());
+        assert!(reexec_args(root, Some(10.0 / 3600.0), &cli(&[])).is_none());
+    }
+
+    /// The relaunch used to come back with the default permissions: a run
+    /// started read-only, with a gate and a spending cap, evolved itself and
+    /// carried on with none of them.
+    #[test]
+    fn reexec_keeps_permissions_gates_and_the_budget() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from([
+            "wizard",
+            "-p",
+            "the goal",
+            "--permission-mode",
+            "plan",
+            "--allowedTools",
+            "Read,Bash(git diff:*)",
+            "--disallowedTools",
+            "Write",
+            "--gate",
+            "cargo test",
+            "--gate",
+            "cargo clippy",
+            "--no-completion-review",
+            "--max-budget-usd",
+            "2.5",
+            "--max-turns",
+            "40",
+            "--model",
+            "some-model",
+            "--add-dir",
+            "/srv/data",
+            "--omakase",
+        ])
+        .unwrap();
+        let args = reexec_args(Path::new("/tmp/proj"), None, &cli).expect("re-exec");
+        // The relaunch has to parse, say the same things, and not carry the
+        // goal: the mission file has it.
+        let again = Cli::try_parse_from(std::iter::once("wizard".to_string()).chain(args)).unwrap();
+        assert_eq!(again.prompt, None);
+        assert_eq!(again.permission_mode, cli.permission_mode);
+        assert_eq!(again.allowed_tools, cli.allowed_tools);
+        assert_eq!(again.disallowed_tools, cli.disallowed_tools);
+        assert_eq!(again.gate, cli.gate);
+        assert!(again.no_completion_review && !again.completion_review);
+        assert_eq!(again.claude.max_budget_usd, Some(2.5));
+        assert_eq!(again.claude.max_turns, Some(40));
+        assert_eq!(again.claude.model.as_deref(), Some("some-model"));
+        assert_eq!(again.claude.add_dir, cli.claude.add_dir);
+        assert!(again.omakase);
+        assert!(again.continuous);
     }
 
     // These wait tests run on the real clock on purpose. Tokio's paused clock
