@@ -522,8 +522,9 @@ const SPILL_FILE_NAME: &str = "tool-output.txt";
 ///
 /// When a session has installed a spill sink ([`spill`]), the omitted bytes are
 /// not lost: the full text goes to a private file, the marker becomes a path
-/// the model can `read_file` or `search_files`, and only a
-/// [`SPILL_PREVIEW_BYTES`] preview stays inline. Without a sink, and whenever
+/// the model can `read_file` or `search_files`, and the preview that stays
+/// inline is `max_bytes`, or [`SPILL_PREVIEW_BYTES`] for text past
+/// [`MAX_OUTPUT_BYTES`]. Without a sink, and whenever
 /// spilling fails, this is the lossy truncation it has always been.
 pub(crate) fn truncate_output(text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -577,7 +578,15 @@ pub(crate) fn truncate_output_without_spill(mut text: String, max_bytes: usize) 
 /// tool call that already produced too much output must not also fail because
 /// the scratch directory was read-only.
 fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
-    let max_bytes = max_bytes.min(SPILL_PREVIEW_BYTES);
+    // Only a flood shrinks to the short preview. A result that would have fit
+    // under the shared ceiling keeps everything up to its tool's own cap: cut
+    // to 4 KB, a 20 KB grep or `sed -n` was run again or read back from the
+    // spill, which cost more than the bytes it saved.
+    let max_bytes = if text.len() <= MAX_OUTPUT_BYTES {
+        max_bytes
+    } else {
+        max_bytes.min(SPILL_PREVIEW_BYTES)
+    };
     // A budget this small has no head+tail framing to hang a path off, and the
     // notice alone would not fit. Leave it on the plain head cut.
     if max_bytes <= TRUNCATION_MARKER_RESERVE {
@@ -882,6 +891,25 @@ mod tests {
             "the rest is in the file, so only a preview rides along: {} bytes",
             out.len()
         );
+    }
+
+    /// A result a little over its cap keeps all the cap allows; only one past
+    /// the shared ceiling drops to the short preview.
+    #[test]
+    fn a_result_near_its_cap_keeps_the_cap_inline() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sink = SpillSink::in_dir(tmp.path().join("session"));
+        let _hold = hold_sink(Some(sink));
+
+        let out = truncate_output("z".repeat(20_000), 16_000);
+        assert!(out.contains("full result is at "), "spilled: {out:.200}");
+        assert!(
+            (SPILL_PREVIEW_BYTES..=16_000).contains(&out.len()) && out.len() > 15_000,
+            "{} bytes inline",
+            out.len()
+        );
+        let flood = truncate_output("z".repeat(MAX_OUTPUT_BYTES + 1), 16_000);
+        assert!(flood.len() <= SPILL_PREVIEW_BYTES, "{} bytes", flood.len());
     }
 
     /// A result over its cap is the bug the cap exists to prevent, and the
