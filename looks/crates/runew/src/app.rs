@@ -2471,6 +2471,7 @@ impl App {
     }
 
     fn remember(&mut self, text: &str) {
+        let text = agent_core::commands::for_history(text);
         self.editor.history_push(&self.pastes.collapse(text));
         let Some(file) = &self.history_file else {
             return;

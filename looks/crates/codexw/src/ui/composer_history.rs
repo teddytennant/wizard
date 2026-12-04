@@ -113,7 +113,12 @@ impl ComposerHistory {
     }
 
     /// Remember a submission. `persist_text` is what goes to disk (placeholders expanded).
-    pub fn record(&mut self, entry: HistoryEntry, persist_text: &str) {
+    pub fn record(&mut self, mut entry: HistoryEntry, persist_text: &str) {
+        // a key typed after `/provider add <name>` is not kept
+        let persist_text = agent_core::commands::for_history(persist_text);
+        let kept = agent_core::commands::for_history(&entry.text).len();
+        entry.text.truncate(kept);
+        entry.elements.retain(|range| range.end <= kept);
         if entry.text.is_empty() {
             return;
         }

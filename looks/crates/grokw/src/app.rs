@@ -770,7 +770,8 @@ impl App {
             cancelling: false,
         };
         self.tr.busy = true;
-        self.history.push(text.clone());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
         self.send(Request::Prompt(text));
         self.dirty = true;
     }

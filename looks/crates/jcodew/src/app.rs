@@ -559,7 +559,8 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        self.history.push(text.clone());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
         self.sugg_sel = 0;
         self.tab_base = None;
         self.dispatch(text);

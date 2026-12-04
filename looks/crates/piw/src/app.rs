@@ -1148,7 +1148,9 @@ impl App {
             self.status("Startup is still in progress".into());
             return;
         }
-        self.editor.ed.history_push(&text);
+        self.editor
+            .ed
+            .history_push(agent_core::commands::for_history(&text));
         save_history(self.opts.state_dir.as_deref(), &self.editor);
         self.editor.clear();
         self.autocomplete.reset();

@@ -255,7 +255,8 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             let text = app.ed.text().trim().to_string();
             if app.busy() && !text.is_empty() {
                 app.ed.submit();
-                app.history.push(text.clone());
+                app.history
+                    .push(agent_core::commands::for_history(&text).to_string());
                 app.tr.push_user(&text);
                 app.send(Request::Steer(text));
             } else {

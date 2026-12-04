@@ -352,6 +352,15 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
             choose(app, kind, item, enter);
             true
         }
+        KeyCode::Delete if kind == Kind::Providers => {
+            let name = m.selected().map(|item| item.value.clone());
+            // only a configured provider: the rows that add one have nothing to remove
+            if let Some(name) = name.filter(|n| !n.starts_with(crate::menu::PROVIDER_ADD)) {
+                app.menu = None;
+                app.quiet_command(&format!("/provider remove {name}"));
+            }
+            true
+        }
         // the history list has its own query: typing goes there, not into the draft
         KeyCode::Char(c) if kind == Kind::History && !ctrl => {
             let q = format!("{}{c}", m.query);
@@ -450,6 +459,14 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         Kind::Modes => app.set(Setting::Mode, &item.value),
         Kind::History => {
             app.editor.set_text(&item.value);
+        }
+        Kind::Providers if item.value == crate::menu::PROVIDER_ADD => {
+            // the name and the key are typed
+            app.editor.set_text(&item.value);
+            app.editor.set_cursor(item.value.len());
+        }
+        Kind::Providers if item.value.starts_with(crate::menu::PROVIDER_ADD) => {
+            app.quiet_command(&item.value);
         }
         Kind::Providers => {
             app.quiet_command(&format!("/provider use {}", item.value));

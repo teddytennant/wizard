@@ -657,6 +657,7 @@ impl App {
     }
 
     fn remember(&mut self, text: &str) {
+        let text = agent_core::commands::for_history(text);
         let cwd = self.opts.cwd.to_string_lossy().into_owned();
         self.prompts.push(text.to_string());
         self.prompt_times.push(self.now_unix);
