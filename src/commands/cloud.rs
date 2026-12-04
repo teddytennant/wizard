@@ -182,7 +182,7 @@ async fn teleport<S: CommandSurface + Send + ?Sized>(args: &str, surface: &mut S
                  \n\
                  To set up: Wizard 3.12 or later on both machines with `wizard` on the PATH of a non-interactive \
                  ssh login, and key-based ssh from this machine to the other (ssh-copy-id). `wizard sync` moves \
-                 config only and the mesh is a read-only live view, so neither carries a session. The envelope is \
+                 config only, so it carries no session. The envelope is \
                  not signed: pull only from machines you trust. {count} sessions are stored here."
             ));
         }

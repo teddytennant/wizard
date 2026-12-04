@@ -211,17 +211,14 @@ fn vendor_host(base_url: &str) -> bool {
 }
 
 fn account_state(kind: &ProviderKind) -> State {
-    #[cfg(feature = "provider-claude-code")]
     if *kind == ProviderKind::CLAUDE_CODE
         && crate::llm::providers::claude_code::Cli::find().is_none()
     {
         return State::NotInstalled;
     }
-    #[cfg(feature = "provider-cursor")]
     if *kind == ProviderKind::CURSOR && crate::llm::providers::cursor::Cli::find().is_none() {
         return State::NotInstalled;
     }
-    #[cfg(feature = "provider-chatgpt")]
     if *kind == ProviderKind::CHATGPT_OAUTH
         && !crate::llm::providers::chatgpt::oauth::token_path().is_ok_and(|path| path.exists())
     {
@@ -296,7 +293,6 @@ pub fn found(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Found
             why: format!("running at {ollama}"),
         });
     }
-    #[cfg(feature = "provider-claude-code")]
     if !has(&ProviderKind::CLAUDE_CODE) && crate::llm::providers::claude_code::Cli::find().is_some()
     {
         found.push(Found {
@@ -304,7 +300,6 @@ pub fn found(config: &Config, env: &dyn Fn(&str) -> Option<String>) -> Vec<Found
             why: "Claude Code is installed".to_string(),
         });
     }
-    #[cfg(feature = "provider-cursor")]
     if !has(&ProviderKind::CURSOR) && crate::llm::providers::cursor::Cli::find().is_some() {
         found.push(Found {
             add: "cursor",
@@ -627,12 +622,10 @@ pub fn plan_add(
                 key: None,
             })
         }
-        #[cfg(feature = "provider-claude-code")]
         "claude-code" => Ok(Add {
             provider: crate::llm::providers::claude_code::provider_config(),
             key: None,
         }),
-        #[cfg(feature = "provider-cursor")]
         "cursor" => Ok(Add {
             provider: crate::llm::providers::cursor::provider_config(),
             key: None,
@@ -843,7 +836,7 @@ pub fn advice(err: &anyhow::Error) -> Option<&'static str> {
 }
 
 // The names these tests add are OpenAI's and Anthropic's.
-#[cfg(all(test, feature = "provider-openai", feature = "provider-anthropic"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -957,7 +950,6 @@ mod tests {
         assert_eq!(other.provider.name, "local-1234");
     }
 
-    #[cfg(feature = "provider-ollama")]
     #[test]
     fn ollama_is_added_where_ollama_host_points() {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
@@ -1001,7 +993,6 @@ mod tests {
 
     /// The first run used to run `ollama list`, which says nothing about an
     /// Ollama in a container or on `$OLLAMA_HOST`.
-    #[cfg(feature = "provider-ollama")]
     #[test]
     fn ollama_models_come_from_its_http_api() {
         let port = serve_once(r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3.3:latest"}]}"#);
@@ -1029,9 +1020,7 @@ mod tests {
         let needs = |id: &str| rows.iter().find(|row| row.id == id).map(|row| row.needs);
         assert_eq!(needs("openai"), Some(Needs::Key));
         assert_eq!(needs(SERVER), Some(Needs::Url));
-        if cfg!(feature = "provider-cloudflare") {
-            assert_eq!(needs("cloudflare"), Some(Needs::AccountAndKey));
-        }
+        assert_eq!(needs("cloudflare"), Some(Needs::AccountAndKey));
         let text = add_menu(&Config::default(), &env);
         assert!(
             text.starts_with("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n"),

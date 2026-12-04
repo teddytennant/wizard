@@ -94,7 +94,6 @@ return {
 
 /// The same nothing again, in JavaScript. A module with a default export, so
 /// this is exactly the shape a real plugin has rather than a fast path.
-#[cfg(feature = "plugin-js")]
 const NULL_JS: &str = r#"
 export default {
   name: "nulljs",
@@ -157,7 +156,6 @@ async fn what_the_lua_bridge_costs_per_call() {
     .await
     .expect("lua tool loads");
 
-    #[cfg(feature = "plugin-js")]
     crate::ext::kernel::vm::load_source::<crate::ext::kernel::js::JsEngine>(
         &kernel,
         PluginManifest::new("nulljs"),
@@ -181,7 +179,6 @@ async fn what_the_lua_bridge_costs_per_call() {
         "  lua bridge overhead       {:>12.3?}",
         lua.saturating_sub(rust)
     );
-    #[cfg(feature = "plugin-js")]
     {
         let js = time_calls(&kernel, "null_js", json!({}), &ctx).await;
         println!("  js tool, does nothing     {js:>12.3?}");

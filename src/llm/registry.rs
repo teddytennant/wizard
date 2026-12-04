@@ -642,7 +642,6 @@ mod tests {
         // typed out, so on a build with no provider plugins at all it is
         // empty and this assertion has nothing to check. That is the point of
         // generating it.
-        #[cfg(feature = "provider-openai")]
         assert!(message.contains("openai"), "{message}");
     }
 

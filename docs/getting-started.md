@@ -97,7 +97,6 @@ Set the variable on the `bash` side of the pipe: `curl -fsSL …/install.sh | WI
 | `WIZARD_SKIP_LLAMACPP_INSTALL` | `0` | `1` when `llama-server` is managed elsewhere |
 | `WIZARD_LLAMACPP_NO_CUDA` | `0` | `1` never compiles a CUDA `llama-server`; uses the prebuilt Vulkan or CPU build |
 | `WIZARD_SKIP_OLLAMA_INSTALL` | `0` | `1` when Ollama is managed elsewhere |
-| `WIZARD_PROFILE` | unset | Build a plugin profile from source: `minimal`, `pi`, `server` or `default` ([Plugins](plugins.md)). `default` is the release binary |
 | `WIZARD_WITH_TOOLCHAIN` | `0` | `1` installs a Rust toolchain for [deep evolve](evolve.md) |
 | `WIZARD_REPO` | `teddytennant/wizard` | `owner/repo` to install from, for a fork |
 | `WIZARD_MIRROR` | none | Download mirror to try before GitHub. `off`, `none`, `0` or empty disable it |

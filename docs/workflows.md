@@ -216,10 +216,7 @@ prompt lists the script's description and phases. `bypassPermissions` runs it,
 
 ## What the default build does
 
-Workflows need QuickJS, the `plugin-js` Cargo feature, which is on in the default
-build (about 1.5 MB). Without it there is no `Workflow` tool and nothing registers
-it; `/workflows` still lists and shows runs on disk and `/workflow-authoring` still
-prints the reference.
+Workflows run on the embedded QuickJS engine (about 1.5 MB of the binary).
 
 ## Where it differs from Claude Code
 

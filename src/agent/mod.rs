@@ -2651,7 +2651,6 @@ pub async fn build_tool_registry(
     let subagent_configs = subagent::available_configs_with_claude(&subagents_dir);
     let base = Arc::new(base);
     let mut registry = subagent::scoped_registry(&base, None);
-    #[cfg(feature = "plugin-js")]
     let workflow_configs = subagent_configs.clone();
     let spawn_tool = Arc::new(subagent::SpawnSubagentTool::new(
         subagent_configs,
@@ -2664,7 +2663,6 @@ pub async fn build_tool_registry(
     // Over `base`, like the spawn tool, so a workflow's agents cannot start
     // workflows. Deferred behind `tool_search`, so under `stock` (which defers
     // nothing) it is left out rather than paid for in full on every request.
-    #[cfg(feature = "plugin-js")]
     if crate::agent::token_profile::current().safe()
         && !crate::tools::workflow::disabled_by_env(&|name| std::env::var(name).ok())
         && !workflows_disabled_in_settings()
@@ -2934,7 +2932,6 @@ pub async fn assemble_agent(
 /// `disableWorkflows: true` or `enableWorkflows: false` in a settings file.
 /// Any file may turn them off, trusted project or not, because that only takes
 /// a tool away.
-#[cfg(feature = "plugin-js")]
 fn workflows_disabled_in_settings() -> bool {
     std::env::current_dir().is_ok_and(|root| {
         let settings = crate::config::claude::load(&root, crate::config::claude::Trust::Refused);
@@ -2946,7 +2943,6 @@ fn workflows_disabled_in_settings() -> bool {
 /// the same layers as the rest of the settings; a project's own file counts
 /// because it can only make the model more careful or less so, not run
 /// anything.
-#[cfg(feature = "plugin-js")]
 fn workflow_size_guideline() -> Option<String> {
     let setting = std::env::current_dir().ok().and_then(|root| {
         crate::config::claude::load(&root, crate::config::claude::Trust::Refused)

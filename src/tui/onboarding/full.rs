@@ -822,21 +822,16 @@ fn collect_keyed(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 }
 
 fn collect_claude_code(_terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    #[cfg(feature = "provider-claude-code")]
-    {
-        let provider = crate::llm::providers::claude_code::provider_config();
-        Ok(Some(ProviderAnswers {
-            provider_name: provider.name,
-            kind: provider.kind,
-            base_url: provider.base_url,
-            model: provider.model,
-            api_key_env: None,
-            api_key: None,
-            gguf_path: None,
-        }))
-    }
-    #[cfg(not(feature = "provider-claude-code"))]
-    Ok(None)
+    let provider = crate::llm::providers::claude_code::provider_config();
+    Ok(Some(ProviderAnswers {
+        provider_name: provider.name,
+        kind: provider.kind,
+        base_url: provider.base_url,
+        model: provider.model,
+        api_key_env: None,
+        api_key: None,
+        gguf_path: None,
+    }))
 }
 
 fn collect_xai_oauth(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
@@ -1003,13 +998,9 @@ fn print_summary(config: &Config) {
                 );
             }
         }
-    } else if cfg!(feature = "provider-ollama") && provider.kind == ProviderKind::OLLAMA {
-        // Gated because the tag comparison is the plugin's: `ollama list`
-        // prints `llama3:latest` where a config says `llama3`, and one
-        // canonicalizer for that is better than a second copy here. Without
-        // the plugin there is no `kind = "ollama"` to advise about anyway, and
-        // the generic credential advice below is the honest fallback.
-        #[cfg(feature = "provider-ollama")]
+    } else if provider.kind == ProviderKind::OLLAMA {
+        // `ollama list` prints `llama3:latest` where a config says `llama3`;
+        // the tag comparison is the provider's, one canonicalizer for both.
         if crate::llm::providers::ollama::model_installed(
             &provider.model,
             &installed_ollama_models(),
@@ -1211,12 +1202,8 @@ mod tests {
 
     /// The menu offers a row exactly when this build can carry it out.
     ///
-    /// This is the bug the table replaced a literal array to fix: a stripped
-    /// build used to print "Anthropic (Claude)" and then fail at `build()`
-    /// when it was picked. Asserted over feature sets rather than over the
-    /// live registry, so the claim holds on every leg of
-    /// `contrib/check-provider-plugins.sh` and not only on the one that is
-    /// running.
+    /// A row for a backend with no installed plugin would collect a key and
+    /// then fail at `build()` when picked.
     #[test]
     fn the_provider_menu_offers_only_what_this_build_installed() {
         // Nothing installed: nothing to offer, and onboarding says so rather
@@ -1261,20 +1248,11 @@ mod tests {
         assert_eq!(labels, sorted);
     }
 
-    /// A stock build's menu, in the order it is written: the sign-ins, then
-    /// one row for every provider that needs only a key, which is the same
-    /// list the first run and `/provider` show.
+    /// The menu in the order it is written: the sign-ins, then one row for
+    /// every provider that needs only a key, which is the same list the first
+    /// run and `/provider` show.
     #[test]
-    #[cfg(all(
-        feature = "provider-anthropic",
-        feature = "provider-claude-code",
-        feature = "provider-cloudflare",
-        feature = "provider-llamacpp",
-        feature = "provider-ollama",
-        feature = "provider-openai",
-        feature = "provider-xai",
-    ))]
-    fn a_stock_build_offers_the_sign_ins_then_the_shared_key_list() {
+    fn the_menu_offers_the_sign_ins_then_the_shared_key_list() {
         let choices = provider_choices(&crate::llm::registry::kinds());
         let labels: Vec<&str> = choices.iter().map(|choice| choice.label).collect();
         assert_eq!(

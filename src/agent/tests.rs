@@ -1835,7 +1835,6 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
     // names a kind nothing answers to and the fallback price is the honest
     // answer. The counting and provenance-plumbing assertions above are what
     // this test is for and they hold either way.
-    #[cfg(feature = "provider-llamacpp")]
     {
         assert_eq!(records[0].cost_usd, Some(0.0));
         assert_eq!(
@@ -4376,8 +4375,8 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 ///
 /// A test that asserts a tool is registered can only ever check the composer it
 /// knows about. This one asserts there is exactly one composer to know about,
-/// which is the `contrib/find-unwired.py` defect class closed at the source
-/// rather than one tool at a time. `SpawnSubagentTool::new` is the marker: a
+/// which closes the "written, documented, green, never registered" defect
+/// class at the source rather than one tool at a time. `SpawnSubagentTool::new` is the marker: a
 /// registry that has the spawner on top is a session's registry.
 #[test]
 fn only_one_function_composes_a_sessions_tool_registry() {
@@ -4599,8 +4598,8 @@ fn a_reload_on_a_fallback_model_still_refreshes_the_code_mode_snapshot() {
     );
 }
 
-/// The `contrib/find-unwired.py` defect class, closed: written, documented,
-/// green, and never actually registered.
+/// The defect class where a tool is written, documented, green, and never
+/// actually registered.
 #[tokio::test]
 async fn code_mode_registers_when_enabled() {
     let config = Config {
@@ -4766,7 +4765,6 @@ fn tool_names(registry: &ToolRegistry) -> Vec<String> {
 
 /// Chat mode is the web tools and nothing else. `x_search` rides along only
 /// when the active provider is xAI, by key or by sign-in.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn chat_mode_offers_only_the_web_tools_and_x_search_only_on_xai() {
     use crate::llm::registry::ProviderKind;
@@ -4800,7 +4798,6 @@ async fn chat_mode_offers_only_the_web_tools_and_x_search_only_on_xai() {
 
 /// What reaches the provider is what counts: a chat turn's request carries the
 /// web tools and no `execute`, file, edit or subagent tool.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn a_chat_turn_sends_only_the_web_tools() {
     let tmp = TempDir::new();
@@ -4825,7 +4822,6 @@ async fn a_chat_turn_sends_only_the_web_tools() {
 
 /// A call for a tool the turn did not offer is refused, not run: in chat mode
 /// the model was told about the web tools only, so `read_file` must not read.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn a_tool_the_turn_did_not_offer_is_refused() {
     let tmp = TempDir::new();
@@ -4866,7 +4862,6 @@ async fn a_tool_the_turn_did_not_offer_is_refused() {
 
 /// `/mode chat` and back: the project tools are set aside, not lost, and a
 /// `/reload` while chatting keeps the chat cut.
-#[cfg(feature = "tool-web")]
 #[tokio::test]
 async fn switching_to_chat_and_back_restores_the_project_tools() {
     let tmp = TempDir::new();

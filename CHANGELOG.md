@@ -68,6 +68,8 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 ### Removed
 
 - Wizard GUI deletes the Claude logins it saved before, Pi's included, the first time it starts. The logins Claude Code and Pi are using now are not touched. An account that was saved but not in use needs `claude auth login` again.
+- The cargo features and the install profiles are gone: one build has every provider, tool and surface. `WIZARD_PROFILE` is ignored with a warning, `wizard plugin builtins missing` and `profiles` are removed, and a plugin manifest's `profiles` key is read and ignored.
+- The peer mesh is gone: `wizard peers`, the session tee, and quinn, rustls and mdns-sd with them. A `[mesh]` section in `config.toml` is ignored.
 
 ### Fixed
 

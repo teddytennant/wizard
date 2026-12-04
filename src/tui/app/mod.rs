@@ -14,23 +14,17 @@ mod prompts;
 mod recover;
 mod runtime;
 mod session;
-pub mod tee;
 mod term;
 #[cfg(test)]
 mod tests;
 mod transcript;
 
-#[cfg(feature = "acp")]
 pub(crate) use command::git_diff_text;
 pub use picker::{Picker, PickerItem, PickerKind, Selection, StatusLine, Suggestion};
 pub use prompts::{Console, Interview, PlanReview, ProviderPrompt};
 pub use runtime::{TuiExit, run_tui};
-pub use tee::{SessionTee, TeeFactory};
 pub use term::restore_terminal_best_effort;
-pub use transcript::{
-    Found, LOCAL_MARKER, PaneStatus, PeerAddress, PeerOrigin, PeerStream, SubagentPane,
-    TranscriptOrigin, TranscriptView,
-};
+pub use transcript::{Found, PaneStatus, SubagentPane, TranscriptView};
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -610,16 +604,6 @@ pub struct App {
     pub(super) back_to_providers: bool,
     /// A browser sign-in that is waiting; Esc stops it.
     pub(super) sign_in: Option<tokio::task::AbortHandle>,
-    /// This session's events on their way off this machine, when some plugin
-    /// has somewhere to send them.
-    ///
-    /// `None` for a default install, and `None` is the shipped default twice
-    /// over: a build without the mesh has nothing registered to open one, and
-    /// a build with it still answers `None` unless `[mesh] listen` is on,
-    /// because a peer watches this node by dialling it and a tee for a stream
-    /// nobody can open is a socket bound for nothing. A `dyn` rather than the
-    /// plugin's type, see [`tee`] for why core does not name it.
-    pub mesh: Option<Box<dyn SessionTee>>,
 }
 
 impl App {
@@ -789,9 +773,6 @@ impl App {
             remove_armed: None,
             back_to_providers: false,
             sign_in: None,
-            // Joined by `run_tui` once the session has an id to stamp events
-            // with, and only when `[mesh] listen` says a peer could watch.
-            mesh: None,
         };
         app.transcript.set_compact(app.config.ui.compact);
         // A skin or theme that would not load is worth saying out loud (the
@@ -4539,17 +4520,6 @@ impl App {
     pub fn handle_agent_event(&mut self, event: AgentEvent) {
         self.stale = true;
         self.transcript.apply(&event);
-        // The tee: the same value, on its way to the peers watching this node.
-        //
-        // Here rather than in the turn task, because *here* is the one place
-        // every agent event on this surface passes through, a turn's stream, a
-        // session-start hook, a background task reporting in, a subagent run,
-        // and a tee hung off the turn alone would show a watcher a session that
-        // went silent between turns. What crosses is not decided here: see
-        // [`SessionTee::publish`] and whatever implements it.
-        if let Some(mesh) = &self.mesh {
-            mesh.publish(&event);
-        }
         match event {
             // Already folded above; there is nothing else on screen these
             // drive. (`ToolFinished`'s pairing, the orphan row it falls back

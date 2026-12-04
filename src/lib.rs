@@ -157,19 +157,16 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             "xai" => llm::xai_oauth::login(|line: &str| println!("{line}"), paste, false)
                 .await
                 .map(|()| 0),
-            #[cfg(feature = "provider-chatgpt")]
             "chatgpt" => {
                 crate::llm::providers::chatgpt::oauth::login(|line: &str| println!("{line}"), paste)
                     .await
                     .map(|()| 0)
             }
-            #[cfg(feature = "provider-claude-code")]
             "claude" => {
                 tokio::task::spawn_blocking(llm::providers::claude_code::setup::ensure_ready)
                     .await?
                     .map(|_| 0)
             }
-            #[cfg(feature = "provider-cursor")]
             "cursor" => tokio::task::spawn_blocking(llm::providers::cursor::setup::ensure_ready)
                 .await?
                 .map(|_| 0),
@@ -241,7 +238,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
             .map(str::trim)
             .filter(|p| !p.is_empty());
         let args = serde_json::json!({ "branch": branch });
-        return match ext::plugins::run_tool("publish", "tool-publish", args).await {
+        return match ext::plugins::run_tool("publish", args).await {
             Ok(summary) => {
                 println!("{summary}");
                 Ok(0)
@@ -440,35 +437,19 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         }
         C::Skills { cmd } => ext::registry::run_cli(cmd.clone()).await?,
         C::Plugins { cmd } => ext::pi::run_cli(cmd.clone()).await?,
-        C::Peers { args } => peers(args.clone()).await?,
         _ => return Ok(None),
     };
     Ok(Some(code))
 }
 
-// The surfaces a cargo feature can leave out. Each has a stand-in on a build
-// without it that says which feature it needs; the subcommand still parses.
-
-#[cfg(feature = "mcp")]
 async fn mcp_serve(cmd: cli::McpServeCmd) -> Result<i32> {
     ext::mcp::protocol::serve::run(cmd.scripted)
         .await
         .map(|()| 0)
 }
 
-#[cfg(not(feature = "mcp"))]
-async fn mcp_serve(_: cli::McpServeCmd) -> Result<i32> {
-    Err(cli::not_built(
-        "mcp-serve",
-        "mcp",
-        "It serves this Wizard's own tools over stdio to another MCP client — Claude \
-         Code, Cursor, another Wizard.",
-    ))
-}
-
 /// An editor drives Wizard over stdin/stdout, so it must not onboard or open
 /// a TUI. Config defaults on a fresh install, like the window.
-#[cfg(feature = "acp")]
 async fn acp() -> Result<i32> {
     let mut config = config::Config::load()?;
     if let Some(name) = std::env::var(tui::skin::ENV_PROVIDER)
@@ -484,86 +465,16 @@ async fn acp() -> Result<i32> {
     services::acp::run(config).await.map(|()| 0)
 }
 
-#[cfg(not(feature = "acp"))]
-async fn acp() -> Result<i32> {
-    Err(cli::not_built(
-        "acp",
-        "acp",
-        "It is the Agent Client Protocol server: an editor (Zed, Neovim, Emacs) drives \
-         Wizard over stdio and gets the same agent the TUI does.",
-    ))
-}
-
-#[cfg(feature = "gateway")]
 async fn gateway(config: Config) -> Result<i32> {
     services::gateway::run(config).await.map(|()| 0)
 }
 
-/// Names `--gateway`, the flag the user typed.
-#[cfg(not(feature = "gateway"))]
-async fn gateway(_: Config) -> Result<i32> {
-    Err(cli::not_built(
-        "--gateway",
-        "gateway",
-        "It runs a long-lived headless process that turns each inbound chat message into \
-         one autonomous agent turn and sends the reply back.",
-    ))
-}
-
-#[cfg(feature = "gateway")]
 async fn gateway_service(cmd: cli::GatewayCmd) -> Result<i32> {
     services::gateway::run_service(cmd).await
 }
 
-#[cfg(not(feature = "gateway"))]
-async fn gateway_service(_: cli::GatewayCmd) -> Result<i32> {
-    Err(cli::not_built(
-        "gateway",
-        "gateway",
-        "It sets a chat bot up and installs the long-running `wizard --gateway` process \
-         as a systemd user unit or a launchd agent.",
-    ))
-}
-
-#[cfg(feature = "fleet")]
 async fn fleet(cmd: cli::FleetCmd) -> Result<i32> {
     services::fleet::run(cmd).await
-}
-
-#[cfg(not(feature = "fleet"))]
-async fn fleet(_: cli::FleetCmd) -> Result<i32> {
-    Err(cli::not_built(
-        "fleet",
-        "fleet",
-        "It decomposes a mission into independent tasks and runs them as parallel \
-         headless workers, each on its own branch in its own git worktree, then merges \
-         the branches back.",
-    ))
-}
-
-/// Everything after `peers` goes to the mesh, which parses its own tree.
-#[cfg(feature = "mesh")]
-async fn peers(args: Vec<String>) -> Result<i32> {
-    services::mesh::cli::run_args(args).await
-}
-
-#[cfg(not(feature = "mesh"))]
-async fn peers(_: Vec<String>) -> Result<i32> {
-    anyhow::bail!(
-        "this build has no mesh — it was built without the `mesh` feature.\n\
-         \n\
-         The mesh is what `wizard peers` administers: peer identity, the QUIC\n\
-         transport under it, and the trust decisions that let another machine watch\n\
-         a session here. Without it there are no peers to list, nothing to bind, and\n\
-         `[mesh]` in config.toml does nothing.\n\
-         \n\
-         Rebuild with it:\n\
-         \n\
-             cargo install --path . --features mesh\n\
-         \n\
-         It is on by default, so a stock `cargo install --path .` has it. See\n\
-         docs/mesh.md."
-    )
 }
 
 /// `--provider NAME` for this run. `claude` installs and signs in Claude Code
@@ -581,16 +492,11 @@ async fn apply_provider_flag(config: Config, cli: &cli::Cli) -> Result<Config> {
 /// [`tui::skin::ENV_PROVIDER`] and that child applies it here.
 async fn apply_provider_name(mut config: Config, name: String, assume_yes: bool) -> Result<Config> {
     if matches!(name.as_str(), "claude" | "claude-code" | "claudecode") {
-        #[cfg(feature = "provider-claude-code")]
-        {
-            return tokio::task::spawn_blocking(move || {
-                llm::providers::claude_code::setup::select_for_run(&mut config, assume_yes)?;
-                Ok(config)
-            })
-            .await?;
-        }
-        #[cfg(not(feature = "provider-claude-code"))]
-        anyhow::bail!("this build has no Claude Code provider (feature `provider-claude-code`)");
+        return tokio::task::spawn_blocking(move || {
+            llm::providers::claude_code::setup::select_for_run(&mut config, assume_yes)?;
+            Ok(config)
+        })
+        .await?;
     }
     if !config.providers.iter().any(|p| p.name == name) {
         let known: Vec<_> = config.providers.iter().map(|p| p.name.as_str()).collect();

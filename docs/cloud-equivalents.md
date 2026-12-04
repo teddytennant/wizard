@@ -54,7 +54,7 @@ The difference from the cloud: nothing fires while this machine is off, there ar
 
 ## /teleport
 
-A session is one JSONL file under `~/.wizard/sessions/`. `wizard sync` carries config only and the mesh gives a read-only live view, so neither moves one. Teleport wraps the file in a small gzip envelope and carries it over a file, a URL or ssh.
+A session is one JSONL file under `~/.wizard/sessions/`. `wizard sync` carries config only, so it does not move one. Teleport wraps the file in a small gzip envelope and carries it over a file, a URL or ssh.
 
 ```
 /teleport                      what it does and what to set up

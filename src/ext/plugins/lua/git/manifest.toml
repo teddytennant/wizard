@@ -13,8 +13,3 @@ description = "Working tree status and diffs, by shelling out to git"
 # Not `ui` either. A tool's output reaches the transcript by being returned;
 # `wizard.ui.notify` is for a plugin that has something to say outside a call.
 capabilities = ["process"]
-
-# In every profile, including `minimal` and `pi`. `docs/plugins.md` lists
-# "core plus file, shell, git, todo" as what a CI container needs, and this is
-# the git in that sentence.
-profiles = ["minimal", "pi", "server", "default"]

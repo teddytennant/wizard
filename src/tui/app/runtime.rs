@@ -235,27 +235,6 @@ pub async fn run_tui(
     // Register this session so other sessions' /dashboard can see it.
     crate::agent::session_registry::write(&app.session_record());
 
-    // Open this session's tee, if some plugin registered one and it is
-    // configured to listen.
-    //
-    // After the session id, because every event the tee publishes is stamped
-    // with it and a watcher demuxes on it. A failure is a notice rather than a
-    // fatal: the port being taken (another Wizard is already listening, most
-    // likely) is a reason not to be watchable, not a reason not to work. The
-    // wording of both the success and the failure is the plugin's; see
-    // `app::tee`.
-    match super::tee::join(&app.config, &app.session_id).await {
-        Ok(Some(tee)) => {
-            // Said out loud, always, and in the tee's own words: a socket this
-            // process opened because a config file asked it to is exactly the
-            // thing a user should not have to go and check for, and core does
-            // not know what was opened.
-            app.notice(tee.joined_notice());
-            app.mesh = Some(tee);
-        }
-        Ok(None) => {}
-        Err(err) => app.notice(format!("{err:#}")),
-    }
     // `wizard agents` opens straight into the dashboard.
     if matches!(cli.command, Some(crate::cli::Command::Agents { .. })) {
         app.show_dashboard = true;
@@ -621,12 +600,6 @@ pub async fn run_tui(
     // the agent, with no event surfacing (the TUI is going away).
     if let Some(agent) = session.agent_slot.as_ref() {
         agent.fire_session_end(None).await;
-    }
-
-    // Tell the peers watching that the session ended and close the socket,
-    // rather than leaving every watcher's stream to expire at an idle timeout.
-    if let Some(tee) = session.app.mesh.take() {
-        tee.leave().await;
     }
 
     // Drop this session's heartbeat so it leaves the dashboard immediately.

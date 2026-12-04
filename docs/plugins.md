@@ -1,14 +1,12 @@
 # Plugins
 
-Every model backend, MCP, the mesh's session tee, the web tools and the `git`,
-`publish` and `json` tools are kernel plugins. A kernel plugin is either a Rust
-module compiled in behind a cargo feature (`src/llm/providers/`,
-`src/services/`, `src/tools/web.rs`, `src/ext/mcp/protocol/`), or a script (a
-LuaJIT `plugin.lua` or a QuickJS `plugin.js`) bundled in the binary or loaded
-from `~/.wizard/plugins/<name>/`. They register through the same `ctx` API, so
-any one can be left out of a build. `wizard acp`, `fleet`, `gateway`,
-`mcp-serve` and `peers` call their module directly; on a build without it they
-say which feature to add.
+Every model backend, MCP, the web tools and the `git`, `publish` and `json`
+tools are kernel plugins. A kernel plugin is either a Rust module compiled into
+the binary (`src/llm/providers/`, `src/services/`, `src/tools/web.rs`,
+`src/ext/mcp/protocol/`), or a script (a LuaJIT `plugin.lua` or a QuickJS
+`plugin.js`) bundled in the binary or loaded from `~/.wizard/plugins/<name>/`.
+They register through the same `ctx` API. `wizard acp`, `fleet`, `gateway` and
+`mcp-serve` call their module directly.
 
 Unrelated: `wizard plugin pi` installs Pi packages ([pi-plugins.md](pi-plugins.md)),
 and `wizard plugin` manages Claude-format plugins, as `claude plugin` does.
@@ -41,7 +39,7 @@ capabilities = []
 | `description` | no | Shown by `wizard plugin builtins show`. |
 | `capabilities` | no | Grants, from the table below. Default: none. |
 | `optional_deps` | no | Services this plugin will `inject` but can run without. Advisory only. |
-| `profiles` | no | Build profiles the plugin belongs to. Only checked for plugins shipped in the binary. |
+| `profiles` | no | Read and ignored; manifests written for the old build profiles still load. |
 
 Unknown keys and capability names are load errors.
 
@@ -185,83 +183,16 @@ Every subcommand takes `--json`.
 | Command | Shows |
 | --- | --- |
 | `wizard plugin builtins` or `wizard plugin builtins list` | One row per loaded plugin: backend (`rust`, `lua`, `js`), source (`first-party`, `installed`), what it registered, and the plugin directory |
-| `wizard plugin builtins show <name>` | Version, backend, bounds, feature, each capability and what it grants, every tool, command, provider and entrypoint. Exits 1 if the plugin is not in this build |
-| `wizard plugin builtins missing` | Plugin features this build lacks, and the flag that brings each back |
-| `wizard plugin builtins profiles` | The build profiles, the cargo command and `install.sh` setting for each, and which one this binary is |
+| `wizard plugin builtins show <name>` | Version, backend, bounds, each capability and what it grants, every tool, command, provider and entrypoint. Exits 1 if no plugin has that name |
 
-## Profiles
+## One build
 
-A profile is a named feature set. `install.sh` builds one when you set
-`WIZARD_PROFILE`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | WIZARD_PROFILE=minimal bash
-```
-
-Unset or `default` downloads the release binary. Any other profile is built from
-source with `cargo build --release --no-default-features --features <list>`, the
-line `wizard plugin builtins profiles` prints. An unknown name is an error.
-
-| Profile | For | Features |
-| --- | --- | --- |
-| `minimal` | CI containers and second machines: one API key, git | `provider-anthropic`, `provider-openai`, `tool-git` |
-| `pi` | Raspberry Pi and small ARM: a local model, no cloud provider, no JS backend | `provider-llamacpp`, `provider-ollama`, `tool-git` |
-| `server` | headless boxes: every provider and remote surface, no P2P mesh | `default` minus `mesh` |
-| `default` | everyone else; the stock build and every release binary | all of Cargo's `default` list, no flags |
-
-The table is in `src/ext/plugins/profile.rs` and in `install.sh`
-(`profile_features`); a test fails if the two disagree. For any other set, pass
-`--no-default-features --features <list>` to cargo yourself.
-
-## Cargo features
-
-Every feature below is in Cargo's `default` list, and each can be left out.
-
-| Feature | Adds | Links | Not in |
-| --- | --- | --- | --- |
-| `acp` | `wizard acp`, the Agent Client Protocol server ([acp.md](acp.md)) | `agent-client-protocol` | minimal, pi |
-| `fleet` | `wizard fleet` ([fleet.md](fleet.md)) | | minimal, pi |
-| `gateway` | `wizard --gateway` and `wizard gateway <verb>` ([gateway.md](gateway.md)) | | minimal, pi |
-| `provider-anthropic` | `kind = "anthropic"` | | pi |
-| `provider-chatgpt` | `kind = "chatgptoauth"` | | minimal, pi |
-| `provider-claude-code` | `kind = "claudecode"`, through your `claude` binary | | minimal, pi |
-| `provider-cloudflare` | `kind = "cloudflare"` | | minimal, pi |
-| `provider-cursor` | `kind = "cursor"`, through your `cursor-agent` binary | | minimal, pi |
-| `provider-llamacpp` | `kind = "llamacpp"`, the GGUF download and `llama-server` lifecycle behind `/server` | | minimal |
-| `provider-ollama` | `kind = "ollama"` | | minimal |
-| `provider-openai` | `kind = "openai"` and `kind = "openrouter"` | | pi |
-| `provider-xai` | `kind = "xai"` and `kind = "xaioauth"` | | minimal, pi |
-| `mcp` | MCP servers from `~/.wizard/mcp.toml`, and `wizard mcp-serve` ([mcp.md](mcp.md)) | | minimal, pi |
-| `mesh` | the P2P mesh: `wizard peers` and the session tee ([mesh.md](mesh.md)) | `quinn`, `rustls`, `mdns-sd` | minimal, pi, server |
-| `tool-web` | `web_fetch`, `web_search`, `x_search` | | minimal, pi |
-| `tool-git` | the `git` Lua plugin | | |
-| `tool-publish` | the `publish` Lua plugin | | minimal, pi |
-| `plugin-js` | the QuickJS backend, needed for any `plugin.js` | `rquickjs` | minimal, pi |
-| `tool-json` | the `json` JS plugin. Enables `plugin-js` | | minimal, pi |
-
-A build without a feature says so by name: a missing provider `kind`, a
-missing command such as `wizard acp` or `/publish`, and a `plugin.js` without
-`plugin-js` each fail with a message naming the feature. A missing tool is left
-out of what the model is told about.
-
-`contrib/bench-plugins.sh size` builds every profile and prints each binary's
-size against `default`.
-
-## Checking a feature set
-
-`contrib/check-provider-plugins.sh` builds and tests with each `provider-*`
-feature left out in turn, then with none. `contrib/check-tool-plugins.sh` does
-the same for the other features, dropping `plugin-js` and `tool-json`
-together, since one needs the other. Each leg is a near-full rebuild;
-`--build-only` skips the tests. `contrib/check-plugin-work.sh` is the broader
-gate: format, file-size ratchet, clippy, unused dependencies, the full suite,
-and a `--no-default-features` build and test.
+There are no cargo features and no build profiles: every provider, tool and
+surface is in the one binary. `WIZARD_PROFILE` in `install.sh` is ignored with a
+warning.
 
 ## Adding a plugin to the binary
 
 A Rust plugin implements `kernel::Plugin` (`manifest()` and `apply(ctx)`) and
 gets a row in `compiled_in()` in `src/ext/plugins/mod.rs`; a bundled script gets a
-row in `bundled()` in `src/ext/plugins/bundled/mod.rs`. Either needs a feature in
-`Cargo.toml`'s `default` list, a row in `src/ext/plugins/catalogue.rs` (what
-`wizard plugin builtins missing` prints) and a place in the profile tables. Tests fail
-if those disagree with each other or with a manifest's `profiles`.
+row in `bundled()` in `src/ext/plugins/bundled/mod.rs`. Nothing else needs editing.

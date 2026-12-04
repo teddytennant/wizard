@@ -1,5 +1,4 @@
-//! llama.cpp's `llama-server`, as a plugin, behind `--features
-//! provider-llamacpp`.
+//! llama.cpp's `llama-server`.
 //!
 //! The one backend whose process Wizard owns, and therefore the one plugin that
 //! is two things: a chat client ([`LlamaCppProvider`], this file) and a process
@@ -314,12 +313,7 @@ impl LlamaCppPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Local llama.cpp llama-server".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec![
-                    "pi".to_string(),
-                    "server".to_string(),
-                    "default".to_string(),
-                ],
+                ..Default::default()
             },
         }
     }

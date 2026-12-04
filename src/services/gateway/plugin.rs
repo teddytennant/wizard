@@ -6,13 +6,9 @@ use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 
 /// The messaging gateway, as a plugin.
 ///
-/// Behind `--features gateway`, on by default. Leaving it out removes the
-/// Telegram transport, the setup wizard and the service installer: both
-/// `wizard --gateway` and `wizard gateway <verb>` say the build has no gateway, and `[gateway]` in
-/// `config.toml` still parses and round-trips, which is the same promise
-/// `[web]`, `[mesh]` and `[fleet]` make, and for the same reason. A config
-/// file that was valid yesterday does not become invalid because somebody
-/// built without a feature.
+/// Owns the Telegram transport, the setup wizard and the service installer.
+/// `[gateway]` in `config.toml` is parsed by core, so the config file stays
+/// readable by tools that never run the gateway.
 pub struct GatewayPlugin {
     manifest: PluginManifest,
 }
@@ -42,10 +38,7 @@ impl GatewayPlugin {
                     Capability::Model,
                 ],
                 optional_deps: Vec::new(),
-                // `server` above all: a long-lived headless process with no
-                // terminal is the shape of machine this is for. Out of `pi` and
-                // `minimal`, where there is nobody to have set a bot up.
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

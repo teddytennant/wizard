@@ -354,9 +354,8 @@ fn flatten(description: &str) -> String {
     // session. A page that talks the model into saving one memory gets
     // persistence, which is the reason to be strict here and not in a renderer.
     //
-    // `crate::platform::text`'s predicate, which the mesh's sanitiser and the web
-    // plugin's `defang` also use, so there is one audited answer to "what is
-    // invisible" rather than three that drift.
+    // `crate::platform::text`'s predicate, which the web plugin's `defang` also
+    // uses, so there is one audited answer to "what is invisible".
     description
         .chars()
         .filter(|ch| !crate::platform::text::is_invisible(*ch))

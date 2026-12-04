@@ -21,18 +21,14 @@
 //!
 //! # As a plugin
 //!
-//! Behind `--features fleet`, on by default. Core parses `wizard fleet` (the
-//! `clap` variants are [`FleetCmd`] in [`crate::cli`], and they keep parsing
-//! on a build without this plugin) and calls [`run`].
+//! Core parses `wizard fleet` (the `clap` variants are [`FleetCmd`] in
+//! [`crate::cli`]) and calls [`run`].
 //!
 //! Nothing in core reaches in here. What it leans on going the other way is
 //! all core and stays there: [`crate::platform::git`] for worktree and ref
 //! plumbing, [`crate::platform::progress::fleet_bars`] for the per-slot spinners, and
 //! `[fleet]` in `config.toml` ([`crate::config::FleetConfig`]) for the
-//! watchdog budget and the synthesis switch. That last one follows `[web]`:
-//! a config section is a promise about what this process does, and a build
-//! without the plugin still parses and round-trips it rather than rejecting
-//! somebody's file for naming a section it cannot run.
+//! watchdog budget and the synthesis switch.
 
 mod plugin;
 

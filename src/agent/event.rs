@@ -354,17 +354,12 @@ impl AgentEvent {
     /// Whether this asks the receiving machine to *do* something, as opposed to
     /// reporting what the sending machine already did.
     ///
-    /// The distinction only matters once an event can arrive from somewhere
-    /// else. A report is a thing to render; a request is a thing to obey, and
-    /// obeying one that came off a socket is letting a peer drive this
-    /// machine's menu. The mesh's `PeerTurn` refuses to carry
-    /// anything that answers `true` here.
+    /// A report is a thing to render; a request is a thing to obey, and
+    /// obeying one that came off a socket or a replayed recording would let it
+    /// drive this machine's menu.
     ///
-    /// **The match is exhaustive on purpose, with no wildcard arm.** The rule
-    /// this replaces lived in the mesh as a one-entry negative match on the
-    /// serde tag, which meant a variant added later crossed to peers by
-    /// default and the person adding it was never asked. Here, adding a variant
-    /// does not compile until somebody decides which half it is in.
+    /// **The match is exhaustive on purpose, with no wildcard arm.** Adding a
+    /// variant does not compile until somebody decides which half it is in.
     ///
     /// [`Self::PlanReady`] and [`Self::Interview`] are reports, not requests,
     /// even though a local surface answers them: the *question* is a fact about
@@ -658,9 +653,7 @@ type ConsoleSlot = (Arc<AtomicBool>, mpsc::Sender<ConsoleInput>);
 ///
 /// Serializes as its number, for the same reason and with the same consequence
 /// as [`PlanGate`]: a console is a live child process in the process that
-/// spawned it, and a peer or a replayed recording holding the number can claim
-/// nothing. `crate::services::mesh::turn` voids it to ticket 0 on the way out, so
-/// watching a peer's session never becomes typing into a peer's shell.
+/// spawned it, and a replayed recording holding the number can claim nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConsoleGate(u64);
 

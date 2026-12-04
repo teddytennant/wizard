@@ -451,7 +451,7 @@ impl CommandSurface for AcpSurface<'_> {
 
     async fn publish(&mut self, branch: Option<String>) {
         let args = serde_json::json!({ "branch": branch });
-        match crate::ext::plugins::run_tool("publish", "tool-publish", args).await {
+        match crate::ext::plugins::run_tool("publish", args).await {
             Ok(summary) | Err(summary) => self.say(summary),
         }
     }

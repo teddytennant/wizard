@@ -15,20 +15,10 @@
 //! one binds itself through [`host::bind`].
 
 #[cfg(test)]
-#[cfg(any(feature = "tool-git", feature = "tool-publish"))]
 mod bench;
 pub mod bundled;
-// Three ungated modules, and none of them is a plugin. `catalogue` is the one
-// table naming every plugin *feature*, including the ones a build left out,
-// which is the half `compiled_in` below cannot describe; `profile` is the named
-// sets over it; `inventory` is `wizard builtins`, which renders both against the
-// running kernel. They live here rather than in core proper so that a plugin
-// added to `compiled_in` and missing from the catalogue is one directory
-// listing apart, and `catalogue`'s tests turn that into a failure.
-pub mod catalogue;
 pub mod host;
 pub mod inventory;
-pub mod profile;
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -40,65 +30,28 @@ use serde_json::Value;
 use crate::ext::kernel::{Kernel, KernelOptions, Plugin, PluginSource};
 use crate::tools::registry::ToolRegistry;
 
-/// Every Rust plugin this build ships, in load order.
-///
-/// Each line is one cargo feature. Providers register their `kind`, `tool-web`
-/// three tools, `mesh` the session tee factory, `mcp` the connector every
-/// surface's `McpManager` dials through, and `llamacpp` the local server. The
-/// command-line surfaces (`wizard acp`, `fleet`, `gateway`, `mcp-serve`,
-/// `peers`) are called directly from [`crate::run`]; their plugins only carry a
-/// manifest for `wizard builtins`.
-//
-// Built by pushing rather than as a `vec![]` literal because every line is
-// `#[cfg]`-gated, and an attribute on an element of a vec literal is not
-// stable Rust. Both lints below are consequences of that shape and of the
-// empty build being legal, which is the whole point of the file.
-#[allow(unused_mut, clippy::vec_init_then_push)]
+/// Every Rust plugin this build ships, in load order. Providers register their
+/// `kind`, `web` three tools, `mcp` the connector every surface's `McpManager`
+/// dials through, and `llamacpp` the local server. The command-line surfaces
+/// (`wizard acp`, `fleet`, `gateway`, `mcp-serve`) are called directly from
+/// [`crate::run`]; their plugins only carry a manifest for `wizard builtins`.
 fn compiled_in() -> Vec<Arc<dyn Plugin>> {
-    let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();
-    #[cfg(feature = "acp")]
-    plugins.push(Arc::new(crate::services::acp::AcpPlugin::new()));
-    #[cfg(feature = "provider-anthropic")]
-    plugins.push(Arc::new(
-        crate::llm::providers::anthropic::AnthropicPlugin::new(),
-    ));
-    #[cfg(feature = "provider-chatgpt")]
-    plugins.push(Arc::new(
-        crate::llm::providers::chatgpt::ChatGptPlugin::new(),
-    ));
-    #[cfg(feature = "provider-claude-code")]
-    plugins.push(Arc::new(
-        crate::llm::providers::claude_code::ClaudeCodePlugin::new(),
-    ));
-    #[cfg(feature = "provider-cloudflare")]
-    plugins.push(Arc::new(
-        crate::llm::providers::cloudflare::CloudflarePlugin::new(),
-    ));
-    #[cfg(feature = "provider-cursor")]
-    plugins.push(Arc::new(crate::llm::providers::cursor::CursorPlugin::new()));
-    #[cfg(feature = "fleet")]
-    plugins.push(Arc::new(crate::services::fleet::FleetPlugin::new()));
-    #[cfg(feature = "gateway")]
-    plugins.push(Arc::new(
-        crate::services::gateway::plugin::GatewayPlugin::new(),
-    ));
-    #[cfg(feature = "provider-llamacpp")]
-    plugins.push(Arc::new(
-        crate::llm::providers::llamacpp::LlamaCppPlugin::new(),
-    ));
-    #[cfg(feature = "mcp")]
-    plugins.push(Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()));
-    #[cfg(feature = "provider-ollama")]
-    plugins.push(Arc::new(crate::llm::providers::ollama::OllamaPlugin::new()));
-    #[cfg(feature = "provider-openai")]
-    plugins.push(Arc::new(crate::llm::providers::openai::OpenAiPlugin::new()));
-    #[cfg(feature = "provider-xai")]
-    plugins.push(Arc::new(crate::llm::providers::xai::XaiPlugin::new()));
-    #[cfg(feature = "tool-web")]
-    plugins.push(Arc::new(crate::tools::web::WebPlugin::new()));
-    #[cfg(feature = "mesh")]
-    plugins.push(Arc::new(crate::services::mesh::MeshPlugin::new()));
-    plugins
+    vec![
+        Arc::new(crate::services::acp::AcpPlugin::new()),
+        Arc::new(crate::llm::providers::anthropic::AnthropicPlugin::new()),
+        Arc::new(crate::llm::providers::chatgpt::ChatGptPlugin::new()),
+        Arc::new(crate::llm::providers::claude_code::ClaudeCodePlugin::new()),
+        Arc::new(crate::llm::providers::cloudflare::CloudflarePlugin::new()),
+        Arc::new(crate::llm::providers::cursor::CursorPlugin::new()),
+        Arc::new(crate::services::fleet::FleetPlugin::new()),
+        Arc::new(crate::services::gateway::plugin::GatewayPlugin::new()),
+        Arc::new(crate::llm::providers::llamacpp::LlamaCppPlugin::new()),
+        Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()),
+        Arc::new(crate::llm::providers::ollama::OllamaPlugin::new()),
+        Arc::new(crate::llm::providers::openai::OpenAiPlugin::new()),
+        Arc::new(crate::llm::providers::xai::XaiPlugin::new()),
+        Arc::new(crate::tools::web::WebPlugin::new()),
+    ]
 }
 
 static KERNEL: OnceLock<Kernel> = OnceLock::new();
@@ -261,42 +214,13 @@ async fn load_user_plugins(kernel: &Kernel) {
             }
             kernel.load_lua(&dir, PluginSource::Registry).await
         } else {
-            load_user_js(kernel, &dir).await
+            kernel.load_js(&dir, PluginSource::Registry).await
         };
         match loaded {
             Ok(id) => tracing::info!("plugin '{id}' loaded from {}", dir.display()),
             Err(err) => tracing::warn!("plugin at {} did not load: {err:#}", dir.display()),
         }
     }
-}
-
-/// A `plugin.js` on a build that has the JavaScript backend.
-///
-/// The absent half is a named sentence rather than a silent skip, because a
-/// user who installed a JS plugin and got nothing has no way to discover why
-/// this is the "degrade in presence, never in behaviour" rule applied to a
-/// backend rather than to a plugin.
-#[cfg(feature = "plugin-js")]
-async fn load_user_js(
-    kernel: &Kernel,
-    dir: &Path,
-) -> Result<crate::ext::kernel::PluginId, crate::ext::kernel::KernelError> {
-    kernel.load_js(dir, PluginSource::Registry).await
-}
-
-#[cfg(not(feature = "plugin-js"))]
-async fn load_user_js(
-    _kernel: &Kernel,
-    dir: &Path,
-) -> Result<crate::ext::kernel::PluginId, crate::ext::kernel::KernelError> {
-    Err(crate::ext::kernel::KernelError::Apply {
-        plugin: dir.display().to_string(),
-        source: anyhow::anyhow!(
-            "this build has no JavaScript plugin backend — it was compiled without the \
-             `plugin-js` feature. Rebuild with `cargo build --release --features plugin-js`, \
-             or install a stock release binary, which has it: `plugin-js` is on by default."
-        ),
-    })
 }
 
 /// Copy every plugin-registered tool into `registry`, and say how many went.
@@ -308,40 +232,21 @@ pub fn install_tools_into(registry: &mut ToolRegistry) -> usize {
     kernel().install_tools_into(registry)
 }
 
-/// Run a plugin-registered tool by name, for a surface that is not an agent.
-///
-/// The fourth degrade path, and the reason it is new: `publish` is a tool
-/// *and* a command's body. `docs/plugins.md` has three rules for what an
-/// absent plugin looks like, a provider degrades to a named error because a
-/// `kind` is a string a user typed, a tool degrades to being **absent from the
-/// roster** because the roster is what the model is told it can call, and a
-/// surface degrades to a sentence because its `clap` variant is in core and
-/// keeps parsing. A tool that a slash command also invokes needs the second
-/// rule for the model and the third for the human: the model must not be told
-/// about a `publish` that cannot run, and `/publish` must not silently do
-/// nothing.
-///
-/// `feature` is carried the way [`crate::cli::not_built`] carries it: at the call site,
-/// because the caller is the one place that knows which flag would bring the
-/// thing back and core must not hold a table mapping tool names to features.
+/// Run a plugin-registered tool by name, for a surface that is not an agent
+/// (`publish` is a tool and also the body of `/publish`).
 ///
 /// The context is the kernel's project root rather than the caller's cwd, and
 /// deliberately: it is the same directory [`host::WizardHost`] gives a host
 /// call with no agent bound, so a tool invoked from a command and the same
 /// tool invoked from a plugin see one answer to "where am I".
 ///
-/// `Err` is either the tool's own bad news, already worded by the tool, so a
-/// caller prints it rather than wrapping it, or the sentence naming the
-/// feature.
-pub async fn run_tool(name: &str, feature: &str, args: Value) -> Result<String, String> {
+/// `Err` is the tool's own bad news, already worded by the tool, so a caller
+/// prints it rather than wrapping it.
+pub async fn run_tool(name: &str, args: Value) -> Result<String, String> {
     bundled::ensure().await;
     let kernel = kernel();
     let Some(tool) = kernel.tool(name) else {
-        return Err(format!(
-            "the `{name}` tool is not in this build — it was compiled without the `{feature}` \
-             feature. Rebuild with `cargo build --release --features {feature}`, or install a \
-             stock release binary, which has it: `{feature}` is on by default."
-        ));
+        return Err(format!("the `{name}` tool is not loaded"));
     };
     let ctx = crate::tools::ToolContext::new(kernel.project_root());
     match tool.execute(args, &ctx).await {
@@ -416,130 +321,54 @@ mod tests {
         }
     }
 
-    /// Every provider kind this build ships is present *because a plugin
-    /// registered it*, and every kind it does not ship is absent with an error
-    /// that says so.
+    /// Every provider kind is present because a plugin registered it, and the
+    /// kernel holds nothing that no row here accounts for.
     ///
-    /// The table is the feature list, so this is one assertion per row and the
-    /// `#[cfg]` on each row is the whole of the "delete any one plugin" rule:
-    /// with the feature on, the kernel holds the name and a config can select
-    /// the kind; with it off, `installed` answers `None` and [`registry::unknown`]
-    /// names the kind and lists what is left. `contrib/check-plugin-work.sh`
-    /// builds both sides.
+    /// Written out rather than derived from [`compiled_in`], so a plugin that
+    /// quietly stopped registering one of its kinds still fails.
     #[test]
-    fn a_kind_is_installed_exactly_when_its_plugin_is_compiled_in() {
-        /// `(cargo feature is on, plugin name, kinds it registers)`.
-        ///
-        /// Written out rather than derived from [`compiled_in`] on purpose: a
-        /// plugin that quietly stopped registering one of its two kinds would
-        /// still be in `compiled_in`, and a test generated from the thing it is
-        /// testing cannot see that.
-        const EXPECTED: &[(bool, &str, &[ProviderKind])] = &[
-            (
-                cfg!(feature = "provider-anthropic"),
-                "anthropic",
-                &[ProviderKind::ANTHROPIC],
-            ),
-            (
-                cfg!(feature = "provider-chatgpt"),
-                "chatgpt",
-                &[ProviderKind::CHATGPT_OAUTH],
-            ),
-            (
-                cfg!(feature = "provider-claude-code"),
-                "claude-code",
-                &[ProviderKind::CLAUDE_CODE],
-            ),
-            (
-                cfg!(feature = "provider-cloudflare"),
-                "cloudflare",
-                &[ProviderKind::CLOUDFLARE],
-            ),
-            (
-                cfg!(feature = "provider-cursor"),
-                "cursor",
-                &[ProviderKind::CURSOR],
-            ),
-            (
-                cfg!(feature = "provider-llamacpp"),
-                "llamacpp",
-                &[ProviderKind::LLAMACPP],
-            ),
-            (
-                cfg!(feature = "provider-ollama"),
-                "ollama",
-                &[ProviderKind::OLLAMA],
-            ),
-            (
-                cfg!(feature = "provider-openai"),
-                "openai",
-                &[ProviderKind::OPENAI, ProviderKind::OPENROUTER],
-            ),
-            (
-                cfg!(feature = "provider-xai"),
-                "xai",
-                &[ProviderKind::XAI, ProviderKind::XAI_OAUTH],
-            ),
+    fn every_provider_kind_comes_from_a_plugin() {
+        const EXPECTED: &[(&str, &[ProviderKind])] = &[
+            ("anthropic", &[ProviderKind::ANTHROPIC]),
+            ("chatgpt", &[ProviderKind::CHATGPT_OAUTH]),
+            ("claude-code", &[ProviderKind::CLAUDE_CODE]),
+            ("cloudflare", &[ProviderKind::CLOUDFLARE]),
+            ("cursor", &[ProviderKind::CURSOR]),
+            ("llamacpp", &[ProviderKind::LLAMACPP]),
+            ("ollama", &[ProviderKind::OLLAMA]),
+            ("openai", &[ProviderKind::OPENAI, ProviderKind::OPENROUTER]),
+            ("xai", &[ProviderKind::XAI, ProviderKind::XAI_OAUTH]),
         ];
 
-        let kernel = kernel();
-        let loaded = kernel.provider_names();
-        for (compiled_in, name, kinds) in EXPECTED {
+        let loaded = kernel().provider_names();
+        for (name, kinds) in EXPECTED {
             for kind in *kinds {
-                if *compiled_in {
-                    assert!(
-                        loaded.iter().any(|n| n == kind.as_str()),
-                        "the kernel should hold the kind plugin '{name}' registered: {kind}"
-                    );
-                    let descriptor =
-                        registry::installed(kind).expect("a config can select an installed kind");
-                    assert_eq!(descriptor.kind(), kind);
-                    assert!(!descriptor.display_name().is_empty(), "{kind}");
-                } else {
-                    assert!(
-                        registry::installed(kind).is_none(),
-                        "kind '{kind}' is installed on a build without plugin '{name}'"
-                    );
-                    let message = registry::unknown(kind).to_string();
-                    assert!(message.contains(kind.as_str()), "{message}");
-                }
+                assert!(
+                    loaded.iter().any(|n| n == kind.as_str()),
+                    "the kernel should hold the kind plugin '{name}' registered: {kind}"
+                );
+                let descriptor =
+                    registry::installed(kind).expect("a config can select an installed kind");
+                assert_eq!(descriptor.kind(), kind);
+                assert!(!descriptor.display_name().is_empty(), "{kind}");
             }
         }
-
-        // Nothing reached the process kernel that no row above accounts for.
-        // This is what would catch a provider coming back through some path
-        // other than a plugin, the `builtin.rs` table, for instance, whose
-        // deletion this test is the receipt for.
-        //
-        // Swept over the *kernel's* slot rather than `registry::kinds()`
-        // because the process registry is shared with every other test in the
-        // binary, and the kernel tests that exercise `Ctx::provider` leave
-        // their own kinds in it. The kernel singleton is written only by
-        // `compiled_in`, so it is the order-independent half of the pair.
+        // Swept over the kernel's slot rather than `registry::kinds()`: the
+        // process registry is shared with every other test in the binary.
         for name in &loaded {
             assert!(
                 EXPECTED
                     .iter()
-                    .any(|(on, _, kinds)| *on && kinds.iter().any(|k| k.as_str() == name)),
-                "kind '{name}' is in the process kernel but no compiled-in plugin claims it"
+                    .any(|(_, kinds)| kinds.iter().any(|k| k.as_str() == name)),
+                "kind '{name}' is in the process kernel but no plugin claims it"
             );
         }
     }
 
-    /// A stock build answers to all nine provider kinds ever written into a
-    /// `config.toml`, checked against literal strings so a kind cannot change
-    /// spelling. Skipped on builds that leave a provider out.
+    /// The nine kinds ever written into a `config.toml`, as literal strings so
+    /// a kind cannot change spelling.
     #[test]
-    #[cfg(all(
-        feature = "provider-anthropic",
-        feature = "provider-chatgpt",
-        feature = "provider-cloudflare",
-        feature = "provider-llamacpp",
-        feature = "provider-ollama",
-        feature = "provider-openai",
-        feature = "provider-xai",
-    ))]
-    fn a_stock_build_still_answers_to_all_nine_shipped_kinds() {
+    fn the_shipped_kinds_keep_their_spelling() {
         let installed = registry::kinds();
         for id in [
             "anthropic",
@@ -556,159 +385,62 @@ mod tests {
             assert!(installed.contains(&kind), "{id} is not installed");
             let descriptor = registry::installed(&kind).expect("installed");
             assert_eq!(descriptor.kind().as_str(), id);
-            assert!(!descriptor.display_name().is_empty(), "{id}");
         }
     }
 
-    /// The tool half of "delete any one plugin", asserted in both directions.
-    ///
-    /// A provider that is absent still has a `kind` string a user can type, so
-    /// [`registry::unknown`] is its degrade path. A tool has no equivalent: an
-    /// absent tool must be **absent from the roster**, because the roster is
-    /// what the model is told it can call. Advertising a tool that cannot run
-    /// costs a turn to discover, in the middle of somebody's work, and there is
-    /// no error message that makes that acceptable.
-    ///
-    /// So this asserts the kernel's slot rather than a message, and the row is
-    /// written out rather than derived from [`compiled_in`] for the reason the
-    /// provider table gives: a plugin that quietly stopped registering one of
-    /// its three tools would still be in `compiled_in`.
+    /// Plugin tools reach the registry every agent-bearing surface composes
+    /// from, and nothing sits in the kernel's tool slot that no row accounts for.
     #[tokio::test]
-    async fn a_tool_is_registered_exactly_when_its_plugin_is_compiled_in() {
-        /// `(cargo feature is on, plugin name, tools it registers)`.
-        ///
-        /// `web` is Rust, `git` and `publish` are Lua, `json` is JavaScript,
-        /// and the rows are the same rows: the kernel does not distinguish
-        /// them, which is the claim `docs/plugins.md` opens with.
-        const EXPECTED: &[(bool, &str, &[&str])] = &[
-            (
-                cfg!(feature = "tool-web"),
-                "web",
-                &["web_fetch", "web_search", "x_search"],
-            ),
-            (
-                cfg!(feature = "tool-git"),
-                "git",
-                &["git_status", "git_diff"],
-            ),
-            (cfg!(feature = "tool-publish"), "publish", &["publish"]),
-            (cfg!(feature = "tool-json"), "json", &["json_query"]),
+    async fn plugin_tools_reach_the_agents_registry() {
+        const EXPECTED: &[(&str, &[&str])] = &[
+            ("web", &["web_fetch", "web_search", "x_search"]),
+            ("git", &["git_status", "git_diff"]),
+            ("publish", &["publish"]),
+            ("json", &["json_query"]),
         ];
 
-        // The Lua half does not load with the kernel, see `bundled`, so a
-        // test that asserts what the process kernel holds has to ask for it.
+        // The script plugins load outside the kernel, see `bundled`.
         bundled::ensure().await;
-        let kernel = kernel();
-        let registered = kernel.tool_names();
-        for (compiled_in, name, tools) in EXPECTED {
+        let registered = kernel().tool_names();
+        for (name, tools) in EXPECTED {
             for tool in *tools {
-                assert_eq!(
+                assert!(
                     registered.iter().any(|n| n == tool),
-                    *compiled_in,
                     "tool '{tool}' from plugin '{name}'"
                 );
             }
         }
-
-        // And nothing reached the kernel's tool slot that no row accounts for.
-        // The kernel tests register their own tools into their own kernels, so
-        // this reads the process one, which only `compiled_in` writes.
         for name in &registered {
             assert!(
                 EXPECTED
                     .iter()
-                    .any(|(on, _, tools)| *on && tools.contains(&name.as_str())),
-                "tool '{name}' is in the process kernel but no compiled-in plugin claims it"
+                    .any(|(_, tools)| tools.contains(&name.as_str())),
+                "tool '{name}' is in the process kernel but no plugin claims it"
             );
         }
-    }
 
-    /// The half that matters to the model: a plugin tool reaches the registry
-    /// every agent-bearing surface composes from, and an absent one leaves no
-    /// trace in it.
-    ///
-    /// [`install_tools_into`] is the only bridge, and `build_tool_registry`
-    /// and `mcp serve` are its only callers, so asserting it here covers both
-    /// without standing up an agent.
-    #[tokio::test]
-    async fn plugin_tools_reach_the_agents_registry_and_only_when_compiled_in() {
-        bundled::ensure().await;
         let mut registry = ToolRegistry::with_native_tools();
         let native = registry.len();
         let installed = install_tools_into(&mut registry);
         assert_eq!(registry.len(), native + installed);
-
         let advertised: Vec<String> = registry
             .specs()
             .into_iter()
             .map(|spec| spec.function.name)
             .collect();
         for tool in ["web_fetch", "web_search", "x_search"] {
-            assert_eq!(
-                advertised.iter().any(|name| name == tool),
-                cfg!(feature = "tool-web"),
-                "{tool} in the advertised roster"
-            );
+            assert!(advertised.iter().any(|name| name == tool), "{tool}");
         }
     }
 
-    /// The mesh's session tee is present exactly when its feature is.
-    ///
-    /// It reads the *process* kernel rather than a fresh one, because what is
-    /// under test is what this binary actually booted.
+    /// An MCP tool reaches the model through the manager a surface holds,
+    /// never through the kernel's tool slot: what is on the far end of
+    /// `mcp.toml` is chosen per machine and per session.
     #[test]
-    fn the_mesh_tee_is_present_exactly_when_its_plugin_is() {
+    fn the_mcp_client_is_present_and_registers_no_tools() {
         let kernel = kernel();
-        let has_mesh = cfg!(feature = "mesh");
-        assert_eq!(
-            kernel.loaded().iter().any(|id| id.as_str() == "mesh"),
-            has_mesh,
-            "the plugin itself"
-        );
-        assert_eq!(
-            kernel
-                .services()
-                .inject_as::<crate::tui::app::TeeFactory>(crate::tui::app::tee::SESSION_TEE)
-                .is_some(),
-            has_mesh,
-            "the session tee"
-        );
-
-        // And nothing else: the mesh is administered from the CLI and teed
-        // from the surface, never called by the model. A `mesh_*` tool would
-        // be a model deciding who may watch this session, which is a trust
-        // decision and therefore a person's.
-        for name in kernel.tool_names() {
-            assert!(!name.starts_with("mesh"), "{name}");
-            assert!(!name.starts_with("peer"), "{name}");
-        }
-        for name in kernel.command_names() {
-            assert!(!name.starts_with("mesh"), "{name}");
-            assert!(!name.starts_with("peer"), "{name}");
-        }
-    }
-
-    /// The MCP client is present exactly when its feature is.
-    #[test]
-    fn the_mcp_client_is_present_exactly_when_its_plugin_is() {
-        let kernel = kernel();
-        let has_mcp = cfg!(feature = "mcp");
-        assert_eq!(
-            kernel.loaded().iter().any(|id| id.as_str() == "mcp"),
-            has_mcp,
-            "the plugin itself"
-        );
-        assert_eq!(
-            crate::ext::mcp::installed().is_some(),
-            has_mcp,
-            "the client `mcp.toml` is dialed through"
-        );
-
-        // And nothing else. An MCP tool reaches the model through the
-        // manager a surface holds, never through the kernel's tool slot: what
-        // is on the far end of `mcp.toml` is chosen per machine and per
-        // session, so a tool registered at load would be one this process
-        // cannot have checked is still there.
+        assert!(kernel.loaded().iter().any(|id| id.as_str() == "mcp"));
+        assert!(crate::ext::mcp::installed().is_some());
         for name in kernel.tool_names() {
             assert!(!name.starts_with("mcp"), "{name}");
         }
@@ -731,27 +463,22 @@ mod tests {
         }
     }
 
-    /// The flag and the thing behind it ship together.
-    ///
     /// `manages_local_server` is a claim on a descriptor and
-    /// [`crate::llm::server::LOCAL_SERVER`] is the code that makes it true, and they
-    /// are two registrations that one plugin happens to make in one `apply`.
-    /// A build where the first was present and the second was not would be a
-    /// `/server start` that reported no spawner while the whole spawner sat in
-    /// the binary, which is exactly what a build with the feature *off* looks
-    /// like, and therefore exactly the failure that would ship unnoticed.
+    /// [`crate::llm::server::LOCAL_SERVER`] is the code that makes it true;
+    /// one plugin registers both in one `apply`.
     #[test]
     fn the_local_server_seam_ships_with_the_descriptor_that_claims_it() {
-        let kernel = kernel();
         let claimed = registry::kinds()
             .into_iter()
             .filter_map(|kind| registry::installed(&kind))
             .any(|descriptor| descriptor.manages_local_server());
-        let registered = kernel
+        let registered = kernel()
             .services()
             .inject_as::<crate::llm::server::LocalServerHandle>(crate::llm::server::LOCAL_SERVER)
             .is_some();
-        assert_eq!(claimed, registered, "one without the other");
-        assert_eq!(registered, cfg!(feature = "provider-llamacpp"));
+        assert!(
+            claimed && registered,
+            "claimed {claimed}, registered {registered}"
+        );
     }
 }

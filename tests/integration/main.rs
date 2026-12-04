@@ -11,15 +11,9 @@
 //! directly under `tests/` still works and still gets its own target, so
 //! reach for that only when a test genuinely needs its own process; nothing
 //! here does, since the ones that shell out spawn a child anyway.
-//!
-//! The `cfg` gates were `#![cfg(...)]` at the top of their own files. A module
-//! cannot gate itself out of its parent, so they sit on the `mod` lines now
-//! and mean exactly what they meant before: the file compiles to nothing
-//! without those features.
 
-#[cfg(all(feature = "provider-ollama", feature = "acp"))]
 mod acp;
-#[cfg(all(target_os = "linux", feature = "provider-claude-code"))]
+#[cfg(target_os = "linux")]
 mod claude_children;
 mod claude_settings;
 mod claude_subcommands;
@@ -29,8 +23,6 @@ mod headless_shapes;
 mod layers;
 #[cfg(target_os = "linux")]
 mod long_runs;
-#[cfg(feature = "mesh")]
-mod mesh_quic;
 mod print_streams;
 mod recorded_provider;
 #[cfg(target_os = "linux")]

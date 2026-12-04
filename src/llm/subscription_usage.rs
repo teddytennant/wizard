@@ -152,34 +152,16 @@ async fn optional(
     if wanted { ask.await } else { None }
 }
 
-#[cfg(feature = "provider-chatgpt")]
 async fn chatgpt() -> Option<Subscription> {
     crate::llm::providers::chatgpt::limits::subscription().await
 }
 
-#[cfg(not(feature = "provider-chatgpt"))]
-async fn chatgpt() -> Option<Subscription> {
-    None
-}
-
-#[cfg(feature = "provider-claude-code")]
 async fn claude() -> Option<Subscription> {
     crate::llm::providers::claude_code::limits::subscription().await
 }
 
-#[cfg(not(feature = "provider-claude-code"))]
-async fn claude() -> Option<Subscription> {
-    None
-}
-
-#[cfg(feature = "provider-cursor")]
 async fn cursor() -> Option<Subscription> {
     crate::llm::providers::cursor::limits::subscription().await
-}
-
-#[cfg(not(feature = "provider-cursor"))]
-async fn cursor() -> Option<Subscription> {
-    None
 }
 
 /// `wizard usage --subscriptions [--json]`. Exits 0 whatever the accounts

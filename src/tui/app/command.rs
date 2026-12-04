@@ -1169,16 +1169,13 @@ impl CommandContext<'_> {
     /// Fork Wizard to the user's GitHub and surface the one-liner install
     /// command. Runs in a background task so the TUI stays responsive.
     ///
-    /// The body is a plugin (`--features tool-publish`), so this is a lookup
-    /// and a notice: both arms of the `Result` are already worded, the plugin
-    /// writes its own failures, and a build without it answers with the
-    /// sentence naming the feature.
+    /// The body is a plugin, so this is a lookup and a notice: both arms of
+    /// the `Result` are already worded and the plugin writes its own failures.
     fn start_publish(&mut self, branch: Option<String>) {
         let notify = self.events.sender();
         tokio::spawn(async move {
             let args = serde_json::json!({ "branch": branch });
-            let message = match crate::ext::plugins::run_tool("publish", "tool-publish", args).await
-            {
+            let message = match crate::ext::plugins::run_tool("publish", args).await {
                 Ok(summary) => summary,
                 Err(message) => message,
             };

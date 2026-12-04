@@ -36,7 +36,7 @@
 //! - [`service`]: supervising a long-running surface in the background (a
 //!   systemd **user** unit on Linux, a launchd LaunchAgent on macOS; a refusal
 //!   naming `termux-services` or the host's own supervisor everywhere else).
-//!   The gateway, the scheduler and eventually the mesh listener all want the
+//!   The gateway and the scheduler both want the
 //!   same thing, and a unit file pasted into a doc for the reader to edit is
 //!   how they each got it slightly wrong.
 //!
@@ -65,7 +65,7 @@
 //! The rule above is the goal, not yet a description of the tree. Fourteen
 //! files still reach for `std::os::unix` directly: `git`, `server`,
 //! `local_setup`, `schedule`, `instructions`, `tools/lua`, `gui/ws`,
-//! `gui/server`, `gateway/telegram`, `mesh/node`, `llm/xai_oauth`,
+//! `gui/server`, `gateway/telegram`, `llm/xai_oauth`,
 //! `plugins/chatgpt/oauth`, `agent/mod` and `app/mod`. Every one of them has a
 //! home here now, and the conversions are mechanical:
 //!

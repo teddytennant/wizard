@@ -571,20 +571,6 @@ pub enum Command {
         list: bool,
     },
 
-    // Everything after `peers` crosses unparsed: the mesh parses its own tree,
-    // because `trust` takes the peer store's own three-state `ValueEnum`.
-    // `disable_help_flag` hands `--help` to the mesh too; without it clap would
-    // print a usage line naming none of the eight subcommands.
-    #[command(about = PEERS_ABOUT, disable_help_flag = true)]
-    Peers {
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARGS"
-        )]
-        args: Vec<String>,
-    },
-
     /// Same as `wizard plugin builtins`: the plugin set this binary was built
     /// with.
     ///
@@ -823,22 +809,6 @@ pub enum PluginCmd {
         /// The plugin's name, as `wizard builtins list` prints it.
         name: String,
         /// Emit JSON instead of a report.
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Plugin features this build does not have, and the flag that brings each
-    /// one back.
-    Missing {
-        /// Emit JSON instead of a listing.
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// The named build profiles, what each is for, and which one this binary
-    /// is.
-    Profiles {
-        /// Emit JSON instead of a listing.
         #[arg(long)]
         json: bool,
     },
@@ -1199,53 +1169,6 @@ pub enum ScheduleCmd {
 /* Help, built from what this build actually has                          */
 /* ---------------------------------------------------------------------- */
 
-/// What `wizard --help` and `wizard peers --help` say the mesh's subcommand is.
-pub const PEERS_ABOUT: &str = "Mesh peers: other machines running Wizard, what each one \
-                               advertises, and what this machine has decided about it. List \
-                               the store, add a peer by pasted address, record a trust \
-                               decision, forget one — and reach a peer over the network: ping \
-                               it, refresh what it advertises, watch its live session";
-
-/// The subcommands a cargo feature can leave out, and whether this build has
-/// each. One that is missing is hidden from `--help` but still parses, so
-/// typing it gets [`not_built`] rather than a usage error.
-const OPTIONAL_SUBCOMMANDS: [(&str, bool); 4] = [
-    ("acp", cfg!(feature = "acp")),
-    ("fleet", cfg!(feature = "fleet")),
-    ("mcp-serve", cfg!(feature = "mcp")),
-    ("peers", cfg!(feature = "mesh")),
-];
-
-/// The error a subcommand or flag gives on a build that left its feature out.
-/// `detail` says what it would have done.
-#[allow(dead_code)]
-pub fn not_built(name: &str, feature: &str, detail: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "`wizard {name}` is not in this build — it was compiled without the `{feature}` \
-         feature.\n\
-         \n\
-         {detail}\n\
-         \n\
-         To get it: `cargo build --release --features {feature}` from a checkout, or install \
-         a stock release binary, which has it — `{feature}` is on by default and every \
-         published `wizard` carries it."
-    )
-}
-
-/// The `clap` command this binary actually has: the derived one, with the
-/// subcommands this build left out hidden from `--help`.
-pub fn command() -> clap::Command {
-    use clap::CommandFactory;
-
-    let mut cmd = Cli::command();
-    for (name, built) in OPTIONAL_SUBCOMMANDS {
-        if !built {
-            cmd = cmd.mut_subcommand(name, |sub| sub.hide(true));
-        }
-    }
-    cmd
-}
-
 /// What `wizard -h` lists. Everything else is still there under `--help`;
 /// the short text is for a first look, so it names a dozen things, not eighty.
 const SHORT_COMMANDS: &[(&str, &str)] = &[
@@ -1292,7 +1215,8 @@ fn short_command() -> clap::Command {
             .find(|(name, _)| *name == key)
             .map(|(_, help)| *help)
     };
-    command()
+    use clap::CommandFactory;
+    Cli::command()
         .mut_subcommands(|sub| match help_of(SHORT_COMMANDS, sub.get_name()) {
             Some(about) => sub.about(about),
             None => sub.hide(true),
@@ -1304,12 +1228,7 @@ fn short_command() -> clap::Command {
         .after_help("Run `wizard --help` for every command and flag.")
 }
 
-/// Parse this process's arguments.
-///
-/// Help goes through [`command`], so a subcommand this build left out is not
-/// listed, and `-h` gets the short listing. `wizard help peers` is rewritten
-/// to `wizard peers --help`, because the mesh prints the help for its own
-/// tree and `clap`'s help subcommand would print `wizard peers [ARGS]...`.
+/// Parse this process's arguments. `-h` gets the short listing, `--help` the full one.
 pub fn parse() -> Cli {
     use clap::CommandFactory;
 
@@ -1317,15 +1236,10 @@ pub fn parse() -> Cli {
     match Cli::command().try_get_matches_from(argv.clone()) {
         Ok(matches) => from_matches(&matches),
         Err(err) if displays_help(&err) => {
-            match forward_help_to_plugin(&argv) {
-                // `wizard help peers` -> `wizard peers --help`, which parses
-                // cleanly (the flag is just another trailing argument) and
-                // reaches the plugin through the ordinary dispatch arm.
-                Some(rewritten) => from_matches(&command().get_matches_from(rewritten)),
-                None if argv.iter().skip(1).any(|arg| arg == "-h") => {
-                    from_matches(&short_command().get_matches_from(argv))
-                }
-                None => from_matches(&command().get_matches_from(argv)),
+            if argv.iter().skip(1).any(|arg| arg == "-h") {
+                from_matches(&short_command().get_matches_from(argv))
+            } else {
+                from_matches(&Cli::command().get_matches_from(argv))
             }
         }
         Err(err) => err.exit(),
@@ -1379,24 +1293,6 @@ fn displays_help(err: &clap::Error) -> bool {
     )
 }
 
-/// `["wizard", "help", "peers", ..]` becomes `["wizard", "peers", "--help", ..]`
-/// on a build with the mesh, and [`None`] otherwise.
-fn forward_help_to_plugin(argv: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
-    let mut rest = argv.iter();
-    let binary = rest.next()?;
-    if rest.next()? != "help" {
-        return None;
-    }
-    let name = rest.next()?;
-    if !(name == "peers" && cfg!(feature = "mesh")) {
-        return None;
-    }
-
-    let mut rewritten = vec![binary.clone(), name.clone(), "--help".into()];
-    rewritten.extend(rest.cloned());
-    Some(rewritten)
-}
-
 /// `Cli` out of matches `clap` has already accepted.
 ///
 /// The `expect` is not optimism: `ArgMatches` came from this very
@@ -1426,10 +1322,10 @@ mod tests {
     /// `--help` wraps to the terminal; with none it wraps at 100. Subcommands too.
     #[test]
     fn help_lines_fit_the_terminal() {
-        let top = command().render_long_help().to_string();
+        let top = Cli::command().render_long_help().to_string();
         let mut shown = vec![("wizard".to_string(), top)];
         for name in ["schedule", "plugin", "doctor", "gateway"] {
-            let err = command()
+            let err = Cli::command()
                 .try_get_matches_from(["wizard", name, "--help"])
                 .expect_err("help is an error to clap");
             shown.push((name.to_string(), err.to_string()));
@@ -1697,30 +1593,9 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Plugins { .. })));
     }
 
-    /// A subcommand whose feature this build left out is hidden from `--help`
-    /// and nothing else: it still parses, so typing it reaches [`not_built`].
-    #[test]
-    fn an_optional_subcommand_is_listed_exactly_when_built() {
-        let command = command();
-        for (name, built) in OPTIONAL_SUBCOMMANDS {
-            let sub = command.find_subcommand(name).expect(name);
-            assert_eq!(!sub.is_hide_set(), built, "{name}");
-        }
-        assert!(parse(&["acp"]).is_ok());
-        assert!(parse(&["peers", "list"]).is_ok());
-    }
-
-    #[test]
-    fn the_not_built_message_names_the_subcommand_the_feature_and_the_reason() {
-        let message = not_built("acp", "acp", "It serves editors over stdio.").to_string();
-        assert!(message.contains("wizard acp"), "{message}");
-        assert!(message.contains("--features acp"), "{message}");
-        assert!(message.contains("serves editors"), "{message}");
-    }
-
     /// What `wizard --help` lists: every name in `shown`, none in `hidden`.
     fn assert_listed(shown: &[&str], hidden: &[&str]) {
-        let listed: Vec<String> = command()
+        let listed: Vec<String> = Cli::command()
             .get_subcommands()
             .filter(|sub| !sub.is_hide_set())
             .map(|sub| sub.get_name().to_string())
@@ -1754,7 +1629,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            parse(&["plugin", "builtins", "show", "mesh"])
+            parse(&["plugin", "builtins", "show", "mcp"])
                 .unwrap()
                 .command,
             Some(Command::ClaudePlugin {
@@ -1795,28 +1670,15 @@ mod tests {
             })
         ));
 
-        let cli = parse(&["builtins", "show", "mesh"]).expect("`builtins show` parses");
+        let cli = parse(&["builtins", "show", "mcp"]).expect("`builtins show` parses");
         let Some(Command::Plugin {
             cmd: Some(PluginCmd::Show { name, json }),
         }) = cli.command
         else {
             panic!("expected `builtins show`");
         };
-        assert_eq!(name, "mesh");
+        assert_eq!(name, "mcp");
         assert!(!json);
-
-        assert!(matches!(
-            parse(&["builtins", "missing"]).expect("parses").command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::Missing { json: false })
-            })
-        ));
-        assert!(matches!(
-            parse(&["builtins", "profiles"]).expect("parses").command,
-            Some(Command::Plugin {
-                cmd: Some(PluginCmd::Profiles { json: false })
-            })
-        ));
 
         // `show` needs a name. A missing one is a usage error rather than a
         // report on nothing.
@@ -2208,7 +2070,7 @@ mod tests {
         for (name, _) in SHORT_COMMANDS {
             assert!(short.contains(name), "-h lacks {name}\n{short}");
         }
-        for hidden in ["peers", "teleport", "harness", "--evolve", "--betas"] {
+        for hidden in ["teleport", "harness", "--evolve", "--betas"] {
             assert!(!short.contains(hidden), "-h lists {hidden}\n{short}");
         }
         // Every name in the tables is a real command or flag, so a rename
@@ -2456,42 +2318,6 @@ mod tests {
                 "{args:?}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn peers_takes_its_whole_argument_list_unparsed() {
-        // Everything after `peers` reaches the plugin verbatim, hyphens
-        // included. This is the whole of core's half of `wizard peers`: the
-        // eight subcommands, the trust states and their validation live in
-        // `plugins::mesh::cli`, which is where the store's own enum is.
-        for (args, expected) in [
-            (vec!["peers", "list"], vec!["list"]),
-            (vec!["peers", "address"], vec!["address"]),
-            (vec!["peers", "add", "wiz1abc"], vec!["add", "wiz1abc"]),
-            (
-                vec!["peers", "trust", "wiz1abc", "trusted"],
-                vec!["trust", "wiz1abc", "trusted"],
-            ),
-            (
-                vec!["peers", "watch", "wiz1abc", "--limit", "3"],
-                vec!["watch", "wiz1abc", "--limit", "3"],
-            ),
-            // `--help` is the interesting one: swallowing it here would print
-            // core's one-line description of a tree it cannot describe.
-            (vec!["peers", "--help"], vec!["--help"]),
-        ] {
-            let cli = parse(&args).expect("peers parses");
-            let Some(Command::Peers { args: passed }) = cli.command else {
-                panic!("expected peers, got {:?}", cli.command);
-            };
-            assert_eq!(passed, expected, "{args:?}");
-        }
-
-        // No arguments at all is legal here and is the plugin's error to
-        // report, not this parser's: a required-subcommand check in core
-        // would be core knowing how many subcommands there are.
-        let cli = parse(&["peers"]).expect("bare peers parses");
-        assert!(matches!(cli.command, Some(Command::Peers { args }) if args.is_empty()));
     }
 
     #[test]

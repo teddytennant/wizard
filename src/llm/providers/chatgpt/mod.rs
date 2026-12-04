@@ -1,5 +1,4 @@
-//! A ChatGPT **subscription**, as a plugin, behind `--features
-//! provider-chatgpt`: the Responses API at `chatgpt.com/backend-api/codex`,
+//! A ChatGPT **subscription**: the Responses API at `chatgpt.com/backend-api/codex`,
 //! reached with OAuth tokens from [`oauth`] rather than an API key.
 //!
 //! Transport and sign-in ship together, unlike xAI's, because nothing outside
@@ -1143,8 +1142,7 @@ impl ChatGptPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "ChatGPT subscription via account sign-in".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

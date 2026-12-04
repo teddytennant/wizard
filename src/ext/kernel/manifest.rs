@@ -221,7 +221,7 @@ pub enum PluginSource {
 /// one fails at load instead of being quietly dropped, the failure mode this
 /// exists to prevent is a `capabilties = ["network"]` that reads as a plugin
 /// declaring nothing and then dying halfway through its first fetch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginManifest {
     /// Install name, and the key every registration is recorded against.
@@ -238,8 +238,9 @@ pub struct PluginManifest {
     /// dependency should declare it required by failing in `apply`.
     #[serde(default)]
     pub optional_deps: Vec<String>,
-    /// Profiles this plugin belongs to (`full`, `server`, `minimal`, `pi`).
-    #[serde(default)]
+    /// Read and ignored: manifests written for the old build profiles still
+    /// carry it.
+    #[serde(default, skip_serializing)]
     pub profiles: Vec<String>,
 }
 
@@ -389,7 +390,6 @@ mod tests {
         assert_eq!(manifest.name, "web");
         assert_eq!(manifest.version, "1.0.0");
         assert_eq!(manifest.optional_deps, ["credentials"]);
-        assert_eq!(manifest.profiles, ["full", "server"]);
         assert!(manifest.capability_set().contains(Capability::Network));
         assert_eq!(manifest.capability_set().stdlib(), Stdlib::Sandboxed);
     }

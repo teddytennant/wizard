@@ -1,6 +1,6 @@
 //! The web tools, as a plugin: `web_fetch` (URL to markdown/text),
 //! `web_search` (pluggable backends) and `x_search` (X/Twitter through xAI),
-//! registered through [`Ctx::tool`] and compiled behind `--features tool-web`.
+//! registered through [`Ctx::tool`].
 //!
 //! A dependency audit picked this one because core does not reference it at
 //! all: nothing outside `src/tools/registry.rs` named the three tool types,
@@ -31,14 +31,6 @@
 //! vendor-facing thing built on it is the plugin. `docs/plugins.md` states the
 //! rule as "a shared transport that lived inside one plugin would be a
 //! dependency edge between plugins".
-//!
-//! # The one entanglement that had to be cut
-//!
-//! `defang` reached into `crate::services::mesh` for its "what draws as nothing"
-//! predicate. `mesh` is on its way out of core too, so that was a
-//! plugin-to-plugin edge waiting to happen; the table moved down into
-//! [`crate::platform::text`] and both callers ask core. Nothing about the table changed
-//! what is invisible is a property of Unicode, not of the mesh.
 //!
 //! # What is still core about the web
 //!
@@ -1681,10 +1673,7 @@ impl WebPlugin {
                 description: "Fetch and search the web".to_string(),
                 capabilities: vec![Capability::Network],
                 optional_deps: Vec::new(),
-                // Not in `pi` or `minimal`. Both are builds for a machine
-                // running one job on one key, and both of these tools reach a
-                // third-party search API that wants a second one.
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

@@ -1,5 +1,4 @@
-//! Cursor models on a Cursor subscription, as a plugin: `kind = "cursor"`
-//! behind `--features provider-cursor`.
+//! Cursor models on a Cursor subscription, as a plugin: `kind = "cursor"`.
 //!
 //! Cursor allows subscription sign-in only through its own tools, so this
 //! provider never holds a credential and never opens a connection. Each model
@@ -653,8 +652,7 @@ impl CursorPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Cursor models on a subscription, through cursor-agent".to_string(),
                 capabilities: vec![Capability::Process],
-                optional_deps: Vec::new(),
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

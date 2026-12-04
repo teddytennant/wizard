@@ -1228,8 +1228,7 @@ fn format_usd(usd: f64) -> String {
 /// The keys are project paths, and one deep path used to set the width of
 /// every row: a 110-character `/tmp/...` directory made all five other columns
 /// start at column 112, so every row wrapped, including the short ones, which
-/// were the readable ones. Same failure the mesh peer list already guards
-/// against, and the same fix.
+/// were the readable ones.
 ///
 /// 40 rather than something that fits 80 columns. The five numeric columns and
 /// their gaps are a fixed 57 characters, so an 80-column table would leave the
@@ -1243,8 +1242,7 @@ const MAX_NAME_WIDTH: usize = 40;
 
 /// Clip a label to `max` characters, keeping the **end**.
 ///
-/// The opposite end from the mesh's peer names, on purpose: these are
-/// filesystem paths, and `/home/user/projects/web/dashboard` and
+/// The end is kept, on purpose: these are filesystem paths, and `/home/user/projects/web/dashboard` and
 /// `/home/user/projects/web/dashboard-v2` differ in their last few
 /// characters and share the first thirty. Truncating the head is what keeps
 /// two projects tellable apart.
@@ -2488,9 +2486,7 @@ mod tests {
         // `self_hosted` reads the descriptor's `Credentials`, so a kind whose
         // plugin this build left out answers `false`, correctly, since there
         // is no such backend to be self-hosted.
-        #[cfg(feature = "provider-llamacpp")]
         assert!(self_hosted(&ProviderKind::LLAMACPP));
-        #[cfg(feature = "provider-ollama")]
         assert!(self_hosted(&ProviderKind::OLLAMA));
         assert!(!self_hosted(&ProviderKind::ANTHROPIC));
         assert!(!self_hosted(&ProviderKind::OPENAI));
@@ -2603,11 +2599,9 @@ mod tests {
 
     /// One deep project path cannot widen every other row off the terminal.
     ///
-    /// The first column used to be as wide as the longest key, unbounded. A
-    /// 110-character temp directory in the log pushed the five number columns
-    /// out to column 112, so every row wrapped in an 80-column terminal,
-    /// including the short ones, which were the readable ones. The mesh peer
-    /// list already had this guard; this table did not.
+    /// A 110-character temp directory in the log must not push the five
+    /// number columns out to column 112 and wrap every row of an 80-column
+    /// terminal, including the short ones.
     #[test]
     fn one_deep_project_path_cannot_wrap_the_whole_table() {
         let deep = format!("/tmp/{}/probe", "nested-directory".repeat(8));

@@ -1,6 +1,6 @@
 //! The OpenAI-compatible family, as a plugin: `https://api.openai.com`'s own
 //! Chat Completions endpoint, whatever else a user configures as
-//! `kind = "openai"`, and [`openrouter`]. Behind `--features provider-openai`.
+//! `kind = "openai"`, and [`openrouter`].
 //!
 //! Almost nothing about talking to OpenAI is peculiar to OpenAI. The request
 //! shape, the SSE decoding, the bearer-token seam, the retry classification
@@ -31,7 +31,6 @@ pub mod openrouter;
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, endpoint_takes_a_cache_key, prompt_cache_key};
-#[cfg(feature = "provider-chatgpt")]
 use crate::llm::{
     ChatRequest, ChatStream,
     provider::LlmProvider,
@@ -81,7 +80,6 @@ pub fn descriptor() -> ProviderDescriptor {
                 config.warn_missing_key("API key", "an env var");
             }
             let chat = provider(config.base_url.clone(), config.model.clone(), key.clone());
-            #[cfg(feature = "provider-chatgpt")]
             if is_under_api_root(&config.base_url, OPENAI_API_ROOT) {
                 let responses = crate::llm::providers::chatgpt::ChatgptProvider::with_api_key(
                     config.base_url.clone(),
@@ -100,14 +98,12 @@ pub fn descriptor() -> ProviderDescriptor {
 ///
 /// The choice is made per request and not when the client is built, because
 /// a request carries its own model and it need not be the configured one.
-#[cfg(feature = "provider-chatgpt")]
 #[derive(Debug)]
 struct Routed {
     chat: OpenAiProvider,
     responses: crate::llm::providers::chatgpt::ChatgptProvider,
 }
 
-#[cfg(feature = "provider-chatgpt")]
 #[async_trait::async_trait]
 impl LlmProvider for Routed {
     async fn health(&self) -> anyhow::Result<()> {
@@ -171,12 +167,7 @@ impl OpenAiPlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "OpenAI-compatible Chat Completions, and OpenRouter".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec![
-                    "minimal".to_string(),
-                    "server".to_string(),
-                    "default".to_string(),
-                ],
+                ..Default::default()
             },
         }
     }
@@ -257,11 +248,9 @@ mod tests {
     }
 
     /// One completed Responses reply, enough for the client to finish a turn.
-    #[cfg(feature = "provider-chatgpt")]
     const RESPONSES_SSE: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n\
         data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
 
-    #[cfg(feature = "provider-chatgpt")]
     async fn drain(provider: &dyn LlmProvider, model: &str) {
         use futures_util::StreamExt as _;
 
@@ -277,7 +266,6 @@ mod tests {
     /// On OpenAI's own host a reasoning model goes to `/v1/responses` and
     /// everything else stays on Chat Completions. The two halves are told
     /// apart by the body each server was sent: `input` items or `messages`.
-    #[cfg(feature = "provider-chatgpt")]
     #[tokio::test]
     async fn reasoning_models_are_routed_to_the_responses_api() {
         use crate::llm::providers::chatgpt::ChatgptProvider;
@@ -314,7 +302,6 @@ mod tests {
     /// tag included: the `openai` kind is how OpenRouter, xAI, proxies and
     /// local servers are reached, and none of them is known to serve
     /// `/responses`.
-    #[cfg(feature = "provider-chatgpt")]
     #[tokio::test]
     async fn another_base_url_stays_on_chat_completions() {
         use crate::llm::test_support::{PARALLEL_TOOL_BATCH_SSE, Recorded};

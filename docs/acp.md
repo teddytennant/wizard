@@ -287,12 +287,4 @@ export BUZZ_ACP_AGENT_ARGS="acp"
 buzz-acp --respond-to anyone
 ```
 
-In Buzz Desktop, add Wizard as a custom harness with [`contrib/buzz-harness-wizard.json`](../contrib/buzz-harness-wizard.json). [`contrib/buzz-room-skill.md`](../contrib/buzz-room-skill.md) is a skill that tells the agent to answer in the room with `buzz`; copy it to `~/.wizard/skills/buzz-room/SKILL.md`. Its `when_env` line keeps it out of sessions where the Buzz variables are unset. This repo ships no Buzz code, only those two files.
-
-## Build
-
-The server is a plugin, behind `--features acp`, on by default. Every published
-binary has it and nothing needs doing. Leaving it out (`--no-default-features`,
-or a feature list without `acp`) drops the `agent-client-protocol` dependency
-too, and `wizard acp` then prints one line naming the flag rather than starting
-a server that cannot work. See [plugins.md](plugins.md).
+In Buzz Desktop, add Wizard as a custom harness that runs `wizard acp`.

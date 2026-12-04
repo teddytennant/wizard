@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use mlua::{Lua, LuaOptions, LuaSerdeExt, StdLib, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
-use super::shell::{DEFAULT_TIMEOUT, MAX_TIMEOUT};
+use super::shell::MAX_TIMEOUT;
 use super::{MAX_OUTPUT_BYTES, ToolError, ToolOutput, truncate_output};
 use crate::ext::registry::Trust;
 
@@ -1083,12 +1083,6 @@ pub fn is_luajit_tool(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
-}
-
-/// Default timeout helper re-export for callers that do not want shell deps.
-#[allow(dead_code)]
-pub fn default_timeout() -> Duration {
-    DEFAULT_TIMEOUT
 }
 
 #[cfg(test)]

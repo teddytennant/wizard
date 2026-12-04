@@ -1,5 +1,4 @@
-//! Cloudflare Workers AI, as a plugin, behind `--features
-//! provider-cloudflare`: serverless inference for open models (GLM, Llama,
+//! Cloudflare Workers AI: serverless inference for open models (GLM, Llama,
 //! Qwen, ...) behind an OpenAI-compatible Chat Completions endpoint scoped to a
 //! Cloudflare account and authenticated with an API token.
 //!
@@ -299,8 +298,7 @@ impl CloudflarePlugin {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 description: "Cloudflare Workers AI".to_string(),
                 capabilities: vec![Capability::Network],
-                optional_deps: Vec::new(),
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

@@ -77,18 +77,9 @@ use crate::ext::kernel::{Kernel, lua};
 /// VM, and this is where the choice is written down. It is a field on the
 /// table row rather than two tables, so the load order below stays one list
 /// and the first claim on a tool name still wins by position.
-///
-/// `allow(dead_code)` because *either* arm can be unconstructed in a
-/// legitimate build and both combinations are ones
-/// `contrib/check-tool-plugins.sh` actually produces: `without tool-json` has
-/// the JavaScript backend and no JavaScript plugin, and a build with neither
-/// Lua plugin has the reverse. A variant nothing constructs is the honest
-/// state of that build, not a warning to silence at the row.
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 enum Language {
     Lua,
-    #[cfg(feature = "plugin-js")]
     Js,
 }
 
@@ -102,38 +93,29 @@ struct BundledPlugin {
     script: &'static str,
 }
 
-/// Every scripted plugin this build ships, in load order.
-///
-/// The only place in the tree that names one, which is the same promise
-/// [`super::compiled_in`] makes about Rust plugins. A build without the
-/// feature has a shorter vector and nothing else changes: the tools are not
-/// registered, so the model is not told about them, which is the degrade path
-/// `docs/plugins.md` requires of an absent tool.
-#[allow(unused_mut, clippy::vec_init_then_push)]
+/// Every scripted plugin this build ships, in load order. The only place in
+/// the tree that names one.
 fn bundled() -> Vec<BundledPlugin> {
-    let mut plugins: Vec<BundledPlugin> = Vec::new();
-    #[cfg(feature = "tool-git")]
-    plugins.push(BundledPlugin {
-        origin: "src/ext/plugins/lua/git/plugin.lua",
-        language: Language::Lua,
-        manifest: include_str!("../lua/git/manifest.toml"),
-        script: include_str!("../lua/git/plugin.lua"),
-    });
-    #[cfg(feature = "tool-publish")]
-    plugins.push(BundledPlugin {
-        origin: "src/ext/plugins/lua/publish/plugin.lua",
-        language: Language::Lua,
-        manifest: include_str!("../lua/publish/manifest.toml"),
-        script: include_str!("../lua/publish/plugin.lua"),
-    });
-    #[cfg(feature = "tool-json")]
-    plugins.push(BundledPlugin {
-        origin: "src/ext/plugins/js/json/plugin.js",
-        language: Language::Js,
-        manifest: include_str!("../js/json/manifest.toml"),
-        script: include_str!("../js/json/plugin.js"),
-    });
-    plugins
+    vec![
+        BundledPlugin {
+            origin: "src/ext/plugins/lua/git/plugin.lua",
+            language: Language::Lua,
+            manifest: include_str!("../lua/git/manifest.toml"),
+            script: include_str!("../lua/git/plugin.lua"),
+        },
+        BundledPlugin {
+            origin: "src/ext/plugins/lua/publish/plugin.lua",
+            language: Language::Lua,
+            manifest: include_str!("../lua/publish/manifest.toml"),
+            script: include_str!("../lua/publish/plugin.lua"),
+        },
+        BundledPlugin {
+            origin: "src/ext/plugins/js/json/plugin.js",
+            language: Language::Js,
+            manifest: include_str!("../js/json/manifest.toml"),
+            script: include_str!("../js/json/plugin.js"),
+        },
+    ]
 }
 
 /// Latch, so two surfaces calling [`ensure`] do not load every plugin twice
@@ -183,7 +165,6 @@ pub(crate) async fn load_into(kernel: &Kernel) {
                 )
                 .await
             }
-            #[cfg(feature = "plugin-js")]
             Language::Js => {
                 crate::ext::kernel::vm::load_source::<crate::ext::kernel::js::JsEngine>(
                     kernel,
@@ -211,10 +192,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
 /// process with no agent in front of it, so this is not a stub: `exec` runs
 /// real programs through the real runner, and the only thing it lacks is the
 /// agent-shaped half no bundled plugin asks for.
-#[cfg(all(
-    test,
-    any(feature = "tool-git", feature = "tool-publish", feature = "tool-json")
-))]
+#[cfg(test)]
 pub(crate) fn test_kernel(root: &std::path::Path) -> Kernel {
     Kernel::new(crate::ext::kernel::KernelOptions {
         project_root: root.to_path_buf(),
@@ -224,11 +202,5 @@ pub(crate) fn test_kernel(root: &std::path::Path) -> Kernel {
     })
 }
 
-// Three plugins now, in two languages, and each one's tests are a module
-// behind its own feature. The `any` is what keeps a build with none of them
-// from carrying a `mod tests` whose only contents are two unused helpers.
-#[cfg(all(
-    test,
-    any(feature = "tool-git", feature = "tool-publish", feature = "tool-json")
-))]
+#[cfg(test)]
 mod tests;

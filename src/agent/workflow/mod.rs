@@ -24,17 +24,13 @@ pub mod schema;
 pub mod script;
 pub mod store;
 
-#[cfg(feature = "plugin-js")]
 pub mod launch;
-#[cfg(feature = "plugin-js")]
 pub mod runner;
-#[cfg(feature = "plugin-js")]
 pub mod structured;
-#[cfg(feature = "plugin-js")]
 pub mod vm;
 
 /// The reference `/workflow-authoring` prints and the `Workflow` tool points at.
 pub const AUTHORING: &str = include_str!("authoring.md");
 
-#[cfg(all(test, feature = "plugin-js"))]
+#[cfg(test)]
 mod bundled_tests;

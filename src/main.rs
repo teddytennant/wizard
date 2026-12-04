@@ -15,10 +15,7 @@ fn main() {
     // The clock for `--timing` starts here; nothing is written unless the
     // flag, the config or the environment turns it on.
     wizard::platform::logging::timing::begin();
-    // `cli::parse` rather than `Cli::parse`: the subcommand listing in
-    // `--help` is built from what this build's plugins registered, and the
-    // help *subcommand* for a plugin-owned tree is forwarded to the plugin.
-    // Parsing is unchanged; see `wizard::cli::parse`.
+    // `cli::parse` rather than `Cli::parse`: `-h` gets the short listing.
     let cli = wizard::cli::parse();
 
     // Publish `--harness-dir` as `$WIZARD_HARNESS_DIR` before the tokio

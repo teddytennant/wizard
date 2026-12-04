@@ -9,11 +9,7 @@
 #
 # Run it locally exactly as CI does:
 #
-#     cargo deny --locked --all-features check
-#
-# `--all-features` so an off-by-default feature cannot bring in a crate that no
-# advisory or license check ever looked at, which is the failure mode this file
-# exists to prevent.
+#     cargo deny --locked check
 
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
@@ -148,8 +144,7 @@ exceptions = []
 multiple-versions = "warn"
 # `foo = "*"` in a manifest means the next major release lands unannounced,
 # with no review and no lockfile line to notice it by, so this is a hard deny.
-# Confirmed against this tree with `cargo deny --locked --all-features check
-# bans`, which reports no wildcard findings.
+# Confirmed against this tree with `cargo deny --locked check bans`, which reports no wildcard findings.
 #
 # It can be a hard deny only because every dependency in Cargo.toml comes from
 # crates.io carrying a real version requirement. The shape that would push back

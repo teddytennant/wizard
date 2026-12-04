@@ -4,7 +4,7 @@
 # an unignored one is several GB of build artifacts staged into a commit.
 /target-*/
 **/*.rs.bk
-# Bytecode from the repo's python helpers (`contrib/find-unwired.py`).
+# Bytecode from the repo's python helpers.
 __pycache__/
 *.pdb
 .DS_Store

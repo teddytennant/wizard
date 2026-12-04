@@ -7,8 +7,7 @@
 //! `~/.wizard/llama-server.pid` so `/server stop` kills exactly the process
 //! Wizard started and never an unrelated one.
 //!
-//! This was `src/llm/server.rs` and is now the llama.cpp plugin's, behind
-//! `--features provider-llamacpp`. [`crate::llm::server`] has the argument for why
+//! This is the llama.cpp plugin's. [`crate::llm::server`] has the argument for why
 //! it went here rather than into a feature of its own; the short version is
 //! that every function below names llama.cpp somewhere, a `/health` whose 503
 //! means "still loading the GGUF", a `--n-gpu-layers`, a PID whose process name

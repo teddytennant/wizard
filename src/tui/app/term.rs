@@ -222,28 +222,12 @@ pub(super) fn edit_config_file(app: &mut App, terminal: &mut Tui) {
     }
 }
 
-#[cfg(feature = "provider-claude-code")]
 fn claude_code_setup() -> Result<Option<Config>> {
     crate::llm::providers::claude_code::setup::run_blocking()
 }
 
-/// Never reached: the row that asks for it is offered only when the plugin is
-/// compiled in.
-#[cfg(not(feature = "provider-claude-code"))]
-fn claude_code_setup() -> Result<Option<Config>> {
-    Ok(None)
-}
-
-#[cfg(feature = "provider-cursor")]
 fn cursor_setup() -> Result<Option<Config>> {
     crate::llm::providers::cursor::setup::run_blocking()
-}
-
-/// Never reached: the row that asks for it is offered only when the plugin is
-/// compiled in.
-#[cfg(not(feature = "provider-cursor"))]
-fn cursor_setup() -> Result<Option<Config>> {
-    Ok(None)
 }
 
 /// Suspend the TUI, run one of the setup wizards on the plain terminal, then

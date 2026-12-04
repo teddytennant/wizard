@@ -6,10 +6,8 @@
 //! (with the id and where it ran) into a small gzip envelope, and `pull`
 //! unwraps it into this machine's sessions so `/resume` continues it.
 //!
-//! Neither `wizard sync` (config only, sessions are never bundled) nor the
-//! mesh (a read-only live view of a running session) carries a session, so the
-//! transport here is the one every machine already has: a file you copy, a URL,
-//! or `ssh host wizard teleport pack`.
+//! `wizard sync` carries config only, so the transport here is the one every
+//! machine already has: a file you copy, a URL, or `ssh host wizard teleport pack`.
 //!
 //! A pulled session is conversation history the model will replay, so pull
 //! only from machines and links you trust. The envelope is not signed.

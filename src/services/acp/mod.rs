@@ -37,9 +37,7 @@
 //!
 //! # As a plugin
 //!
-//! Behind `--features acp`, on by default, which is also what gates the
-//! `agent-client-protocol` dependency: a build without this feature does not
-//! link the protocol crate at all. `wizard acp` calls [`run`].
+//! `wizard acp` calls [`run`].
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -2070,10 +2068,7 @@ impl AcpPlugin {
                     Capability::Agent,
                 ],
                 optional_deps: Vec::new(),
-                // `docs/plugins.md` puts ACP in `server` by name: an editor on
-                // a laptop driving a checkout on a headless box over stdio is
-                // exactly the machine that has no window and wants this.
-                profiles: vec!["server".to_string(), "default".to_string()],
+                ..Default::default()
             },
         }
     }

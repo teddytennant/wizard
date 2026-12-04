@@ -1,10 +1,8 @@
 //! Tiered self-extension (`/evolve`).
 //! See `docs/evolve.md`.
 //!
-//! Fork-and-distribute (`/publish`) used to live here as a sibling module and
-//! is now a Lua plugin, `src/ext/plugins/lua/publish/`, behind `--features
-//! tool-publish`. It shared two things with this module and still does: the
-//! source checkout at `~/.wizard/src` that deep evolve builds in, and the
+//! Fork-and-distribute (`/publish`) is a Lua plugin, `src/ext/plugins/lua/publish/`.
+//! It shares two things with this module: the source checkout at `~/.wizard/src` that deep evolve builds in, and the
 //! `evolution.jsonl` line format. Both cross the boundary as *data* rather
 //! than as a call, which is what let it go: the plugin asks `wizard.paths` for
 //! the two paths and writes a line marked with the `"event"` key

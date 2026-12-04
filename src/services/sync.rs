@@ -526,9 +526,8 @@ fn append_entry<W: Write>(tar: &mut tar::Builder<W>, path: &str, data: &[u8]) ->
 
 /// Best-effort hostname for the manifest; `unknown` when undeterminable.
 ///
-/// `pub(crate)` for the mesh, which names a node after the machine it runs on
-/// for the same reason a sync manifest does: it is the only human-readable
-/// thing about a host that is not a key.
+/// A sync manifest names the machine it came from by this: the only
+/// human-readable thing about a host that is not a key.
 pub(crate) fn host_name() -> String {
     if let Ok(host) = std::env::var("HOSTNAME")
         && !host.trim().is_empty()

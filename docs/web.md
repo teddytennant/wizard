@@ -2,16 +2,7 @@
 
 Three tools give the agent network research access: `web_fetch` (read a page), `web_search` (query a search engine), and `x_search` (search X / Twitter via xAI). All are read-only, so they stay available in plan mode. Settings for fetch and web search live in the `[web]` section of `~/.wizard/config.toml`; `x_search` always uses xAI credentials and does not use `search_backend`.
 
-They are a plugin (`--features tool-web`, on by default). A build without it
-has no `web_fetch`, no `web_search` and no `x_search`, and the model is not
-told about them; an absent tool is absent from the roster rather than
-advertised and broken. What stays in every build is the plumbing underneath:
-the HTTP client, the SSRF guard below, the hand-walked redirect chain and the
-body cap are `src/tools/http.rs`, because a Lua plugin's `wizard.http` and
-`generate_image`'s downloader use them too. `[web]` in `config.toml` stays as
-well, for the same reason: `allow_local` and `fetch_max_bytes` are promises
-about what the process does on the network, not settings for one tool. See
-[plugins.md](plugins.md).
+The HTTP client, the SSRF guard below, the hand-walked redirect chain and the body cap are `src/tools/http.rs`, shared with a Lua plugin's `wizard.http` and `generate_image`'s downloader. `[web]` in `config.toml` sets `allow_local` and `fetch_max_bytes` for all of them. See [plugins.md](plugins.md).
 
 ## web_fetch
 
