@@ -2355,7 +2355,7 @@ impl App {
             self.notice(format!("could not save config: {err:#}"));
         }
         self.notice(if on {
-            "compact view: a turn's work is one line. tab, enter or click opens it. /view full for everything"
+            "compact view: commands and edits stay, the rest of a turn's work is one line. tab, enter or click opens it. /view full for everything"
         } else {
             "full view"
         });

@@ -4303,6 +4303,14 @@ fn edit(app: &mut App, name: &str, args: serde_json::Value) {
     });
 }
 
+/// Five commands, so that every call before them is old enough for compact
+/// view to fold into the summary line.
+fn bury(app: &mut App) {
+    for _ in 0..5 {
+        edit(app, "execute", serde_json::json!({ "command": "true" }));
+    }
+}
+
 /// One edited file is named, however many calls touched it. More than one is
 /// a count of files, not of calls.
 #[test]
@@ -4312,15 +4320,18 @@ fn the_summary_names_the_one_file_a_turn_edited() {
     app.transcript.user("fix it".to_string(), Vec::new());
     let args = serde_json::json!({ "path": "src/main.rs", "old_string": "a", "new_string": "b" });
     edit(&mut app, "edit_file", args.clone());
+    bury(&mut app);
     assert_eq!(summary(&app), "▸ edited main.rs");
     edit(&mut app, "edit_file", args);
-    assert_eq!(summary(&app), "▸ edited main.rs");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 5 commands · edited main.rs");
     edit(
         &mut app,
         "write_file",
         serde_json::json!({ "path": "notes.md", "content": "x" }),
     );
-    assert_eq!(summary(&app), "▸ edited 2 files");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 10 commands · edited 2 files");
 }
 
 /// Esc on a running command is the user's doing, so the summary does not
@@ -4347,9 +4358,11 @@ fn a_command_the_user_stopped_is_not_counted_as_failed() {
         });
     };
     run(&mut app, true);
+    bury(&mut app);
     assert_eq!(summary(&app), "▸ ran 1 command · 1 stopped");
     run(&mut app, false);
-    assert_eq!(summary(&app), "▸ ran 2 commands · 1 failed · 1 stopped");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 7 commands · 1 failed · 1 stopped");
 }
 
 #[test]

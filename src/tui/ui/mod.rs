@@ -1602,6 +1602,9 @@ fn tool_card_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     const MAX_OUTPUT_LINES: usize = 200;
+    // What a folded command or edit still shows: where its output starts, the
+    // top of its diff. Any other folded card is its header alone.
+    const PEEK_LINES: usize = 4;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     let (name, args) = (tool.name.as_str(), &tool.args);
@@ -1715,9 +1718,14 @@ fn tool_card_lines(
             .map(|text| text.lines().count())
             .unwrap_or(0),
     };
-    // An edit's header already carries `+n −m`. A second `+N lines` collides
-    // with that plus.
-    if collapsed && edit.is_none() && hidden > 0 {
+    let command = matches!(name, "execute" | "bash" | "shell");
+    let cap = match (collapsed, &edit) {
+        (false, _) => MAX_OUTPUT_LINES,
+        (true, Some(_)) => 2 * PEEK_LINES,
+        (true, None) if command => PEEK_LINES,
+        (true, None) => 0,
+    };
+    if cap == 0 && hidden > 0 {
         card.push(Span::styled(format!("  +{hidden} lines"), dim().italic()));
     }
     // The header is one row by construction: it is a summary, and a summary
@@ -1731,16 +1739,16 @@ fn tool_card_lines(
     // body is wrapped to what is left *after* the arm and prefixed
     // afterwards, so a long output line keeps the indent when it wraps.
     let body_width = width.saturating_sub(first_arm.width()).max(1);
-    if collapsed {
+    if cap == 0 {
         return lines;
     }
     if let Some(edit) = edit {
         let mut rows = edit.rows;
         // The same cap as text output: a 3000-line write_file is not read
         // in the transcript, and rewrapping it every frame is not free.
-        let over = rows.len().saturating_sub(MAX_OUTPUT_LINES);
+        let over = rows.len().saturating_sub(cap);
         if over > 0 {
-            rows.truncate(MAX_OUTPUT_LINES);
+            rows.truncate(cap);
             rows.push(Line::from(Span::styled(format!("… +{over} lines"), dim())));
         }
         lines.extend(prefix_rows(
@@ -1752,7 +1760,7 @@ fn tool_card_lines(
         return lines;
     }
     if let Some(text) = display.as_deref() {
-        if running && matches!(name, "execute" | "bash" | "shell") {
+        if running && command {
             let elapsed = tool
                 .timing
                 .elapsed()
@@ -1764,17 +1772,19 @@ fn tool_card_lines(
             }
         }
         let out_lines: Vec<&str> = text.lines().collect();
-        let over = out_lines.len().saturating_sub(MAX_OUTPUT_LINES);
-        // A finished result is read from the top; a running command is read
-        // from the bottom, because the line it is waiting on is the last one.
-        let shown: &[&str] = if running {
+        let over = out_lines.len().saturating_sub(cap);
+        // A finished result is read from the top. A running command is read
+        // from the bottom, because the line it is waiting on is the last one,
+        // and so is a failed one: the error is where it stopped.
+        let tail = running || is_error;
+        let shown: &[&str] = if tail {
             &out_lines[over..]
         } else {
             &out_lines[..out_lines.len() - over]
         };
 
         let mut body: Vec<Line<'static>> = Vec::new();
-        if over > 0 && running {
+        if over > 0 && tail {
             body.push(Line::from(Span::styled(
                 format!("… {over} earlier lines"),
                 dim(),
@@ -1785,7 +1795,7 @@ fn tool_card_lines(
                 .iter()
                 .map(|line| Line::from(Span::styled((*line).to_string(), muted()))),
         );
-        if over > 0 && !running {
+        if over > 0 && !tail {
             // Codex names the key that reveals the rest; Wizard's is Ctrl-T,
             // which toggles the last tool card, so the hint names that one.
             let hint = match chrome.tool_label {
@@ -1845,7 +1855,9 @@ fn edited_line(output: &str) -> Option<u32> {
 }
 
 /// An edit's body as the change itself: the removed lines with `-`, the added
-/// lines with `+`, in the diff colors, from the arguments the model sent.
+/// lines with `+`, in the diff colors. An `edit_file` is shown as whole lines
+/// of the file when it can be ([`diff::whole_lines`]), else as the text the
+/// model sent.
 /// `write_file` is all additions. `None` for any other tool, or for an edit
 /// that failed, whose output is the error and stays as text.
 fn edit_diff_lines(
@@ -1864,8 +1876,13 @@ fn edit_diff_lines(
         }
         _ => return None,
     };
-    output?;
-    let origin = output.and_then(edited_line).unwrap_or(1);
+    let origin = edited_line(output?).unwrap_or(1);
+    let once = args.get("replace_all").and_then(serde_json::Value::as_bool) != Some(true);
+    if let ("edit_file", true, Some(path)) = (name, once, arg("path"))
+        && let Some((old, new, first)) = diff::whole_lines(path, old, new, origin)
+    {
+        return Some(diff::render(&old, &new, first));
+    }
     Some(diff::render(old, new, origin))
 }
 

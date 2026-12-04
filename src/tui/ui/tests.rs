@@ -382,6 +382,9 @@ fn wrap_hard_splits_word_longer_than_width() {
 
 #[test]
 fn wrap_continuations_keep_hanging_indent() {
+    // Pinned: other tests swap the process-wide theme between the two
+    // `accent()` calls below.
+    let _pins = pin_house();
     let line = Line::from(vec![
         Span::styled("· ", accent()),
         Span::raw("alpha beta gamma"),
@@ -1714,10 +1717,11 @@ fn a_finished_tool_card_carries_its_exit_code_and_elapsed_time() {
     assert_eq!(rows[1], "╰ boom", "{rows:?}");
     assert_eq!(rows.len(), 2, "the exit line moved to the header: {rows:?}");
 
-    // Folded, the header still says how it ended.
+    // Folded, the header still says how it ended, and a command keeps the
+    // end of what it printed.
     let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
     let folded = flats(&tool_card_lines(&tool, true, 0, 80));
-    assert_eq!(folded, vec!["✕ execute  make  exit 2  0.4s  +1 lines"]);
+    assert_eq!(folded, vec!["✕ execute  make  exit 2  0.4s", "╰ boom"]);
 }
 
 #[test]
@@ -2016,9 +2020,10 @@ fn a_long_tool_output_is_folded_from_the_first_frame_it_is_in() {
             gate,
             chunk: long["out-01\nout-02\n".len()..].to_string(),
         });
+        // A command's card keeps a few lines of it, never the page.
         let frame = frame_text(&app);
         assert!(
-            !frame.contains("out-"),
+            frame.matches("out-").count() <= 4,
             "{skin:?} drew streamed output that is long\n{frame}"
         );
 
@@ -2028,7 +2033,7 @@ fn a_long_tool_output_is_folded_from_the_first_frame_it_is_in() {
         });
         let frame = frame_text(&app);
         assert!(
-            !frame.contains("out-"),
+            frame.matches("out-").count() <= 4,
             "{skin:?} drew the result as it landed\n{frame}"
         );
 
@@ -2135,29 +2140,56 @@ fn a_refused_call_reads_as_denied_not_failed() {
         }
         app.handle_agent_event(AgentEvent::TextDelta("done".to_string()));
 
-        app.transcript.set_compact(true);
-        let compact = frame_text(&app);
-        assert!(compact.contains("denied 2 calls"), "{skin:?}\n{compact}");
-        for wrong in ["failed", "ran 1", "edited 1"] {
-            assert!(!compact.contains(wrong), "{skin:?}: {wrong} in\n{compact}");
-        }
-
-        app.transcript.set_compact(false);
-        let full = frame_text(&app);
-        assert!(full.contains("denied: use git clean"), "{skin:?}\n{full}");
-        for wrong in [
-            "doesn't want to proceed",
-            "Ran rm",
-            "Added w.txt",
-            "✗ write",
-        ] {
-            assert!(!full.contains(wrong), "{skin:?}: {wrong} in\n{full}");
+        // Both views draw the two refused calls as cards.
+        for compact in [true, false] {
+            app.transcript.set_compact(compact);
+            let frame = frame_text(&app);
+            assert!(frame.contains("denied: use git clean"), "{skin:?}\n{frame}");
+            for wrong in [
+                "doesn't want to proceed",
+                "Ran rm",
+                "Added w.txt",
+                "✗ write",
+                "failed",
+                "ran 1",
+                "edited 1",
+            ] {
+                assert!(!frame.contains(wrong), "{skin:?}: {wrong} in\n{frame}");
+            }
         }
     }
 }
 
+/// A refused call that compact view folds is counted as denied, not failed.
 #[test]
-fn compact_view_keeps_the_conversation_and_drops_the_work() {
+fn a_folded_refusal_is_counted_as_denied() {
+    use crate::agent::AgentEvent;
+    use crate::tools::ToolOutput;
+
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("fetch it".to_string(), Vec::new());
+    let args = serde_json::json!({"url": "https://example.com"});
+    app.handle_agent_event(AgentEvent::ToolStarted {
+        name: "web_fetch".to_string(),
+        args: args.clone(),
+    });
+    app.handle_agent_event(AgentEvent::ToolDenied {
+        name: "web_fetch".to_string(),
+        args,
+    });
+    app.handle_agent_event(AgentEvent::ToolFinished {
+        name: "web_fetch".to_string(),
+        output: ToolOutput::error(crate::agent::permissions::rejection(None)),
+    });
+    let frame = frame_text(&app);
+    assert!(frame.contains("▸ denied 1 call"), "{frame}");
+    assert!(!frame.contains("failed"), "{frame}");
+}
+
+#[test]
+fn compact_view_keeps_the_conversation_and_what_was_done() {
     for skin in crate::tui::skin::Skin::ALL {
         let _pinned = crate::tui::skin::pin(skin);
         let mut app = a_busy_turn();
@@ -2173,25 +2205,24 @@ fn compact_view_keeps_the_conversation_and_drops_the_work() {
 
         app.transcript.set_compact(true);
         let compact = frame_text(&app);
+        // The command, its output and the edit's card stay on screen; the
+        // read folds into the summary line.
         for kept in [
             "fix the parser",
             "Looking at it now.",
             "Fixed it.",
             "provider-said-no",
-            "▸ ran 1 command · edited parser.rs · read 1 file · 1 failed",
+            "▸ read 1 file",
+            "cargo test",
+            "test-output-failed",
+            "parser.rs",
         ] {
             assert!(
                 compact.contains(kept),
                 "{skin:?} compact lost {kept}\n{compact}"
             );
         }
-        for hidden in [
-            "parse-body",
-            "diff-line",
-            "test-output-failed",
-            "cargo test",
-            "mulling-it-over",
-        ] {
+        for hidden in ["parse-body", "mulling-it-over", "ran 1 command", "edited"] {
             assert!(
                 !compact.contains(hidden),
                 "{skin:?} compact drew {hidden}\n{compact}"
@@ -2211,9 +2242,109 @@ fn compact_view_names_the_tool_that_is_running() {
             name: "execute".to_string(),
             args: serde_json::json!({ "command": "make" }),
         });
+        // A running command is its own card.
         let frame = frame_text(&app);
-        assert!(frame.contains("▸ running make"), "{skin:?}\n{frame}");
+        assert!(frame.contains("make"), "{skin:?}\n{frame}");
+        assert!(!frame.contains("running make"), "{skin:?}\n{frame}");
+        app.handle_agent_event(AgentEvent::ToolFinished {
+            name: "execute".to_string(),
+            output: crate::tools::ToolOutput::ok("built"),
+        });
+        // A running call that is folded is named on the summary line.
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "read_file".to_string(),
+            args: serde_json::json!({ "path": "src/lexer.rs" }),
+        });
+        let frame = frame_text(&app);
+        assert!(frame.contains("▸ running lexer.rs"), "{skin:?}\n{frame}");
     }
+}
+
+/// A long run of commands stays a tail: the latest few as cards under one
+/// line that counts the rest.
+#[test]
+fn compact_view_keeps_the_latest_commands_of_a_long_run() {
+    use crate::agent::AgentEvent;
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("run the loop".to_string(), Vec::new());
+    for step in 1..=53 {
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "execute".to_string(),
+            args: serde_json::json!({ "command": format!("echo step-{step}.") }),
+        });
+        if step < 53 {
+            app.handle_agent_event(AgentEvent::ToolFinished {
+                name: "execute".to_string(),
+                output: crate::tools::ToolOutput::ok(format!("out-{step}.")),
+            });
+        }
+    }
+    let frame = frame_text(&app);
+    assert!(frame.contains("▸ ran 48 commands"), "{frame}");
+    // The running command is named, with the four before it and their output.
+    for shown in ["echo step-53.", "echo step-49.", "out-52."] {
+        assert!(frame.contains(shown), "lost {shown}\n{frame}");
+    }
+    for folded in ["step-48.", "out-48.", "step-1."] {
+        assert!(!frame.contains(folded), "drew {folded}\n{frame}");
+    }
+}
+
+/// A command with a page of output shows where it starts and how much more
+/// there is, not one line and not the page.
+#[test]
+fn a_folded_command_shows_the_start_of_its_output() {
+    use crate::agent::AgentEvent;
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("list them".to_string(), Vec::new());
+    app.handle_agent_event(AgentEvent::ToolStarted {
+        name: "execute".to_string(),
+        args: serde_json::json!({ "command": "seq 1 40" }),
+    });
+    let output: String = (1..=40).map(|n| format!("row-{n}.\n")).collect();
+    app.handle_agent_event(AgentEvent::ToolFinished {
+        name: "execute".to_string(),
+        output: crate::tools::ToolOutput::ok(output),
+    });
+    let frame = frame_text(&app);
+    for shown in ["seq 1 40", "row-1.", "row-4.", "… +36 lines"] {
+        assert!(frame.contains(shown), "lost {shown}\n{frame}");
+    }
+    assert!(!frame.contains("row-5."), "{frame}");
+}
+
+/// An edit that failed changed nothing, so the summary never calls it one.
+#[test]
+fn a_failed_edit_is_not_reported_as_edited() {
+    use crate::agent::AgentEvent;
+    let _pins = pin_house();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.user("change it".to_string(), Vec::new());
+    for step in 0..=5 {
+        let failed = step == 0;
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "edit_file".to_string(),
+            args: serde_json::json!({
+                "path": format!("file-{step}.rs"), "old_string": "a", "new_string": "b",
+            }),
+        });
+        app.handle_agent_event(AgentEvent::ToolFinished {
+            name: "edit_file".to_string(),
+            output: match failed {
+                true => crate::tools::ToolOutput::error("old_string not found in file-0.rs."),
+                false => crate::tools::ToolOutput::ok("Edited"),
+            },
+        });
+    }
+    // The failed edit is the one call old enough to be folded.
+    let frame = frame_text(&app);
+    assert!(frame.contains("▸ 1 failed"), "{frame}");
+    assert!(!frame.contains("edited"), "{frame}");
 }
 
 #[test]
@@ -2638,17 +2769,15 @@ fn compact_and_verbose_draw_different_frames() {
     let mut app = work_turn();
     let (compact, _) = screen_at(&app, 80, 24);
     let compact_text = compact.join("\n");
-    assert!(
-        compact_text.contains("▸ ran 1 command · edited parser.rs · read 1 file · 1 failed"),
-        "{compact_text}"
-    );
+    assert!(compact_text.contains("▸ read 1 file"), "{compact_text}");
     assert!(
         compact_text.contains("Looking at it now."),
         "{compact_text}"
     );
     assert!(compact_text.contains("fix the parser"), "{compact_text}");
     assert!(!compact_text.contains("parse-body"), "{compact_text}");
-    assert!(!compact_text.contains("old-diff-line"), "{compact_text}");
+    assert!(compact_text.contains("- old-diff-line"), "{compact_text}");
+    assert!(compact_text.contains("cargo test"), "{compact_text}");
 
     app.transcript.set_compact(false);
     let (verbose, _) = screen_at(&app, 80, 24);
@@ -2690,10 +2819,10 @@ fn a_click_opens_the_summary_and_a_second_click_shuts_it() {
     assert!(!shut_text.contains("parse-body"), "{shut_text}");
 }
 
-/// A written file is a summary line, then a one-line card, and only then the
+/// A written file is a card with the top of the file, and only then the
 /// file. Its tool answers with one sentence, so it is the diff that folds.
 #[test]
-fn a_long_write_stays_one_line_until_its_card_is_clicked() {
+fn a_long_write_shows_its_first_lines_until_its_card_is_clicked() {
     use crate::agent::AgentEvent;
     let _pins = pin_house();
     let mut app = App::new(crate::config::Config::default());
@@ -2710,19 +2839,14 @@ fn a_long_write_stays_one_line_until_its_card_is_clicked() {
         output: crate::tools::ToolOutput::ok("Wrote notes.md"),
     });
 
-    let (shut, _) = screen_at(&app, 80, 30);
-    let shut_text = shut.join("\n");
-    // The summary names the one file that changed; its lines stay folded.
-    assert!(shut_text.contains("▸ edited notes.md"), "{shut_text}");
-    assert!(!shut_text.contains("notes-line-1"), "{shut_text}");
-
-    let row = app.group_hits.borrow()[0].0;
-    click_row(&mut app, row);
     let (card, _) = screen_at(&app, 80, 30);
     let card_text = card.join("\n");
     assert!(card_text.contains("notes.md"), "{card_text}");
     assert!(card_text.contains("+12"), "{card_text}");
-    assert!(!card_text.contains("notes-line"), "{card_text}");
+    assert!(card_text.contains("+ notes-line-8"), "{card_text}");
+    assert!(card_text.contains("… +4 lines"), "{card_text}");
+    assert!(!card_text.contains("notes-line-9"), "{card_text}");
+    assert!(app.group_hits.borrow().is_empty(), "nothing is folded");
 
     let row = app.card_hits.borrow()[0].0;
     click_row(&mut app, row);
@@ -2754,7 +2878,7 @@ fn tab_and_enter_open_the_focused_summary() {
     let (open, _) = screen_at(&app, 80, 24);
     let open_text = open.join("\n");
     assert!(open_text.contains('▾'), "{open_text}");
-    assert!(open_text.contains("cargo test"), "{open_text}");
+    assert!(open_text.contains("parse-body"), "{open_text}");
 }
 
 #[test]
@@ -2822,8 +2946,7 @@ fn a_summary_fits_a_narrow_terminal_and_a_wider_one() {
     for width in [40u16, 100] {
         let (rows, buffer) = screen_at(&app, width, 20);
         let screen = rows.join("\n");
-        assert!(screen.contains("▸"), "{width}: {screen}");
-        assert!(screen.contains("command"), "{width}: {screen}");
+        assert!(screen.contains("▸ read 1 file"), "{width}: {screen}");
         assert!(
             rows.iter().all(|row| row.width() <= width as usize),
             "{width}: {screen}"
@@ -2845,8 +2968,7 @@ fn a_resize_redraws_the_compact_frame_at_the_new_size() {
     assert_ne!(wide, narrow, "the resize painted the same frame");
     for (label, rows, width) in [("wide", &wide, 100usize), ("narrow", &narrow, 44)] {
         let screen = rows.join("\n");
-        assert!(screen.contains('▸'), "{label}: {screen}");
-        assert!(screen.contains("command"), "{label}: {screen}");
+        assert!(screen.contains("▸ read 1 file"), "{label}: {screen}");
         assert!(
             rows.iter().all(|row| row.width() <= width),
             "{label} overflowed {width}: {screen}"

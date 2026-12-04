@@ -31,7 +31,7 @@
 //! machinery, which is why the signal lives in the model rather than here.
 //!
 //! The other is compact view ([`TranscriptView::shown`]): the same items with
-//! the tool work left out. Also a property of the screen, and nothing is
+//! the quiet tool work folded away. Also a property of the screen, and nothing is
 //! stored for it, so switching it redraws the conversation already there.
 //!
 //! # Whose conversation this is
@@ -244,7 +244,8 @@ pub struct TranscriptView {
     /// folds against a stale [`Change`].
     synced: u64,
     /// Compact view (`[ui] compact`, `/view`): the conversation, with each
-    /// turn's tool work collapsed to one line. See [`TranscriptView::shown`].
+    /// turn's tool work cut down to its latest commands and edits and one
+    /// line for the rest. See [`TranscriptView::shown`].
     compact: bool,
     /// Turns whose work is drawn in full. The key is the index of that turn's
     /// first tool, shifted in [`Self::sync`] when a row is inserted above it.
@@ -463,127 +464,102 @@ impl TranscriptView {
         self.group_focus = None;
     }
 
-    /// Indexes of each turn's first tool. A turn runs from a user message up
-    /// to the next one.
+    /// The summary line of each turn that has one, by the index of the turn's
+    /// first tool.
     fn group_anchors(&self) -> Vec<usize> {
-        let mut anchors = Vec::new();
-        let mut seen = false;
-        for (index, item) in self.items().iter().enumerate() {
+        self.turns()
+            .into_iter()
+            .filter_map(|(start, end)| self.turn(start, end).anchor)
+            .collect()
+    }
+
+    /// Each turn as a range of items: from after one user message up to the
+    /// next.
+    fn turns(&self) -> Vec<(usize, usize)> {
+        let items = self.items();
+        let mut turns = Vec::new();
+        let mut start = 0;
+        for (index, item) in items.iter().enumerate() {
             if matches!(item, TranscriptItem::User { .. }) {
-                seen = false;
-                continue;
-            }
-            if !seen && matches!(item, TranscriptItem::Tool(_)) {
-                anchors.push(index);
-                seen = true;
+                turns.push((start, index));
+                start = index + 1;
             }
         }
-        anchors
+        turns.push((start, items.len()));
+        turns
+    }
+
+    /// How compact view splits the tool calls of one turn, `items[start..end]`.
+    fn turn(&self, start: usize, end: usize) -> Turn {
+        let tools = || {
+            (start..end).filter_map(|index| match &self.items()[index] {
+                TranscriptItem::Tool(tool) => Some((index, tool)),
+                _ => None,
+            })
+        };
+        let loud: Vec<usize> = tools()
+            .filter(|(_, tool)| !matches!(kind(&tool.name), Work::Read | Work::Other))
+            .map(|(index, _)| index)
+            .collect();
+        let cards = loud[loud.len().saturating_sub(RECENT_CARDS)..].to_vec();
+        let mut activity = Activity::default();
+        let mut first_folded = None;
+        for (index, tool) in tools().filter(|(index, _)| !cards.contains(index)) {
+            first_folded.get_or_insert(index);
+            let stopped = self.folded.get(index).is_some_and(|row| row.stopped);
+            activity.add(tool, stopped);
+        }
+        Turn {
+            anchor: first_folded.and(tools().next().map(|(index, _)| index)),
+            first_folded,
+            cards,
+            activity,
+        }
     }
 
     /// The rows a renderer draws, each with its index into [`Self::items`].
     ///
-    /// The full view is every item. The compact view keeps what was said,
-    /// the user, the model's prose, notices, and folds each turn's tool
-    /// calls, their output and their images into one line,
-    /// `▸ ran 3 commands · edited 2 files`. Opening that line draws the cards
-    /// under it. Reasoning stays out either way: it is not the reply.
+    /// The full view is every item. The compact view keeps what was said (the
+    /// user, the model's prose, notices) and what was done to the machine:
+    /// each turn's latest commands and edits stay as cards, so the command,
+    /// the start of its output and the diff are on screen. The rest of the
+    /// turn's tool calls fold into one line, `▸ ran 12 commands · read 3
+    /// files`, and opening it draws every card. Reasoning stays out either
+    /// way: it is not the reply.
     pub fn shown(&self) -> Vec<(usize, Cow<'_, TranscriptItem>)> {
         let items = self.items();
         if !self.compact {
             return items.iter().map(Cow::Borrowed).enumerate().collect();
         }
         let mut shown = Vec::new();
-        let mut start = 0;
-        for (index, item) in items.iter().enumerate() {
-            if !matches!(item, TranscriptItem::User { .. }) {
-                continue;
+        for (start, end) in self.turns() {
+            let turn = self.turn(start, end);
+            let open = turn
+                .anchor
+                .is_some_and(|anchor| self.expanded.contains(&anchor));
+            for (index, item) in items.iter().enumerate().take(end).skip(start) {
+                match item {
+                    TranscriptItem::TurnMarker { .. } | TranscriptItem::Thinking(_) => {}
+                    TranscriptItem::Tool(_) => {
+                        if turn.first_folded == Some(index)
+                            && let Some(anchor) = turn.anchor
+                        {
+                            let line = TranscriptItem::Notice(turn.activity.line(open));
+                            shown.push((anchor, Cow::Owned(line)));
+                        }
+                        if open || turn.cards.contains(&index) {
+                            shown.push((index, Cow::Borrowed(item)));
+                        }
+                    }
+                    TranscriptItem::Images { source, .. } if source.tool().is_some() && !open => {}
+                    _ => shown.push((index, Cow::Borrowed(item))),
+                }
             }
-            if start < index {
-                self.emit_turn(start, index, &mut shown);
+            if let Some(user) = items.get(end) {
+                shown.push((end, Cow::Borrowed(user)));
             }
-            shown.push((index, Cow::Borrowed(item)));
-            start = index + 1;
-        }
-        if start < items.len() {
-            self.emit_turn(start, items.len(), &mut shown);
         }
         shown
-    }
-
-    /// One turn, `items[start..end]`. Work collapses to a single summary at
-    /// the first tool unless that turn is open, in which case the summary
-    /// stays as the way back and the cards follow it.
-    fn emit_turn<'a>(
-        &'a self,
-        start: usize,
-        end: usize,
-        shown: &mut Vec<(usize, Cow<'a, TranscriptItem>)>,
-    ) {
-        let items = self.items();
-        let mut activity = Activity::default();
-        let mut anchor = None;
-        for (offset, item) in items[start..end].iter().enumerate() {
-            if let TranscriptItem::Tool(tool) = item {
-                if anchor.is_none() {
-                    anchor = Some(start + offset);
-                }
-                let stopped = self
-                    .folded
-                    .get(start + offset)
-                    .is_some_and(|row| row.stopped);
-                activity.add(tool, stopped);
-            }
-        }
-        // A `!cmd` was typed to see what it prints, so its card stays open.
-        let bang = start
-            .checked_sub(1)
-            .and_then(|at| items.get(at))
-            .is_some_and(
-                |item| matches!(item, TranscriptItem::User { text, .. } if text.starts_with('!')),
-            );
-        let open = bang || anchor.is_some_and(|index| self.expanded.contains(&index));
-        let mut placed = false;
-        for (offset, item) in items[start..end].iter().enumerate() {
-            let index = start + offset;
-            match item {
-                TranscriptItem::TurnMarker { .. } | TranscriptItem::Thinking(_) => {}
-                TranscriptItem::Images { source, .. } if source.tool().is_some() && !open => {}
-                TranscriptItem::Tool(_) if !open => {
-                    self.place_summary(anchor, &activity, false, &mut placed, shown);
-                }
-                TranscriptItem::Tool(_) => {
-                    self.place_summary(anchor, &activity, true, &mut placed, shown);
-                    shown.push((index, Cow::Borrowed(item)));
-                }
-                TranscriptItem::Images { source, .. } if source.tool().is_some() => {
-                    self.place_summary(anchor, &activity, true, &mut placed, shown);
-                    shown.push((index, Cow::Borrowed(item)));
-                }
-                _ => shown.push((index, Cow::Borrowed(item))),
-            }
-        }
-    }
-
-    fn place_summary(
-        &self,
-        anchor: Option<usize>,
-        activity: &Activity,
-        open: bool,
-        placed: &mut bool,
-        shown: &mut Vec<(usize, Cow<'_, TranscriptItem>)>,
-    ) {
-        if *placed {
-            return;
-        }
-        let Some(anchor) = anchor else {
-            return;
-        };
-        shown.push((
-            anchor,
-            Cow::Owned(TranscriptItem::Notice(activity.line(open))),
-        ));
-        *placed = true;
     }
 
     /// The live tail as this view draws it: [`Self::streaming`], less the
@@ -850,7 +826,25 @@ impl TranscriptView {
     }
 }
 
-/// One turn's tool work, as the compact line reports it.
+/// How many of a turn's commands and edits compact view keeps as cards. A
+/// long run of them stays a tail of the latest under one summary line, not a
+/// page of every call.
+const RECENT_CARDS: usize = 5;
+
+/// One turn's tool calls, as compact view splits them.
+struct Turn {
+    /// The summary line's identity: the turn's first tool, which never
+    /// changes. `None` when nothing is folded and there is no line.
+    anchor: Option<usize>,
+    /// Where the summary line is drawn: the first call it stands for.
+    first_folded: Option<usize>,
+    /// The latest commands and edits, drawn as cards.
+    cards: Vec<usize>,
+    /// What the summary line says: every call that is not a card.
+    activity: Activity,
+}
+
+/// The tool calls a compact summary line stands for.
 #[derive(Debug, Default)]
 struct Activity {
     commands: usize,
@@ -882,8 +876,11 @@ impl Activity {
             self.denied += 1;
             return;
         }
+        let failed = tool.output.as_ref().is_some_and(|output| output.is_error);
         match kind(&tool.name) {
             Work::Command => self.commands += 1,
+            // An edit that failed changed nothing, so it is not an edit.
+            Work::Edit if failed => {}
             Work::Edit => {
                 for path in edited_paths(tool) {
                     if !self.edited.contains(&path) {
@@ -894,7 +891,7 @@ impl Activity {
             Work::Read => self.reads += 1,
             Work::Other => self.other += 1,
         }
-        if tool.output.as_ref().is_some_and(|output| output.is_error) {
+        if failed {
             match stopped {
                 true => self.stopped += 1,
                 false => self.failed += 1,

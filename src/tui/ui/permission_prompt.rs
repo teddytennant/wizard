@@ -35,9 +35,6 @@ use crate::tui::theme::{self, Token};
 /// through the moment it opens answers nothing.
 pub const QUIET: Duration = Duration::from_millis(500);
 
-/// Files larger than this are not read for the diff.
-const PREVIEW_LIMIT: u64 = 4 << 20;
-
 /// One open question, and the channel its answer goes back through.
 #[derive(Debug)]
 pub struct PermissionPrompt {
@@ -290,11 +287,7 @@ fn edit_preview(tool: &str, args: &Value) -> Option<Preview> {
     let name = toolmap::claude_name(tool);
     let path = Path::new(text("path").or_else(|| text("file_path"))?);
     let creates = name == "Write" && !path.exists();
-    let file = path
-        .metadata()
-        .is_ok_and(|meta| meta.len() <= PREVIEW_LIMIT)
-        .then(|| std::fs::read_to_string(path).ok())
-        .flatten();
+    let file = diff::read_small(path);
     let rendered = match name.as_str() {
         "Write" => diff::render(file.as_deref().unwrap_or(""), text("content")?, 1),
         "Edit" => {
