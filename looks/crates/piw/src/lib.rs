@@ -8,7 +8,6 @@ pub mod guard;
 pub mod keys;
 pub mod mock;
 pub mod pump;
-pub mod select;
 pub mod settings;
 pub mod shell;
 pub mod system_theme;

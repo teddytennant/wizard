@@ -185,6 +185,7 @@ fn draw_rows(buf: &mut Buffer, app: &mut App, rows: &[Row], area: Rect) {
         }
         blit(buf, area.x, area.y + i as u16, row);
     }
+    app.sel.paint(buf, start, view, area.width);
 }
 
 fn draw_detail(buf: &mut Buffer, app: &mut App) {
