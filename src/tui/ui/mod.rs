@@ -42,7 +42,7 @@ use crate::config::Mode;
 use crate::llm::usage::unix_now;
 use crate::tui::app::{App, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
-use crate::tui::skin::{self, BlockKind, ToolLabel};
+use crate::tui::skin::{self, BlockKind};
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
 // `src/lib.rs`. Declaring the module a second time
 // (`#[path = "theme.rs"] pub mod theme;`) would compile and build two unrelated
@@ -60,13 +60,12 @@ pub(crate) mod workflow_panel;
 
 pub(crate) use motion::fmt_tokens;
 
-/// The spinner frame for this tick, from the active skin. Skins turn
-/// different wheels and the modulus comes from the table, not a constant.
+/// The spinner frame for this tick.
 pub(crate) fn spinner_frame(tick: u64) -> char {
     if reduced_motion() {
         return skin::glyphs::still();
     }
-    let frames = skin::chrome().spinner;
+    let frames = skin::SPINNER;
     frames[(tick as usize) % frames.len()]
 }
 
@@ -583,7 +582,7 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
     // The caption hangs off the same marker the message that produced the
     // image does, so it lines up under whatever said it. Under the skins whose
     // marker is blanks this is the two-column indent it always was.
-    let marker = skin::chrome().blocks.of(BlockKind::Assistant).marker;
+    let marker = skin::block(BlockKind::Assistant).marker;
     let mark = move || Span::styled(marker.rest, marker.style());
     vec![
         Line::from(vec![
@@ -718,9 +717,8 @@ fn item_rows(
         TranscriptItem::Notice(_) => BlockKind::Notice,
         _ => BlockKind::Assistant,
     };
-    let style = skin::chrome().blocks.of(kind);
+    let style = skin::block(kind);
     let content_width = style.content_width(width as u16) as usize;
-    let mut running = false;
 
     let content: Vec<Line<'static>> = match item {
         TranscriptItem::TurnMarker { .. } => Vec::new(),
@@ -742,7 +740,6 @@ fn item_rows(
         }
         TranscriptItem::Thinking(message) => wrap_lines(thinking_text(message), content_width),
         TranscriptItem::Tool(tool) => {
-            running = tool.output.is_none();
             tool_card_lines(tool, view.folded(index), tick, content_width)
         }
         // Images are the one entry that is not decorated: its rows are
@@ -795,13 +792,8 @@ fn item_rows(
     };
     out.indents.resize(out.lines.len(), 0);
     if !content.is_empty() {
-        out.lines.extend(skin::layout::decorate(
-            style,
-            content,
-            width as u16,
-            tick,
-            running,
-        ));
+        out.lines
+            .extend(skin::layout::decorate(style, content, width as u16));
     }
     out.indents.resize(out.lines.len(), style.indent());
 
@@ -837,18 +829,11 @@ fn is_subagent_call(message: &str) -> bool {
 /// and on what; every other tool is its own name plus its JSON args. The
 /// summary is returned untruncated, callers clip it to their width.
 ///
-/// `grammar` is the active skin's ([`ToolLabel`]), and it moves the argument
-/// summary around rather than changing it:
-///
-/// - `Plain` — `bash` + `{"command":"ls"}`, the house form.
-/// - `Ran` — `Ran ls`, Codex's: a past-tense verb in the label, arguments
-///   still in the summary.
-///
-/// All three prefer a *readable* argument to the JSON blob when the call has
-/// one obvious subject, a command, a path, a pattern. `{"command":"ls -la"}`
+/// The label is the tool's name; the summary prefers a *readable* argument to the
+/// JSON blob when the call has one obvious subject, a command or a path. `{"command":"ls -la"}`
 /// says nothing `ls -la` does not, and it costs three quarters of the width to
 /// say it.
-fn tool_label(name: &str, args: &serde_json::Value, grammar: ToolLabel) -> (String, String) {
+fn tool_label(name: &str, args: &serde_json::Value) -> (String, String) {
     if name == "spawn_subagent" {
         let who = args.get("subagent").and_then(|v| v.as_str()).unwrap_or("?");
         let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("");
@@ -857,7 +842,7 @@ fn tool_label(name: &str, args: &serde_json::Value, grammar: ToolLabel) -> (Stri
         } else {
             format!("{who} · {task}")
         };
-        return (label_for("subagent", grammar), summary);
+        return ("subagent".to_string(), summary);
     }
     let summary = if args.is_null() {
         String::new()
@@ -868,7 +853,7 @@ fn tool_label(name: &str, args: &serde_json::Value, grammar: ToolLabel) -> (Stri
             _ => serde_json::to_string(args).unwrap_or_default(),
         }
     };
-    (label_for(name, grammar), summary)
+    (name.to_string(), summary)
 }
 
 /// `path` with the project root cut off the front: the model sends absolute
@@ -890,14 +875,6 @@ fn relative_to_root(path: &str) -> String {
             .unwrap_or(path)
             .to_string(),
         None => path.to_string(),
-    }
-}
-
-/// The label half of [`tool_label`].
-fn label_for(base: &str, grammar: ToolLabel) -> String {
-    match grammar {
-        ToolLabel::Plain => base.to_string(),
-        ToolLabel::Ran => format!("Ran {base}"),
     }
 }
 
@@ -988,18 +965,18 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
         (None, display) => display,
     };
 
-    let chrome = skin::chrome();
     let glyph = match (running, is_error) {
-        _ if denial.is_some() => Span::styled(chrome.tool_failed, muted()),
+        _ if denial.is_some() => Span::styled(skin::TOOL_MARK, muted()),
         (true, _) => Span::styled(
             spinner_frame(tick).to_string(),
             theme::style(Token::ToolRunning),
         ),
-        (false, false) => Span::styled(chrome.tool_done, theme::style(Token::Success)),
-        (false, true) => Span::styled(chrome.tool_failed, theme::style(Token::ToolFailed).bold()),
+        (false, false) => Span::styled(skin::TOOL_MARK, theme::style(Token::Success)),
+        (false, true) => Span::styled(skin::TOOL_MARK, theme::style(Token::ToolFailed).bold()),
     };
 
-    let (label, mut summary) = tool_label(name, args, chrome.tool_label);
+    let (label, mut summary) = tool_label(name, args);
+    let label = format!("Ran {label}");
     // An edit names its file once, here, with the line it landed on; the body
     // below is the change itself rather than a sentence about it.
     let edit = edit_diff_lines(name, args, output.filter(|_| !is_error));
@@ -1063,7 +1040,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
     // that wraps onto a second line has stopped being one.
     lines.push(truncate_line(Line::from(card), width));
 
-    let (first_arm, rest_arm) = skin::chrome().tool_output;
+    let (first_arm, rest_arm) = skin::TOOL_OUTPUT;
     // The arm is drawn once, on the first body row, and replaced by blanks
     // of the same width below it, that is what makes Claude Code's `⎿`
     // and Codex's `└` read as one arm rather than a column of them. The
@@ -1129,10 +1106,7 @@ fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<
         if over > 0 && !tail {
             // Codex names the key that reveals the rest; Wizard's is Ctrl-T,
             // which toggles the last tool card, so the hint names that one.
-            let hint = match chrome.tool_label {
-                ToolLabel::Ran => format!("… +{over} lines (ctrl + t to expand)"),
-                _ => format!("… +{over} lines"),
-            };
+            let hint = format!("… +{over} lines (ctrl + t to expand)");
             body.push(Line::from(Span::styled(hint, dim())));
         }
         lines.extend(prefix_rows(

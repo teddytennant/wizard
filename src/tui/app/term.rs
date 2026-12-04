@@ -276,11 +276,9 @@ pub(super) fn run_setup_suspended(
             false
         }
     };
-    // The wizard draws in its own plain style and installs that skin
-    // process-wide on entry, so the session's skin goes back up on every
-    // outcome: the one it just picked, or the one it had before Esc.
-    let (skin, _) = crate::tui::skin::init(app.config.ui.skin.as_deref());
-    let _ = crate::tui::theme::init(skin.companion_theme());
+    // The wizard draws in its own plain style and installs that palette
+    // process-wide on entry, so the session's goes back up on every outcome.
+    let _ = crate::tui::theme::init(crate::tui::skin::PALETTE);
     saved
 }
 

@@ -44,8 +44,8 @@ pub fn run_full_blocking(print: bool) -> Result<Option<Config>> {
     // chosen skin's: the interface question is one of the questions it asks,
     // and a wizard that restyled itself halfway through would make the answer
     // look like it had already taken effect for the whole session.
-    let (skin, skin_warning) = crate::tui::skin::init(None);
-    let theme_warning = theme::init(skin.companion_theme());
+    let skin_warning = crate::tui::skin::warning(None);
+    let theme_warning = theme::init(crate::tui::skin::PALETTE);
     let mut terminal = setup_terminal()?;
     let outcome = collect_full_answers(&mut terminal);
     restore_terminal_best_effort();
@@ -270,7 +270,7 @@ fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
     // options otherwise reads as a choice of *agent*.
     let skin_options: Vec<Opt> = Skin::ALL
         .iter()
-        .map(|skin| Opt::new(skin.label(), skin.description()))
+        .map(|skin| Opt::new(skin.key(), skin.description()))
         .collect();
     let skin = match select(
         terminal,

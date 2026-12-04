@@ -313,7 +313,7 @@ pub struct UiConfig {
     /// `codex`, `grok`, `pi`, or `claude` (`opencode` and `jcode` open the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
     ///
-    /// A skin brings its own palette ([`crate::tui::skin::Skin::companion_theme`]),
+    /// A skin brings its own palette ([`crate::tui::skin::PALETTE`]),
     /// which is the only thing that decides the colors. A separate `theme` key
     /// would let the two be set independently, and choosing a skin would then
     /// leave the previous skin's colors in place. Chrome and palette travel
@@ -819,8 +819,8 @@ pub struct UltraConfig {
     pub judge_max_steps: u32,
     /// Wall-clock cap on one candidate or judge. Not optional, and not
     /// allowed to be zero: without it a throttled provider parks a candidate
-    /// inside [`crate::agent::subagent::spawn`]'s retry ladder (`retry_base`
-    /// doubling to `retry_max`, six attempts, 315s of sleeping at the shipped
+    /// inside [`crate::agent::subagent::spawn`]'s retry ladder (`retry_base_secs`
+    /// doubling to `retry_max_secs`, six attempts, 315s of sleeping at the shipped
     /// 5s/300s defaults) and the turn hangs for five minutes on a spinner.
     pub timeout_secs: u64,
     /// Ceiling on one draft's characters inside the injected guidance, applied
@@ -1005,9 +1005,7 @@ impl ProviderConfig {
     /// The API key this provider would use right now: its configured env var,
     /// then its kind's default env var, then `credentials.toml`.
     ///
-    /// The per-kind default comes from the one descriptor, which the settings
-    /// sheet (`gui::settings::default_key_env`) reads too, so the sheet cannot
-    /// disagree with the resolver about where a key comes from.
+    /// The per-kind default comes from the one descriptor.
     pub fn api_key(&self) -> String {
         self.resolved_key(self.credentials().default_env())
     }

@@ -20,7 +20,6 @@ use ratatui::text::Line;
 
 use super::RowTag;
 use crate::tui::image_view::ImageBlock;
-use crate::tui::skin::Skin;
 use crate::tui::theme::Theme;
 
 /// One item laid out: its rows and, row for row, what each one is and how
@@ -61,8 +60,8 @@ pub(super) struct Key {
 /// Rows laid out by earlier frames.
 #[derive(Debug, Default)]
 pub struct RowCache {
-    /// The skin and palette everything here was drawn under.
-    look: Option<(Skin, Arc<Theme>)>,
+    /// The palette everything here was drawn under.
+    look: Option<Arc<Theme>>,
     /// Each entry with the frame that last used it.
     kept: HashMap<Key, (Arc<ItemRows>, u64)>,
     frame: u64,
@@ -72,13 +71,13 @@ pub struct RowCache {
 
 impl RowCache {
     /// Start a frame: drop what the last frame did not use, and everything
-    /// when the skin or palette changed since.
+    /// when the palette changed since.
     pub(super) fn begin(&mut self) {
-        let look = (crate::tui::skin::active(), crate::tui::theme::active());
+        let look = crate::tui::theme::active();
         let same = self
             .look
             .as_ref()
-            .is_some_and(|(skin, theme)| *skin == look.0 && Arc::ptr_eq(theme, &look.1));
+            .is_some_and(|theme| Arc::ptr_eq(theme, &look));
         if !same {
             self.kept.clear();
             self.look = Some(look);

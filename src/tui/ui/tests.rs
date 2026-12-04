@@ -1024,9 +1024,9 @@ fn adversarial_app() -> App {
 #[test]
 fn no_skin_panics_at_any_terminal_size_on_hostile_content() {
     let app = adversarial_app();
-    for skin in crate::tui::skin::Skin::ALL {
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         // Thread-local, so this does not race the other render tests.
-        let _pinned = crate::tui::skin::pin(skin);
         for width in [1u16, 2, 3, 4, 5, 6, 7, 8, 12, 20, 40, 79, 80, 81, 200] {
             for height in [1u16, 2, 3, 4, 5, 8, 24, 60] {
                 let backend = ratatui::backend::TestBackend::new(width, height);
@@ -1043,8 +1043,8 @@ fn no_skin_panics_at_any_terminal_size_on_hostile_content() {
 /// renderers index into is empty and the welcome card is what gets drawn.
 #[test]
 fn no_skin_panics_on_an_empty_session_at_any_terminal_size() {
-    for skin in crate::tui::skin::Skin::ALL {
-        let _pinned = crate::tui::skin::pin(skin);
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         for width in [1u16, 2, 3, 5, 8, 20, 80, 200] {
             for height in [1u16, 2, 3, 5, 24, 60] {
                 let app = App::new(crate::config::Config::default());
@@ -1143,8 +1143,8 @@ fn no_overlay_panics_at_any_terminal_size() {
     ];
 
     for (label, open) in overlays {
-        for skin in crate::tui::skin::Skin::ALL {
-            let _pinned = crate::tui::skin::pin(skin);
+        {
+            let skin = crate::tui::skin::Skin::Codex;
             for width in [1u16, 2, 4, 8, 12, 20, 40, 80, 200] {
                 for height in [1u16, 2, 3, 5, 10, 24, 60] {
                     let mut app = adversarial_app();
@@ -1229,8 +1229,8 @@ fn a_long_tool_output_is_folded_from_the_first_frame_it_is_in() {
     use crate::tools::ToolOutput;
 
     let long: String = (1..=40).map(|n| format!("out-{n:02}\n")).collect();
-    for skin in crate::tui::skin::Skin::ALL {
-        let _pinned = crate::tui::skin::pin(skin);
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let mut app = App::new(crate::config::Config::default());
         app.transcript.set_compact(false);
         app.welcome_dismissed = true;
@@ -1341,7 +1341,6 @@ fn a_refused_call_reads_as_denied_not_failed() {
 
     {
         let skin = crate::tui::skin::Skin::Codex;
-        let _pinned = crate::tui::skin::pin(skin);
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;
         app.transcript
@@ -1423,8 +1422,8 @@ fn a_folded_refusal_is_counted_as_denied() {
 
 #[test]
 fn compact_view_keeps_the_conversation_and_what_was_done() {
-    for skin in crate::tui::skin::Skin::ALL {
-        let _pinned = crate::tui::skin::pin(skin);
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let mut app = a_busy_turn();
         app.transcript.set_compact(false);
 
@@ -1467,8 +1466,8 @@ fn compact_view_keeps_the_conversation_and_what_was_done() {
 #[test]
 fn compact_view_names_the_tool_that_is_running() {
     use crate::agent::AgentEvent;
-    for skin in crate::tui::skin::Skin::ALL {
-        let _pinned = crate::tui::skin::pin(skin);
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let mut app = a_busy_turn();
         app.transcript.set_compact(true);
         app.handle_agent_event(AgentEvent::ToolStarted {
@@ -1562,15 +1561,12 @@ fn compact_in_the_config_starts_the_session_compact() {
     assert!(App::new(config).transcript.compact());
 }
 
-fn pin_codex() -> (crate::tui::skin::Pinned, theme::Pinned) {
-    (
-        crate::tui::skin::pin(crate::tui::skin::Skin::Codex),
-        theme::pin(std::sync::Arc::new(
-            theme::load("codex")
-                .expect("codex theme")
-                .with_depth(theme::ColorDepth::TrueColor),
-        )),
-    )
+fn pin_codex() -> theme::Pinned {
+    theme::pin(std::sync::Arc::new(
+        theme::load("codex")
+            .expect("codex theme")
+            .with_depth(theme::ColorDepth::TrueColor),
+    ))
 }
 
 fn screen_at(app: &App, width: u16, height: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
@@ -1606,7 +1602,6 @@ fn buffer_colors(buffer: &ratatui::buffer::Buffer) -> Vec<Color> {
 /// Without truecolor the frame uses the degraded palette: no 24-bit cells.
 #[test]
 fn the_frame_degrades_without_truecolor() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;
     app.transcript.user("color".to_string(), Vec::new());
@@ -1737,7 +1732,6 @@ fn the_house_palette_reads_on_a_light_terminal() {
 fn a_diff_marks_the_changed_word_without_a_fill() {
     use crate::agent::transcript::{ToolItem, ToolItemOutput, ToolTiming};
     use ratatui::style::Modifier;
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let tool = ToolItem {
         name: "edit_file".to_string(),
         args: serde_json::json!({
@@ -1847,7 +1841,6 @@ fn a_frame_lays_out_only_what_changed() {
     use crate::tui::skin::Skin;
     {
         let skin = Skin::Codex;
-        let _skin = crate::tui::skin::pin(skin);
         let _theme = theme::pin(theme::minimal());
         let fresh = || {
             let mut app = long_session();
@@ -1900,7 +1893,6 @@ fn both_frames_draw_the_keys_panel() {
     // a panel nobody could see.
     {
         let skin = crate::tui::skin::Skin::Codex;
-        let _skin = crate::tui::skin::pin(skin);
         let _pinned = theme::pin(theme::minimal());
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;
@@ -1917,7 +1909,6 @@ fn both_frames_draw_the_keys_panel() {
 #[test]
 fn search_scrolls_to_the_match_and_steps_between_matches() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _pinned = theme::pin(theme::minimal());
     let mut app = App::new(crate::config::Config::default());
     app.welcome_dismissed = true;

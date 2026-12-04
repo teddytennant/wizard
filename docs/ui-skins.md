@@ -12,17 +12,16 @@ and `wizard` included, falls back to that `codex` frame with a one-line warning.
 
 ## What a skin controls
 
-The in-process looks share a static table (`Chrome` in `src/tui/skin/mod.rs`) that sets:
+The in-process frame is codex's, a set of constants in `src/tui/skin/mod.rs`:
 
 | Part | What it sets |
 |------|--------------|
-| Blocks | For each kind of transcript entry (`user`, `assistant`, `thinking`, `tool`, `notice`): the accent column, the left and right pads, vertical padding, background tint, and the marker in front of the content (`src/tui/skin/layout.rs`) |
-| Tool cards | The status glyphs, the label grammar (`bash …` or `Ran …`), and the arm the output hangs off (`└`) |
-| Composer | The prompt glyph |
+| Blocks | For each kind of transcript entry (`user`, `assistant`, `thinking`, `tool`, `notice`): the pads, vertical padding, background tint, and the marker in front of the content (`src/tui/skin/layout.rs`) |
+| Tool cards | The status glyph, the `Ran …` label, and the arm the output hangs off (`└`) |
 | Spinner | The frames |
 
-Content is wrapped to the content width first, then every row is decorated, so a block's accent
-column runs down its full height, padding rows included, and a tint fills the block's full width.
+Content is wrapped to the content width first, then every row is decorated, so a tint fills the
+block's full width.
 
 A skin cannot add, hide or rename a command, and everything the status line reports (mode, the
 `ULTRA ×N` multiplier, background subagents, the context meter) is Wizard's under every skin.

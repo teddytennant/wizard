@@ -34,7 +34,9 @@ pub async fn run(
     handoff: Option<&Handoff>,
     provider: Option<&str>,
 ) -> Result<i32> {
-    let name = skin.companion_bin();
+    let name = skin
+        .companion_bin()
+        .with_context(|| format!("the {} look is drawn by wizard itself", skin.key()))?;
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
     let mut cmd = tokio::process::Command::new(&program);

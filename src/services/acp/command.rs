@@ -648,7 +648,7 @@ fn switch_ui(
         return format!("error: unknown skin '{name}'. /ui lists them.");
     };
     if config.ui.skin.is_some() && skin == saved {
-        return format!("already on the {} look", skin.label());
+        return format!("already on the {} look", skin.key());
     }
     config.ui.skin = Some(skin.key().to_string());
     let handoff = crate::tui::skin::handoff::Handoff {

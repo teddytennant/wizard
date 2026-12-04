@@ -628,12 +628,8 @@ impl App {
         // theme` are the config half of each; passing them here is what makes
         // the documented precedence real.
         //
-        // Skin first, because it is the theme's last resort: a skin names a
-        // companion palette, and that name is only consulted when the user has
-        // chosen no theme at all. Resolving the theme first would leave every
-        // skin looking like `minimal` on a fresh install.
-        let (skin, skin_warning) = crate::tui::skin::init(config.ui.skin.as_deref());
-        let theme_warning = theme::init(skin.companion_theme());
+        let skin_warning = crate::tui::skin::warning(config.ui.skin.as_deref());
+        let theme_warning = theme::init(crate::tui::skin::PALETTE);
         let mode = config.mode;
         // Omakase implies plan mode (the read-only exploration phase).
         let omakase = config.omakase;
@@ -1250,7 +1246,7 @@ impl App {
     ///
     /// What the messages *mean* is [`crate::agent::transcript`]'s reading, the same
     /// one the GUI's replay and a live turn use; all this does is project it
-    /// into the rows the TUI draws ([`transcript::replayed_entries`]). A
+    /// into the rows the TUI draws ([`transcript`]). A
     /// reading kept per surface drifts: one surface drops system notes the GUI
     /// shows, or reports every failed tool call as a success because the
     /// session file does not record the failure flag.

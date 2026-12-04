@@ -1,40 +1,18 @@
-//! UI skins: which interface Wizard starts in.
+//! Which look Wizard starts in.
 //!
-//! [`crate::tui::theme`] answers "what color is an accent". This module answers the
-//! other half: which look is on. Five ship:
+//! `wizard` is the default and starts its own TUI; `codex`, `grok`, `pi` and `claude`
+//! are the other looks. Each is a `wizard-ui-*` binary next to this one, which `wizard`
+//! starts and `/ui` switches to. This process draws only codex's frame itself, when its
+//! look is chosen or a binary is missing, so that frame is a set of constants below
+//! rather than a table to look up.
 //!
-//! - `wizard`, Wizard's own TUI and the default: the conversation above, the
-//!   composer pinned at the bottom; `--inline` writes into the terminal's
-//!   scrollback instead. It was called `rune`, and that name still means `wizard`.
-//! - `codex`, `grok`, `pi`, `claude`, with those layouts. `grok`, `pi` and `claude`
-//!   are full terminal UIs of their own.
-//!
-//! Each is a `wizard-ui-*` binary next to this one, which `wizard` starts and
-//! `/ui` switches to. This process draws only codex's frame itself: when
-//! its binary is missing, and for any look whose binary cannot start. The
-//! product name inside each is Wizard. The look is the only thing that differs.
-//!
-//! **What a skin is not.** It does not change what Wizard *is*. The agent, the
-//! session store, and `wizard acp` are the same under every look. A borrowed
-//! layout must never imply that other product's feature set. What it borrows
-//! is a look.
-//!
-//! **Colors still come from the theme.** Nothing here names a
-//! [`ratatui::style::Color`] — a skin names a [`Token`], exactly like
-//! `src/tui/ui/mod.rs` does, which is what keeps the low-color fallback and `NO_COLOR`
-//! working under all four. What a skin *may* do is name the theme it looks
-//! best in ([`Skin::companion_theme`]); that choice sits at the bottom of the
-//! theme resolution order, under both `[ui] theme` and `WIZARD_THEME`, so
-//! picking a skin never overrides a palette the user chose on purpose.
+//! A look changes how Wizard looks, never what it is: the agent, the session store and
+//! `wizard acp` are the same under every one. Colors come from [`crate::tui::theme`];
+//! [`PALETTE`] is the theme the codex frame falls back to when the user chose none.
 //!
 //! Resolution order, highest first: `[ui] skin` in `config.toml`
-//! ([`crate::config::UiConfig::skin`]), then the `WIZARD_SKIN` environment
-//! variable, then [`DEFAULT_SKIN`]. See [`resolve_name`], which mirrors
-//! [`crate::tui::theme::resolve_name`] line for line, two settings that resolve by
-//! different rules would be a trap, not a feature.
-
-use std::cell::RefCell;
-use std::sync::{OnceLock, PoisonError, RwLock};
+//! ([`crate::config::UiConfig::skin`]), then `WIZARD_SKIN`, then [`DEFAULT_SKIN`].
+//! See [`resolve_name`].
 
 use anyhow::{Result, bail};
 
@@ -48,7 +26,7 @@ pub mod layout;
 pub mod motion;
 
 pub use blend::Tint;
-pub use layout::{Accent, BlockKind, BlockStyle, Marker};
+pub use layout::{BlockKind, BlockStyle, Marker};
 
 /// Columns a skin that hangs its prompt in the margin reserves for it, and the
 /// indent everything aligned to that prompt uses, Codex's `LIVE_PREFIX_COLS`.
@@ -105,11 +83,6 @@ impl Skin {
         }
     }
 
-    /// How the skin names itself on screen.
-    pub fn label(self) -> &'static str {
-        self.key()
-    }
-
     /// One line for `/ui` and the onboarding picker.
     pub fn description(self) -> &'static str {
         match self {
@@ -121,21 +94,20 @@ impl Skin {
         }
     }
 
-    /// Binary that replaces this process for the look. Codex has none and is
-    /// drawn in process (its name is never started).
-    pub fn companion_bin(self) -> &'static str {
+    /// Binary that replaces this process for the look; codex has none, this process draws it.
+    pub fn companion_bin(self) -> Option<&'static str> {
         match self {
-            Skin::Wizard => "wizard-tui",
-            Skin::Codex => "wizard-ui-codex",
-            Skin::Grok => "wizard-ui-grok",
-            Skin::Pi => "wizard-ui-pi",
-            Skin::Claude => "wizard-ui-claude",
+            Skin::Wizard => Some("wizard-tui"),
+            Skin::Codex => None,
+            Skin::Grok => Some("wizard-ui-grok"),
+            Skin::Pi => Some("wizard-ui-pi"),
+            Skin::Claude => Some("wizard-ui-claude"),
         }
     }
 
     /// True when this look can be drawn without leaving the process.
     pub fn in_process(self) -> bool {
-        self == Skin::Codex
+        self.companion_bin().is_none()
     }
 
     /// Parse a skin name. Generous about spelling because the names people
@@ -159,25 +131,6 @@ impl Skin {
             _ => None,
         }
     }
-
-    /// The theme this skin looks best in, used *only* when the user has chosen
-    /// no theme at all (see [`crate::tui::theme::resolve_name`], which takes this as
-    /// its bottom-of-the-order fallback).
-    ///
-    /// Each borrowed look has a palette as recognizable as its layout,
-    /// Codex's cyan, Grok Build's violet on gray, and shipping
-    /// the chrome without the color would be an impression of the thing rather
-    /// than the thing. But a palette is also the setting people are most
-    /// likely to have already made deliberately, so this loses to `[ui] theme`
-    /// and to `WIZARD_THEME` both.
-    pub fn companion_theme(self) -> &'static str {
-        "codex"
-    }
-
-    /// The chrome the in-process TUI draws: codex's, for every look.
-    pub fn chrome(self) -> &'static Chrome {
-        &CODEX
-    }
 }
 
 /// The look a saved name asked for, if it is one that was removed (`opencode`, `jcode`).
@@ -197,7 +150,7 @@ pub fn retired(name: &str) -> Option<&'static str> {
 
 /// What bare `/ui` answers: every look, with `active` marked.
 pub fn listing(active: Skin) -> String {
-    let mut text = format!("ui: {} — {}\n", active.label(), active.description());
+    let mut text = format!("ui: {} — {}\n", active.key(), active.description());
     for candidate in Skin::ALL {
         let marker = if candidate == active { "●" } else { "·" };
         text.push_str(&format!(
@@ -211,106 +164,43 @@ pub fn listing(active: Skin) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Chrome
+// Codex's frame
 // ---------------------------------------------------------------------------
 
-/// The per-kind block styles one skin declares.
-///
-/// A [`BlockStyle`] carries everything about how an entry occupies the screen:
-/// the accent column, the pads, the vertical padding, the slab behind it, and
-/// the marker that leads its content. See [`crate::tui::skin::layout`], which owns
-/// the model and the reasons for it.
-#[derive(Debug, Clone, Copy)]
-pub struct Blocks {
-    pub user: BlockStyle,
-    pub assistant: BlockStyle,
-    pub thinking: BlockStyle,
-    pub tool: BlockStyle,
-    pub notice: BlockStyle,
-}
+/// The theme the frame falls back to when the user chose none.
+pub const PALETTE: &str = "codex";
 
-impl Blocks {
-    /// The style for one kind of block.
-    pub fn of(&self, kind: BlockKind) -> &BlockStyle {
-        match kind {
-            BlockKind::User => &self.user,
-            BlockKind::Assistant => &self.assistant,
-            BlockKind::Thinking => &self.thinking,
-            BlockKind::Tool => &self.tool,
-            BlockKind::Notice => &self.notice,
-        }
+/// Spinner frames for a running tool and a busy status line.
+pub const SPINNER: &[char] = &['·', '✢', '✳', '∗', '✳', '✢'];
+
+/// What a tool card shows once it has finished, cleanly or not.
+pub const TOOL_MARK: &str = "•";
+
+/// The arm a tool's output hangs off: the first row's prefix, then every row below
+/// it. Both must be the same display width, or the body goes ragged.
+pub const TOOL_OUTPUT: (&str, &str) = ("  └ ", "    ");
+
+/// `›` for the user, `•` for everything the agent says, no marker on tool cards. The
+/// user's message is the one block with a slab and a margin; `pad_y: 1` is the blank
+/// styled row above and below that turns the tint into a panel. `"› ".bold().dim()`
+/// upstream puts both modifiers on one span, hence the faint token and bold.
+const USER: BlockStyle = BlockStyle {
+    pad_y: 1,
+    pad_right: 1,
+    tint: Some(Tint::Raised),
+    ..BlockStyle::plain(Marker::hanging("› ", Token::Faint, true))
+};
+const BULLET: BlockStyle = BlockStyle::plain(Marker::hanging("• ", Token::Faint, false));
+const BARE: BlockStyle = BlockStyle::plain(Marker::none());
+
+/// How one kind of transcript block occupies the screen.
+pub fn block(kind: BlockKind) -> &'static BlockStyle {
+    match kind {
+        BlockKind::User => &USER,
+        BlockKind::Assistant | BlockKind::Thinking | BlockKind::Notice => &BULLET,
+        BlockKind::Tool => &BARE,
     }
 }
-
-/// A block with a marker and nothing else: no column, no pads, no slab. What
-/// `wizard` uses for everything.
-const fn plain(marker: Marker) -> BlockStyle {
-    BlockStyle::plain(marker)
-}
-
-/// How a tool call's header reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolLabel {
-    /// `bash  ls -la`, the name, then its arguments, dim.
-    Plain,
-    /// `Ran ls -la`, Codex's past-tense narration.
-    Ran,
-}
-
-/// Everything the renderer asks the skin for. All of it is `&'static`: a skin
-/// is a table, not a trait object, so switching one at runtime is a pointer
-/// swap and nothing allocates per frame.
-#[derive(Debug, Clone, Copy)]
-pub struct Chrome {
-    /// How each kind of transcript block occupies the screen.
-    pub blocks: Blocks,
-    /// What a tool card shows once it has finished cleanly.
-    pub tool_done: &'static str,
-    /// What a tool card shows once it has failed.
-    pub tool_failed: &'static str,
-    /// Grammar of the tool-card header.
-    pub tool_label: ToolLabel,
-    /// The arm a tool's output hangs off, inside its block: the first row's
-    /// prefix, then every row below it. Both must be the same display width,
-    /// or the body goes ragged.
-    pub tool_output: (&'static str, &'static str),
-    /// Spinner frames for a running tool and a busy status line.
-    pub spinner: &'static [char],
-    /// The composer's prompt glyph. Two display columns.
-    pub prompt: &'static str,
-}
-
-/// OpenAI Codex's chrome.
-///
-/// `›` for the user, `•` for everything the agent says, `Ran <cmd>` headers
-/// with a `└` arm under them, and a composer with no frame at all, Codex
-/// hangs its prompt glyph in the margin and lets the draft sit on the
-/// terminal's own background.
-const CODEX: Chrome = Chrome {
-    blocks: Blocks {
-        // The one block Codex gives a slab and a margin to. `pad_y: 1` is the
-        // blank styled row it pushes above and below the message, which is
-        // what turns the tint into a panel instead of a highlighted paragraph.
-        user: BlockStyle {
-            pad_y: 1,
-            pad_right: 1,
-            tint: Some(Tint::Raised),
-            // `"› ".bold().dim()` upstream: both modifiers on one span, which
-            // is why this is the faint token *and* bold rather than either.
-            ..plain(Marker::hanging("› ", Token::Faint, true))
-        },
-        assistant: plain(Marker::hanging("• ", Token::Faint, false)),
-        thinking: plain(Marker::hanging("• ", Token::Faint, false)),
-        tool: plain(Marker::none()),
-        notice: plain(Marker::hanging("• ", Token::Faint, false)),
-    },
-    tool_done: "•",
-    tool_failed: "•",
-    tool_label: ToolLabel::Ran,
-    tool_output: ("  └ ", "    "),
-    spinner: &['·', '✢', '✳', '∗', '✳', '✢'],
-    prompt: "› ",
-};
 
 // ---------------------------------------------------------------------------
 // Resolution
@@ -343,7 +233,7 @@ pub fn resolve_name(config: Option<&str>, env: Option<&str>) -> String {
 }
 
 /// Load a skin by name.
-pub fn load(name: &str) -> Result<Skin> {
+fn load(name: &str) -> Result<Skin> {
     match Skin::from_key(name) {
         Some(skin) => Ok(skin),
         None => bail!(
@@ -353,114 +243,17 @@ pub fn load(name: &str) -> Result<Skin> {
     }
 }
 
-/// Install the active skin at process start.
-///
-/// `config_choice` is [`crate::config::UiConfig::skin`]; passing it is what
-/// makes this function's half of the resolution order real. Returns a warning
-/// to show the user when the named skin does not exist, the default is
-/// installed in that case, because a typo in a config file must not cost
-/// anyone their TUI.
-///
-/// Installs through [`set_global`] and not [`set_active`], for the reason
-/// [`crate::tui::theme::init`] documents at length: `App::new` calls this on every
-/// construction, and writing through a thread's pin would let a freshly built
-/// `App` replace the skin another renderer had pinned for itself.
-///
-/// Returns the skin it installed, so the caller picks that skin's palette
-/// rather than reading [`active`] back, which answers with a thread's pin
-/// before the global this just wrote.
-pub fn init(config_choice: Option<&str>) -> (Skin, Option<String>) {
+/// A warning for the user when the configured skin name does not exist. The default
+/// runs in that case, because a typo in a config file must not cost anyone their TUI.
+pub fn warning(config_choice: Option<&str>) -> Option<String> {
     let env = std::env::var(ENV_SKIN).ok();
-    let (_, warning) = init_skin(config_choice, env.as_deref());
-    set_global(Skin::Codex);
-    (Skin::Codex, warning)
+    unknown(&resolve_name(config_choice, env.as_deref()))
 }
 
-/// Testable core of [`init`]: resolve and load, install nothing. Separated for
-/// the same reason `theme::init_theme` is, the whole suite writes the
-/// process-wide slot, so a test that called `init` and then read [`active`]
-/// would be asserting against a value other threads are writing.
-fn init_skin(config_choice: Option<&str>, env: Option<&str>) -> (Skin, Option<String>) {
-    let name = resolve_name(config_choice, env);
-    match load(&name) {
-        Ok(skin) => (skin, None),
-        Err(err) => (
-            Skin::default(),
-            Some(format!("ui: {err:#}; using {DEFAULT_SKIN}")),
-        ),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The active skin
-// ---------------------------------------------------------------------------
-
-fn global() -> &'static RwLock<Skin> {
-    static ACTIVE: OnceLock<RwLock<Skin>> = OnceLock::new();
-    ACTIVE.get_or_init(|| RwLock::new(Skin::Codex))
-}
-
-thread_local! {
-    /// A skin pinned to this thread, which wins over the process-wide one.
-    /// Tests use it to render a known chrome without disturbing any other
-    /// thread.
-    static PINNED: RefCell<Option<Skin>> = const { RefCell::new(None) };
-}
-
-fn set_global(skin: Skin) {
-    *global().write().unwrap_or_else(PoisonError::into_inner) = skin;
-}
-
-/// The skin in force on this thread.
-pub fn active() -> Skin {
-    if let Some(skin) = PINNED.with(|pinned| *pinned.borrow()) {
-        return skin;
-    }
-    *global().read().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The chrome in force on this thread. What `src/tui/ui/mod.rs` calls, once per thing
-/// it draws.
-pub fn chrome() -> &'static Chrome {
-    active().chrome()
-}
-
-/// Swap the active skin. A thread that has pinned one keeps its pin (the swap
-/// lands there); otherwise this changes the skin process-wide.
-pub fn set_active(skin: Skin) {
-    let pinned = PINNED.with(|pinned| {
-        let mut slot = pinned.borrow_mut();
-        if slot.is_some() {
-            *slot = Some(skin);
-            true
-        } else {
-            false
-        }
-    });
-    if !pinned {
-        set_global(skin);
-    }
-}
-
-/// Pin `skin` to the current thread until the returned guard drops.
-#[cfg(test)]
-pub fn pin(skin: Skin) -> Pinned {
-    let previous = PINNED.with(|pinned| pinned.borrow_mut().replace(skin));
-    Pinned { previous }
-}
-
-/// Guard returned by [`pin`]; restores the previous pin on drop.
-#[cfg(test)]
-pub struct Pinned {
-    previous: Option<Skin>,
-}
-
-#[cfg(test)]
-impl Drop for Pinned {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        PINNED.with(|pinned| *pinned.borrow_mut() = previous);
-    }
+fn unknown(name: &str) -> Option<String> {
+    load(name)
+        .err()
+        .map(|err| format!("ui: {err:#}; using {DEFAULT_SKIN}"))
 }
 
 #[cfg(test)]
@@ -492,25 +285,12 @@ mod tests {
     }
 
     #[test]
-    fn init_hands_back_the_skin_it_installed_whatever_a_thread_pinned() {
-        // `App::new` takes the palette from this, and reading `active()` back
-        // gave a pinned thread's skin: a test pinned to Codex built an app
-        // and installed Codex's palette process-wide.
-        let _pin = pin(Skin::Codex);
-        // every look gets codex's frame: the others run as their own binaries
-        for name in ["grok", "wizard"] {
-            assert_eq!(init(Some(name)), (Skin::Codex, None), "{name}");
-        }
-    }
-
-    #[test]
     fn a_config_saying_rune_still_opens_the_wizard_tui() {
         let cfg: crate::config::UiConfig = toml::from_str("skin = \"rune\"").expect("parses");
         let name = resolve_name(cfg.skin.as_deref(), None);
         assert_eq!(Skin::from_key(&name), Some(Skin::Wizard));
         assert_eq!(retired(&name), None);
-        let (skin, warning) = init_skin(cfg.skin.as_deref(), None);
-        assert_eq!((skin, warning), (Skin::Wizard, None));
+        assert_eq!(unknown(&name), None);
         assert_eq!(Skin::Wizard.key(), "wizard");
     }
 
@@ -539,9 +319,7 @@ mod tests {
 
     #[test]
     fn an_unknown_name_warns_and_falls_back_rather_than_failing() {
-        let (skin, warning) = init_skin(Some("emacs"), None);
-        assert_eq!(skin, Skin::Wizard);
-        let warning = warning.expect("a typo must be reported");
+        let warning = unknown("emacs").expect("a typo must be reported");
         assert!(warning.contains("emacs"), "{warning}");
         assert!(warning.contains(DEFAULT_SKIN), "{warning}");
     }
@@ -552,79 +330,28 @@ mod tests {
         // ragged at every wrap, which is the failure the whole wrap-then-
         // decorate order exists to avoid.
         use unicode_width::UnicodeWidthStr;
+        for kind in [
+            BlockKind::User,
+            BlockKind::Assistant,
+            BlockKind::Thinking,
+            BlockKind::Tool,
+            BlockKind::Notice,
+        ] {
+            let marker = block(kind).marker;
+            assert_eq!(marker.head.width(), marker.rest.width(), "{kind:?}");
+        }
+        assert_eq!(TOOL_OUTPUT.0.width(), TOOL_OUTPUT.1.width());
+    }
+
+    #[test]
+    fn only_codex_is_drawn_in_process() {
         for skin in Skin::ALL {
-            let chrome = skin.chrome();
-            for kind in [
-                BlockKind::User,
-                BlockKind::Assistant,
-                BlockKind::Thinking,
-                BlockKind::Tool,
-                BlockKind::Notice,
-            ] {
-                let marker = chrome.blocks.of(kind).marker;
-                assert_eq!(
-                    marker.head.width(),
-                    marker.rest.width(),
-                    "{} {kind:?} marker head and rest disagree",
-                    skin.key()
-                );
-            }
-            assert_eq!(chrome.prompt.width(), 2, "{} prompt", skin.key());
-            let (first, rest) = chrome.tool_output;
-            assert_eq!(
-                first.width(),
-                rest.width(),
-                "{} tool output arm and its continuation must align",
-                skin.key()
-            );
+            assert_eq!(skin.in_process(), skin == Skin::Codex, "{}", skin.key());
         }
     }
 
     #[test]
-    fn an_accent_column_is_exactly_one_column() {
-        // The block layout reserves one cell for it (Grok Build's geometry);
-        // a two-column glyph would push every content row one cell right of
-        // where the width math put it.
-        use unicode_width::UnicodeWidthStr;
-        for skin in Skin::ALL {
-            for kind in [
-                BlockKind::User,
-                BlockKind::Assistant,
-                BlockKind::Thinking,
-                BlockKind::Tool,
-                BlockKind::Notice,
-            ] {
-                if let Some(accent) = skin.chrome().blocks.of(kind).accent {
-                    assert_eq!(accent.glyph.width(), 1, "{} {kind:?}", skin.key());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_pin_is_thread_local_and_restores_on_drop() {
-        let before = active();
-        {
-            let _pinned = pin(Skin::Codex);
-            assert_eq!(active(), Skin::Codex);
-            {
-                let _nested = pin(Skin::Grok);
-                assert_eq!(active(), Skin::Grok);
-            }
-            assert_eq!(active(), Skin::Codex);
-        }
-        assert_eq!(active(), before);
-    }
-
-    #[test]
-    fn every_skin_names_a_theme_that_loads() {
-        for skin in Skin::ALL {
-            let name = skin.companion_theme();
-            assert!(
-                crate::tui::theme::load(name).is_ok(),
-                "{} names theme '{name}', which does not load",
-                skin.key()
-            );
-        }
+    fn the_palette_loads() {
+        assert!(crate::tui::theme::load(PALETTE).is_ok());
     }
 }

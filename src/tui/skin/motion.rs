@@ -1,22 +1,8 @@
-//! The two animations the borrowed skins are recognized by.
-//!
-//! Both are ports, and both are here rather than in `ui.rs` because they are
-//! *algorithms*, a phase, a falloff, a period, not glyph tables:
-//!
-//! - [`shimmer`] is Codex's status header: a bright band sweeping left to
-//!   right through the word "Working". Ported from
-//!   `codex-rs/tui/src/shimmer.rs` (<https://github.com/openai/codex>,
-//!   Apache-2.0).
-//! - [`wave`] and [`pulse`] are Grok Build's accent bar, which breathes down
-//!   its own length while a block is running. Ported from
-//!   `crates/codegen/xai-grok-pager-render/src/theme/tokyonight.rs`
-//!   (<https://github.com/xai-org/grok-build>, Apache-2.0).
-//!
-//! See `docs/ui-skins.md` for the full attribution.
-//!
-//! Both degrade: with no truecolor there is nothing to interpolate, so the
-//! sweep becomes dim/normal/bold and the bar stops breathing rather than
-//! strobing between two palette entries.
+//! [`shimmer`] is Codex's status header: a bright band sweeping left to right through
+//! the word "Working". Ported from `codex-rs/tui/src/shimmer.rs`
+//! (<https://github.com/openai/codex>, Apache-2.0); `docs/ui-skins.md` has the
+//! attribution. With no truecolor there is nothing to interpolate, so the sweep becomes
+//! dim/normal/bold.
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -104,45 +90,6 @@ fn rgb(color: ratatui::style::Color) -> Option<(u8, u8, u8)> {
     }
 }
 
-/// Brightness of the accent bar at `row`, 0.0 to 1.0.
-///
-/// A wave travelling down the bar: `sin²` of a phase that advances with the
-/// tick and shifts with the row, so a tall block's bar ripples instead of
-/// blinking in unison. `sin²` rather than `sin` because it never goes
-/// negative and spends longer near its extremes, which reads as a breath
-/// rather than a strobe.
-pub fn wave(tick: u64, row: u16, rows_per_wave: u16, speed: f32) -> f32 {
-    let phase = (row as f32 / rows_per_wave.max(1) as f32) * 2.0 * std::f32::consts::PI;
-    let value = (tick as f32 * speed + phase).sin();
-    value * value
-}
-
-/// The same breath with no spatial term: everything sharing a tick pulses
-/// together. For single glyphs, where a wave has nothing to travel along.
-pub fn pulse(tick: u64, speed: f32) -> f32 {
-    let value = (tick as f32 * speed).sin();
-    value * value
-}
-
-/// `color` dimmed toward the terminal background by `1.0 - brightness`.
-///
-/// Returns `color` untouched when either end is unknown, which is what keeps
-/// the animation from being a requirement: the bar is simply a bar then.
-pub fn breathe(color: ratatui::style::Color, brightness: f32) -> ratatui::style::Color {
-    let Some(fg) = rgb(color) else {
-        return color;
-    };
-    let Some(bg) = terminal_bg() else {
-        return color;
-    };
-    // Never all the way down to the background, a bar that vanishes on the
-    // dim half of its cycle reads as a rendering fault.
-    let floor = 0.45;
-    let alpha = floor + (1.0 - floor) * brightness.clamp(0.0, 1.0);
-    let (r, g, b) = blend(fg, bg, alpha);
-    ratatui::style::Color::Rgb(r, g, b)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,43 +119,5 @@ mod tests {
             later.is_some(),
             "the bright band should land on a different character as time passes"
         );
-    }
-
-    #[test]
-    fn a_wave_stays_inside_the_unit_interval_and_varies_by_row() {
-        for tick in 0..40 {
-            for row in 0..8 {
-                let value = wave(tick, row, 6, 0.3);
-                assert!((0.0..=1.0).contains(&value), "{value} at {tick}/{row}");
-            }
-        }
-        // A quarter wavelength apart are at opposite ends of the cycle. Not a
-        // half: `sin²` has period π, so rows half a wavelength apart are at
-        // the *same* brightness, which is what makes the bar's ripple read as
-        // one travelling wave rather than two.
-        let trough = wave(0, 0, 4, 0.3);
-        let crest = wave(0, 1, 4, 0.3);
-        assert!(
-            (crest - trough).abs() > 0.5,
-            "the wave should travel: {trough} vs {crest}"
-        );
-        assert!(
-            (wave(0, 2, 4, 0.3) - trough).abs() < 0.01,
-            "and repeat every half wavelength"
-        );
-    }
-
-    #[test]
-    fn a_pulse_is_the_same_everywhere_at_one_tick() {
-        assert_eq!(pulse(7, 0.3), pulse(7, 0.3));
-        assert!((0.0..=1.0).contains(&pulse(13, 0.3)));
-    }
-
-    #[test]
-    fn breathing_never_takes_the_bar_all_the_way_out() {
-        // A named color has no RGB to interpolate, so it survives untouched,
-        // the 16-color path, where the animation simply does not run.
-        let named = ratatui::style::Color::Cyan;
-        assert_eq!(breathe(named, 0.0), named);
     }
 }
