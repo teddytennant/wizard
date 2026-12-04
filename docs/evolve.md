@@ -8,7 +8,7 @@ There are two tiers. Tier 1 writes skills, MCP servers, scripted tools and subag
 
 ## Tier 1: runtime extension (default, no recompile)
 
-Works on every install. `/evolve` writes config/data under `~/.wizard/` and `/reload` activates it live. Four channels (skill, MCP server, scripted tool, subagent), plus two things you can override by hand (the system prompt, and the whole harness bundle):
+Works on every install. `/evolve` writes config/data under `~/.wizard/` and `/reload` activates it live. Five channels (skill, MCP server, scripted tool, subagent, extension), plus two things you can override by hand (the system prompt, and the whole harness bundle):
 
 ### Skills
 
@@ -94,6 +94,10 @@ Configure a named, reusable subagent with its own prompt and tool scope, for fan
 > /evolve add a "reviewer" subagent that audits diffs for security issues
 ```
 
+### Extensions
+
+A Pi-style TypeScript extension in `~/.wizard/extensions/` adds tools, slash commands and guards on tool calls, and runs on Node as written, with no rebuild. `/reload` starts it. What it can call is in [Pi packages](pi-plugins.md#extensions). Ask the agent for a tool or a guard and it writes the file.
+
 ---
 
 ## Tier 2: deep evolve (recompiles core)
@@ -152,6 +156,7 @@ curl -fsSL https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh
 | Add an external capability (computer use, browser, DB) | MCP (1) | No |
 | Add small glue/automation | Scripted tool (LuaJIT) | No |
 | Add a specialized sub-worker | Subagent (1) | No |
+| Add a tool, command or guard that needs code with state | Extension (1) | No |
 | Change Wizard's own built-in behavior or UI | Deep (2) | Yes |
 
 If an MCP server or script can do it, stay in Tier 1: it's instant, reversible, and works on every install. Use `--deep` only when the capability has to live inside the binary.
