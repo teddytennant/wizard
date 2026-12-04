@@ -696,19 +696,33 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// recomposed on `/reload`, on a model switch and on plan-mode flips, so a
 /// palette change shows up at the next recomposition rather than immediately;
 /// that is fine for a fact the model only uses to describe what the user sees.
+///
+/// The working directory is not here: it is the one line that differs between
+/// two sessions on the same machine, and a system prompt that differs is one no
+/// other session's cache can serve. [`working_directory_note`] carries it in
+/// the conversation instead.
 fn environment_section() -> String {
     format!(
         "## Environment\n\n\
-         - Working directory: `{cwd}`. Commands and relative paths start there.\n\
          - Shell: `{shell}`. Command lines from `execute` and background tasks \
          are parsed by this shell, so write syntax it accepts.\n\
          - OS: {os} ({arch}).\n\
          - UI theme: `{theme}`.",
-        cwd = std::env::current_dir().unwrap_or_default().display(),
         shell = crate::platform::shell::name(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
         theme = crate::tui::theme::active().name,
+    )
+}
+
+/// Where the run works, as the opening line of its first message. Kept out of
+/// the system prompt so that prompt, and the tools before it, are the same
+/// bytes in every session and a provider's cache can serve them from the last
+/// one (see [`environment_section`]).
+pub fn working_directory_note(cwd: &Path) -> String {
+    format!(
+        "Working directory: `{}`. Commands and relative paths start there.\n\n",
+        cwd.display()
     )
 }
 

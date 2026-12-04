@@ -1604,15 +1604,26 @@ async fn recover_overflow(
     )))
 }
 
-/// The request one step sends.
+/// The request one step sends, with where the run works opening its first
+/// user message ([`super::prompts::working_directory_note`]).
 pub(super) fn request(
     history: &[ChatMessage],
     tools: Vec<ToolSpec>,
     policy: &Policy,
+    cwd: &std::path::Path,
 ) -> ChatRequest {
+    let mut messages = history.to_vec();
+    if let Some(first) = messages
+        .iter_mut()
+        .find(|message| message.role != Role::System)
+        && first.role == Role::User
+    {
+        let note = super::prompts::working_directory_note(cwd);
+        first.content.insert(0, ContentBlock::text(note));
+    }
     ChatRequest {
         model: policy.model.clone(),
-        messages: history.to_vec(),
+        messages,
         tools: if policy.native_tools {
             tools
         } else {
@@ -1642,7 +1653,7 @@ pub(super) async fn completion(
     policy: &Policy,
     sink: &Sink,
 ) -> Result<retry::Climbed<Streamed>> {
-    let request = request(host.history(), host.tool_specs(), policy);
+    let request = request(host.history(), host.tool_specs(), policy, &host.ctx().cwd);
     let ladder = retry::Ladder {
         breaker: &policy.breaker,
         budget: policy.retry_budget,
