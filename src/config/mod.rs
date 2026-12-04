@@ -16,6 +16,7 @@ pub mod claude_policy;
 pub mod defaults;
 pub mod fast;
 pub mod key_helper;
+pub mod providers;
 
 use crate::cli::Cli;
 use crate::llm::provider::LlmProvider;

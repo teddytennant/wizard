@@ -3,6 +3,7 @@ use super::*;
 use crate::agent::images::ImageRef;
 use crate::agent::{ImageSource, InterviewQuestion};
 use crate::commands::{FusionAction, ServerAction};
+use crate::config::ProviderKind;
 
 use super::command::{git_diff_text, is_wizard_state_path};
 use super::transcript::{collapse_long, scroll_step};

@@ -784,10 +784,12 @@ fn acp_provider_adds_switches_and_removes() {
         .to_string();
 
     let (_, updates) = acp.prompt("/providers");
+    let list = said(&updates);
     assert!(
-        said(&updates).contains("fake (ollama)") && said(&updates).contains("(this session)"),
-        "{updates:?}"
+        list.starts_with("configured providers:\n- fake (ollama)"),
+        "{list}"
     );
+    assert!(list.contains("· ready (current)"), "{list}");
 
     let (_, updates) = acp.prompt(&format!(
         "/provider add other ollama {base_url} other-model:test"
@@ -805,15 +807,12 @@ fn acp_provider_adds_switches_and_removes() {
     let config = std::fs::read_to_string(&path).expect("config.toml");
     assert!(config.contains("name = \"other\""), "{config}");
 
+    // Removing the session's own provider moves the session to the one left.
     let (_, updates) = acp.prompt("/provider remove other");
-    assert!(
-        said(&updates).contains("this session's provider"),
-        "{updates:?}"
+    assert_eq!(
+        said(&updates),
+        "removed other\n\nswitched to model fake/fake-model:test"
     );
-    let (_, updates) = acp.prompt("/provider use fake");
-    assert_eq!(said(&updates), "switched to model fake/fake-model:test");
-    let (_, updates) = acp.prompt("/provider remove other");
-    assert_eq!(said(&updates), "removed provider 'other'");
     let menu = updates
         .iter()
         .find(|update| update["sessionUpdate"] == "config_option_update")
@@ -822,6 +821,43 @@ fn acp_provider_adds_switches_and_removes() {
     assert!(!menu.contains("other/"), "{menu}");
     let config = std::fs::read_to_string(&path).expect("config.toml");
     assert!(!config.contains("other"), "{config}");
+
+    // The short form: a server's URL, a key and a model. Nothing listens on
+    // port 1, so it is saved unchecked and the session stays where it is.
+    let (_, updates) = acp.prompt("/provider add http://127.0.0.1:1/v1 sk-test some-model");
+    let added = said(&updates);
+    assert!(
+        added.starts_with("added local, unchecked: cannot reach 127.0.0.1:1"),
+        "{added}"
+    );
+    assert!(
+        added.contains("could not switch to local/some-model"),
+        "{added}"
+    );
+    let credentials = acp._home.0.join(".wizard/credentials.toml");
+    let stored = std::fs::read_to_string(&credentials).expect("credentials.toml");
+    assert!(
+        stored.contains("local = \"sk-test\""),
+        "the key is stored under the name"
+    );
+    let config = std::fs::read_to_string(&path).expect("config.toml");
+    assert!(config.contains("name = \"local\""), "{config}");
+    assert!(
+        !config.contains("sk-test"),
+        "the key never reaches config.toml"
+    );
+
+    // Removing a provider forgets its key too.
+    let (_, updates) = acp.prompt("/provider remove local");
+    assert_eq!(said(&updates), "removed local and its stored key");
+    let stored = std::fs::read_to_string(&credentials).expect("credentials.toml");
+    assert!(!stored.contains("sk-test"), "the key outlived its provider");
+
+    let (_, updates) = acp.prompt("/provider add nope");
+    assert!(
+        said(&updates).starts_with("no provider called 'nope'\nusage: /provider add <name>"),
+        "{updates:?}"
+    );
     assert!(
         acp.model_turns().is_empty(),
         "a command is not a model turn"

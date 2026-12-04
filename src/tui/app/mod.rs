@@ -51,7 +51,7 @@ use crate::claude::import::{self, ImportSelection};
 use crate::claude::keybindings::{Keymap, Resolved, Stroke};
 use crate::commands::CustomCommand;
 use crate::commands::{PluginsAction, ProviderAction, SlashCommand, Surface, UltraAction};
-use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
+use crate::config::{Config, Mode, ReasoningEffort, UltraConfig};
 use crate::tools::todo::TodoItem;
 use crate::tui::event::Event;
 use crate::tui::image_view::ImageCache;
@@ -66,8 +66,9 @@ use paste::{
 };
 use picker::{is_builtin_command, plugin_remove_picker, plugin_target_picker, split_target};
 use prompts::{
-    PROVIDER_ADD_ROW, PromptField, ProviderSetup, ULTRA_JUDGE_ROW, WEB_BACKENDS, prompt_question,
-    provider_types, web_backend_label, web_backend_needs_key, xai_oauth_session_present,
+    AddRow, PROVIDER_ADD_ROW, PROVIDER_FOUND_MARK, PromptField, ULTRA_JUDGE_ROW, WEB_BACKENDS,
+    prompt_question, provider_types, web_backend_label, web_backend_needs_key,
+    xai_oauth_session_present,
 };
 use transcript::PANE_LINGER;
 
@@ -1337,10 +1338,12 @@ impl App {
         self.transcript.replay(entries);
     }
 
-    /// Open the provider picker (level 1): the configured providers (Enter
-    /// switches) plus a final "＋ Add provider…" row that opens the type
-    /// picker. With no providers configured, only the add row shows.
+    /// Open the provider picker: the configured providers with their state
+    /// (enter switches, del removes), then what is already on this machine
+    /// and not added yet (enter adds it, nothing to type), then the row that
+    /// opens the add menu.
     pub fn open_provider_picker(&mut self) {
+        use crate::config::providers;
         let active = self.config.active().name;
         let mut items: Vec<PickerItem> = self
             .config
@@ -1349,36 +1352,39 @@ impl App {
             .map(|provider| PickerItem {
                 value: provider.name.clone(),
                 detail: format!(
-                    "{} · {} @ {}",
-                    provider.kind, provider.model, provider.base_url
+                    "{} · {}",
+                    provider.model,
+                    providers::state(provider).label()
                 ),
                 current: provider.name == active,
             })
             .collect();
+        let selected = items.iter().position(|item| item.current).unwrap_or(0);
+        for found in providers::found(&self.config, &providers::process_env) {
+            items.push(PickerItem {
+                value: format!("{PROVIDER_FOUND_MARK}{}", found.add),
+                detail: found.why,
+                current: false,
+            });
+        }
         items.push(PickerItem {
             value: PROVIDER_ADD_ROW.to_string(),
-            detail: "configure a new provider".to_string(),
+            detail: String::new(),
             current: false,
         });
         self.picker = Some(Picker {
             kind: PickerKind::Provider,
             title: " providers ".to_string(),
             items,
-            selected: 0,
+            selected,
             filter: String::new(),
         });
     }
 
-    /// Open the provider-type picker (level 2): the backends this build can
-    /// actually add.
-    ///
-    /// The rows come from [`provider_types`], which drops any whose `kind` no
-    /// plugin registered. Nothing is offered that would collect a key and
-    /// then fail on the first turn, and the Enter handler dispatches on the
-    /// row's own [`ProviderSetup`] rather than on its position, so a dropped
-    /// row cannot shift what the rows below it do.
+    /// Open the add-provider menu: the rows of [`provider_types`], which
+    /// leaves out a backend this build was compiled without.
     pub fn open_provider_type_picker(&mut self) {
-        let items: Vec<PickerItem> = provider_types()
+        let items: Vec<PickerItem> = provider_types(&crate::config::providers::process_env)
             .into_iter()
             .map(|row| PickerItem {
                 value: row.label,
@@ -1386,11 +1392,8 @@ impl App {
                 current: false,
             })
             .collect();
-        // Every backend is a plugin, so a build can have none of them. The
-        // level-1 picker's "＋ Add provider…" row is still the honest thing
-        // to show there, it is how a user gets to a config file at all, but
-        // the menu behind it has nothing in it, and an empty picker looks
-        // like a hung key rather than an answer.
+        // Every backend is a plugin, so a build can have none of them, and
+        // an empty picker looks like a hung key rather than an answer.
         if items.is_empty() {
             self.notice(
                 "this build has no provider backends compiled in: every one of them is a \
@@ -1552,38 +1555,21 @@ impl App {
         self.notice("cancelled");
     }
 
-    /// Consume the current input as the answer to the front prompt field. When
-    /// more fields remain, ask the next and stay in prompt mode; when the queue
-    /// drains, emit a [`SlashCommand::ProviderSetup`].
+    /// Take the input as the answer to the front prompt field. With more
+    /// fields queued, ask the next; with none, run the `/provider add` the
+    /// answers make. An empty answer cancels, except a key that is optional.
     fn submit_prompt_field(&mut self) -> Option<AppAction> {
         let value = self.input.trim().to_string();
         let prompt = self.prompt.as_mut()?;
         let field = prompt.queue.pop_front()?;
+        if value.is_empty() && !(field == PromptField::ApiKey && prompt.key_is_optional()) {
+            self.cancel_prompt();
+            return None;
+        }
         match field {
-            PromptField::Name => prompt.name = value,
-            PromptField::AccountId => {
-                if value.is_empty() {
-                    // No account id is treated as "never mind".
-                    self.cancel_prompt();
-                    return None;
-                }
-                // Substitute the account id into the base-URL template
-                // (e.g. `.../accounts/{account_id}/ai/v1`).
-                prompt.base_url = prompt.base_url.replace(
-                    crate::llm::registry::defaults::CLOUDFLARE_ACCOUNT_ID_PLACEHOLDER,
-                    &value,
-                );
-            }
-            PromptField::BaseUrl => prompt.base_url = value,
-            PromptField::Model => prompt.model = value,
-            PromptField::ApiKey => {
-                if value.is_empty() {
-                    // An empty key is treated as "never mind".
-                    self.cancel_prompt();
-                    return None;
-                }
-                prompt.api_key = Some(value);
-            }
+            PromptField::BaseUrl => prompt.what = value,
+            PromptField::AccountId => prompt.account = value,
+            PromptField::ApiKey => prompt.key = value,
         }
         self.input.clear();
         self.cursor = 0;
@@ -1592,17 +1578,10 @@ impl App {
             self.notice(question);
             return None;
         }
-        // Queue drained: build the setup command and return to normal input.
         let prompt = self.prompt.take().expect("prompt is set");
         self.input_mode = InputMode::Chat;
         self.sync_input_mode();
-        Some(AppAction::Command(SlashCommand::ProviderSetup {
-            name: prompt.name,
-            kind: prompt.kind,
-            base_url: prompt.base_url,
-            model: prompt.model,
-            api_key: prompt.api_key,
-        }))
+        Some(AppAction::Command(SlashCommand::Provider(prompt.command())))
     }
 
     /// Current state for this session's heartbeat: needs-input when paused on a
@@ -3262,6 +3241,19 @@ impl App {
                 self.picker = None;
                 self.feed = None;
             }
+            // Del on a configured provider removes it.
+            KeyCode::Delete if picker.kind == PickerKind::Provider => {
+                let name = picker
+                    .items
+                    .get(picker.selected)
+                    .map(|item| item.value.clone());
+                if let Some(name) = name.filter(|name| !name.starts_with(PROVIDER_FOUND_MARK)) {
+                    self.picker = None;
+                    return Some(Some(AppAction::Command(SlashCommand::Provider(
+                        ProviderAction::Remove(name),
+                    ))));
+                }
+            }
             KeyCode::Enter => {
                 let picker = self.picker.take().expect("picker is open");
                 self.feed = None;
@@ -3450,149 +3442,47 @@ impl App {
                         }))
                     }
                     PickerKind::Provider => {
-                        // The final row opens the add-provider type menu;
-                        // every other row switches to that provider.
-                        if picker.selected + 1 == picker.items.len()
-                            || item.value == PROVIDER_ADD_ROW
-                        {
+                        if item.value == PROVIDER_ADD_ROW {
                             self.open_provider_type_picker();
                             return Some(None);
                         }
-                        AppAction::Command(SlashCommand::Provider(ProviderAction::Use(
-                            item.value.clone(),
-                        )))
+                        let action = match item.value.strip_prefix(PROVIDER_FOUND_MARK) {
+                            Some(found) => ProviderAction::Connect {
+                                what: found.to_string(),
+                                args: Vec::new(),
+                            },
+                            None => ProviderAction::Use(item.value.clone()),
+                        };
+                        AppAction::Command(SlashCommand::Provider(action))
                     }
                     PickerKind::ProviderType => {
-                        use crate::llm::registry::defaults;
-                        use crate::llm::xai_oauth;
-                        use std::collections::VecDeque;
-                        // Rebuilt rather than remembered from the open:
-                        // the menu is a pure function of the plugin set,
-                        // which cannot change inside one process, so the
-                        // second call sees the same rows the first one
-                        // drew. Dispatch is on the row's `setup`, not on
-                        // its position, a filtered menu has no fixed
-                        // positions.
-                        let Some(row) = provider_types().into_iter().nth(picker.selected) else {
+                        // Rebuilt rather than remembered from the open: the
+                        // rows follow the build and the environment, neither
+                        // of which changes inside one process.
+                        let rows = provider_types(&crate::config::providers::process_env);
+                        let Some(row) = rows.into_iter().nth(picker.selected) else {
                             return Some(None);
                         };
-                        match row.setup {
-                            // xAI sign-in: run the OAuth flow; login()
-                            // auto-adds the provider on success.
-                            ProviderSetup::XaiSignIn => {
+                        match row.row {
+                            // login() adds the provider itself on success.
+                            AddRow::XaiSignIn => {
                                 return Some(Some(AppAction::Command(SlashCommand::Login {
                                     provider: "xai".to_string(),
                                     force: false,
                                 })));
                             }
-                            // xAI API key.
-                            ProviderSetup::XaiKey => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::XAI,
-                                    name: "xai".to_string(),
-                                    base_url: xai_oauth::DEFAULT_BASE_URL.to_string(),
-                                    model: xai_oauth::DEFAULT_MODEL.to_string(),
-                                    api_key: None,
-                                    queue: VecDeque::from([PromptField::ApiKey]),
-                                });
-                            }
-                            // OpenRouter, model is unknown, so prompt for
-                            // it alongside the key.
-                            ProviderSetup::OpenRouter => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::OPENROUTER,
-                                    name: "openrouter".to_string(),
-                                    base_url: defaults::OPENROUTER_BASE_URL.to_string(),
-                                    model: String::new(),
-                                    api_key: None,
-                                    queue: VecDeque::from([
-                                        PromptField::Model,
-                                        PromptField::ApiKey,
-                                    ]),
-                                });
-                            }
-                            // Cloudflare Workers AI, account id (folded
-                            // into the base URL) + token; model defaults to
-                            // GLM 5.2 and can be changed later via /model.
-                            ProviderSetup::Cloudflare => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::CLOUDFLARE,
-                                    name: "cloudflare".to_string(),
-                                    base_url: defaults::CLOUDFLARE_BASE_URL_TEMPLATE.to_string(),
-                                    model: defaults::CLOUDFLARE_MODEL.to_string(),
-                                    api_key: None,
-                                    queue: VecDeque::from([
-                                        PromptField::AccountId,
-                                        PromptField::ApiKey,
-                                    ]),
-                                });
-                            }
-                            // OpenAI, model + key.
-                            ProviderSetup::OpenAi => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::OPENAI,
-                                    name: "openai".to_string(),
-                                    base_url: "https://api.openai.com/v1".to_string(),
-                                    model: String::new(),
-                                    api_key: None,
-                                    queue: VecDeque::from([
-                                        PromptField::Model,
-                                        PromptField::ApiKey,
-                                    ]),
-                                });
-                            }
-                            // Anthropic, model + key.
-                            ProviderSetup::Anthropic => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::ANTHROPIC,
-                                    name: "claude".to_string(),
-                                    base_url: "https://api.anthropic.com".to_string(),
-                                    model: String::new(),
-                                    api_key: None,
-                                    queue: VecDeque::from([
-                                        PromptField::Model,
-                                        PromptField::ApiKey,
-                                    ]),
-                                });
-                            }
-                            ProviderSetup::ClaudeCode => {
+                            AddRow::ClaudeCode => {
                                 self.pending_setup = Some(SetupSection::ClaudeCode);
                             }
-                            ProviderSetup::Cursor => {
-                                self.pending_setup = Some(SetupSection::Cursor);
-                            }
-                            // OpenAI-compatible custom, everything is
-                            // prompted, starting with the name.
-                            ProviderSetup::Custom => {
-                                self.begin_provider_prompt(ProviderPrompt {
-                                    kind: ProviderKind::OPENAI,
-                                    name: String::new(),
-                                    base_url: String::new(),
-                                    model: String::new(),
-                                    api_key: None,
-                                    queue: VecDeque::from([
-                                        PromptField::Name,
-                                        PromptField::BaseUrl,
-                                        PromptField::Model,
-                                        PromptField::ApiKey,
-                                    ]),
-                                });
-                            }
-                            // OpenAI-compatible presets (Gemini, DeepSeek,
-                            // Groq, …) appended after the fixed rows, the
-                            // default model is preset, so only the key is
-                            // asked for.
-                            ProviderSetup::Compat(index) => {
-                                if let Some(preset) = crate::llm::compat::PRESETS.get(index) {
-                                    self.begin_provider_prompt(ProviderPrompt {
-                                        kind: ProviderKind::OPENAI,
-                                        name: preset.name.to_string(),
-                                        base_url: preset.base_url.to_string(),
-                                        model: preset.default_model().to_string(),
-                                        api_key: None,
-                                        queue: VecDeque::from([PromptField::ApiKey]),
-                                    });
-                                }
+                            AddRow::Cursor => self.pending_setup = Some(SetupSection::Cursor),
+                            AddRow::Ask(prompt) => self.begin_provider_prompt(prompt),
+                            AddRow::Ollama => {
+                                return Some(Some(AppAction::Command(SlashCommand::Provider(
+                                    ProviderAction::Connect {
+                                        what: "ollama".to_string(),
+                                        args: Vec::new(),
+                                    },
+                                ))));
                             }
                         }
                         return Some(None);
