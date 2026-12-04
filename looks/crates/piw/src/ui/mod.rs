@@ -207,6 +207,7 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     if let Some(s) = &app.search {
         s.highlight(buf, top, view_h, w, th);
     }
+    app.sel.paint(buf, top, view_h, w);
     if app.scroll.scrolled_up() {
         draw_jump(buf, view_h, w, th);
     }
