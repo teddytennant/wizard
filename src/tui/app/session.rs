@@ -399,11 +399,11 @@ pub(super) async fn switch_model_task(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod idle {
     use super::*;
 
     /// A provider the agent under test never has to call.
-    struct IdleProvider;
+    pub(crate) struct IdleProvider;
 
     #[async_trait::async_trait]
     impl LlmProvider for IdleProvider {
@@ -430,6 +430,12 @@ mod tests {
             "idle:test".to_string()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::idle::IdleProvider;
+    use super::*;
 
     /// `prompt`, `agent` and `mcp_tool` hooks, the auto-mode judge and
     /// `--permission-prompt-tool` all run through the hook engine's backend.

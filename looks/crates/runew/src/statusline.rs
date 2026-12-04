@@ -24,9 +24,9 @@ pub struct Seen {
 }
 
 impl App {
-    /// Read the `statusLine` setting (Claude's settings files under `home` and the project).
+    /// Read the `statusLine` setting (Claude's settings files under `home`; the project's come from `wizard`, see `load`).
     pub fn load_status_line(&mut self, home: &Path) {
-        self.status_line.reload(home, &self.cwd);
+        self.status_line.reload(home);
         self.status_home = Some(home.to_path_buf());
     }
 
@@ -75,7 +75,7 @@ impl App {
             // a turn ending may have been `/statusline` itself: read the settings again
             if self.statusline_seen_last.busy && !seen.busy {
                 if let Some(home) = self.status_home.clone() {
-                    self.status_line.reload(&home, &self.cwd);
+                    self.status_line.reload(&home);
                 }
             }
             self.statusline_seen_last = seen;
