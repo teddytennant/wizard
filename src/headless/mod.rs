@@ -6,7 +6,7 @@
 //! else. This module is the opposite. It owns the CLI flags
 //! ([`crate::cli::Cli`]), the `/command` and `@file` preprocessing
 //! ([`crate::commands`]), the output sinks ([`crate::headless::output`]) and the
-//! terminal spinner ([`crate::headless::progress`]). Keeping the two apart is what stops
+//! terminal spinner ([`crate::platform::progress`]). Keeping the two apart is what stops
 //! a stray `println!` written for a headless run from landing in the ACP
 //! server's JSON-RPC stream, which shares the same agent core and owns stdout.
 
@@ -27,7 +27,6 @@ use crate::config::Config;
 use crate::headless::output::OutputFormat;
 
 pub mod output;
-pub mod progress;
 mod stream_input;
 mod support;
 
@@ -693,7 +692,7 @@ pub(crate) fn rollback_failed_cycle(
     first_turn: u64,
     why: &str,
     // `None` in the structured output formats, where stdout is JSON-only.
-    spinner: Option<&crate::headless::progress::TurnSpinner>,
+    spinner: Option<&crate::platform::progress::TurnSpinner>,
 ) {
     if !config.rollback_failed_cycles {
         return;
@@ -738,7 +737,7 @@ struct Run {
     goal: String,
     goal_images: Vec<std::path::PathBuf>,
     tx: mpsc::Sender<AgentEvent>,
-    spinner: Arc<crate::headless::progress::TurnSpinner>,
+    spinner: Arc<crate::platform::progress::TurnSpinner>,
     text_mode: bool,
     gates: Option<crate::agent::gates::Gates>,
     deadline: Option<Instant>,
@@ -1640,7 +1639,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // no-op when stderr is not a terminal. The structured formats never
     // show it and keep stdout pure JSON (`text_mode` gates every plain
     // stdout line below).
-    let spinner = Arc::new(crate::headless::progress::TurnSpinner::new());
+    let spinner = Arc::new(crate::platform::progress::TurnSpinner::new());
     let text_mode = cli.output_format == crate::headless::output::OutputFormat::Text;
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);

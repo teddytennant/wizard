@@ -492,7 +492,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
     /// under systemd it never is); the chat gets the outcome, because there is
     /// no transcript here to trickle percentages into. The spinner is shared
     /// rather than handed over because the closing tick is this surface's to
-    /// draw, see the `Arc<ServerSpinner>` impl in [`crate::headless::progress`].
+    /// draw, see the `Arc<ServerSpinner>` impl in [`crate::platform::progress`].
     async fn server(&mut self, action: ServerAction) {
         let provider = self.ctx.config.active();
         if !provider
@@ -510,7 +510,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         let text = match action {
             ServerAction::Status => managed.status(&provider).await,
             ServerAction::Start => {
-                let wait = std::sync::Arc::new(crate::headless::progress::ServerSpinner::start());
+                let wait = std::sync::Arc::new(crate::platform::progress::ServerSpinner::start());
                 let outcome = managed
                     .start(provider, Box::new(std::sync::Arc::clone(&wait)))
                     .await;

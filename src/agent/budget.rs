@@ -23,20 +23,7 @@ use std::time::{Duration, Instant};
 /// never written to the session file.
 pub const TIME_BUDGET_HEADING: &str = "[time budget]";
 
-/// Fraction of the budget spent before the note starts asking for the
-/// deliverable on disk.
-///
-/// Four tenths of a run is what is left here, and on the runs this was built
-/// from that is several model calls: long enough to write a draft and then
-/// keep improving it, short enough that a fresh direction will not land.
-pub const DEFAULT_WRAP_UP_AT: f64 = 0.6;
-
-/// Fraction of the budget spent before the note says to stop changing things.
-///
-/// The last seventh of a run is one or two model calls at the latencies a
-/// sovereign run actually sees, which is room to save and say where it is and
-/// not much else.
-pub const DEFAULT_FINISH_AT: f64 = 0.85;
+pub use crate::config::{DEFAULT_FINISH_AT, DEFAULT_WRAP_UP_AT};
 
 /// Most paths one note will name. A note that lists a dozen files is one the
 /// model skims.

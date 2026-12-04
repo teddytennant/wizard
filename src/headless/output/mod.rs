@@ -18,14 +18,13 @@
 //! so scripts can branch on *why* a run ended without parsing output.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::Arc;
 
 use serde_json::json;
 
 use crate::agent::images::ImageRef;
 use crate::agent::{AgentEvent, DoneReason, ImageSource, PlanVerdict};
-use crate::headless::progress::TurnSpinner;
+use crate::platform::progress::TurnSpinner;
 
 /// `--output-format` values for headless (`-p`) runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -39,56 +38,7 @@ pub enum OutputFormat {
     StreamJson,
 }
 
-/// Write `text` to stdout, and keep going when nobody is reading it.
-///
-/// `print!` and `println!` panic when the write fails, and the write fails as
-/// soon as the reader hangs up: `wizard -p "…" | head -20` closes the pipe the
-/// moment `head` has its twenty lines. Rust ignores `SIGPIPE`, so instead of
-/// the usual quiet death the process takes a panic, inside the printer task,
-/// which is where the run's whole output goes, and what the user sees is the
-/// run stopping partway through with a panic message stapled to it. Every
-/// other tool in the pipeline just ends.
-///
-/// A closed stdout is not a reason to abandon the work. The agent is editing
-/// files and running commands; those effects are the point, and the run has to
-/// reach its end (and its exit code) whether or not anyone is still reading
-/// the commentary. So a broken pipe is swallowed here and the run carries on
-/// writing into a stream that discards it.
-///
-/// Every other kind of write error is swallowed too, for the same reason and
-/// with less ceremony: there has never been a useful response to "the terminal
-/// would not take this line" beyond not dying of it.
-pub fn print_str(text: &str) {
-    write_chunk(&mut std::io::stdout().lock(), text, false);
-}
-
-/// [`print_str`] for stderr, for text that does not end its line, the
-/// non-panicking `eprint!`.
-pub fn eprint_str(text: &str) {
-    write_chunk(&mut std::io::stderr().lock(), text, false);
-}
-
-/// A line on stderr, the non-panicking `eprintln!`.
-///
-/// stderr gets the same treatment because it is redirected as readily as
-/// stdout (`2>&1 | head`, a log collector that restarts, a supervisor closing
-/// the pipe on shutdown), and a headless run dying on the way to reporting an
-/// error is the worst possible moment to lose it.
-pub fn eprint_line(line: &str) {
-    write_chunk(&mut std::io::stderr().lock(), line, true);
-}
-
-/// The shared body of the helpers above, generic over the destination so
-/// the "a failed write is not fatal" contract can be tested against a stream
-/// that always fails, which is exactly what stdout becomes the moment the
-/// process on the other side of the pipe exits.
-fn write_chunk(out: &mut impl Write, text: &str, newline: bool) {
-    let _ = out.write_all(text.as_bytes());
-    if newline {
-        let _ = out.write_all(b"\n");
-    }
-    let _ = out.flush();
-}
+pub use crate::platform::stdio::{eprint_line, eprint_str, print_str};
 
 /// One line per image announced by [`AgentEvent::Images`]: what produced it and
 /// where it was written. A headless run has no canvas, so the path is the
@@ -127,27 +77,7 @@ pub(super) fn image_json(
     })
 }
 
-/// Process exit code for a finished headless run. Hard errors exit 1 from
-/// `main`; a user-requested stop is a success.
-pub fn exit_code(reason: DoneReason) -> i32 {
-    match reason {
-        DoneReason::Completed | DoneReason::Stopped => 0,
-        DoneReason::MaxSteps => 2,
-        DoneReason::CircuitBreaker => 3,
-        DoneReason::TimeLimit => 4,
-    }
-}
-
-/// Stable snake_case name for a [`DoneReason`] in JSON output.
-pub fn reason_str(reason: DoneReason) -> &'static str {
-    match reason {
-        DoneReason::Completed => "completed",
-        DoneReason::MaxSteps => "max_steps",
-        DoneReason::TimeLimit => "time_limit",
-        DoneReason::Stopped => "stopped",
-        DoneReason::CircuitBreaker => "circuit_breaker",
-    }
-}
+pub use crate::agent::{exit_code, reason_str};
 
 /// Consumes the agent-event stream of one headless run.
 ///
@@ -526,8 +456,10 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::platform::stdio::write_chunk;
     use crate::tools::ToolOutput;
     use crate::tools::todo::{TodoItem, TodoStatus};
+    use std::io::Write;
 
     /// A `Write` whose buffer outlives the sink, so tests can assert on what
     /// a moved-in sink wrote. Shared with the agent-loop integration test.

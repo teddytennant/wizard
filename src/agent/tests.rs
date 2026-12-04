@@ -1732,7 +1732,7 @@ async fn rollback_failed_cycle_restores_files_and_notes_the_mission() {
     drain_events(&mut rx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "broken");
 
-    let spinner = crate::headless::progress::TurnSpinner::new();
+    let spinner = crate::platform::progress::TurnSpinner::new();
     let mut mission = mission::Mission::new("keep the data good");
 
     // Disabled: a no-op.

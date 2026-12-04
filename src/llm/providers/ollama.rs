@@ -3,7 +3,7 @@
 //!
 //! The readiness hook is the half worth knowing about: `prepare` pulls a
 //! missing model before the first health probe and reports bytes through
-//! [`crate::headless::progress::ByteProgress`], after asking
+//! [`crate::platform::progress::ByteProgress`], after asking
 //! [`crate::platform::host::local_port`] whether the configured `base_url` is
 //! this machine at all, Wizard does not download a multi-gigabyte model onto
 //! somebody else's disk.
@@ -40,10 +40,10 @@ use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 
 use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
-use crate::headless::progress::{ByteProgress, Progress};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{ChatChunk, ChatOptions, ChatRequest, ChatStream, ProviderError};
+use crate::platform::progress::{ByteProgress, Progress};
 
 /// Overall timeout for small control requests (`/api/tags`, `/api/show`).
 /// Chat requests are exempt, generation can legitimately take minutes.
@@ -888,7 +888,7 @@ pub fn descriptor() -> ProviderDescriptor {
         if crate::platform::host::local_port(&config.base_url).is_none() {
             return Ok(());
         }
-        let wait = crate::headless::progress::ServerSpinner::start_with(
+        let wait = crate::platform::progress::ServerSpinner::start_with(
             "Checking the local model…",
             "model ready",
         );
@@ -904,7 +904,7 @@ pub fn descriptor() -> ProviderDescriptor {
 ///
 /// The readiness hook is the interesting half: `prepare` pulls a missing
 /// model before the first health probe, reporting bytes through
-/// [`crate::headless::progress::ByteProgress`] and only when
+/// [`crate::platform::progress::ByteProgress`] and only when
 /// [`crate::platform::host::local_port`] says the server is on this machine.
 /// Both are core, and this plugin is the reason they are, see the module
 /// docs.
@@ -1465,7 +1465,7 @@ mod tests {
             &self,
             label: &str,
             total: Option<u64>,
-        ) -> Box<dyn crate::headless::progress::ByteProgress> {
+        ) -> Box<dyn crate::platform::progress::ByteProgress> {
             self.0
                 .lock()
                 .unwrap()

@@ -1812,7 +1812,7 @@ fn a_group_id_in_the_allow_list_is_warned_about_and_a_direct_chat_is_not() {
         config.gateway.allowed_chat_ids = vec![-1001234567890];
         config
     };
-    let check = crate::platform::doctor::check_gateway_allow_list(&config);
+    let check = crate::commands::doctor::check_gateway_allow_list(&config);
     assert!(check.detail.contains(&warning), "{}", check.detail);
 
     assert_eq!(group_chat_warning(&[123, 456]), None);

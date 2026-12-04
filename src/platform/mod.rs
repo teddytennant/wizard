@@ -89,7 +89,6 @@
 
 pub mod credentials;
 pub mod desktop_app;
-pub mod doctor;
 pub mod exe_swap;
 pub mod git;
 pub mod hardware;
@@ -98,9 +97,11 @@ pub mod lockfile;
 pub mod logging;
 pub mod paths;
 pub mod process;
+pub mod progress;
 pub mod secrets;
 pub mod service;
 pub mod shell;
+pub mod stdio;
 pub(crate) mod text;
 pub mod toolchain;
 pub mod trust;

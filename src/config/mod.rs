@@ -722,12 +722,27 @@ pub struct UpdateConfig {
     pub interval_hours: u64,
 }
 
+/// Fraction of the budget spent before the note starts asking for the
+/// deliverable on disk.
+///
+/// Four tenths of a run is what is left here, and on the runs this was built
+/// from that is several model calls: long enough to write a draft and then
+/// keep improving it, short enough that a fresh direction will not land.
+pub const DEFAULT_WRAP_UP_AT: f64 = 0.6;
+
+/// Fraction of the budget spent before the note says to stop changing things.
+///
+/// The last seventh of a run is one or two model calls at the latencies a
+/// sovereign run actually sees, which is room to save and say where it is and
+/// not much else.
+pub const DEFAULT_FINISH_AT: f64 = 0.85;
+
 fn default_wrap_up_at() -> f64 {
-    crate::agent::budget::DEFAULT_WRAP_UP_AT
+    DEFAULT_WRAP_UP_AT
 }
 
 fn default_finish_at() -> f64 {
-    crate::agent::budget::DEFAULT_FINISH_AT
+    DEFAULT_FINISH_AT
 }
 
 fn default_update_notify() -> bool {

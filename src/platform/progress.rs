@@ -158,7 +158,7 @@ impl TurnSpinner {
     /// tool lines, notices, status) is progress, and stdout is left for the
     /// answer alone; see [`crate::headless::output::TextSink`].
     ///
-    /// Through [`crate::headless::output::eprint_line`] rather than `eprintln!` because
+    /// Through [`crate::platform::stdio::eprint_line`] rather than `eprintln!` because
     /// this is the one call every headless narration line goes through, and it
     /// runs on the printer task. `eprintln!` panics the moment the reader
     /// hangs up (`wizard -p "…" 2>&1 | head`), which kills the printer, drops
@@ -167,9 +167,9 @@ impl TurnSpinner {
     pub fn println(&self, line: &str) {
         if self.visible.load(Ordering::SeqCst) {
             self.bar
-                .suspend(|| crate::headless::output::eprint_line(line));
+                .suspend(|| crate::platform::stdio::eprint_line(line));
         } else {
-            crate::headless::output::eprint_line(line);
+            crate::platform::stdio::eprint_line(line);
         }
     }
 
@@ -245,7 +245,7 @@ impl ServerSpinner {
                 self.bar.finish_with_message(self.ready.clone());
             } else {
                 self.bar.finish_and_clear();
-                crate::headless::output::eprint_line(&self.ready);
+                crate::platform::stdio::eprint_line(&self.ready);
             }
         } else {
             self.bar.finish_and_clear();
@@ -279,7 +279,7 @@ impl Progress for ServerSpinner {
         if self.enabled {
             self.bar.set_message(line.to_string());
         } else {
-            crate::headless::output::eprint_line(line);
+            crate::platform::stdio::eprint_line(line);
         }
     }
 
@@ -340,7 +340,7 @@ impl ServerByteProgress {
             // update.
             None => {
                 if let Some(msg) = msg.filter(|msg| !msg.is_empty()) {
-                    crate::headless::output::eprint_line(msg);
+                    crate::platform::stdio::eprint_line(msg);
                 }
             }
         }

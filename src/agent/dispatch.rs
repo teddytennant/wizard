@@ -82,7 +82,7 @@ pub(crate) const TOOL_FAILURE_TRIP: u32 = 8;
 fn fault_text(err: crate::tools::ToolError) -> String {
     let chain = format!("{:#}", anyhow::Error::new(err));
     crate::tools::truncate_output_without_spill(
-        crate::platform::doctor::scrub_text(&chain, &[]),
+        crate::commands::doctor::scrub_text(&chain, &[]),
         crate::tools::MAX_ERROR_BYTES,
     )
 }

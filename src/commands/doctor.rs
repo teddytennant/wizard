@@ -467,7 +467,13 @@ fn secret_storage_verdict(
 /// provider-side prompt cache should be cut at, and it is here because a
 /// number nobody can see is a number nobody maintains.
 pub fn check_system_prompt(mode: crate::config::Mode) -> Check {
-    let sections = crate::agent::prompts::system_prompt_sections(mode, &[], None, None);
+    let sections = crate::agent::prompts::system_prompt_sections(
+        mode,
+        &[],
+        None,
+        None,
+        crate::agent::prompts::DEFAULT_UI_THEME,
+    );
     let total = crate::agent::prompts::join_sections(&sections).len();
     let cached = crate::agent::prompts::cache_breakpoint(&sections);
     let tokens: u64 = sections.iter().map(|section| section.est_tokens()).sum();
@@ -984,7 +990,7 @@ pub async fn run(bundle: bool) -> Result<i32> {
         return run_bundle().await;
     }
     let project_root = std::env::current_dir()?;
-    let spinner = crate::headless::progress::Spinner::start("running checks…");
+    let spinner = crate::platform::progress::Spinner::start("running checks…");
     let checks = run_checks(&project_root).await;
     spinner.finish();
     println!("{}", render(&checks));
@@ -1243,7 +1249,7 @@ const SECRET_PREFIXES: &[&str] = &[
 /// failed) so scripting either mode behaves the same.
 pub async fn run_bundle() -> Result<i32> {
     let project_root = std::env::current_dir()?;
-    let spinner = crate::headless::progress::Spinner::start("running checks…");
+    let spinner = crate::platform::progress::Spinner::start("running checks…");
     let checks = run_checks(&project_root).await;
     spinner.finish();
     let report = render(&checks);
@@ -2810,6 +2816,7 @@ mod tests {
             &[],
             None,
             None,
+            crate::agent::prompts::DEFAULT_UI_THEME,
         );
         assert!(sections.len() >= 3, "{sections:?}");
         for section in &sections {

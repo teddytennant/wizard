@@ -46,6 +46,7 @@ use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
 
 pub mod claude;
 mod cloud;
+pub mod doctor;
 mod loop_cmd;
 mod misc;
 pub mod plugin;
