@@ -5,7 +5,7 @@
 //! missing model before the first health probe and reports bytes through
 //! [`crate::headless::progress::ByteProgress`], after asking
 //! [`crate::platform::host::local_port`] whether the configured `base_url` is
-//! this machine at all — Wizard does not download a multi-gigabyte model onto
+//! this machine at all, Wizard does not download a multi-gigabyte model onto
 //! somebody else's disk.
 //!
 //! Both of those used to live in `src/llm/server.rs`, and this file is why they do
@@ -13,7 +13,7 @@
 //! plugin, leaving them with it would have made "Ollama can report a model
 //! pull" depend on whether a *different* backend was compiled in. They went to
 //! core instead, beside their other callers, and what is left here is a plugin
-//! reaching into core — the direction the boundary allows, and the same kind of
+//! reaching into core, the direction the boundary allows, and the same kind of
 //! edge as reaching for the shared HTTP client builder.
 //!
 //! Thin `reqwest` wrapper — no `ollama-rs` dependency, keeping the binary
@@ -46,7 +46,7 @@ use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{ChatChunk, ChatOptions, ChatRequest, ChatStream, ProviderError};
 
 /// Overall timeout for small control requests (`/api/tags`, `/api/show`).
-/// Chat requests are exempt — generation can legitimately take minutes.
+/// Chat requests are exempt, generation can legitimately take minutes.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Request context length when the `/api/show` probe fails. Well above
 /// Ollama's silent 4096 default, which truncates agent history server-side.
@@ -78,7 +78,7 @@ pub enum OllamaError {
 }
 
 impl OllamaError {
-    /// Whether this error is transient — a retry after backoff may succeed.
+    /// Whether this error is transient, a retry after backoff may succeed.
     /// Connection/timeout failures and server-busy/rate-limit/5xx statuses
     /// are transient; a missing model or a 4xx (other than 408 and 429) is not.
     ///
@@ -87,7 +87,7 @@ impl OllamaError {
     /// directly in a setup that has a status to classify at all: what answers
     /// is a reverse proxy, a Tailscale front end or a hosted
     /// Ollama-compatible endpoint, and those are the things that emit the 408
-    /// this used to call permanent — a gateway timing out a long generation,
+    /// this used to call permanent, a gateway timing out a long generation,
     /// which is the single most retryable failure there is. Two predicates
     /// over one set of statuses is how they came to disagree; there is now
     /// one, and [`typed`] already guarantees both error types are reachable
@@ -162,7 +162,7 @@ impl OllamaClient {
         // this one used to be the exception for: Ollama is "the local one", so
         // it was given a hand-rolled client with a connect timeout and nothing
         // else. But `WIZARD_OLLAMA_HOST` points at another machine as often as
-        // not — a GPU box on the LAN, a Tailscale address, an SSH tunnel — and
+        // not, a GPU box on the LAN, a Tailscale address, an SSH tunnel, and
         // against those a connection that is accepted and then goes silent had
         // no read timeout at all. `pull_model` and the status probes wait on
         // that stream, so a half-open NAT binding or a suspended host hung them
@@ -558,8 +558,8 @@ struct ModelTag {
 }
 
 /// Whether `tag` is present in `installed` (the `/api/tags` names). A tag
-/// without an explicit version means `:latest` — matching how Ollama
-/// resolves bare names — so `"llama3"` matches an installed
+/// without an explicit version means `:latest`, matching how Ollama
+/// resolves bare names, so `"llama3"` matches an installed
 /// `"llama3:latest"` and vice versa, while `"qwen3.5"` does *not* match
 /// `"qwen3.5:9b"`.
 pub fn model_installed(tag: &str, installed: &[String]) -> bool {
@@ -667,7 +667,7 @@ impl<'a> PullRender<'a> {
                     bar.completed = completed;
                 }
             }
-            // A layer line before its size is known — wait for totals.
+            // A layer line before its size is known, wait for totals.
             (Some(_), None) => {}
             (None, _) => {
                 if let Some(status) = line.status.as_deref()
@@ -692,7 +692,7 @@ impl<'a> PullRender<'a> {
 /// Compact display form of a layer digest: `sha256:ab12cd34…`.
 ///
 /// Cut by characters, not bytes. The digest is whatever the server put in the
-/// pull stream — hex in practice, but nothing here verifies that — and
+/// pull stream, hex in practice, but nothing here verifies that, and
 /// `&hex[..8]` panics outright when byte 8 lands mid-codepoint. A remote
 /// Ollama, or anything answering on its port, could bring the process down
 /// with a nine-character digest containing one accented letter.
@@ -739,15 +739,15 @@ struct ErrorLine {
 ///
 /// This used to be a bare `bail!`, which put an untyped `anyhow` on the wire.
 /// [`crate::agent::error_is_transient`] *defaults* an error it does not
-/// recognize to transient — the right default, since ending a run over an
-/// unfamiliar error is worse than retrying one — so every mid-stream Ollama
+/// recognize to transient, the right default, since ending a run over an
+/// unfamiliar error is worse than retrying one, so every mid-stream Ollama
 /// error was retried regardless of what it said. That was survivable while the
 /// breaker ended a continuous run outright; now that such a run waits an open
 /// breaker out, a permanent one would be waited on for hours before the
 /// patience ceiling stopped it. A missing model is never going to appear by
 /// itself, so it is named as the permanent condition it is.
 ///
-/// Anything else stays retryable, but *typed* — a deliberate classification
+/// Anything else stays retryable, but *typed*, a deliberate classification
 /// rather than a fall-through, so the ladder's bound is the one meant for
 /// outages rather than the one meant for the unknown.
 fn classify_stream_error(message: &str) -> anyhow::Error {
@@ -883,7 +883,7 @@ pub fn descriptor() -> ProviderDescriptor {
     .with_prepare(|config, model| async move {
         // Loopback hosts only. The analog of llama.cpp's spawn is pulling a
         // configured tag that is not on the server yet (onboarding's BYOM
-        // pick, a hand-written config) — but Wizard never downloads models
+        // pick, a hand-written config), but Wizard never downloads models
         // onto somebody else's machine, so a remote Ollama is left alone.
         if crate::platform::host::local_port(&config.base_url).is_none() {
             return Ok(());
@@ -906,7 +906,7 @@ pub fn descriptor() -> ProviderDescriptor {
 /// model before the first health probe, reporting bytes through
 /// [`crate::headless::progress::ByteProgress`] and only when
 /// [`crate::platform::host::local_port`] says the server is on this machine.
-/// Both are core, and this plugin is the reason they are — see the module
+/// Both are core, and this plugin is the reason they are, see the module
 /// docs.
 ///
 /// `network` is declared because that is what this plugin does, even though
@@ -1116,7 +1116,7 @@ mod tests {
     /// `tool_call_id`: it pairs a result to a call by the order the `tool`
     /// messages arrive in. That makes the wire order load-bearing here in a
     /// way it is nowhere else, and a batch answered out of order is not an
-    /// error the server reports — it is the wrong file's contents handed back
+    /// error the server reports, it is the wrong file's contents handed back
     /// as the answer to the other read.
     #[tokio::test]
     async fn a_parallel_batch_reaches_ollama_in_call_order() {
@@ -1355,8 +1355,8 @@ mod tests {
         assert!(!OllamaError::ModelMissing("m".to_string()).is_transient());
 
         // The two classifications are one table, not two opinions of it. A
-        // gateway in front of Ollama — a reverse proxy, a Tailscale front end,
-        // a hosted Ollama-compatible endpoint — answers a long generation with
+        // gateway in front of Ollama, a reverse proxy, a Tailscale front end,
+        // a hosted Ollama-compatible endpoint, answers a long generation with
         // a 408, and this predicate used to call that permanent while
         // `ProviderError` called it transient, so which one ran decided
         // whether the run continued.
@@ -1491,7 +1491,7 @@ mod tests {
         let mut render = PullRender::new(&sink, "my-model");
         let lines = [
             r#"{"status":"pulling manifest"}"#,
-            // First layer: two progress lines — one bar, delta-ticked.
+            // First layer: two progress lines, one bar, delta-ticked.
             r#"{"status":"pulling ab","digest":"sha256:abcdef012345","total":100,"completed":40}"#,
             r#"{"status":"pulling ab","digest":"sha256:abcdef012345","total":100,"completed":100}"#,
             // Second layer: a new bar.

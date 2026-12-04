@@ -1,7 +1,7 @@
 //! Host-environment detection shared by install-adjacent code paths.
 //!
 //! Mirrors the early probes in `install.sh` (`is_nixos`, `is_termux`) so the
-//! Rust side — self-update, on-demand llama.cpp install, doctor — makes the
+//! Rust side, self-update, on-demand llama.cpp install, doctor, makes the
 //! same choices the installer already made. Pure filesystem/env checks; no I/O
 //! beyond reading a few well-known paths and env vars.
 //!
@@ -190,7 +190,7 @@ mod tests {
     fn is_termux_false_without_termux_markers() {
         // Guard the negative path: without TERMUX_* and without a Termux
         // PREFIX, a desktop/CI host must not be classified as Termux. If the
-        // suite itself is running inside Termux this assertion is skipped —
+        // suite itself is running inside Termux this assertion is skipped,
         // the detector is doing the right thing there.
         if std::env::var_os("TERMUX_VERSION").is_some()
             || std::env::var_os("TERMUX_APP_PID").is_some()

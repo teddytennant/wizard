@@ -11,7 +11,7 @@ use super::{Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::config::Config;
 use crate::ext::evolve::{EvolveOutcome, EvolveRequest, EvolveTier, Evolver};
 
-/// `evolve` — add a new capability to Wizard itself, or deep-rebuild its
+/// `evolve`, add a new capability to Wizard itself, or deep-rebuild its
 /// binary.
 pub struct EvolveTool {
     config: Config,

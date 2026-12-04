@@ -28,7 +28,7 @@ use crate::platform::hardware::GgufModel;
 /// GitHub repo serving prebuilt llama.cpp releases.
 const LLAMACPP_REPO: &str = "ggml-org/llama.cpp";
 
-/// `~/.wizard/bin/` — symlinks Wizard manages (llama-server).
+/// `~/.wizard/bin/`, symlinks Wizard manages (llama-server).
 pub fn bin_dir() -> Result<PathBuf> {
     Ok(Config::wizard_dir()?.join("bin"))
 }
@@ -392,7 +392,7 @@ async fn install_from_asset_in(
     let binary = find_file(&extracted, "llama-server")
         .with_context(|| format!("no llama-server inside {url}"))?;
     make_executable(&binary)?;
-    // Sanity check before keeping it — a Vulkan build without a usable loader
+    // Sanity check before keeping it, a Vulkan build without a usable loader
     // (or a glibc mismatch) fails here.
     let runs = tokio::process::Command::new(&binary)
         .arg("--version")

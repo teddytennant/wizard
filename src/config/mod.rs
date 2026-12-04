@@ -86,7 +86,7 @@ impl Mode {
 
 /// How many model → tool → model round trips one turn may take.
 ///
-/// Zero — the default — means *unlimited*: the turn ends when the model stops
+/// Zero, the default, means *unlimited*: the turn ends when the model stops
 /// calling tools, or when something else stops it (interrupt, time limit,
 /// circuit breaker, sovereign loop-control file). A positive value re-imposes a
 /// ceiling; the turn then ends in [`DoneReason::MaxSteps`] when it is reached.
@@ -116,7 +116,7 @@ impl StepBudget {
     }
 
     /// The highest step number the loop may run, saturating at [`u32::MAX`] when
-    /// unlimited — four billion round trips is a limit no turn ever reaches, so
+    /// unlimited, four billion round trips is a limit no turn ever reaches, so
     /// the loop can stay a plain bounded range.
     pub const fn last_step(self) -> u32 {
         match self.cap() {
@@ -209,7 +209,7 @@ pub use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 #[serde(rename_all = "lowercase")]
 #[clap(rename_all = "lowercase")]
 pub enum GatewayKind {
-    /// No gateway — terminal only.
+    /// No gateway, terminal only.
     #[default]
     None,
     /// Telegram bot (long-poll `getUpdates` / `sendMessage`).
@@ -226,7 +226,7 @@ impl fmt::Display for GatewayKind {
 }
 
 /// Configuration for the optional messaging gateway. Bot tokens are never
-/// stored here — only the name of the environment variable that holds the
+/// stored here, only the name of the environment variable that holds the
 /// token (`token_env`). The token itself lives in
 /// `~/.wizard/credentials.toml` under `[keys] telegram` (preferred) or in the
 /// named env var.
@@ -266,13 +266,13 @@ impl GatewayConfig {
 ///
 /// A negative id is a group on every platform wired up so far, and the
 /// allow-list authorises a *chat* rather than a person, so a group in it hands
-/// full tool access to everyone in that group — including whoever joins it
+/// full tool access to everyone in that group, including whoever joins it
 /// later.
 ///
 /// It lives in core rather than in the gateway plugin for the same reason
 /// [`GatewayConfig`] itself does: it is a fact about a value core parses and
 /// keeps parsing on a build with no gateway in it, and its callers sit on both
-/// sides of the plugin boundary — `wizard doctor` is core, `wizard gateway
+/// sides of the plugin boundary, `wizard doctor` is core, `wizard gateway
 /// setup` is the plugin. They have to say the same sentence, or an operator
 /// hears the warning once and is reassured by its absence the second time.
 /// Same move [`crate::platform::text::is_invisible`] made when its callers ended up on
@@ -427,7 +427,7 @@ impl UiConfig {
 }
 
 /// SplitMix64: a tiny, well-mixed hash so consecutive seeds do not walk the
-/// verb list in order. Not cryptographic — purely cosmetic.
+/// verb list in order. Not cryptographic, purely cosmetic.
 fn splitmix64(seed: u64) -> u64 {
     let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -437,7 +437,7 @@ fn splitmix64(seed: u64) -> u64 {
 
 /// Settings for the native web tools (`[web]` in `config.toml`): `web_fetch`
 /// response caps, the SSRF guard escape hatch, and `web_search` backend
-/// selection. Search API keys are never stored here — only the name of the
+/// selection. Search API keys are never stored here, only the name of the
 /// environment variable holding the key (`search_api_key_env`), read at call
 /// time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,15 +533,12 @@ pub struct ShellConfig {
     /// This is short on purpose, and it is short *because* the command is no
     /// longer killed when it runs out. The old budget was two minutes and its
     /// end was a death sentence, so the number had to cover the longest
-    /// command anybody might reasonably run — which meant every wedged command
+    /// command anybody might reasonably run, which meant every wedged command
     /// cost two minutes of a turn doing nothing, and every genuinely long one
     /// cost two minutes and then died anyway. With the handover in place the
     /// two questions come apart: this one is only "how long is it worth
     /// blocking the turn for an answer", and half a minute is a generous
-    /// answer to that. The command itself gets [`BACKGROUND_TIMEOUT`] either
-    /// way.
-    ///
-    /// [`BACKGROUND_TIMEOUT`]: crate::tools::tasks::BACKGROUND_TIMEOUT
+    /// answer to that. The command itself runs on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
     /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on
@@ -659,7 +656,7 @@ pub struct CheckpointConfig {
     /// Number of most recent turns whose snapshots are kept; older turns are
     /// garbage-collected at session start (default 50).
     ///
-    /// `0` means **keep none** — every snapshot is dropped at session start and
+    /// `0` means **keep none**, every snapshot is dropped at session start and
     /// `/rewind` has nothing to restore from. It does not mean "unlimited",
     /// which is the way a reader is most likely to take a zero here, and
     /// getting it wrong is silent: the setting takes effect at session start,
@@ -704,11 +701,11 @@ impl Default for FleetConfig {
 #[serde(default)]
 pub struct UpdateConfig {
     /// Print a one-line notice at startup when a newer release exists
-    /// (default true). Purely informational — no download.
+    /// (default true). Purely informational, no download.
     #[serde(default = "default_update_notify")]
     pub notify: bool,
     /// Download and swap in a newer release on startup, in the background
-    /// (default false). Never hot-swaps the running process — the new binary
+    /// (default false). Never hot-swaps the running process, the new binary
     /// takes effect on the next launch.
     #[serde(default = "default_update_auto")]
     pub auto: bool,
@@ -863,7 +860,7 @@ pub struct SyncConfig {
 
 /// Model-fusion settings (`[fusion]` in `config.toml`); see `/fusion` and
 /// [`crate::llm::fusion`]. Panel and synthesizer reference existing
-/// [`ProviderConfig`] entries by name — each provider already binds a model, so
+/// [`ProviderConfig`] entries by name, each provider already binds a model, so
 /// a panel member is just a registered provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FusionConfig {
@@ -934,23 +931,23 @@ impl DecisionsConfig {
 /// Mixture-of-agents settings (`[ultra]` in `config.toml`); see `/ultra` and
 /// [`crate::agent::ultra`]. Unlike [`FusionConfig`], nothing here names a
 /// provider: ultra fans its candidates out over whatever model is *already*
-/// active — a provider binds exactly one model, so there is nothing else for
+/// active, a provider binds exactly one model, so there is nothing else for
 /// them to be on. A lens is therefore just a subagent definition, and the
 /// number of lenses *is* the candidate count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UltraConfig {
-    /// Candidate lenses, in order — one read-only subagent each. Names resolve
+    /// Candidate lenses, in order, one read-only subagent each. Names resolve
     /// against [`crate::agent::ultra::lens_catalog`]: ultra's built-in lenses,
     /// shadowed by anything of the same name in `~/.wizard/subagents/`, so a
     /// lens can be retuned or replaced with a TOML file and any subagent the
-    /// user already wrote can serve as one. Duplicates are rejected — the same
+    /// user already wrote can serve as one. Duplicates are rejected, the same
     /// prompt twice buys two near-identical drafts and two panes labeled the
     /// same thing.
     pub lenses: Vec<String>,
     /// Judges that compare the drafts head-to-head. `0` skips the compare
     /// phase and hands the raw drafts to the main agent; one is almost always
-    /// enough, since verdicts do not vote — the main agent decides.
+    /// enough, since verdicts do not vote, the main agent decides.
     pub judges: u8,
     /// Step budget for one candidate's sub-loop. Ultra owns this: a lens
     /// contributes a prompt, never its own budget or tool scope.
@@ -960,7 +957,7 @@ pub struct UltraConfig {
     /// Wall-clock cap on one candidate or judge. Not optional, and not
     /// allowed to be zero: without it a throttled provider parks a candidate
     /// inside [`crate::agent::subagent::spawn`]'s retry ladder (`retry_base`
-    /// doubling to `retry_max`, six attempts — 315s of sleeping at the shipped
+    /// doubling to `retry_max`, six attempts, 315s of sleeping at the shipped
     /// 5s/300s defaults) and the turn hangs for five minutes on a spinner.
     pub timeout_secs: u64,
     /// Ceiling on one draft's characters inside the injected guidance, applied
@@ -1011,7 +1008,7 @@ pub struct ProviderConfig {
     /// the stale export cannot shadow the key just typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
-    /// Path to the GGUF model file (llamacpp only) — used when Wizard spawns
+    /// Path to the GGUF model file (llamacpp only), used when Wizard spawns
     /// `llama-server` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
@@ -1121,7 +1118,7 @@ impl ProviderConfig {
     /// The registered descriptor for this provider's kind.
     ///
     /// `None` when nothing has registered that kind: a typo in `config.toml`,
-    /// or — once providers are plugins — a provider left out of this profile.
+    /// or, once providers are plugins, a provider left out of this profile.
     /// Callers that only need one field off it (a display name, whether a key
     /// is needed) treat the absence as "unknown backend" and carry on; only
     /// [`build`](Self::build) turns it into an error, because that is the one
@@ -1146,7 +1143,7 @@ impl ProviderConfig {
     /// then its kind's default env var, then `credentials.toml`.
     ///
     /// The per-kind default used to be a literal in each arm of `build`'s
-    /// match — `Some(openrouter::DEFAULT_KEY_ENV)` and friends — sitting
+    /// match, `Some(openrouter::DEFAULT_KEY_ENV)` and friends, sitting
     /// alongside a second, separately maintained copy of the same table in
     /// `gui::settings::default_key_env`. Both now read the one descriptor, so
     /// the settings sheet cannot disagree with the resolver about where a key
@@ -1190,7 +1187,7 @@ impl ProviderConfig {
     ///
     /// Was a nine-arm `match self.kind` that imported nine concrete provider
     /// types. It is now one lookup, and the nine constructors live in the
-    /// modules that own them — which is the whole point of the change: a
+    /// modules that own them, which is the whole point of the change: a
     /// tenth provider is a `register` call from anywhere, not an edit here.
     ///
     /// A missing key stays a soft warning inside the backend's own
@@ -1204,14 +1201,14 @@ impl ProviderConfig {
     }
 
     /// Get the backend ready to answer: spawn `llama-server`, pull an Ollama
-    /// tag, or — for every hosted backend — nothing at all.
+    /// tag, or, for every hosted backend, nothing at all.
     ///
     /// `model` is the tag the caller will actually ask for, which is not
     /// always [`Self::model`]: an agent built with a `/model` override has to
     /// pull the model it is about to use, not the one in the file.
     ///
     /// An unregistered kind is *not* an error here. Preparation is best
-    /// effort by construction — every cloud backend has none — and the
+    /// effort by construction, every cloud backend has none, and the
     /// caller's next step is `build`, which is where an unknown kind is
     /// supposed to be reported.
     pub async fn prepare(&self, model: &str) -> Result<()> {
@@ -1229,13 +1226,13 @@ impl ProviderConfig {
 pub struct Config {
     /// Model tag for the synthesized local provider (default `qwen3.6:27b`).
     pub model: String,
-    /// Base URL of the Ollama server — only used by explicitly configured
+    /// Base URL of the Ollama server, only used by explicitly configured
     /// Ollama providers; the synthesized local default is always llama.cpp.
     pub ollama_host: String,
-    /// Base URL of the local llama.cpp `llama-server` — feeds the synthesized
+    /// Base URL of the local llama.cpp `llama-server`, feeds the synthesized
     /// default provider when `providers` is empty.
     pub llamacpp_host: String,
-    /// Path to the GGUF model file for the synthesized llama.cpp provider —
+    /// Path to the GGUF model file for the synthesized llama.cpp provider,
     /// used when Wizard spawns `llama-server` itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gguf_path: Option<String>,
@@ -1246,7 +1243,7 @@ pub struct Config {
     /// `/effort`. `None` leaves the provider default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Agent loop limit per turn, on every surface — TUI, headless, gateway,
+    /// Agent loop limit per turn, on every surface, TUI, headless, gateway,
     /// GUI. `0` (the default) is unlimited: a turn runs until the model stops
     /// calling tools. A positive value caps the turn; sovereign raises a cap
     /// below its floor, since no one is at the prompt.
@@ -1269,21 +1266,21 @@ pub struct Config {
     /// error, restore that cycle's file checkpoints before moving on (the
     /// rollback is noted in `mission.toml`). Default false.
     pub rollback_failed_cycles: bool,
-    /// Continuous mode: how many cycles in a row may end badly — a hard error
-    /// or a tripped circuit breaker — before the perpetual run gives up.
+    /// Continuous mode: how many cycles in a row may end badly, a hard error
+    /// or a tripped circuit breaker, before the perpetual run gives up.
     ///
     /// A perpetual run is supposed to outlive its own mistakes. One malformed
     /// tool call, one unreadable file, one provider that blinked is not a
     /// reason to end a mission that was asked to run forever; the loop rolls
     /// the cycle back, tells the next cycle what went wrong, backs off, and
     /// tries again. What that alone cannot survive is a setup that is broken
-    /// rather than unlucky — no disk space, a model that cannot emit a tool
-    /// call this schema will accept — where retrying is an infinite loop that
+    /// rather than unlucky, no disk space, a model that cannot emit a tool
+    /// call this schema will accept, where retrying is an infinite loop that
     /// burns tokens and never lands. This is the line between the two: the
     /// streak is *consecutive*, so any cycle that finishes resets it to zero
     /// and only a genuinely stuck agent ever reaches the limit.
     ///
-    /// `0` disables the bound entirely — the run then only ever ends on
+    /// `0` disables the bound entirely, the run then only ever ends on
     /// `.wizard/loop-control`, `--max-hours`, or a signal. It does not mean
     /// "give up immediately".
     pub max_consecutive_failures: u32,
@@ -1401,7 +1398,7 @@ pub struct Config {
     #[serde(default)]
     pub active_provider: Option<String>,
     /// Optional messaging gateway (`wizard --gateway`). Defaults to
-    /// [`GatewayKind::None`] — terminal only.
+    /// [`GatewayKind::None`], terminal only.
     #[serde(default)]
     pub gateway: GatewayConfig,
     /// Cosmetic TUI settings (spinner verbs).
@@ -1565,7 +1562,7 @@ impl Default for Config {
 }
 
 /// Relocates `~/.wizard` for this process: set from `WIZARD_HOME`, or by
-/// [`use_wizard_dir`] — which the test suite calls, so that a test exercising
+/// [`use_wizard_dir`], which the test suite calls, so that a test exercising
 /// something that persists config (the TUI's `/vim` toggle, say) writes to a
 /// temp directory instead of the developer's real config file.
 static WIZARD_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -1592,11 +1589,11 @@ impl Config {
     /// [`use_wizard_dir`] override) relocates it wholesale (sandboxes, CI, a
     /// second install).
     pub fn wizard_dir() -> Result<PathBuf> {
-        // Every path into `~/.wizard` — config, credentials, sessions — comes
+        // Every path into `~/.wizard`, config, credentials, sessions, comes
         // through here, so redirecting it under `cfg(test)` is what keeps the
         // suite off the developer's real state. It is not hypothetical: the
         // TUI's `/vim` toggle persists config, and the vim tests exercise it,
-        // which used to overwrite the real config.toml with a default one —
+        // which used to overwrite the real config.toml with a default one,
         // silently deleting the developer's providers on every `cargo test`.
         #[cfg(test)]
         use_temp_wizard_dir();
@@ -1615,23 +1612,23 @@ impl Config {
         Ok(Self::wizard_dir()?.join("config.toml"))
     }
 
-    /// `~/.wizard/mcp.toml` — MCP server declarations.
+    /// `~/.wizard/mcp.toml`, MCP server declarations.
     pub fn mcp_config_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("mcp.toml"))
     }
 
-    /// `~/.wizard/sessions/` — JSONL chat history.
+    /// `~/.wizard/sessions/`, JSONL chat history.
     pub fn sessions_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("sessions"))
     }
 
-    /// `~/.wizard/images/` — images produced during a session, one directory
+    /// `~/.wizard/images/`, images produced during a session, one directory
     /// per session id (`crate::agent::images::ImageStore`).
     pub fn images_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("images"))
     }
 
-    /// `~/.wizard/attachments/` — non-image files a user attached, one
+    /// `~/.wizard/attachments/`, non-image files a user attached, one
     /// directory per session id. Images do not land here: they belong to the
     /// content-addressed [`images_dir`](Self::images_dir), which is the only
     /// directory the GUI will serve an image back out of.
@@ -1639,56 +1636,56 @@ impl Config {
         Ok(Self::wizard_dir()?.join("attachments"))
     }
 
-    /// `~/.wizard/drafts/` — long code blocks the model wrote in its
+    /// `~/.wizard/drafts/`, long code blocks the model wrote in its
     /// reasoning, one directory per session
     /// (`crate::agent::drafts::DraftStore`).
     pub fn drafts_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("drafts"))
     }
 
-    /// `~/.wizard/tools/` — agent-authored scripted tools.
+    /// `~/.wizard/tools/`, agent-authored scripted tools.
     pub fn scripted_tools_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("tools"))
     }
 
-    /// `~/.wizard/skills/` — user/evolved skills (in addition to bundled ones).
+    /// `~/.wizard/skills/`, user/evolved skills (in addition to bundled ones).
     pub fn skills_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("skills"))
     }
 
-    /// `~/.wizard/subagents/` — user-defined subagent definitions (TOML).
+    /// `~/.wizard/subagents/`, user-defined subagent definitions (TOML).
     pub fn subagents_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("subagents"))
     }
 
-    /// `~/.wizard/src/` — source checkout for deep evolve.
+    /// `~/.wizard/src/`, source checkout for deep evolve.
     pub fn source_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("src"))
     }
 
-    /// `~/.wizard/memory/` — persistent per-project memory
+    /// `~/.wizard/memory/`, persistent per-project memory
     /// (`crate::agent::memory::MemoryStore`).
     pub fn memory_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("memory"))
     }
 
-    /// `~/.wizard/evolution.jsonl` — self-extension log.
+    /// `~/.wizard/evolution.jsonl`, self-extension log.
     pub fn evolution_log_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("evolution.jsonl"))
     }
 
-    /// `~/.wizard/logs/` — debug traces.
+    /// `~/.wizard/logs/`, debug traces.
     pub fn logs_dir() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("logs"))
     }
 
-    /// `~/.wizard/schedule.toml` — cron schedule entries
+    /// `~/.wizard/schedule.toml`, cron schedule entries
     /// (`crate::services::schedule`).
     pub fn schedule_path() -> Result<PathBuf> {
         Ok(Self::wizard_dir()?.join("schedule.toml"))
     }
 
-    /// `~/.wizard/system_prompt.md` — optional override for the baked base
+    /// `~/.wizard/system_prompt.md`, optional override for the baked base
     /// personality prompt. When this file (or the path in `$WIZARD_SYSTEM_PROMPT`)
     /// exists and is non-empty, its contents replace the compiled prompt; this
     /// is the surface external harness-evolution tools mutate. Absent → baked
@@ -1699,9 +1696,9 @@ impl Config {
 
     /// The active harness bundle directory, if any: `$WIZARD_HARNESS_DIR`
     /// (set directly or via `--harness-dir`). A bundle shadows the compiled
-    /// harness defaults per component — `system_prompt.md`,
+    /// harness defaults per component, `system_prompt.md`,
     /// `tool_descriptions/<tool>.md`, `skills/<name>/SKILL.md`,
-    /// `subagents/<name>.toml` — and any missing file falls back to the
+    /// `subagents/<name>.toml`, and any missing file falls back to the
     /// default, so a partial or broken bundle degrades gracefully. This is
     /// the surface external harness-evolution tools (e.g. AHE) mutate;
     /// `wizard harness export` produces a bundle of the current defaults.
@@ -1786,7 +1783,7 @@ impl Config {
 
     /// Parse a config file. Unknown keys are ignored; missing keys take the
     /// documented defaults. Ollama-era files (`model` / `ollama_host` only)
-    /// parse fine but synthesize a llama.cpp provider like everything else —
+    /// parse fine but synthesize a llama.cpp provider like everything else,
     /// Ollama is opt-in via an explicit `[[providers]]` entry.
     fn from_toml(raw: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(raw)
@@ -1864,7 +1861,7 @@ impl Config {
     }
 
     /// `Some(name)` when [`active_provider`](Self::active_provider) names no
-    /// configured provider (typo, or the provider was removed) — in that case
+    /// configured provider (typo, or the provider was removed), in that case
     /// [`active`](Self::active) silently falls back to the first provider (or
     /// the synthesized local one). `None` when the selection resolves or no
     /// provider is named. Surfaced as a warning on load and by `wizard doctor`.
@@ -1944,7 +1941,7 @@ impl Config {
     }
 
     /// The effective ultra config: the explicit `[ultra]` block if set,
-    /// otherwise the defaults. Never `None` — unlike
+    /// otherwise the defaults. Never `None`, unlike
     /// [`effective_fusion`](Self::effective_fusion), ultra resolves no provider
     /// names, it just reuses the active one, so there is nothing to derive and
     /// nothing to fail on.
@@ -1957,7 +1954,7 @@ impl Config {
         self.build_ultra_from(&self.effective_ultra())
     }
 
-    /// Build the engine from a specific config — used by `/ultra config` to
+    /// Build the engine from a specific config, used by `/ultra config` to
     /// validate a selection *before* persisting it, and by `restore_ultra` to
     /// re-arm a rebuilt agent.
     pub fn build_ultra_from(
@@ -2034,8 +2031,8 @@ impl Config {
     ///
     /// Through the scratch-file-and-rename primitive, not `fs::write`, which
     /// truncates the target and then fills it. That window is short but this
-    /// runs constantly — `/settings`, `/mode`, `/vim`, every provider change,
-    /// every onboarding step — and what it truncates is the file wizard needs
+    /// runs constantly, `/settings`, `/mode`, `/vim`, every provider change,
+    /// every onboarding step, and what it truncates is the file wizard needs
     /// to start. A crash, a full disk or a `kill -9` inside it left a
     /// config.toml that does not parse, and the next launch refused to run
     /// until the user found and deleted it by hand. A rename is atomic, so a
@@ -2151,7 +2148,7 @@ impl Config {
         if cli.no_completion_review {
             self.completion_review = Some(false);
         }
-        // Omakase is a flavor of plan mode, so it implies `plan_first` — and it
+        // Omakase is a flavor of plan mode, so it implies `plan_first`, and it
         // implies it however it was asked for. Doing this after the flag rather
         // than inside it makes `omakase = true` in config.toml, with no
         // `--omakase` and no `--plan`, mean the same thing as the flag: every

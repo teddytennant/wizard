@@ -1,7 +1,7 @@
 //! The two animations the borrowed skins are recognized by.
 //!
 //! Both are ports, and both are here rather than in `ui.rs` because they are
-//! *algorithms* — a phase, a falloff, a period — not glyph tables:
+//! *algorithms*, a phase, a falloff, a period, not glyph tables:
 //!
 //! - [`shimmer`] is Codex's status header: a bright band sweeping left to
 //!   right through the word "Working". Ported from
@@ -135,7 +135,7 @@ pub fn breathe(color: ratatui::style::Color, brightness: f32) -> ratatui::style:
     let Some(bg) = terminal_bg() else {
         return color;
     };
-    // Never all the way down to the background — a bar that vanishes on the
+    // Never all the way down to the background, a bar that vanishes on the
     // dim half of its cycle reads as a rendering fault.
     let floor = 0.45;
     let alpha = floor + (1.0 - floor) * brightness.clamp(0.0, 1.0);
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn breathing_never_takes_the_bar_all_the_way_out() {
-        // A named color has no RGB to interpolate, so it survives untouched —
+        // A named color has no RGB to interpolate, so it survives untouched,
         // the 16-color path, where the animation simply does not run.
         let named = ratatui::style::Color::Cyan;
         assert_eq!(breathe(named, 0.0), named);

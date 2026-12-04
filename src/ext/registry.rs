@@ -756,7 +756,7 @@ pub fn receipt_for_script(script_path: &Path) -> PathBuf {
 /// Which is why only `NotFound` returns `None`. `std::fs::read(..).ok()?` is
 /// the same answer for "there is no receipt" and "there is one and I am not
 /// allowed to read it", and `resolve_stdlib` maps `None` to the *full*
-/// standard library — so `chmod 000` on a registry tool's receipt promoted it
+/// standard library, so `chmod 000` on a registry tool's receipt promoted it
 /// from the allowlist to `os`, `io` and `ffi`, which is the exact opposite of
 /// what the paragraph above promises. Every error that is not "the file is
 /// absent" now fails closed.
@@ -800,7 +800,7 @@ pub fn trust_for_script(script_path: &Path) -> Option<Trust> {
 /// with a completely different sentence than it gives a 500 or a timeout. The
 /// alternative is grepping our own formatted message back out of an
 /// `anyhow::Error` for the substring `HTTP 404`, which is a test-free coupling
-/// between an error's prose and a branch — it keeps compiling and stops working
+/// between an error's prose and a branch, it keeps compiling and stops working
 /// the first time somebody rewords the message.
 #[derive(Debug)]
 struct HttpStatus {
@@ -821,7 +821,7 @@ impl std::error::Error for HttpStatus {}
 /// Whether `err` is a server answering "there is nothing here".
 ///
 /// `anyhow`'s `downcast_ref` walks the whole cause chain, so this still answers
-/// correctly after a caller has stacked `.context(...)` on top — which is
+/// correctly after a caller has stacked `.context(...)` on top, which is
 /// precisely what [`RegistryClient::explain_index_failure`] does before
 /// [`RegistryClient::index`] asks the question again.
 fn is_not_found(err: &anyhow::Error) -> bool {
@@ -953,7 +953,7 @@ impl RegistryClient {
     ///
     /// One status gets its own answer, and only one. A 404 on `registry.json`
     /// means the server was reached and said there is nothing published at this
-    /// base URL — a fact about the registry, not about the user's connection —
+    /// base URL, a fact about the registry, not about the user's connection,
     /// and on the default URL it means the in-tree index is missing, because
     /// [`DEFAULT_BASE_URL`] is supposed to serve `registry/` from this repo.
     /// Reporting that as `fetching <url> returned HTTP 404` sends people to
@@ -961,7 +961,7 @@ impl RegistryClient {
     /// once" (which is what [`Self::index`] used to append) sends them to debug
     /// a network that is working perfectly.
     ///
-    /// Every other failure — DNS, TLS, a timeout, a 500, a proxy — is left
+    /// Every other failure, DNS, TLS, a timeout, a 500, a proxy, is left
     /// exactly as it arrived. Those really are "try again" errors and the
     /// message they already carry is the accurate one.
     fn explain_index_failure(&self, err: anyhow::Error) -> anyhow::Error {
@@ -2441,7 +2441,7 @@ type = "string"
     /// A receipt that exists and cannot be read is not the same as no receipt.
     ///
     /// `std::fs::read(..).ok()?` answered both with `None`, and
-    /// `resolve_stdlib` reads `None` as "locally authored — full standard
+    /// `resolve_stdlib` reads `None` as "locally authored, full standard
     /// library". So one `chmod 000` on a registry tool's receipt handed that
     /// tool `os`, `io` and `ffi`: a privilege escalation performed by taking
     /// permissions *away*, and the exact inverse of what the function's own

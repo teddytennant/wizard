@@ -2,8 +2,8 @@
 //! `wizard scheduler` daemon.
 //!
 //! Entries live in `~/.wizard/schedule.toml` as `[[entries]]` blocks. The
-//! daemon reloads the file every pass, so edits — by hand or via `wizard
-//! schedule add/remove` — are picked up without a restart. Missed runs are
+//! daemon reloads the file every pass, so edits, by hand or via `wizard
+//! schedule add/remove`, are picked up without a restart. Missed runs are
 //! never backfilled: each entry's clock starts at daemon startup (or its
 //! last fire within this daemon's lifetime), so occurrences that passed
 //! while the daemon was down collapse into nothing, and several occurrences
@@ -55,7 +55,7 @@ pub const MAX_HOURS_CAP: f64 = 24.0 * 365.0;
 ///
 /// Every conversion goes through here. `Duration::from_secs_f64` panics on a
 /// negative, a NaN and an infinity, and the value reaching it is an `f64` that
-/// came either from a flag or from a hand-edited `schedule.toml` — so
+/// came either from a flag or from a hand-edited `schedule.toml`, so
 /// `max_hours = -1` in that file used to take down the scheduler daemon the
 /// moment the job fired, and `--max-hours -1` took down the run it was given
 /// to.
@@ -204,7 +204,7 @@ pub async fn run(cmd: ScheduleCmd) -> Result<i32> {
     }
 }
 
-/// Strict 5-field cron parse (no seconds, no year field) — what crontab
+/// Strict 5-field cron parse (no seconds, no year field), what crontab
 /// users expect; rejects everything else up front.
 pub fn parse_cron(expr: &str) -> Result<Cron> {
     CronParser::builder()
@@ -270,7 +270,7 @@ pub fn load_schedule(path: &Path) -> Result<ScheduleFile> {
     // Say something about a field nobody can use, once, here.
     //
     // `due_entries` drops such an entry with a bare `return false`, which is
-    // the right thing for a hot loop that runs every second — but it is the
+    // the right thing for a hot loop that runs every second, but it is the
     // *only* thing that happens to it. A job whose expression has a typo is
     // therefore never fired and never explains itself: the daemon keeps
     // running, `schedule list` keeps showing the entry as enabled, and the
@@ -280,7 +280,7 @@ pub fn load_schedule(path: &Path) -> Result<ScheduleFile> {
     // `max_hours` is checked for the same reason and one more: the number
     // goes into `Duration::from_secs_f64`, which *panics* on a negative or a
     // NaN. Before this, `max_hours = -1` here went unremarked all the way to
-    // the daemon spawning the job, and took the daemon down with it — a
+    // the daemon spawning the job, and took the daemon down with it, a
     // long-running process killed by a line somebody typed into a config
     // file. `due_entries` now refuses to fire it and this says why.
     //
@@ -412,7 +412,7 @@ fn list(path: &Path) -> Result<()> {
 }
 
 /// Argv (after the binary itself) of the wizard child that executes `entry`
-/// — the single source of truth for both the daemon and `schedule run`.
+/// the single source of truth for both the daemon and `schedule run`.
 /// `--max-hours` is passed through so the child winds down gracefully on
 /// its own; the daemon's kill at `max_hours + grace` is only a backstop.
 pub fn child_args(entry: &ScheduleEntry) -> Vec<String> {
@@ -493,7 +493,7 @@ struct RunningJob {
 }
 
 /// Pure due-detection: which enabled entries have an occurrence at or
-/// before `now`, measured strictly after their basis — the entry's last
+/// before `now`, measured strictly after their basis, the entry's last
 /// fire within this daemon's lifetime, or `started` for entries that have
 /// not fired yet. Entries with invalid cron expressions are never due.
 pub fn due_entries<'a, Tz: TimeZone>(
@@ -785,7 +785,7 @@ pub const SERVICE_NAME: &str = "wizard-scheduler";
 /// which is the opposite of the gateway's choice and for the opposite reason:
 /// every entry in `schedule.toml` carries its own `cwd` and the daemon
 /// `chdir`s each child into it, so the daemon's own directory is never the
-/// project — capturing wherever the operator happened to be standing would
+/// project, capturing wherever the operator happened to be standing would
 /// only pin a directory that might later be deleted, taking the service with
 /// it.
 pub fn service_spec() -> Result<crate::platform::service::ServiceSpec> {
@@ -805,7 +805,7 @@ pub fn service_spec() -> Result<crate::platform::service::ServiceSpec> {
 /// Unlike the gateway there is no credential to arrange: the daemon spawns
 /// `wizard` children that load their own config, so a scheduler service that
 /// starts is a scheduler service that works. An empty schedule is still worth
-/// saying out loud — a daemon with nothing to fire looks identical to a broken
+/// saying out loud, a daemon with nothing to fire looks identical to a broken
 /// one from the outside.
 pub fn run_service(cmd: crate::platform::service::ServiceCmd) -> Result<i32> {
     let spec = service_spec()?;
@@ -826,7 +826,7 @@ pub fn run_service(cmd: crate::platform::service::ServiceCmd) -> Result<i32> {
 }
 
 /// `wizard scheduler`: the foreground daemon loop. Each pass it reaps
-/// children, reloads the schedule, fires every due entry (concurrently —
+/// children, reloads the schedule, fires every due entry (concurrently,
 /// one spawn each, never serialized), then sleeps until the next fire,
 /// capped at [`MAX_SLEEP`] so reloads stay timely. Ctrl-C kills running
 /// jobs and exits 0. A second daemon instance exits immediately with an
@@ -989,7 +989,7 @@ mod tests {
     /// parse and says nothing, so before the warning in `load_schedule` a
     /// typo'd expression meant a job that never ran and never explained
     /// itself. Returning `Err` from the loader would have been the other
-    /// wrong answer — one bad line would stop every other job from firing,
+    /// wrong answer, one bad line would stop every other job from firing,
     /// which is worse than the thing being fixed.
     #[test]
     fn a_bad_cron_does_not_stop_the_schedule_loading_or_the_good_entries_firing() {
@@ -1056,7 +1056,7 @@ mod tests {
     ///
     /// The whole path used to be: `load_schedule` warns about a bad *cron* and
     /// nothing else, `due_entries` finds the entry due, and `spawn_job` calls
-    /// `Duration::from_secs_f64(-3600.0)` — which panics, in a process that is
+    /// `Duration::from_secs_f64(-3600.0)`, which panics, in a process that is
     /// meant to run for months. So the entry has to be refused at the same
     /// seam an unusable cron is, and the conversion has to be fallible.
     #[test]
@@ -1401,7 +1401,7 @@ mod tests {
 
     #[test]
     fn due_detection_does_not_backfill_before_startup() {
-        // Daily 03:00 job; daemon starts at 10:00 — yesterday's and today's
+        // Daily 03:00 job; daemon starts at 10:00, yesterday's and today's
         // 03:00 are gone, the entry is not due until tomorrow 03:00.
         let entries = vec![entry("daily", "0 3 * * *")];
         let started = utc("2026-01-01T10:00:00Z");

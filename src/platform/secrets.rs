@@ -252,7 +252,7 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
 ///
 /// `config.toml` is the reason this exists: it was a truncating `fs::write`,
 /// run on every `/settings`, `/mode` and `/vim` and on every provider change,
-/// and a crash inside that window left a file that does not parse — after
+/// and a crash inside that window left a file that does not parse, after
 /// which wizard refuses to start, because the config it needs to start is the
 /// one that was being written. Everything else that keeps state in `~/.wizard`
 /// already writes through a scratch file and a rename.
@@ -260,7 +260,7 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
 /// Ordinary permissions, not owner-only: the file keeps whatever the umask
 /// gives it, so a config the user chmod'd for a shared tool is not silently
 /// tightened. The *parent* is still created private, warn-only, because these
-/// callers all live under `~/.wizard` — which the strict variant would refuse
+/// callers all live under `~/.wizard`, which the strict variant would refuse
 /// to create on a platform that cannot express the mode, and losing settings
 /// saves entirely there is worse than the loose directory.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {

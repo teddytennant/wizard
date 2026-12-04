@@ -14,7 +14,7 @@
 //!
 //! There is nothing to *choose* here. The palette is whichever one the active
 //! UI skin came with ([`crate::tui::skin::Skin::companion_theme`]) — `wizard`
-//! under the house skin, `minimal` when a name does not load — because a skin
+//! under the house skin, `minimal` when a name does not load, because a skin
 //! owns its colors the same way it owns its frame. What this module still owns
 //! is the token vocabulary the renderers ask in, and the degradation to what
 //! the terminal can actually render.
@@ -119,7 +119,7 @@ pub enum Token {
     DiffMeta,
     /// A diff's `@@` hunk headers.
     DiffHunk,
-    /// The slab behind a block a skin *raises* off the background — Codex's
+    /// The slab behind a block a skin *raises* off the background, Codex's
     /// user message, Grok Build's prompt band.
     ///
     /// A background, which is the one thing the rest of the palette never is,
@@ -131,7 +131,7 @@ pub enum Token {
     /// on every terminal, and [`crate::tui::skin::blend`] still adapts it when the
     /// background happens to be knowable from the environment.
     ///
-    /// `reset` — the value both house themes give it — means "no slab", which
+    /// `reset`, the value both house themes give it, means "no slab", which
     /// is how the default look keeps its rule of never painting a background.
     BgRaised,
     /// The slab behind a block a skin *sinks* into the background: Grok
@@ -672,8 +672,8 @@ pub fn load(name: &str) -> Result<Theme> {
 ///
 /// `name` is the active skin's companion palette
 /// ([`crate::tui::skin::Skin::companion_theme`]). It used to be the bottom of a
-/// three-level resolution order — `[ui] theme`, then `WIZARD_THEME`, then
-/// this — which existed so a palette could be chosen independently of the
+/// three-level resolution order, `[ui] theme`, then `WIZARD_THEME`, then
+/// this, which existed so a palette could be chosen independently of the
 /// chrome around it. Skins made that redundant: a skin that draws Codex's
 /// frame in someone else's colors is not the thing anyone asked for, and the
 /// order's real effect was that picking a skin quietly did nothing to the

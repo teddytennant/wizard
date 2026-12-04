@@ -1,7 +1,7 @@
 //! Fixtures and loopback servers shared by the provider adapters' tests.
 //!
-//! Compiled only under `cfg(test)`, so none of it — the recorded stream, the
-//! two throwaway TCP servers — reaches a release build.
+//! Compiled only under `cfg(test)`, so none of it, the recorded stream, the
+//! two throwaway TCP servers, reaches a release build.
 //!
 //! Half of these fixtures used to live inside `openai.rs` as an
 //! `openai::testing` module, which meant the tests of `ollama`, `llamacpp`

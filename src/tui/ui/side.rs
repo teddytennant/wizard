@@ -1,6 +1,6 @@
 //! The wide-terminal rail: subagents, background commands, todos.
 //!
-//! One faint vertical rule, then the text. No fill — the terminal's own
+//! One faint vertical rule, then the text. No fill, the terminal's own
 //! background is the column. Under 120 columns this is not drawn; the one-row
 //! summary under the composer is the same information, smaller.
 //!
@@ -29,8 +29,8 @@ pub(super) fn draw(frame: &mut Frame, app: &App, area: Rect) {
     if area.width < 8 || area.height == 0 {
         return;
     }
-    // Two columns for `│ `. Everything else — including a wrapped
-    // continuation — stays to the right of that.
+    // Two columns for `│ `. Everything else, including a wrapped
+    // continuation, stays to the right of that.
     let inner = (area.width as usize).saturating_sub(2).max(1);
     let mut lines: Vec<Line<'static>> = Vec::new();
 

@@ -9,9 +9,9 @@
 //! install would be a security surface nobody asked for.
 //!
 //! The scope is narrow on purpose. Two nodes on different machines, each
-//! directly reachable or on the same LAN — no NAT traversal, no relay, no
-//! overlay. Three message kinds — liveness, announcement, session-event
-//! subscription — and no delegated work, so there is no task on the wire that
+//! directly reachable or on the same LAN, no NAT traversal, no relay, no
+//! overlay. Three message kinds, liveness, announcement, session-event
+//! subscription, and no delegated work, so there is no task on the wire that
 //! nothing would run.
 //!
 //! ```text
@@ -50,7 +50,7 @@
 //! - **The publisher consents too.** A peer asking to watch *this* node is
 //!   checked against this machine's own store before an event is written to it.
 //!   [`consent`] is the seam that carries the answer to the transport, and
-//!   [`Mesh::with_consent`] is what keeps it in step with the store — refreshed
+//!   [`Mesh::with_consent`] is what keeps it in step with the store, refreshed
 //!   inside the same call that records a decision, so there is no second step
 //!   for a caller to forget.
 //! - **Limits apply to trusted peers too.** A trusted peer with a retry loop
@@ -64,7 +64,7 @@
 //!   machine to do anything: [`PeerEventKind`] carries only reports
 //!   (`SessionStarted`, `Turn`, `SessionEnded`, `CapabilityChanged`), and
 //!   `PeerTurn::clean` drops any event that is a request. `admit` therefore
-//!   has no caller, and nothing metered is going unmetered — there is nothing
+//!   has no caller, and nothing metered is going unmetered, there is nothing
 //!   to meter. It stays because the tier that needs it will need exactly this,
 //!   and because deleting a correct gate to re-derive it later is how gates end
 //!   up missing.
@@ -360,7 +360,7 @@ fn sanitize_body(raw: &str, max_chars: usize) -> String {
             //
             // The run counter is only cleared by something that draws. It used
             // to reset on *any* non-newline, so a single space between the line
-            // breaks defeated the cap entirely — `" \n"` repeated yielded as
+            // breaks defeated the cap entirely, `" \n"` repeated yielded as
             // many lines as the character budget allowed, which is exactly the
             // screen-scrolling the paragraph above says a peer cannot do. A run
             // of blank lines is still a run when the blank lines contain
@@ -594,7 +594,7 @@ impl Mesh {
     /// something rather than decide something: an announcement fetched
     /// ([`Mesh::refresh`]) and a peer observed to be alive
     /// ([`Mesh::mark_seen`]) are both facts worth keeping, and neither is a
-    /// decision, so neither writes on its own — a live surface marks a peer
+    /// decision, so neither writes on its own, a live surface marks a peer
     /// seen far too often to touch the disk each time.
     pub(super) fn persist(&self) -> Result<()> {
         if self.store.path().is_none() {
@@ -895,7 +895,7 @@ mod tests {
     /// with nothing but line breaks". The counter used to reset on any
     /// non-newline, so one space between them defeated the cap entirely and
     /// `" \n"` repeated produced as many lines as the character budget allowed
-    /// — which is the exact thing the sentence promises cannot happen.
+    /// which is the exact thing the sentence promises cannot happen.
     #[test]
     fn a_peer_cannot_scroll_a_screen_with_padded_blank_lines() {
         let flood = " \n".repeat(200);

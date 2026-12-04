@@ -3,8 +3,8 @@
 //!
 //! The wire protocol is handled by [`crate::llm::wire::OpenAiProvider`]; this
 //! module only supplies `kind = "openrouter"` and the attribution headers
-//! OpenRouter recommends on every request. The defaults it used to own — base
-//! URL, model, key env var — are in `llm::registry::defaults`, because
+//! OpenRouter recommends on every request. The defaults it used to own, base
+//! URL, model, key env var, are in `llm::registry::defaults`, because
 //! onboarding and the settings sheet prefill a form with them and have to keep
 //! doing so on a build compiled without this plugin.
 //!

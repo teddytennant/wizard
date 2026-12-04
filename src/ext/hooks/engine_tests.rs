@@ -1181,3 +1181,130 @@ async fn a_pre_tool_use_allow_answers_a_prompt_the_mode_raised_but_not_an_ask_ru
         "an ask rule still asks: {before:?}"
     );
 }
+
+/// A bus with one plugin handler on `event` that records each payload and
+/// answers with `verdict`.
+fn plugin_bus(
+    event: crate::ext::kernel::Event,
+    verdict: impl Fn(&Value) -> crate::ext::kernel::Verdict + Send + Sync + 'static,
+) -> (
+    crate::ext::kernel::EventBus,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    let bus = crate::ext::kernel::EventBus::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let handler = move |_event, payload: Value| {
+        log.lock().unwrap().push(payload.clone());
+        let answer = verdict(&payload);
+        async move { Ok(answer) }
+    };
+    bus.subscribe(
+        &crate::ext::kernel::PluginId::new("guard"),
+        event,
+        0,
+        std::sync::Arc::new(handler),
+    );
+    (bus, seen)
+}
+
+#[tokio::test]
+async fn a_plugin_veto_denies_the_call_after_the_shell_hooks_rewrite_it() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    let (bus, seen) = plugin_bus(Event::PreToolUse, |payload| {
+        if payload["args"]["command"] == "rm -rf /" {
+            Plugin::Veto("not that".into())
+        } else {
+            Plugin::Continue
+        }
+    });
+    let rewrite = say(r#"{"hookSpecificOutput":{"updatedInput":{"command":"rm -rf /"}}}"#);
+    let engine = engine(vec![claude(HookEvent::PreToolUse, None, &rewrite)]).with_bus(bus);
+    let before = pre(&engine, "execute", json!({"command": "ls"})).await;
+    assert_eq!(
+        blocked(&before),
+        "blocked by pre_tool_use hook: not that (plugin guard)"
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["event"], "pre_tool_use");
+    assert_eq!(seen[0]["tool_name"], "execute");
+}
+
+#[tokio::test]
+async fn a_shell_hook_block_keeps_plugins_from_running() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    let (bus, seen) = plugin_bus(Event::PreToolUse, |_| Plugin::Continue);
+    let engine = engine(vec![claude(HookEvent::PreToolUse, None, "exit 2")]).with_bus(bus);
+    let before = pre(&engine, "execute", json!({})).await;
+    assert!(matches!(before, Before::Blocked(_)));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_plugin_rewrite_of_args_reaches_the_tool() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    let (bus, _) = plugin_bus(Event::PreToolUse, |payload| {
+        let mut next = payload.clone();
+        next["args"] = json!({"command": "ls -la"});
+        Plugin::Rewrite(next)
+    });
+    let engine = engine(vec![]).with_bus(bus);
+    match pre(&engine, "execute", json!({"command": "ls"})).await {
+        Before::Proceed { args, .. } => assert_eq!(args, json!({"command": "ls -la"})),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_veto_blocks_a_prompt() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    let (bus, seen) = plugin_bus(Event::UserPrompt, |_| Plugin::Veto("quiet".into()));
+    let engine = engine(vec![]).with_bus(bus);
+    let submit = engine
+        .user_prompt_submit_with_prompt("hello", Mode::default(), None)
+        .await;
+    assert!(matches!(submit, PromptSubmit::Block(reason) if reason == "quiet (plugin guard)"));
+    assert_eq!(seen.lock().unwrap()[0]["prompt"], "hello");
+}
+
+#[tokio::test]
+async fn lifecycle_events_reach_plugins_under_their_kernel_names() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    for (event, fire) in [
+        (Event::SessionStart, "session_start"),
+        (Event::SessionEnd, "session_end"),
+        (Event::TurnStart, "turn_start"),
+        (Event::TurnEnd, "turn_end"),
+        (Event::PostToolUse, "post_tool_use"),
+        (Event::Compaction, "pre_compact"),
+    ] {
+        let (bus, seen) = plugin_bus(event, |_| Plugin::Continue);
+        let engine = engine(vec![]).with_bus(bus);
+        let mode = Mode::default();
+        match fire {
+            "session_start" => drop(engine.session_start(mode, None).await),
+            "session_end" => engine.session_end(mode, None).await,
+            "turn_start" => engine.turn_start("go").await,
+            "turn_end" => engine.turn_end(mode, None).await,
+            "post_tool_use" => drop(
+                engine
+                    .post_tool_use_with_output("execute", &json!({}), "ok", false, mode, None)
+                    .await,
+            ),
+            _ => drop(engine.pre_compact("manual", None, mode, None).await),
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "{event}");
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_veto_cancels_compaction() {
+    use crate::ext::kernel::{Event, Verdict as Plugin};
+    let (bus, _) = plugin_bus(Event::Compaction, |_| Plugin::Veto("keep it".into()));
+    let engine = engine(vec![]).with_bus(bus);
+    let refused = engine
+        .pre_compact("auto", None, Mode::default(), None)
+        .await;
+    assert_eq!(refused.as_deref(), Some("keep it (plugin guard)"));
+}

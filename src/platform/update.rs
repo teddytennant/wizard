@@ -4,7 +4,7 @@
 //! holding a single `wizard` binary) with a companion `checksums.txt`. This
 //! module picks the right asset for the machine (mirroring `install.sh`),
 //! downloads it, verifies its sha256, and swaps it in atomically via a rename
-//! in the same directory as the running executable — renaming over a running
+//! in the same directory as the running executable, renaming over a running
 //! binary is fine on Unix, and the displaced binary is kept as `<name>.bak`
 //! for `--rollback`.
 //!
@@ -90,7 +90,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 /// `checksums.txt.minisig`.
 ///
 /// Both are read into memory rather than streamed to disk, and both come from
-/// the same not-yet-trusted host as the tarball — earlier, in fact, since they
+/// the same not-yet-trusted host as the tarball, earlier, in fact, since they
 /// are what decides whether the tarball is ours. A real checksums.txt is a few
 /// hundred bytes and a minisig is four lines, so 1 MB is three orders of
 /// magnitude of headroom and still far below anything that troubles a machine
@@ -103,7 +103,7 @@ const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 /// is a different thing, and it must not hang `wizard update` forever.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// HTTP timeout for the passive startup check — short so a hung network can
+/// HTTP timeout for the passive startup check, short so a hung network can
 /// never leave the fire-and-forget task lingering.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -112,7 +112,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The compiled version of this binary (`CARGO_PKG_VERSION`). Always a full
-/// three-component semver — release tags and self-update comparison depend on
+/// three-component semver, release tags and self-update comparison depend on
 /// it parsing.
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -120,7 +120,7 @@ pub fn current_version() -> &'static str {
 
 /// The version as shown to the user (`wizard --version`, the welcome banner):
 /// a trailing `.0` patch is dropped, so `0.7.0` reads as `0.7` while
-/// `0.7.1` stays `0.7.1`. Cosmetic only — never used for version comparison.
+/// `0.7.1` stays `0.7.1`. Cosmetic only, never used for version comparison.
 pub fn display_version() -> &'static str {
     short_version(current_version())
 }
@@ -159,8 +159,8 @@ fn normalize_tag(tag: &str) -> Result<String> {
     // The tag is interpolated straight into the URLs this fetches from, and it
     // comes from `--to` or from a `[update].repo` the user was talked into
     // pointing somewhere. `../../` in it redirects the fetch. Nothing is
-    // *installed* that way — the signature is checked either way, and now bound
-    // to this very string — but a fetch that quietly goes somewhere else is not
+    // *installed* that way, the signature is checked either way, and now bound
+    // to this very string, but a fetch that quietly goes somewhere else is not
     // a thing to leave available, and an unusable tag is better refused with a
     // reason than turned into a 404 three requests later.
     //
@@ -195,7 +195,7 @@ fn normalize_arch(arch: &str) -> Option<&'static str> {
     }
 }
 
-/// Release-asset file names to try, most-preferred first — the pure decision
+/// Release-asset file names to try, most-preferred first, the pure decision
 /// behind [`asset_candidates`], factored out so it is unit-testable. Mirrors
 /// `install.sh`: macOS → the per-arch Darwin build; Termux → empty (no Android
 /// prebuilt; source build only); NixOS Linux → musl then gnu (no FHS loader
@@ -540,7 +540,7 @@ fn backup_path(exe: &Path) -> Result<PathBuf> {
     exe_swap::backup_path(exe, UPDATE_BACKUP_SUFFIX)
 }
 
-/// Whether `dir` is writable, probed by creating (and removing) a temp file —
+/// Whether `dir` is writable, probed by creating (and removing) a temp file,
 /// more reliable across ownership/ACL combinations than inspecting metadata.
 fn dir_is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".wizard-update-probe-{}", std::process::id()));
@@ -553,7 +553,7 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
-/// Both stdin and stdout are a terminal — the only context in which it is safe
+/// Both stdin and stdout are a terminal, the only context in which it is safe
 /// to escalate with `sudo` (a human is present to answer the prompt).
 fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
@@ -720,8 +720,8 @@ fn metadata_cap_check(seen: u64, url: &str, hint: &str) -> Result<()> {
 /// Read a metadata response body under [`MAX_METADATA_BYTES`].
 ///
 /// `Response::bytes` would buffer whatever the host decides to send. These two
-/// files are fetched from a host nothing has authenticated yet — a mirror, on
-/// the path this release added — and they are read into memory, so an answer
+/// files are fetched from a host nothing has authenticated yet, a mirror, on
+/// the path this release added, and they are read into memory, so an answer
 /// that never ends is an out-of-memory kill on a machine that has not yet
 /// agreed to trust a byte of it. The tarball got this bound in [`download_to`];
 /// the files that decide the tarball's fate had none.
@@ -971,7 +971,7 @@ fn verify_release_signature(data: &[u8], signature_text: &str, tag: &str) -> Res
 /// checksums.txt, signature and tarball: the key id matches, `verify_strict`
 /// passes, the global signature over the trusted comment verifies, the digest
 /// matches its own checksums file, and the binary starts. The user is moved to
-/// any earlier release the attacker prefers — one with a known hole, say — and
+/// any earlier release the attacker prefers, one with a known hole, say, and
 /// because the version then looks old, `auto = true` re-does it on every check.
 ///
 /// That is a signed downgrade, and it makes SECURITY.md's "a mirror cannot hold
@@ -1047,8 +1047,8 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
         std::fs::File::create(dest).with_context(|| format!("writing {}", dest.display()))?;
     let mut stream = response.bytes_stream();
     // Bounded, because everything that decides whether these bytes are ours
-    // happens *after* they have all arrived. Until then a download host — which
-    // may be a mirror the user was talked into configuring — can send as much
+    // happens *after* they have all arrived. Until then a download host, which
+    // may be a mirror the user was talked into configuring, can send as much
     // as it likes, and this wrote every byte to disk and then read the whole
     // file back to hash it. An answer that never ends fills the disk and the
     // memory of a machine that has not yet agreed to trust a single byte of it.
@@ -1240,8 +1240,8 @@ fn sudo_install_plan(staged: &Path, dest_exe: &Path, backup: &Path) -> Vec<Vec<O
 /// `<name>.bak` first. When `writable`, the swap goes through the shared
 /// [`exe_swap::install_executable`] (copy, fsync, rename); otherwise (a
 /// protected dir like `/usr/local/bin`) escalate via `sudo` when a terminal is
-/// present — for the backup as well as the install, see [`sudo_install_plan`]
-/// — else print the manual command and error. `staged` is cleaned up on every
+/// present, for the backup as well as the install, see [`sudo_install_plan`]
+/// else print the manual command and error. `staged` is cleaned up on every
 /// path except the last one, where it is intentionally left for the printed
 /// command.
 fn install_over(staged: &Path, dest_exe: &Path, writable: bool) -> Result<()> {
@@ -1454,7 +1454,7 @@ async fn download_and_install(
 /// takes the host only to name it in the message: there is no parameter, flag
 /// or branch by which a mirror could be verified less strictly than GitHub,
 /// because there is only one implementation and it never learns who answered.
-/// Every failure is [`SourceFailure::Fatal`] — see that type for why a host
+/// Every failure is [`SourceFailure::Fatal`], see that type for why a host
 /// serving bytes the release key did not sign is not a reason to quietly ask
 /// the next host instead.
 fn verified_checksums(
@@ -1480,7 +1480,7 @@ fn verified_checksums(
 
 /// One host's attempt at the whole install: fetch and verify the release's
 /// digests, then walk the asset candidates and install the first that
-/// downloads, verifies, unpacks, and — critically — actually runs on this
+/// downloads, verifies, unpacks, and, critically, actually runs on this
 /// machine.
 ///
 /// Verification is mandatory and identical for every source: the release's
@@ -1535,7 +1535,7 @@ async fn install_from_source(
             }
         };
 
-        // 2. Download, then verify. A mismatch means corruption or tampering —
+        // 2. Download, then verify. A mismatch means corruption or tampering,
         //    abort the whole update rather than reaching for a different asset
         //    or a different host: the digest came from a signed file, so the
         //    bytes that do not match it are the problem.
@@ -1580,7 +1580,7 @@ async fn install_from_source(
             continue;
         }
 
-        // 4. Sanity check — the binary must run here before we replace a working
+        // 4. Sanity check, the binary must run here before we replace a working
         //    one with it.
         if !toolchain::runs(&staged) {
             let _ = std::fs::remove_file(&staged);
@@ -1590,8 +1590,8 @@ async fn install_from_source(
         }
 
         // 5. Swap it in (backs the current binary up to `<name>.bak` first).
-        //    A swap that fails is a local problem — a read-only directory, no
-        //    terminal to escalate on — and no other host fixes it.
+        //    A swap that fails is a local problem, a read-only directory, no
+        //    terminal to escalate on, and no other host fixes it.
         install_over(&staged, dest_exe, writable).map_err(SourceFailure::Fatal)?;
         install_companions(&companions, dest_exe, writable);
         return Ok(());
@@ -1799,7 +1799,7 @@ async fn check_and_maybe_apply(cfg: UpdateConfig) -> Result<()> {
     }
 
     // The `notify` line is surfaced synchronously from the refreshed cache by
-    // `print_startup_notice`, *before* the TUI takes the screen — never from
+    // `print_startup_notice`, *before* the TUI takes the screen, never from
     // this task. A `println!` into the alternate-screen, raw-mode TUI would be
     // invisible or corrupt the display, so the only action left here is the
     // opt-in auto-apply.
@@ -1813,7 +1813,7 @@ async fn check_and_maybe_apply(cfg: UpdateConfig) -> Result<()> {
             && dir_is_writable(dir)
             && package_manager_for(&exe, pacman_owner(&exe).as_deref()).is_none()
         {
-            // Silent on screen — this task runs while the TUI owns it — but
+            // Silent on screen, this task runs while the TUI owns it, but
             // not silent altogether.
             //
             // The result used to be dropped outright, which threw away the one
@@ -2306,7 +2306,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
 
     #[test]
     fn sha256_hex_matches_known_vector() {
-        // sha256("") — the empty-input digest.
+        // sha256(""), the empty-input digest.
         assert_eq!(
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -2483,7 +2483,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     fn a_mirror_and_github_are_verified_by_one_function_and_one_rule() {
         // Same bytes, same tampering, two hosts: the outcome has to be the
         // same refusal, differing only in which host is named. `verified_checksums`
-        // takes no flag and no policy — it cannot be told to be lenient.
+        // takes no flag and no policy, it cannot be told to be lenient.
         let (signing, id, _public) = test_key(31);
         let published = b"aaaa1111  wizard-x86_64-unknown-linux-gnu.tar.gz\n";
         let signature = sign_release(&signing, id, b"ED", published, "wizard release");
@@ -2506,7 +2506,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
                     //  - no key compiled in at all (the placeholder), which
                     //    is the tree as committed today;
                     //  - a real key, and the signature does not verify under
-                    //    it — "verification FAILED";
+                    //    it, "verification FAILED";
                     //  - a real key, and the signature is valid but was made
                     //    by a *different* key, which is what a fixture key
                     //    produces once a real one is committed. That refusal
@@ -2516,7 +2516,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
                     // The third is not hypothetical: it is the world the
                     // moment `contrib/seed-release-key.sh` runs, so without
                     // it this test went red inside the commit that seeds the
-                    // release key — found by running that script against a
+                    // release key, found by running that script against a
                     // throwaway clone rather than on release day.
                     assert!(
                         text.contains("verification FAILED")
@@ -2544,7 +2544,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         assert_eq!(missing[0], missing[1]);
 
         // Both refusals name the host that served the bytes, which is the only
-        // thing about them that is allowed to differ — and is also why the
+        // thing about them that is allowed to differ, and is also why the
         // equality above is not two empty strings agreeing with each other.
         for source in [mirror, github] {
             let err = verified_checksums(swapped, &signature, source, "v2.0.0")
@@ -2673,7 +2673,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// `dir_is_writable` says no and this is the path most updates take. It
     /// ran `sudo install <staged> <dest>` and nothing else, while
     /// `install_over`'s doc promised `<name>.bak` and `rollback_binary` had a
-    /// sudo branch built to restore one — so `wizard update` worked and
+    /// sudo branch built to restore one, so `wizard update` worked and
     /// `wizard update --rollback` answered "no backup … nothing to roll back
     /// to" for exactly the majority of installs.
     ///
@@ -2864,8 +2864,8 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// `a_real_minisign_signature_verifies` above proves this verifier reads
     /// genuine minisign output, but against a fixture whose trusted comment is
     /// `wizard release checksums`. The workflow signs with a *different*
-    /// string — `-t "wizard <tag> checksums, signed by the wizard release
-    /// key"` — and the trusted comment is covered by the global signature, so
+    /// string, `-t "wizard <tag> checksums, signed by the wizard release
+    /// key"`, and the trusted comment is covered by the global signature, so
     /// it is not decoration this verifier skips past: get the coupling wrong
     /// and every asset of a release fails to verify, discovered by users on a
     /// tag that has already published.
@@ -2877,8 +2877,8 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     fn a_genuinely_signed_older_release_cannot_be_served_for_a_newer_one() {
         // The downgrade: every asset name in a release is version-free, so a
         // host answering `<mirror>/v2.0.0/…` can hand back v1.0.0's real,
-        // key-signed files. Everything cryptographic passes — same key, valid
-        // global signature, digests matching their own checksums.txt — and
+        // key-signed files. Everything cryptographic passes, same key, valid
+        // global signature, digests matching their own checksums.txt, and
         // before this the client had no way to notice, because it read nothing
         // out of the trusted comment. With `auto = true` the version then looks
         // old again and it repeats on every check.
@@ -2915,7 +2915,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
 
         // The assertions above drive `binds_to_tag` directly, because the real
         // entry point calls `release_key()` first and this tree still carries
-        // the placeholder — so it refuses before it could reach any of this.
+        // the placeholder, so it refuses before it could reach any of this.
         // That leaves the wiring itself unproven, and the wiring is the whole
         // fix: verifying the signature and then not asking what it was for is
         // exactly the state this replaces. Pinned from the source.
@@ -3291,7 +3291,7 @@ printf 'SOURCE=%s\n' "$DOWNLOAD_SOURCE"
     fn install_sh_refuses_a_mirror_release_exactly_as_it_refuses_a_github_one() {
         // The property: a mirror is not a way to be verified less strictly.
         // The same doctored release, served by each host in turn, has to end
-        // in the same refusal — and it does, because `download_release_asset`
+        // in the same refusal, and it does, because `download_release_asset`
         // is the only thing in the script that knows where bytes came from and
         // `verify_checksum` is the only thing that decides whether to keep
         // them.
@@ -3359,7 +3359,7 @@ printf 'INSTALLED-ANYWAY\n'
     /// URL is appended to `<dir>/curl.log`.
     ///
     /// Separate from [`run_installer_script`] because the signature path fetches
-    /// two files that must differ — `checksums.txt` and its `.minisig` — and a
+    /// two files that must differ, `checksums.txt` and its `.minisig`, and a
     /// stub that answers every URL with the same body cannot express that.
     fn run_installer_script_serving(
         dir: &Path,
@@ -3418,7 +3418,7 @@ exit 22
             .expect("run bash")
     }
 
-    /// Whether this host can check a minisign signature at all — `minisign`, or
+    /// Whether this host can check a minisign signature at all, `minisign`, or
     /// an openssl with ed25519 and blake2b. Asked with the installer's own
     /// probe, so the answer is the one it will act on. macOS CI has neither
     /// (LibreSSL), and there the two signature tests below have nothing to
@@ -3437,7 +3437,7 @@ exit 22
         out.status.success()
     }
 
-    /// A release signed for one tag cannot be installed as another — the
+    /// A release signed for one tag cannot be installed as another, the
     /// installer's half of `binds_to_tag`.
     ///
     /// The same signed downgrade as
@@ -3768,7 +3768,7 @@ printf 'STATUS=%s\n' "$?"
     fn install_sh_verifies_a_release_with_python_and_nothing_else() {
         // The macOS case, and the reason this path exists: a host with no
         // minisign and no openssl that can do ed25519 and blake2b used to have
-        // no way to install at all — install.sh refused, correctly, and left
+        // no way to install at all, install.sh refused, correctly, and left
         // the user with a Homebrew detour before they could run one command.
         // Nothing about the check is relaxed here: the same two signatures over
         // the same bytes, and every doctored release below is still refused.
@@ -3826,7 +3826,7 @@ printf 'STATUS=%s\n' "$?"
     #[test]
     fn install_sh_refuses_when_the_host_can_check_nothing() {
         // The remaining honest outcome. A host with no checker must still get
-        // status 2 — the one the caller turns into "no way to check the release
+        // status 2, the one the caller turns into "no way to check the release
         // signature on this host", rather than a silent install.
         let tmp = TempDir::new();
         let dir = tmp.0.as_path();

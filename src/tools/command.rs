@@ -2,8 +2,8 @@
 //!
 //! The agent calls this with a command line exactly as a user would type it
 //! (`/effort high`, `/model claude-sonnet-5`, `/status`, …). The tool parses
-//! and validates it against [`SlashCommand`](crate::commands::SlashCommand) — the
-//! same parser the prompt uses — and checks
+//! and validates it against [`SlashCommand`](crate::commands::SlashCommand), the
+//! same parser the prompt uses, and checks
 //! [`SlashCommand::agent_runnable`](crate::commands::SlashCommand::agent_runnable),
 //! which gates out interactive-only, session-ending, and external-setup
 //! commands. A valid, allowed command is handed to the interactive surface via
@@ -12,7 +12,7 @@
 //! be reconfigured), so effort/model/mode changes take effect on the next turn.
 //!
 //! Only a surface with somewhere to put a command drains that queue, so the tool
-//! gates on [`ToolContext::command_dispatch`](crate::tools::CommandDispatch) —
+//! gates on [`ToolContext::command_dispatch`](crate::tools::CommandDispatch),
 //! every command on the TUI, the subset its executor implements on the GUI, none
 //! at all headless. Headless and gateway runs have a live event channel too (it
 //! streams to a printer), so a presence check on `ctx.events` alone would wrongly
@@ -110,8 +110,8 @@ impl Tool for RunCommandTool {
         }
 
         // Only a surface that drains and applies queued commands may accept one.
-        // A live `events` channel alone isn't enough — headless and gateway runs
-        // also have one, but stream to a printer that can't apply a command —
+        // A live `events` channel alone isn't enough, headless and gateway runs
+        // also have one, but stream to a printer that can't apply a command,
         // and a surface that implements only some of them must refuse the rest
         // here, in the result the model reads, rather than swallow them after
         // the turn.
@@ -231,7 +231,7 @@ mod tests {
     }
 
     /// A surface whose executor implements a subset (the GUI) queues what it can
-    /// run and refuses the rest *here* — the tool result is the last thing the
+    /// run and refuses the rest *here*, the tool result is the last thing the
     /// model reads about the command, so a silent drop after the turn would leave
     /// it believing `/effort high` took.
     #[tokio::test]

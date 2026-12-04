@@ -4,7 +4,7 @@
 //! A subscription is reached exactly the way OpenAI's own Codex CLI reaches it:
 //! OAuth 2.0 Authorization Code + PKCE against `auth.openai.com` using Codex's
 //! public client id, and then the **Responses** API at
-//! `chatgpt.com/backend-api/codex` — not the Chat Completions API, and not
+//! `chatgpt.com/backend-api/codex`, not the Chat Completions API, and not
 //! `api.openai.com`. That endpoint only answers to the Codex client, so the
 //! requests present as it (`originator: codex_cli_rs`, the Codex client id);
 //! [`super`] speaks the protocol, this module supplies the credentials.
@@ -34,7 +34,7 @@ const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 /// Scopes: identity plus a refresh token.
 const SCOPE: &str = "openid profile email offline_access";
-/// The redirect the client is registered with. Fixed — unlike a floating
+/// The redirect the client is registered with. Fixed, unlike a floating
 /// loopback port, this must match what OpenAI has on file, so both the
 /// preferred and the fallback port are registered ones and the path is exact.
 const CALLBACK_PORT: u16 = 1455;
@@ -68,7 +68,7 @@ pub struct StoredTokens {
     /// The identity token; its claims carry the account id and plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
-    /// `chatgpt_account_id` from the id_token — sent on every API call.
+    /// `chatgpt_account_id` from the id_token, sent on every API call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
 }
@@ -130,7 +130,7 @@ pub struct PendingLogin {
 }
 
 impl PendingLogin {
-    /// The port the redirect will come back on — either of the two registered
+    /// The port the redirect will come back on, either of the two registered
     /// ones, whichever [`bind_callback_listener`] got. `None` only if the
     /// socket cannot name itself, which costs a hint and nothing more.
     fn callback_port(&self) -> Option<u16> {
@@ -173,7 +173,7 @@ pub fn begin_login() -> Result<PendingLogin> {
 /// Wait for the browser to hit the callback, exchange the code, and persist the
 /// tokens. Consumes the pending login (and its listener).
 ///
-/// `cancel` abandons the wait and gives the port back at once — the GUI fires
+/// `cancel` abandons the wait and gives the port back at once, the GUI fires
 /// it when a second sign-in replaces this one. A caller with no competition for
 /// the port passes [`Cancel::never`].
 pub async fn wait_and_complete(pending: PendingLogin, cancel: Cancel) -> Result<StoredTokens> {
@@ -181,7 +181,7 @@ pub async fn wait_and_complete(pending: PendingLogin, cancel: Cancel) -> Result<
 }
 
 /// [`wait_and_complete`], with the option of taking the redirect off stdin as
-/// well as off the listener — the only way through for a session whose browser
+/// well as off the listener, the only way through for a session whose browser
 /// is on another machine and no tunnel between them.
 pub async fn wait_and_complete_with_paste(
     pending: PendingLogin,
@@ -405,7 +405,7 @@ fn callback_ports() -> [u16; 2] {
     [CALLBACK_PORT, FALLBACK_PORT]
 }
 
-/// Under test, two private ports stand in for the registered ones — chosen once,
+/// Under test, two private ports stand in for the registered ones, chosen once,
 /// so they behave exactly like the fixed pair they replace (tests that bind them
 /// still queue on [`oauth_callback::serial_callback_port`]).
 ///
@@ -459,8 +459,8 @@ fn parse_callback(target: &str, expected_state: &str) -> Callback {
 
 /// How `kind = "chatgptoauth"` is registered.
 ///
-/// A ChatGPT subscription is not the Chat Completions API — it is the
-/// Responses API behind account tokens — so it is the one cloud backend with
+/// A ChatGPT subscription is not the Chat Completions API, it is the
+/// Responses API behind account tokens, so it is the one cloud backend with
 /// a client of its own rather than a configuration of the shared one.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
@@ -499,8 +499,8 @@ mod tests {
     /// The name this module used to hard-code, `.chatgpt_oauth.json.tmp`, was
     /// opened with `truncate(true)`: anything already at that name was
     /// overwritten. That is both how two concurrent refreshes spliced one token
-    /// file — ordinary on a machine running two sessions, since an expired
-    /// access token has both of them refreshing at once — and how a name
+    /// file, ordinary on a machine running two sessions, since an expired
+    /// access token has both of them refreshing at once, and how a name
     /// planted by another local user would have redirected the write. Planting
     /// that exact name is therefore the observation that the old sequence is
     /// gone; `xai_oauth` carries the same test for the same reason.

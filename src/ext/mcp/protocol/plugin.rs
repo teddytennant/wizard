@@ -16,7 +16,7 @@ use crate::ext::mcp::{self, McpConnectorHandle};
 /// Behind `--features mcp`, on by default. Leaving it out removes the client
 /// (so `mcp.toml` reaches nothing and the model is offered no MCP tools) and
 /// `wizard mcp-serve` (which then says which feature it needs). `mcp.toml` itself still parses, still round-trips, and is still
-/// written by `wizard import-claude` and by `/evolve` — the same promise
+/// written by `wizard import-claude` and by `/evolve`, the same promise
 /// `[web]`, `[mesh]`, `[fleet]` and `[gateway]` make about a config section,
 /// applied to a config *file*.
 pub struct McpPlugin {
@@ -36,7 +36,7 @@ impl McpPlugin {
                     // an `env:VAR` header carries a bearer token to it.
                     Capability::Network,
                     // The stdio transport spawns `command args...` — `uvx`,
-                    // `npx`, a binary on `PATH` — as a child of this process.
+                    // `npx`, a binary on `PATH`, as a child of this process.
                     // This is the widest grant on the manifest and it is the
                     // honest one: what an MCP server may do is whatever the
                     // person who wrote the `[[server]]` entry chose.

@@ -1,7 +1,7 @@
 //! `json_query`, the first tool written in JavaScript.
 //!
 //! Every test here goes through the real kernel, the real bundled loader and
-//! the real `WizardHost` — the same fixtures the Lua plugins use, which is the
+//! the real `WizardHost`, the same fixtures the Lua plugins use, which is the
 //! claim the backend is making: a plugin's language is not visible from the
 //! outside. There is no `ScriptedHost` counterpart because this plugin runs no
 //! programs and opens no sockets; the only host call it makes is
@@ -233,8 +233,8 @@ async fn an_empty_array_stays_an_array_and_an_empty_object_stays_an_object() {
     // The whole reason this plugin is JavaScript. `docs/plugins.md` records
     // that a Lua plugin cannot write an empty JSON array at all and that mlua
     // serialises an empty table as `[]`, so a Lua `json_query` would hand back
-    // `{"keywords": {}, "config": []}` — or one of the two, depending on which
-    // way the guess fell — and quietly corrupt the document it was asked to
+    // `{"keywords": {}, "config": []}`, or one of the two, depending on which
+    // way the guess fell, and quietly corrupt the document it was asked to
     // read.
     let (dir, kernel) = fixture("json-empties", "package.json", PACKAGE_JSON).await;
 
@@ -319,7 +319,7 @@ async fn neither_a_path_nor_text_is_a_soft_failure() {
 #[tokio::test]
 async fn a_plugin_that_declared_no_capabilities_cannot_read_outside_the_project() {
     // The manifest's claim, driven from the far end. `json` declares nothing,
-    // so `wizard.fs.read` is confined to the kernel's project root — and the
+    // so `wizard.fs.read` is confined to the kernel's project root, and the
     // refusal has to reach the model as the tool's own bad news rather than as
     // a broken tool, because "that file is outside the project" is something
     // the model can act on.

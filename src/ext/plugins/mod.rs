@@ -1,78 +1,25 @@
-//! The one table that names every compiled-in plugin, and the process kernel
-//! they load into.
+//! The table of compiled-in plugins ([`compiled_in`]) and the one process
+//! kernel they load into.
 //!
-//! `docs/plugins.md` describes this file as "the one table mapping feature to
-//! constructor; it is the only file that names every Rust plugin". That is
-//! [`compiled_in`]. The rest of the module is the answer to the question the
-//! kernel left open: **who calls `Kernel::load`, and when.**
+//! - Rust plugins load inside [`kernel`]'s `OnceLock` on first use. That is
+//!   synchronous and needs no runtime, so [`crate::llm::registry`] can reach
+//!   it from `ProviderConfig::build` in a unit test or `wizard doctor`.
+//! - Script plugins need an async VM, so they load outside it: the bundled
+//!   ones from [`bundled::ensure`] (called by [`boot`] and by
+//!   [`crate::agent::build_tool_registry`]), the user's from [`boot`] alone.
 //!
-//! # One kernel per process, two halves, loaded at different moments
-//!
-//! There is exactly one kernel in a running Wizard, because there is exactly
-//! one set of installed plugins per process — the same reason
-//! [`crate::llm::registry`]'s `INSTALLED` is a global. `Kernel` itself stays
-//! instantiable more than once (every kernel test makes its own); this module
-//! owns the singleton.
-//!
-//! It boots in two halves, because the two kinds of plugin have different
-//! costs and different callers:
-//!
-//! - **Rust plugins load lazily, on the first thing that needs them.** They
-//!   are compiled in and their `apply` is a handful of map inserts, so there
-//!   is nothing to defer and nothing to schedule: [`kernel`] loads them inside
-//!   a `OnceLock`, and the first caller pays microseconds. Crucially this is
-//!   *synchronous* and needs no tokio runtime, which is what lets
-//!   [`crate::llm::registry`] reach it from `ProviderConfig::build` — a unit
-//!   test, `wizard doctor`, the settings sheet's probe — none of which hold a
-//!   kernel handle or, in some cases, a runtime.
-//! - **Lua plugins load once, asynchronously, and in two groups.** Building a
-//!   plugin's VM is real work and [`crate::ext::kernel::lua::load_source`] is
-//!   `async`, so neither group can go inside the `OnceLock`. The *bundled*
-//!   ones ship in the binary and load from [`bundled::ensure`], which [`boot`]
-//!   calls and so does [`crate::agent::build_tool_registry`] — see [`bundled`]
-//!   for why the second caller is the load-bearing one. The *user's* load from
-//!   [`boot`] alone: a `read_dir` of `~/.wizard/plugins`, then a VM and a
-//!   script per directory.
-//!
-//! Launch cost of the whole thing on a machine with no plugins installed is
-//! one LuaJIT VM per bundled plugin plus one `read_dir` that returns `ENOENT`.
-//! With plugins installed it is one more VM each, which is the cost the user
-//! asked for by installing them.
-//!
-//! # Why [`boot`] is called from `run` and not from a surface
-//!
-//! `src/lib.rs`'s dispatch chain has seventeen arms — the TUI, `wizard -p`,
-//! the gateway, ACP, `mcp serve`, fleet, doctor, the scheduler, and so on —
-//! and every one of them is reached through [`crate::run`]. Wiring the kernel
-//! into each surface separately would mean seventeen places to forget, and the
-//! ones that get forgotten are exactly the ones nobody runs interactively.
-//! One call, above the chain, before any arm has had a chance to return.
-//!
-//! # Failure is a warning, always
-//!
-//! A plugin that will not load costs its own registrations and nothing else.
-//! Every load below is fallible-and-logged, and the Rust half additionally
-//! catches a panic in `apply`: a compiled-in plugin is still third-party code
-//! from the kernel's point of view, and "wizard will not start" is not an
-//! acceptable outcome for a broken one. The kernel's registries are behind
-//! mutexes it recovers from poisoning, so a panic mid-`apply` leaves a
-//! half-registered plugin's ledger unloaded rather than a wedged kernel.
-//!
-//! # The host bridge
-//!
-//! [`host::WizardHost`] is installed into the kernel below, so `wizard.http`,
-//! `wizard.process`, `wizard.model`, `wizard.ui` and `wizard.agent` reach the
-//! real thing rather than an error. Four of the five need a running agent, and
-//! an agent binds itself through [`host::bind`] when it is built; see
-//! [`host`] for what each namespace resolves to and what an unbound process
-//! still answers.
+//! [`boot`] runs from [`crate::run`], above every subcommand, so no surface can
+//! miss it. A plugin that fails to load, or panics in `apply`, costs its own
+//! registrations and a warning; Wizard still starts. [`host::WizardHost`] is
+//! the kernel's host bridge, so `wizard.*` calls reach a running agent once
+//! one binds itself through [`host::bind`].
 
 #[cfg(test)]
 #[cfg(any(feature = "tool-git", feature = "tool-publish"))]
 mod bench;
 pub mod bundled;
 // Three ungated modules, and none of them is a plugin. `catalogue` is the one
-// table naming every plugin *feature* — including the ones a build left out,
+// table naming every plugin *feature*, including the ones a build left out,
 // which is the half `compiled_in` below cannot describe; `profile` is the named
 // sets over it; `inventory` is `wizard builtins`, which renders both against the
 // running kernel. They live here rather than in core proper so that a plugin
@@ -169,7 +116,7 @@ static LUA_LOADED: OnceLock<()> = OnceLock::new();
 /// The process kernel, with every compiled-in Rust plugin loaded.
 ///
 /// Idempotent and cheap after the first call. Safe to call from anywhere,
-/// including outside a tokio runtime and from a unit test — which is the
+/// including outside a tokio runtime and from a unit test, which is the
 /// point, because [`crate::llm::registry`] calls it before answering what a
 /// `kind = "..."` means.
 pub fn kernel() -> &'static Kernel {
@@ -195,6 +142,11 @@ pub fn kernel() -> &'static Kernel {
     })
 }
 
+/// The process kernel if something already built it, without building one.
+pub fn built_kernel() -> Option<&'static Kernel> {
+    KERNEL.get()
+}
+
 thread_local! {
     /// True on the thread that is inside [`kernel`]'s initializer.
     ///
@@ -202,7 +154,7 @@ thread_local! {
     /// the closure above does exactly the thing that would: it loads plugins,
     /// and a provider plugin's registration calls `llm::registry::install`,
     /// which ensures. Thread-local rather than a global flag because the
-    /// re-entrancy is per-thread by construction — a *different* thread
+    /// re-entrancy is per-thread by construction, a *different* thread
     /// arriving during the load must block on the `OnceLock` and see the
     /// finished kernel, which is exactly what skipping the ensure would break.
     static LOADING: Cell<bool> = const { Cell::new(false) };
@@ -235,8 +187,8 @@ fn load_rust(kernel: &Kernel, plugin: Arc<dyn Plugin>) {
 /// than none because it looks like it is working.
 ///
 /// Returns nothing and fails at nothing. Every outcome a caller could branch
-/// on — no plugin directory, a plugin whose manifest will not parse, a script
-/// that errors on its first line — is a warning in the log and a session that
+/// on, no plugin directory, a plugin whose manifest will not parse, a script
+/// that errors on its first line, is a warning in the log and a session that
 /// starts anyway.
 pub async fn boot(project_root: Option<&Path>) {
     if let Some(root) = project_root {
@@ -270,7 +222,7 @@ pub async fn boot(project_root: Option<&Path>) {
 ///
 /// **The file name picks the backend.** A directory holding `plugin.lua` is a
 /// Lua plugin and one holding `plugin.js` is a JavaScript plugin, which is the
-/// whole of the dispatch — there is no `language =` key in the manifest, and
+/// whole of the dispatch, there is no `language =` key in the manifest, and
 /// there should not be, because it would be a second place to say a thing the
 /// directory already says and a place for the two to disagree. A directory
 /// holding both is loaded as Lua and warned about, since which one the author
@@ -322,7 +274,7 @@ async fn load_user_plugins(kernel: &Kernel) {
 ///
 /// The absent half is a named sentence rather than a silent skip, because a
 /// user who installed a JS plugin and got nothing has no way to discover why
-/// — this is the "degrade in presence, never in behaviour" rule applied to a
+/// this is the "degrade in presence, never in behaviour" rule applied to a
 /// backend rather than to a plugin.
 #[cfg(feature = "plugin-js")]
 async fn load_user_js(
@@ -360,7 +312,7 @@ pub fn install_tools_into(registry: &mut ToolRegistry) -> usize {
 ///
 /// The fourth degrade path, and the reason it is new: `publish` is a tool
 /// *and* a command's body. `docs/plugins.md` has three rules for what an
-/// absent plugin looks like — a provider degrades to a named error because a
+/// absent plugin looks like, a provider degrades to a named error because a
 /// `kind` is a string a user typed, a tool degrades to being **absent from the
 /// roster** because the roster is what the model is told it can call, and a
 /// surface degrades to a sentence because its `clap` variant is in core and
@@ -378,8 +330,8 @@ pub fn install_tools_into(registry: &mut ToolRegistry) -> usize {
 /// call with no agent bound, so a tool invoked from a command and the same
 /// tool invoked from a plugin see one answer to "where am I".
 ///
-/// `Err` is either the tool's own bad news — already worded by the tool, so a
-/// caller prints it rather than wrapping it — or the sentence naming the
+/// `Err` is either the tool's own bad news, already worded by the tool, so a
+/// caller prints it rather than wrapping it, or the sentence naming the
 /// feature.
 pub async fn run_tool(name: &str, feature: &str, args: Value) -> Result<String, String> {
     bundled::ensure().await;
@@ -428,12 +380,12 @@ pub(crate) fn loading() -> bool {
 ///
 /// Called by [`crate::llm::registry`] and by nothing else. It exists because a
 /// provider plugin's registration has to be visible to `ProviderConfig::build`
-/// no matter who calls it — including callers that run long before [`boot`],
+/// no matter who calls it, including callers that run long before [`boot`],
 /// or in a process where `run` is never entered at all, which is every unit
 /// test in the tree.
 ///
 /// Safe to call from anywhere in the registry, reads and writes alike: the
-/// one call that would otherwise re-enter — a loading plugin's own
+/// one call that would otherwise re-enter, a loading plugin's own
 /// `registry::install` — is short-circuited by [`LOADING`], because that
 /// thread is already inside the initializer and the plugins it is waiting on
 /// are itself.
@@ -556,7 +508,7 @@ mod tests {
 
         // Nothing reached the process kernel that no row above accounts for.
         // This is what would catch a provider coming back through some path
-        // other than a plugin — the `builtin.rs` table, for instance, whose
+        // other than a plugin, the `builtin.rs` table, for instance, whose
         // deletion this test is the receipt for.
         //
         // Swept over the *kernel's* slot rather than `registry::kinds()`
@@ -574,15 +526,9 @@ mod tests {
         }
     }
 
-    /// The back-compat claim, from the outside: a **stock** build answers to
-    /// all nine kinds that have ever been written into a `config.toml`.
-    ///
-    /// `builtin.rs` used to make this assertion over its own table, which
-    /// meant it could only ever agree with itself. Asserted here against
-    /// literal strings — the exact bytes on disk — it is the thing a user
-    /// actually depends on, and it fails if a kind quietly changes spelling on
-    /// its way into a plugin. Skipped on any build that is not stock, because
-    /// leaving a plugin out is the whole point of the feature.
+    /// A stock build answers to all nine provider kinds ever written into a
+    /// `config.toml`, checked against literal strings so a kind cannot change
+    /// spelling. Skipped on builds that leave a provider out.
     #[test]
     #[cfg(all(
         feature = "provider-anthropic",
@@ -649,7 +595,7 @@ mod tests {
             (cfg!(feature = "tool-json"), "json", &["json_query"]),
         ];
 
-        // The Lua half does not load with the kernel — see `bundled` — so a
+        // The Lua half does not load with the kernel, see `bundled`, so a
         // test that asserts what the process kernel holds has to ask for it.
         bundled::ensure().await;
         let kernel = kernel();
@@ -792,7 +738,7 @@ mod tests {
     /// are two registrations that one plugin happens to make in one `apply`.
     /// A build where the first was present and the second was not would be a
     /// `/server start` that reported no spawner while the whole spawner sat in
-    /// the binary — which is exactly what a build with the feature *off* looks
+    /// the binary, which is exactly what a build with the feature *off* looks
     /// like, and therefore exactly the failure that would ship unnoticed.
     #[test]
     fn the_local_server_seam_ships_with_the_descriptor_that_claims_it() {

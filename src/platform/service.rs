@@ -1,8 +1,8 @@
 //! Installing Wizard's long-running surfaces as background services.
 //!
 //! Three things Wizard does never end on their own: the messaging gateway
-//! (`wizard --gateway`), the cron daemon (`wizard scheduler`), and — once it
-//! has a headless spelling — the mesh listener. Until now every one of them
+//! (`wizard --gateway`), the cron daemon (`wizard scheduler`), and, once it
+//! has a headless spelling, the mesh listener. Until now every one of them
 //! was documented as "run it and keep the terminal open", with a unit file
 //! pasted into `docs/` for the reader to copy, edit, and get subtly wrong: the
 //! shipped `contrib/wizard-gateway.service` pointed at `%h/.local/bin/wizard`
@@ -29,7 +29,7 @@
 //!   directory is captured at install time and written into the unit.
 //! - **The environment.** A systemd user unit inherits almost nothing, so the
 //!   parts of the caller's shell environment that a run genuinely needs are
-//!   captured too — but only the ones on [`CARRIED_ENV`], by name. Everything
+//!   captured too, but only the ones on [`CARRIED_ENV`], by name. Everything
 //!   else is dropped, and [`ServiceSpec::validate`] refuses outright to carry
 //!   a variable whose *name* looks like a secret ([`looks_secret`]). Unit
 //!   files are world-readable by default; secrets reach the service the way
@@ -40,7 +40,7 @@
 //!
 //! [`Installer::detect`] is the only constructor that consults the host, and
 //! nothing here can write a unit without an [`Installer`]. On Termux (no
-//! systemd, no launchd — it has runit via `termux-services`) and on a
+//! systemd, no launchd, it has runit via `termux-services`) and on a
 //! non-systemd Linux (OpenRC, s6, a container with no init) detection fails
 //! with a message naming what to do instead, before any path is computed.
 //! That ordering is a type-level property rather than a convention: see
@@ -72,7 +72,7 @@ const RESTART_SECS: u32 = 5;
 /// `SSH_AUTH_SOCK` is deliberately *not* here even though it would let a
 /// gateway turn push to a remote: its value names a socket belonging to one
 /// login session, so capturing it bakes in a path that is dead the next time
-/// the operator logs in — a service that worked yesterday and silently cannot
+/// the operator logs in, a service that worked yesterday and silently cannot
 /// push today. `docs/services.md` says how to do it deliberately.
 pub const CARRIED_ENV: &[&str] = &[
     "PATH",
@@ -239,7 +239,7 @@ impl ServiceSpec {
     }
 }
 
-/// True when `text` holds a newline, carriage return or NUL — none of which
+/// True when `text` holds a newline, carriage return or NUL, none of which
 /// survive a unit file or a plist intact.
 fn has_control(text: &str) -> bool {
     text.contains(['\n', '\r', '\0'])
@@ -460,7 +460,7 @@ impl Installer {
     }
 
     /// Write the definition, creating the directory. Returns the path and
-    /// whether the bytes changed — a second install of an unchanged spec
+    /// whether the bytes changed, a second install of an unchanged spec
     /// rewrites nothing and, since the path is a function of the name, can
     /// never produce a second unit.
     pub fn write_unit(&self, spec: &ServiceSpec) -> Result<(PathBuf, bool)> {
@@ -544,7 +544,7 @@ fn systemd_unit(spec: &ServiceSpec) -> String {
     // `always`, not `on-failure`: the gateway exits 0 on SIGINT, and a
     // supervised long-running surface that stops cleanly for any reason other
     // than an operator asking should come back. `systemctl --user stop` still
-    // wins — it is not a failure, it is a stop.
+    // wins, it is not a failure, it is a stop.
     unit.push_str("Restart=always\n");
     unit.push_str(&format!("RestartSec={}\n", spec.restart_secs));
     for (name, value) in &spec.environment {
@@ -717,7 +717,7 @@ pub struct Status {
 
 impl Status {
     /// A service that is not installed, which is the answer whenever there is
-    /// no definition on disk — no supervisor is consulted for that.
+    /// no definition on disk, no supervisor is consulted for that.
     fn absent(name: &str, unit: PathBuf) -> Self {
         Self {
             name: name.to_string(),
@@ -760,7 +760,7 @@ impl Status {
 /// Parse `systemctl --user show` output (`Key=Value` per line) into a status.
 ///
 /// Pure, so the mapping from systemd's vocabulary to [`State`] is testable on
-/// a host with no systemd at all — which is most CI containers.
+/// a host with no systemd at all, which is most CI containers.
 fn status_from_systemd_show(name: &str, unit: PathBuf, text: &str) -> Status {
     let field = |key: &str| -> Option<&str> {
         text.lines()
@@ -1149,7 +1149,7 @@ pub enum ServiceCmd {
     Start,
     /// Stop it, leaving it installed.
     Stop,
-    /// Restart it — what to run after `wizard update` so the service picks up
+    /// Restart it, what to run after `wizard update` so the service picks up
     /// the new binary.
     Restart,
     /// Report whether it is installed, running, since when, and the last
@@ -1313,7 +1313,7 @@ mod tests {
         assert!(looks_secret("OPENAI_API_KEY") && looks_secret("aws_secret_access_key"));
 
         // 2. A spec that tries anyway is refused, before anything is rendered
-        //    or written — this is the gate a future surface hits.
+        //    or written, this is the gate a future surface hits.
         let mut leaky = spec();
         leaky.environment.push((
             "WIZARD_TELEGRAM_TOKEN".to_string(),
@@ -1545,7 +1545,7 @@ mod tests {
         );
         assert!(running.summary().contains("running"));
 
-        // Failed, and the last error survives into the summary — that is the
+        // Failed, and the last error survives into the summary, that is the
         // whole point of reading `Result` rather than `ActiveState` alone.
         let failed = status_from_systemd_show(
             "wizard-gateway",
@@ -1620,7 +1620,7 @@ mod tests {
         assert_eq!(linger_advice_from(Some("Linger=yes\n"), "op"), None);
 
         // Unknown (no loginctl, or it failed): say so, and still give the
-        // command — silence here reads as "all good", which it is not.
+        // command, silence here reads as "all good", which it is not.
         let unknown = linger_advice_from(None, "op").expect("advice when unknown");
         assert!(unknown.contains("enable-linger op"), "{unknown}");
         assert!(unknown.contains("could not check"), "{unknown}");
@@ -1709,7 +1709,7 @@ mod tests {
     }
 
     /// Live systemd, when this host has one. Skipped in CI containers, which
-    /// have no session bus — the same shape as the root skip in `mesh::node`.
+    /// have no session bus, the same shape as the root skip in `mesh::node`.
     #[test]
     fn a_live_systemd_agrees_that_an_uninstalled_service_is_not_there() {
         let Ok(installer) = Installer::detect() else {

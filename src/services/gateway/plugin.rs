@@ -9,7 +9,7 @@ use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 /// Behind `--features gateway`, on by default. Leaving it out removes the
 /// Telegram transport, the setup wizard and the service installer: both
 /// `wizard --gateway` and `wizard gateway <verb>` say the build has no gateway, and `[gateway]` in
-/// `config.toml` still parses and round-trips — which is the same promise
+/// `config.toml` still parses and round-trips, which is the same promise
 /// `[web]`, `[mesh]` and `[fleet]` make, and for the same reason. A config
 /// file that was valid yesterday does not become invalid because somebody
 /// built without a feature.

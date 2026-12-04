@@ -1818,8 +1818,8 @@ mod tests {
             // `wizard gateway setup`, which owns the terminal on the same
             // terms: a one-shot command, dispatched before any TUI, GUI or
             // gateway exists. It asks before storing a bot token and before
-            // adding a chat id to `gateway.allowed_chat_ids` — a grant worth a
-            // deliberate answer — and answers `Console::Unavailable` when
+            // adding a chat id to `gateway.allowed_chat_ids`, a grant worth a
+            // deliberate answer, and answers `Console::Unavailable` when
             // either stream is not a terminal, so a piped or supervised
             // invocation refuses instead of hanging or reading a stray byte as
             // consent. Note this is the gateway's `setup.rs` and *not* its

@@ -1,4 +1,4 @@
-//! Wizard — a single-binary agent.
+//! Wizard, a single-binary agent.
 //!
 //! A Ratatui front end on top of a multi-provider agent loop (local
 //! llama.cpp/Ollama or remote APIs) with an extensible tool set
@@ -39,8 +39,8 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
 
     // Bring the plugin kernel up before anything can dispatch. It is here,
     // above the chain rather than inside a surface, because the seventeen arms
-    // below are every way into Wizard there is — the TUI, `wizard -p`, the
-    // gateway, ACP, `mcp serve`, fleet, doctor, the scheduler — and they must
+    // below are every way into Wizard there is, the TUI, `wizard -p`, the
+    // gateway, ACP, `mcp serve`, fleet, doctor, the scheduler, and they must
     // all get the same plugin set. Wiring each one separately would be
     // seventeen places to forget, and the forgotten ones are the headless
     // surfaces nobody watches.
@@ -48,7 +48,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // `--cwd` is passed rather than applied: each arm does its own chdir
     // further down, and the kernel needs the project root now, to confine a
     // sandboxed plugin's file helpers to the directory the user actually
-    // meant. Nothing here can fail — a plugin that will not load is a warning
+    // meant. Nothing here can fail, a plugin that will not load is a warning
     // in the log; see `ext::plugins::boot`.
     let boot =
         platform::logging::timing::scope(platform::logging::timing::Kind::Startup, "plugins");
@@ -120,7 +120,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // no TUI. Tokens land in a dedicated file under ~/.wizard/.
     if let Some(provider) = &cli.login {
         // This flow owns the terminal, so a session whose browser cannot reach
-        // our loopback listener — an SSH login without a forwarded port — can
+        // our loopback listener, an SSH login without a forwarded port, can
         // still carry the redirect back by hand. Piped stdin has no human to
         // prompt, and its EOF would only close the channel again.
         let paste = if std::io::stdin().is_terminal() {

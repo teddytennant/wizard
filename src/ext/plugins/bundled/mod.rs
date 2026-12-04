@@ -2,8 +2,8 @@
 //! inside the binary.
 //!
 //! [`super::compiled_in`] is the one table naming every Rust plugin. This is
-//! the one table naming every *scripted* plugin Wizard ships with — Lua and
-//! JavaScript alike — and the two are deliberately the same shape: one line
+//! the one table naming every *scripted* plugin Wizard ships with, Lua and
+//! JavaScript alike, and the two are deliberately the same shape: one line
 //! per plugin, each behind the cargo feature that owns it, and deleting the
 //! feature deletes the plugin. Which engine loads a row is a field on the row
 //! ([`Language`]) rather than a second table, so the load order stays one list
@@ -29,8 +29,8 @@
 //! about.
 //!
 //! **And a file on disk cannot be first-party.** [`PluginSource::FirstParty`]
-//! is what turns the instruction hook off and the JIT on — see
-//! `docs/plugins.md` on the async spike — and it is a claim about *who wrote
+//! is what turns the instruction hook off and the JIT on, see
+//! `docs/plugins.md` on the async spike, and it is a claim about *who wrote
 //! this code*, which for a file under `~/.wizard` is "whoever last edited it".
 //! Loading a user-writable file unbounded would make the bound a formality:
 //! anything that could drop a plugin in that directory could drop it in this
@@ -46,7 +46,7 @@
 //!
 //! Rust plugins load inside [`super::kernel`]'s `OnceLock`, synchronously,
 //! because their `apply` is a few map inserts. A scripted plugin's is a VM and
-//! a script, and both `load_source` functions are `async` — each spawns the
+//! a script, and both `load_source` functions are `async`, each spawns the
 //! VM's task and awaits its first answer. There is no synchronous door into
 //! that, and adding one would mean a `block_on` inside a `OnceLock`
 //! initializer that some callers reach from inside a runtime.
@@ -59,7 +59,7 @@
 //!
 //! `mcp serve` and `harness export` compose their own registries and need no
 //! call of their own: both are dispatch arms of `crate::run`, and [`boot`] is
-//! above the chain. Their *tests* do call [`ensure`], and have to — a test
+//! above the chain. Their *tests* do call [`ensure`], and have to, a test
 //! that composed a bundle from a registry the loader had never filled would
 //! agree with itself about a bundle the real export never writes.
 //!
@@ -73,7 +73,7 @@ use crate::ext::kernel::{Kernel, lua};
 /// Which backend loads a bundled plugin's script.
 ///
 /// The kernel cannot tell a Lua plugin from a JavaScript one once either is
-/// loaded — that is the whole point of one `Ctx` — but *loading* has to pick a
+/// loaded, that is the whole point of one `Ctx`, but *loading* has to pick a
 /// VM, and this is where the choice is written down. It is a field on the
 /// table row rather than two tables, so the load order below stays one list
 /// and the first claim on a tool name still wins by position.
@@ -150,7 +150,7 @@ pub async fn ensure() {
 /// Load every bundled plugin into `kernel`.
 ///
 /// Separate from [`ensure`] because the tests load them into a kernel of their
-/// own — one rooted in a temp directory, with a host they control — and a
+/// own, one rooted in a temp directory, with a host they control, and a
 /// bundled plugin that could only be exercised through the process singleton
 /// would be a plugin whose tests could not run twice.
 ///
@@ -172,7 +172,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
             // The `@` prefix is mlua's spelling for "this chunk name is a file
             // path"; QuickJS takes the module name verbatim and needs none.
             Language::Lua => {
-                lua::load_source(
+                crate::ext::kernel::vm::load_source::<lua::LuaEngine>(
                     kernel,
                     manifest,
                     PluginSource::FirstParty,
@@ -185,7 +185,7 @@ pub(crate) async fn load_into(kernel: &Kernel) {
             }
             #[cfg(feature = "plugin-js")]
             Language::Js => {
-                crate::ext::kernel::js::load_source(
+                crate::ext::kernel::vm::load_source::<crate::ext::kernel::js::JsEngine>(
                     kernel,
                     manifest,
                     PluginSource::FirstParty,

@@ -8,7 +8,7 @@ use crate::config::ProviderKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PromptField {
     Name,
-    /// Cloudflare account id — substituted into the base-URL template before
+    /// Cloudflare account id, substituted into the base-URL template before
     /// the provider is built (Cloudflare setup only).
     AccountId,
     BaseUrl,
@@ -45,8 +45,8 @@ pub(super) const ULTRA_JUDGE_ROW: &str = ultra::JUDGE_NAME;
 ///
 /// The rows used to be dispatched by position: a `match picker.selected` with
 /// eight arms and a comment asking the next person to keep two lists in step.
-/// A menu that is filtered cannot do that — drop one row and every arm after
-/// it starts a different provider than the one on the screen — so the row
+/// A menu that is filtered cannot do that, drop one row and every arm after
+/// it starts a different provider than the one on the screen, so the row
 /// carries what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProviderSetup {
@@ -77,7 +77,7 @@ pub(super) struct ProviderType {
     pub(super) detail: String,
     pub(super) setup: ProviderSetup,
     /// The `kind` the row writes into `config.toml`. The row is offered when
-    /// this kind is registered and dropped when it is not — an "Anthropic —
+    /// this kind is registered and dropped when it is not, an "Anthropic,
     /// API key" row on a build with no Anthropic plugin collects a key, saves
     /// it, and then fails at the first turn.
     pub(super) kind: ProviderKind,
@@ -88,14 +88,14 @@ pub(super) struct ProviderType {
 ///
 /// Order is the written order, then the OpenAI-compatible presets from
 /// [`crate::llm::compat::PRESETS`]. Those are all `kind = "openai"`, so they
-/// stand or fall with that one plugin — which is also why they are appended
+/// stand or fall with that one plugin, which is also why they are appended
 /// rather than interleaved: they are one backend's worth of base URLs, not
 /// seven backends.
 ///
 /// The labels stay written out. A descriptor's `display_name` answers "what
 /// is this backend called" ("xAI", "OpenAI-compatible"); these rows answer
 /// "which of these should you pick", and "xAI (Grok) — sign in" versus "xAI
-/// (Grok) — API key" is a distinction between two ways of paying for the same
+/// (Grok), API key" is a distinction between two ways of paying for the same
 /// endpoint that no single descriptor can draw. What is derived from the
 /// registry is which rows exist.
 pub(super) fn provider_types() -> Vec<ProviderType> {
@@ -228,7 +228,7 @@ pub(super) fn xai_oauth_session_present() -> bool {
 ///
 /// The backend's own descriptor answers this now. A kind nothing has
 /// registered falls back to its id, which is the string the user typed or
-/// configured — worse than "OpenAI-compatible" but never wrong, and it keeps
+/// configured, worse than "OpenAI-compatible" but never wrong, and it keeps
 /// a prompt for an unknown backend readable instead of blank.
 pub(super) fn provider_display(kind: &ProviderKind) -> String {
     crate::llm::registry::installed(kind)
@@ -298,7 +298,7 @@ impl Interview {
 /// ([`AgentEvent::ConsoleOpened`](crate::agent::AgentEvent::ConsoleOpened)).
 ///
 /// This is not a modal. The transcript keeps scrolling, the agent keeps
-/// working, and the only thing that changes is where Enter goes — which is
+/// working, and the only thing that changes is where Enter goes, which is
 /// exactly why the composer has to *say* it changed, and why
 /// [`crate::tui::ui::draw`] repaints the prompt glyph, the rule above it and the
 /// status hints for as long as this is `Some`. A composer that quietly meant
@@ -308,12 +308,12 @@ pub struct Console {
     /// The command line, so the banner can name what is being typed at.
     pub command: String,
     /// The ticket this console arrived on. Kept so a `ConsoleClosed` for some
-    /// *other* command cannot close this one — two `execute` calls in one turn
+    /// *other* command cannot close this one, two `execute` calls in one turn
     /// are sequential today, but "today" is not a thing to key correctness on.
     pub gate: ConsoleGate,
     /// Writer into the child's stdin. Dropping it detaches: the command keeps
-    /// running, and its timeout clock — stopped while somebody was there to
-    /// answer it — starts again.
+    /// running, and its timeout clock, stopped while somebody was there to
+    /// answer it, starts again.
     pub(super) writer: ConsoleWriter,
 }
 
@@ -326,9 +326,9 @@ mod tests {
     ///
     /// The bug this pins is the one the whole picker was rewritten for: a
     /// build without `provider-anthropic` used to draw an "Anthropic (Claude)
-    /// — API key" row, take a pasted key, store it in
+    /// API key" row, take a pasted key, store it in
     /// `~/.wizard/credentials.toml`, write the provider into `config.toml`,
-    /// and only then fail — at the first turn, with the key already on disk.
+    /// and only then fail, at the first turn, with the key already on disk.
     ///
     /// One row per feature rather than a count, because the interesting
     /// builds are the leave-one-out ones

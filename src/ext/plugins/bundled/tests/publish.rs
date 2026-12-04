@@ -2,16 +2,16 @@
 //!
 //! `src/tools/publish.rs` and `src/ext/evolve/publish.rs` are both deleted, and
 //! this file is what their two test modules became. The old ones could only
-//! reach the pure helpers — `install_one_liner`, `fork_slug`, `parse_gh_login`
-//! and three `parse_args` cases — because everything else in that file was a
+//! reach the pure helpers, `install_one_liner`, `fork_slug`, `parse_gh_login`
+//! and three `parse_args` cases, because everything else in that file was a
 //! blocking `Command` against somebody's real GitHub account. So the nine
 //! steps that matter were tested by nothing.
 //!
 //! They are tested here, and the reason the port made that possible is worth
 //! naming: `wizard.process.exec` is an interface. A [`ScriptHost`] answers it
-//! from a table keyed on argv, so a whole publish — the `gh` probe, the auth
+//! from a table keyed on argv, so a whole publish, the `gh` probe, the auth
 //! check, the login lookup, the fork, the fork's visibility check, the remote,
-//! the push, the log line and the summary — runs end to end with no `gh` on
+//! the push, the log line and the summary, runs end to end with no `gh` on
 //! the machine and no repository anywhere. The Rust could not be tested that
 //! way without an indirection it did not have.
 //!
@@ -20,7 +20,7 @@
 //! `ensure_source` asks whether `~/.wizard/src/Cargo.toml` opens, through
 //! `io.open` rather than through the host, because that is what a file
 //! predicate is. `Config::wizard_dir` is redirected to a temp directory under
-//! `cfg(test)`, so that path is already harmless — but it is *one* path shared
+//! `cfg(test)`, so that path is already harmless, but it is *one* path shared
 //! by every test in this binary, and this module has tests that need the
 //! checkout present and one that needs it absent. [`CHECKOUT`] serialises
 //! them.
@@ -242,7 +242,7 @@ async fn the_publish_plugin_ships_in_the_binary_and_needs_nothing_on_disk() {
 ///
 /// Written out as a literal because the native struct is deleted and this is
 /// the contract with the model: a description in a request body and a schema
-/// beside it. `access` is asserted specifically — the native tool took the
+/// beside it. `access` is asserted specifically, the native tool took the
 /// trait's default and the Lua one takes the host's, and if those two ever
 /// disagreed a `publish` would become runnable in plan mode.
 #[tokio::test]

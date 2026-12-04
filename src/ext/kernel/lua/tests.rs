@@ -15,7 +15,8 @@ use crate::ext::kernel::testing::{
 };
 use crate::ext::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
 
-use super::load_source;
+use super::LuaEngine;
+use crate::ext::kernel::vm;
 
 /// Load a Lua plugin from source under a manifest built from `caps`.
 async fn load(
@@ -25,7 +26,7 @@ async fn load(
     source: PluginSource,
     script: &str,
 ) -> Result<PluginId, crate::ext::kernel::KernelError> {
-    load_source(
+    vm::load_source::<LuaEngine>(
         kernel,
         PluginManifest::new(name).with_capabilities(caps.iter().copied()),
         source,
@@ -410,6 +411,48 @@ async fn a_lua_handler_observes_rewrites_and_vetoes() {
     assert_eq!(observed.payload, json!({"tool": "cat"}));
     assert_eq!(observed.rewrites, 0);
     assert!(!observed.is_vetoed());
+}
+
+#[tokio::test]
+async fn a_lua_veto_blocks_a_tool_call_through_the_hook_engine() {
+    let dir = TempDir::new("lua-hook-veto");
+    let kernel = kernel_in(&dir.path);
+    load(
+        &kernel,
+        "policy",
+        &[],
+        PluginSource::FirstParty,
+        r#"
+        return {
+          apply = function(ctx)
+            ctx:on("pre_tool_use", function(_, payload)
+              if payload.args.command == "rm -rf /" then return { veto = "no" } end
+            end)
+          end,
+        }
+        "#,
+    )
+    .await
+    .expect("loads");
+    let hooks = crate::ext::hooks::HookEngine::from_specs(vec![], dir.path.clone(), "s".into())
+        .with_bus(kernel.bus().clone());
+    let fire = |command: &'static str| {
+        let args = json!({ "command": command });
+        let hooks = &hooks;
+        async move {
+            hooks
+                .pre_tool_use("execute", &args, Default::default(), None)
+                .await
+        }
+    };
+    assert!(matches!(
+        fire("rm -rf /").await,
+        crate::ext::hooks::PreToolUse::Block(reason) if reason == "no (plugin policy)"
+    ));
+    assert!(matches!(
+        fire("ls").await,
+        crate::ext::hooks::PreToolUse::Continue(None)
+    ));
 }
 
 #[tokio::test]
@@ -1196,16 +1239,8 @@ async fn the_host_file_helpers_are_confined_without_the_filesystem_capability() 
 
 #[tokio::test]
 async fn a_capability_a_plugin_did_not_declare_cannot_be_reached_through_require() {
-    // `require("jit")` used to be a way back to the real `jit` table --
-    // `disable_jit` repoints `package.loaded.jit` for exactly that reason --
-    // and this asserted the frozen table survived it.
-    //
-    // `narrow_stdlib` now removes `require` and `package` from every plugin,
-    // because `package.loadlib` was a way back to *native code* and no
-    // capability in the table means that. So the route is gone rather than
-    // guarded, which is the stronger property; what is asserted here is that it
-    // is really gone, and that `jit` itself is still the frozen stand-in for a
-    // plugin that reaches the global directly.
+    // `require` and `package` are gone (`package.loadlib` loads native
+    // code), and `jit` is still the frozen stand-in.
     let dir = TempDir::new("cap-require");
     let kernel = kernel_with_host(&dir.path, RecordingHost::arc(), Duration::from_secs(5));
     load(
@@ -1382,7 +1417,7 @@ async fn a_capability_grant_does_not_smuggle_in_native_code_loading() {
 ///
 /// One VM per plugin per process (see the module docs), one `LuaTool` handle
 /// copied into every agent's registry, so `local store` is shared by every
-/// agent alive at once — a fleet run, a gateway serving two chats, a subagent
+/// agent alive at once, a fleet run, a gateway serving two chats, a subagent
 /// and its parent. This test drives that with two [`ToolContext`]s, which is
 /// what two sessions look like from a tool's side.
 ///
@@ -1449,20 +1484,20 @@ async fn a_plugins_state_is_per_process_and_cannot_be_per_session() {
 /// This is the second half of the rule the test above opens. That one asks
 /// where a subsystem's *state* lives; this one asks how core *reaches* the
 /// answer, and it is the question that decided `src/platform/hardware.rs` stays Rust.
-/// Machine detection has no session state at all — it is exactly the
+/// Machine detection has no session state at all, it is exactly the
 /// "registry of things the machine has" that `docs/plugins.md` calls
-/// Lua-shaped — but every core caller consults it synchronously and rarely:
+/// Lua-shaped, but every core caller consults it synchronously and rarely:
 /// `server::spawn` asks whether to offload to a GPU from inside an
 /// `async fn`, `local_setup`'s asset picker asks behind an
 /// `impl FnOnce() -> bool`, and onboarding asks from a blocking crossterm
 /// loop. A Lua plugin can answer either of two ways and neither is that one.
 ///
-/// It can publish a value, which is what this test pins — and a value is
+/// It can publish a value, which is what this test pins, and a value is
 /// computed once, at load, in every process, whether or not anybody was ever
 /// going to ask. For detection that means `nvidia-smi` and `rocm-smi` on every
 /// startup, for a question most sessions never put.
 ///
-/// Or it can register a tool, which is an `async` body on a VM task — and
+/// Or it can register a tool, which is an `async` body on a VM task, and
 /// there is no synchronous door into that. `block_on` from a tokio worker is a
 /// panic, and the three call sites above are on worker threads.
 ///

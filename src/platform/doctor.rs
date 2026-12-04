@@ -1,8 +1,8 @@
 //! Environment diagnostics: `wizard doctor` (CLI) and `/doctor` (TUI).
 //!
-//! Runs a battery of checks — config parses, providers reachable, MCP
+//! Runs a battery of checks, config parses, providers reachable, MCP
 //! servers handshake, tools registered, hooks parse, state directories
-//! writable, checkpoint index sane — and prints one `✓` / `✗` / `–` line
+//! writable, checkpoint index sane, and prints one `✓` / `✗` / `–` line
 //! per check. Provider probes are capped at [`PROBE_TIMEOUT`] and MCP
 //! handshakes at the runtime's own connect budget, so
 //! doctor can never hang. The CLI exits 0 when nothing failed, 1 otherwise;
@@ -23,7 +23,7 @@ use crate::config::{Config, ProviderConfig};
 use crate::tools::registry::ToolRegistry;
 
 /// Cap on every provider health probe. MCP handshakes use
-/// the MCP client's own connect budget instead — the same budget the runtime
+/// the MCP client's own connect budget instead, the same budget the runtime
 /// allows, so a slow-starting `npx`/`uvx` server that works in the app does
 /// not fail doctor.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,11 +31,11 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Outcome of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// `✓` — works.
+    /// `✓`, works.
     Pass,
-    /// `✗` — broken; the doctor run exits 1.
+    /// `✗`, broken; the doctor run exits 1.
     Fail,
-    /// `–` — not applicable / nothing to check (missing optional file,
+    /// `–`, not applicable / nothing to check (missing optional file,
     /// unset API key).
     Skip,
 }
@@ -119,7 +119,7 @@ pub fn check_config_file(path: &Path) -> Check {
     }
 }
 
-/// One `hooks.toml` parses. Missing file means no hooks — fine.
+/// One `hooks.toml` parses. Missing file means no hooks, fine.
 pub fn check_hooks_file(label: &str, path: &Path) -> Check {
     match std::fs::read_to_string(path) {
         Ok(raw) => match crate::ext::hooks::parse(&raw) {
@@ -534,7 +534,7 @@ pub fn check_platform() -> Check {
 /// This is the migration path 2.0.0's changelog offers for the removed
 /// `/theme`: the depth was the one genuinely useful thing that command
 /// reported, and it is the answer to "why is Wizard monochrome on this box"
-/// — a question whose answer is always an environment variable
+/// a question whose answer is always an environment variable
 /// ([`ColorDepth::from_env`] ranks them). Always a pass: a 16-colour terminal
 /// is a fact about the host, not a fault, and the UI never encodes meaning in
 /// colour alone.
@@ -664,8 +664,8 @@ mod gateway_allow_list_tests {
 
     /// A group id in the allow-list is called out.
     ///
-    /// The allow-list authorises a *chat*, not a person — the inbound message
-    /// type does not carry the sender at all — so a group id admits every
+    /// The allow-list authorises a *chat*, not a person, the inbound message
+    /// type does not carry the sender at all, so a group id admits every
     /// member of that group, now and later, and anyone in it who can add people
     /// grants that too. Given an allowed message runs a sovereign turn with
     /// `execute`, this is the only place that ever says so.
@@ -2194,7 +2194,7 @@ fn scrub_word(word: &str, assigns: bool, in_query: bool, pending: &mut bool) -> 
         *pending = false;
         return REDACTED.to_string();
     }
-    // `api_key=sk-...`, `token:abc` in one word — and, inside a URL query,
+    // `api_key=sk-...`, `token:abc` in one word, and, inside a URL query,
     // the wider set that is only ever a credential there.
     if let Some((name, sep, value)) = split_assignment(word)
         && (is_secret_name(&name.to_ascii_lowercase())
@@ -2301,12 +2301,12 @@ fn redact_url_userinfo(word: &str) -> Option<String> {
 /// Separate from [`SECRET_KEY_NAMES`] because the context is different, and
 /// that difference is the whole reason this list exists. A bare `key = …` in a
 /// config dump is prose a triager needs, which is why `key` is tail-only
-/// there — but `?key=…` in a URL is never prose. The tail rule also silently
+/// there, but `?key=…` in a URL is never prose. The tail rule also silently
 /// missed it: it requires `name.len() > stem.len()`, and for `key` against the
 /// stem `key` that is `3 > 3`, false.
 ///
-/// Wizard writes such a URL into its own log on its own initiative — the MCP
-/// unreachable warning carries the server's configured URL — at the default
+/// Wizard writes such a URL into its own log on its own initiative, the MCP
+/// unreachable warning carries the server's configured URL, at the default
 /// `wizard=warn` filter, and `wizard doctor --bundle` copies the newest logs
 /// into the archive it tells the user to attach to a bug report.
 const SECRET_QUERY_KEYS: &[&str] = &[
@@ -2529,7 +2529,7 @@ mod tests {
     fn color_depth_is_reported_and_never_a_failure() {
         // The line CHANGELOG 2.0.0 offers in place of the removed `/theme`. It
         // reports the depth the UI resolved and the variables behind it, and a
-        // monochrome terminal is a fact about the host, not a fault — failing
+        // monochrome terminal is a fact about the host, not a fault, failing
         // it would break `wizard doctor &&` on every `NO_COLOR` machine.
         let check = check_color_depth();
         assert_eq!(check.status, Status::Pass);
@@ -3876,8 +3876,8 @@ mod tests {
     /// and `[server.headers]`, never `url`.
     ///
     /// It is not hypothetical. Wizard writes that URL into its own log on its
-    /// own initiative — the MCP unreachable warning carries the configured
-    /// URL — at the default `wizard=warn` filter, and `--bundle` copies the
+    /// own initiative, the MCP unreachable warning carries the configured
+    /// URL, at the default `wizard=warn` filter, and `--bundle` copies the
     /// newest logs into the archive it tells the user to attach to a report.
     #[test]
     fn a_credential_in_a_url_query_string_is_redacted() {
@@ -3905,7 +3905,7 @@ mod tests {
             assert!(!out.contains(value), "{name} survived: {out}");
         }
 
-        // Non-credential parameters are left alone — a URL with its query
+        // Non-credential parameters are left alone, a URL with its query
         // intact is often the whole point of the log line.
         let plain = "https://api.example.com/v1/search?q=rust&page=2";
         assert_eq!(scrub_text(plain, &[]), plain);

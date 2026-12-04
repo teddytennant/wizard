@@ -4,13 +4,13 @@
 //! them to one
 //! [`EventSink`] selected by `--output-format`:
 //!
-//! - `text` (default) — stdout is the model's answer, once, when the run ends,
+//! - `text` (default), stdout is the model's answer, once, when the run ends,
 //!   the way `claude -p` prints it. Everything else (banner, tool one-liners,
 //!   what the model said between tool calls, status, a spinner on terminals)
 //!   goes to stderr as it happens.
-//! - `json` — silent until the run ends, then one JSON object: Claude Code's
+//! - `json`, silent until the run ends, then one JSON object: Claude Code's
 //!   `result` keys plus Wizard's steps, usage, and tool calls.
-//! - `stream-json` — one JSON object per line as events arrive, in Claude
+//! - `stream-json`, one JSON object per line as events arrive, in Claude
 //!   Code's message shapes, closed by the `result` object. See
 //!   [`crate::claude::stream`].
 //!
@@ -44,8 +44,8 @@ pub enum OutputFormat {
 /// `print!` and `println!` panic when the write fails, and the write fails as
 /// soon as the reader hangs up: `wizard -p "…" | head -20` closes the pipe the
 /// moment `head` has its twenty lines. Rust ignores `SIGPIPE`, so instead of
-/// the usual quiet death the process takes a panic — inside the printer task,
-/// which is where the run's whole output goes — and what the user sees is the
+/// the usual quiet death the process takes a panic, inside the printer task,
+/// which is where the run's whole output goes, and what the user sees is the
 /// run stopping partway through with a panic message stapled to it. Every
 /// other tool in the pipeline just ends.
 ///
@@ -62,13 +62,13 @@ pub fn print_str(text: &str) {
     write_chunk(&mut std::io::stdout().lock(), text, false);
 }
 
-/// [`print_str`] for stderr, for text that does not end its line — the
+/// [`print_str`] for stderr, for text that does not end its line, the
 /// non-panicking `eprint!`.
 pub fn eprint_str(text: &str) {
     write_chunk(&mut std::io::stderr().lock(), text, false);
 }
 
-/// A line on stderr — the non-panicking `eprintln!`.
+/// A line on stderr, the non-panicking `eprintln!`.
 ///
 /// stderr gets the same treatment because it is redirected as readily as
 /// stdout (`2>&1 | head`, a log collector that restarts, a supervisor closing
@@ -80,7 +80,7 @@ pub fn eprint_line(line: &str) {
 
 /// The shared body of the helpers above, generic over the destination so
 /// the "a failed write is not fatal" contract can be tested against a stream
-/// that always fails — which is exactly what stdout becomes the moment the
+/// that always fails, which is exactly what stdout becomes the moment the
 /// process on the other side of the pipe exits.
 fn write_chunk(out: &mut impl Write, text: &str, newline: bool) {
     let _ = out.write_all(text.as_bytes());
@@ -92,7 +92,7 @@ fn write_chunk(out: &mut impl Write, text: &str, newline: bool) {
 
 /// One line per image announced by [`AgentEvent::Images`]: what produced it and
 /// where it was written. A headless run has no canvas, so the path is the
-/// deliverable — it is printed, not the pixels.
+/// deliverable, it is printed, not the pixels.
 fn image_lines(source: &ImageSource, images: &[ImageRef]) -> Vec<String> {
     images
         .iter()
@@ -189,12 +189,8 @@ impl EventSink for BudgetSink {
     }
 
     fn event(&mut self, event: AgentEvent) {
-        if let AgentEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
-        } = &event
-        {
-            self.meter.add(*prompt_tokens, *completion_tokens);
+        if let Some(tokens) = crate::claude::stream::meter::tokens(&event) {
+            self.meter.add(tokens);
         }
         self.inner.event(event);
     }
@@ -263,7 +259,7 @@ impl TextSink {
     }
 
     /// Name of the subagent driving `run`. Falls back to `"subagent"` if the
-    /// start event was missed (it never should be — it is emitted before the
+    /// start event was missed (it never should be, it is emitted before the
     /// run can produce anything).
     fn subagent_name(&self, run: u64) -> &str {
         self.subagents
@@ -413,7 +409,7 @@ impl EventSink for TextSink {
                 gate.answer(crate::agent::PermissionAnswer::Unavailable);
             }
             AgentEvent::Interview { gate, .. } => {
-                // Headless: no interactive user — decline so the model
+                // Headless: no interactive user, decline so the model
                 // proceeds with its best judgment.
                 gate.decline();
             }
@@ -434,6 +430,7 @@ impl EventSink for TextSink {
             AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } => {
                 self.prompt_tokens += prompt_tokens;
                 self.completion_tokens += completion_tokens;
@@ -486,7 +483,7 @@ impl EventSink for TextSink {
             }
             // A shell command's console. A headless run has nobody at the
             // keyboard, so it leaves `ConsoleAccess` at `None` and every
-            // command keeps `/dev/null` on fd 0 — it reads EOF and moves on
+            // command keeps `/dev/null` on fd 0, it reads EOF and moves on
             // rather than parking on a question this printer could show but
             // nobody could answer. Named rather than wildcarded so that the day
             // headless grows an answerer, somebody has to decide here.
@@ -554,7 +551,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A destination that has hung up — what stdout becomes the instant the
+    /// A destination that has hung up, what stdout becomes the instant the
     /// next process in the pipeline exits (`wizard -p … | head`).
     struct BrokenPipe;
 
@@ -577,7 +574,7 @@ pub(crate) mod tests {
     #[test]
     fn a_reader_that_hung_up_does_not_take_the_run_with_it() {
         // `println!` panics on this error, and the panic lands inside the
-        // headless printer task — which drops the event receiver and stops the
+        // headless printer task, which drops the event receiver and stops the
         // run partway through. Reaching the end of this test is the assertion:
         // the writes are dropped, nothing unwinds.
         write_chunk(&mut BrokenPipe, "a streamed delta", false);
@@ -619,6 +616,8 @@ pub(crate) mod tests {
             AgentEvent::Usage {
                 prompt_tokens: 100,
                 completion_tokens: 20,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             },
             AgentEvent::TodoUpdated(vec![TodoItem {
                 content: "ship it".to_string(),
@@ -834,10 +833,14 @@ pub(crate) mod tests {
         sink.event(AgentEvent::Usage {
             prompt_tokens: 7,
             completion_tokens: 3,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         sink.event(AgentEvent::Usage {
             prompt_tokens: 5,
             completion_tokens: 1,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         assert_eq!(sink.prompt_tokens, 12);
         assert_eq!(sink.completion_tokens, 4);

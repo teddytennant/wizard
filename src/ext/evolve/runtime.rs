@@ -549,7 +549,7 @@ mod tests {
         );
 
         // An explicit 0 still means unlimited, the same as in a file someone
-        // wrote by hand — the default is for silence, not an override.
+        // wrote by hand, the default is for silence, not an override.
         let outcome = evolver
             .add_subagent(SubagentProposal {
                 name: "marathon".into(),

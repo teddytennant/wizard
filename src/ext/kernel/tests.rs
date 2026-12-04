@@ -608,7 +608,7 @@ async fn a_default_kernel_is_usable_without_options() {
 ///
 /// This is the whole reason `ProviderKind` stopped being an enum. Before the
 /// change `Ctx::provider` took a live `LlmProvider` and there was no way for a
-/// `kind = "..."` to reach it — the call existed and could not be used for
+/// `kind = "..."` to reach it, the call existed and could not be used for
 /// what it was for.
 #[tokio::test]
 async fn a_plugin_registered_provider_is_selectable_from_config() {
@@ -633,7 +633,7 @@ async fn a_plugin_registered_provider_is_selectable_from_config() {
     };
 
     // Nothing has registered it yet, so the config names a backend that is not
-    // there — which loads, and fails at the point of use.
+    // there, which loads, and fails at the point of use.
     assert!(config.descriptor().is_none());
     assert!(config.build().is_err());
 
@@ -647,7 +647,7 @@ async fn a_plugin_registered_provider_is_selectable_from_config() {
             // The shared OpenAI-compatible client, which is core: it needs
             // neither a key nor a reachable endpoint to construct, which is
             // all a registration test has to build. Deliberately not one of
-            // the provider plugins' clients — a kernel test that named one
+            // the provider plugins' clients, a kernel test that named one
             // would stop compiling the moment that feature was left out,
             // which is the failure the kernel exists to make impossible.
             |config| {
@@ -692,7 +692,7 @@ async fn a_plugin_cannot_take_a_provider_kind_another_plugin_holds() {
     let dir = tmp("provider-shadow");
     let kernel = kernel_in(&dir.path);
 
-    // There are no built-in providers left to shadow — every kind belongs to
+    // There are no built-in providers left to shadow, every kind belongs to
     // a plugin, and a test that named one of them would only run on a build
     // that shipped it. So the incumbent is registered here: the rule is
     // first-claim-wins, and which plugin got there first is not part of it.
@@ -731,7 +731,7 @@ async fn a_plugin_cannot_take_a_provider_kind_another_plugin_holds() {
 
 /// A plugin's slash command is a first-class command the moment it registers:
 /// the one parser resolves it, the one dispatcher runs it, and the palette
-/// lists it. And it leaves with the plugin — the same exactness the provider
+/// lists it. And it leaves with the plugin, the same exactness the provider
 /// bridge has, on the other side of the same rule.
 #[tokio::test]
 async fn a_plugin_registered_command_reaches_the_palette_and_leaves_with_the_plugin() {

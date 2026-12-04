@@ -343,6 +343,8 @@ mod tests {
         let turn = crossed(AgentEvent::Usage {
             prompt_tokens: 1200,
             completion_tokens: 34,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         assert!(matches!(
             turn.as_event(),

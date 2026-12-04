@@ -9,7 +9,7 @@
 //! Fetching mirrors what Pi does before it runs `npm install`: the npm
 //! tarball from the registry (checked against the published integrity hash),
 //! a shallow `git clone`, or the local directory read in place. Nothing here
-//! runs a package's install scripts or its dependencies' — Wizard only reads
+//! runs a package's install scripts or its dependencies', Wizard only reads
 //! the files it maps.
 
 use std::io::Read as _;

@@ -11,7 +11,7 @@
 //! Lua suite already drives them through a scripted plugin; a second copy
 //! would assert the kernel twice and the backend once. What is here is
 //! everything that could plausibly differ between two engines, plus the two
-//! places this backend is *stronger* than the Lua one — a `try` cannot swallow
+//! places this backend is *stronger* than the Lua one, a `try` cannot swallow
 //! the deadline, and a JSON round trip is exact.
 
 use std::time::Duration;
@@ -24,7 +24,8 @@ use crate::ext::kernel::testing::{
 };
 use crate::ext::kernel::{Event, Kernel, PluginId, Residue, Service, Verdict};
 
-use super::load_source;
+use super::JsEngine;
+use crate::ext::kernel::vm;
 
 /// Load a JavaScript plugin from source under a manifest built from `caps`.
 async fn load(
@@ -34,7 +35,7 @@ async fn load(
     source: PluginSource,
     script: &str,
 ) -> Result<PluginId, crate::ext::kernel::KernelError> {
-    load_source(
+    vm::load_source::<JsEngine>(
         kernel,
         PluginManifest::new(name).with_capabilities(caps.iter().copied()),
         source,
@@ -176,7 +177,7 @@ async fn an_async_host_call_can_hand_an_object_back_into_js() {
 async fn a_bounded_plugin_is_stopped_and_its_vm_survives() {
     // The Lua suite's bounding test, with a fourth spin the Lua one does not
     // have. QuickJS raises the interrupt as an *uncatchable* error, so a
-    // `try`/`catch` and a `try`/`finally` cannot swallow it — where LuaJIT
+    // `try`/`catch` and a `try`/`finally` cannot swallow it, where LuaJIT
     // needed `install_stop_guard` to survive a `pcall`. Both are asserted so
     // the day an engine upgrade changes that, this fails rather than the
     // sandbox quietly stopping working.
@@ -254,8 +255,8 @@ async fn a_bounded_plugin_is_stopped_and_its_vm_survives() {
 
 #[tokio::test]
 async fn an_unbounded_plugin_has_no_interrupt_handler() {
-    // The other side of the bound. There is no `jit.status()` here — QuickJS
-    // is an interpreter either way — so what is observable is the deadline
+    // The other side of the bound. There is no `jit.status()` here, QuickJS
+    // is an interpreter either way, so what is observable is the deadline
     // itself: a first-party plugin that computes for longer than the budget
     // finishes, and a registry one does not.
     let dir = TempDir::new("js-unbounded");
@@ -434,6 +435,48 @@ async fn a_js_handler_observes_rewrites_and_vetoes() {
 }
 
 #[tokio::test]
+async fn a_js_veto_blocks_a_tool_call_through_the_hook_engine() {
+    let dir = TempDir::new("js-hook-veto");
+    let kernel = kernel_in(&dir.path);
+    load(
+        &kernel,
+        "policy",
+        &[],
+        PluginSource::FirstParty,
+        r#"
+        export default {
+          apply(ctx) {
+            ctx.on("pre_tool_use", (_, payload) => {
+              if (payload.args.command === "rm -rf /") return { veto: "no" };
+            });
+          },
+        };
+        "#,
+    )
+    .await
+    .expect("loads");
+    let hooks = crate::ext::hooks::HookEngine::from_specs(vec![], dir.path.clone(), "s".into())
+        .with_bus(kernel.bus().clone());
+    let fire = |command: &'static str| {
+        let args = json!({ "command": command });
+        let hooks = &hooks;
+        async move {
+            hooks
+                .pre_tool_use("execute", &args, Default::default(), None)
+                .await
+        }
+    };
+    assert!(matches!(
+        fire("rm -rf /").await,
+        crate::ext::hooks::PreToolUse::Block(reason) if reason == "no (plugin policy)"
+    ));
+    assert!(matches!(
+        fire("ls").await,
+        crate::ext::hooks::PreToolUse::Continue(None)
+    ));
+}
+
+#[tokio::test]
 async fn a_js_handler_that_throws_is_skipped_rather_than_wedging_the_turn() {
     let dir = TempDir::new("js-handler-error");
     let kernel = kernel_in(&dir.path);
@@ -487,7 +530,7 @@ async fn all_three_backends_share_one_service_namespace() {
 
     // And a Lua plugin's service reaches a JavaScript one, which is the claim
     // that the namespace is shared rather than merely parallel.
-    crate::ext::kernel::lua::load_source(
+    vm::load_source::<crate::ext::kernel::lua::LuaEngine>(
         &kernel,
         PluginManifest::new("luaish"),
         PluginSource::FirstParty,
@@ -660,8 +703,8 @@ async fn a_tool_can_emit_to_a_handler_in_its_own_vm() {
     // The re-entrancy the Lua module's `FuturesUnordered` loop exists for,
     // asked of the other engine, where the answer was not obvious: an
     // `AsyncContext` is behind a lock, and a naive reading says the outer call
-    // holds it for the whole of its body. It does not — `WithFuture` drops the
-    // guard every time it parks — so a tool that awaits `ctx.emit` releases the
+    // holds it for the whole of its body. It does not, `WithFuture` drops the
+    // guard every time it parks, so a tool that awaits `ctx.emit` releases the
     // VM for the handler that emit reaches.
     //
     // A timeout rather than a plain assertion, because the failure this guards
@@ -922,7 +965,7 @@ async fn a_js_tools_declared_shape_reaches_the_model() {
 
     // No `object_schema` repair here, and none needed. `src/ext/kernel/lua/host.rs`
     // carries one because mlua serialises an empty table as `[]`, and it
-    // records that the mirror-image case — an empty JSON *array* — cannot be
+    // records that the mirror-image case, an empty JSON *array*, cannot be
     // written from Lua at all. Both are ordinary values in JavaScript.
     let empties = kernel.tool("empties").expect("registered");
     assert_eq!(
@@ -1233,7 +1276,7 @@ async fn the_capability_tables_are_absent_unless_declared() {
 
     // Nothing declared: every gated namespace is `undefined`, and the ungated
     // helpers are there. `undefined` rather than a table that refuses is the
-    // whole convention — `if (wizard.http)` has to be answerable.
+    // whole convention, `if (wizard.http)` has to be answerable.
     assert_eq!(
         probe(
             &kernel,
@@ -1352,7 +1395,7 @@ async fn a_capability_grant_does_not_smuggle_in_native_code_loading() {
     // module loader, and the fix is upstream of the VM: rquickjs's `loader`
     // and `dyn-load` cargo features are not enabled and nothing calls
     // `set_loader`, so `import` has nothing to resolve against. This asserts
-    // that from inside — a plugin holding the mildest grant there is still
+    // that from inside, a plugin holding the mildest grant there is still
     // cannot reach code outside its own file, statically or dynamically.
     let dir = TempDir::new("js-loadlib");
     let kernel = kernel_with_host(&dir.path, RecordingHost::arc(), Duration::from_secs(5));

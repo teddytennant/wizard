@@ -19,13 +19,13 @@
 //!   ([`super::peer`]); a coffee-shop network that could write into somebody's
 //!   peer store would make that sentence false. What browsing produces for a
 //!   node nobody added is one entry in [`Discovery::found`], which is a list a
-//!   surface may *show* — "these machines nearby are running Wizard" — and
+//!   surface may *show*, "these machines nearby are running Wizard", and
 //!   which grants nothing.
 //! - **It does not grant trust.** Trust is three-state, human, and on disk. An
 //!   mDNS packet is none of those things.
 //! - **It does not authenticate anything.** mDNS is unauthenticated by
 //!   construction: any machine on the link can claim any TXT record. That is
-//!   fine here precisely because a route carries no authority — a wrong or
+//!   fine here precisely because a route carries no authority, a wrong or
 //!   forged route sends the first QUIC packet to the wrong place, the handshake
 //!   refuses the identity that answers ([`super::tls::PinnedPeer`]), and the
 //!   dial fails. A hostile LAN can stop two nodes finding each other; it cannot
@@ -273,8 +273,8 @@ fn read_advertisement(
 
 /// Record one sighting, and install a route for it only if it is a peer.
 ///
-/// Split out from the browse loop so the rule that matters — **a route is
-/// installed for a peer and for nobody else** — is a function with a test
+/// Split out from the browse loop so the rule that matters, **a route is
+/// installed for a peer and for nobody else**, is a function with a test
 /// rather than a branch inside a task nothing can drive.
 fn absorb(
     state: &Mutex<Inner>,

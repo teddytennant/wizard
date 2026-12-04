@@ -1,4 +1,4 @@
-//! `Ctx` — the whole plugin-facing API, and the only one.
+//! `Ctx`, the whole plugin-facing API, and the only one.
 //!
 //! Ten calls, listed in `docs/plugins.md` and implemented here: `tool`,
 //! `command`, `provider`, `on`, `emit`, `provide`, `inject`, `plugin`,
@@ -14,7 +14,7 @@
 //! because a scripted host's functions capture a `Ctx` clone and register from
 //! inside the VM, where there is no `&mut` to be had. One implementation for
 //! all three languages is worth an `Arc<Mutex<_>>` that is uncontended in
-//! practice — a plugin registers from one place at a time — and it is what lets
+//! practice, a plugin registers from one place at a time, and it is what lets
 //! each scripted host be a thin translation layer rather than a parallel
 //! implementation of registration.
 //!
@@ -23,7 +23,7 @@
 //! Everything else is identical. These two are not, and both are consequences
 //! of what a scripted value can hold rather than choices. They are the same two
 //! in Lua and in JavaScript, which is itself the evidence that the boundary is
-//! drawn in the right place — a second engine found no new one.
+//! drawn in the right place, a second engine found no new one.
 //!
 //! 1. **A native service is invisible to a script.** `ctx:inject("web")` on a
 //!    service some Rust plugin provided as an `Arc<dyn Trait>` returns `nil`
@@ -55,7 +55,7 @@ use super::{HostBridge, Kernel, KernelError, Plugin};
 
 /// The plugin-facing API.
 ///
-/// Cloneable, and every clone writes into the same ledger — which is the point:
+/// Cloneable, and every clone writes into the same ledger, which is the point:
 /// the Lua host holds clones inside host functions, and a registration made
 /// through any of them is disposed with the plugin.
 #[derive(Clone)]
@@ -131,7 +131,7 @@ impl Ctx {
     /// Refuse unless this plugin holds `cap`.
     ///
     /// `action` completes the sentence "needs the 'network' capability to ..."
-    /// — it is read by a user deciding whether to grant, so it names what the
+    /// it is read by a user deciding whether to grant, so it names what the
     /// plugin was trying to do and not which function it called.
     pub fn require(&self, cap: Capability, action: &str) -> Result<(), KernelError> {
         if self.has(cap) {
@@ -144,7 +144,7 @@ impl Ctx {
         })
     }
 
-    /// `ctx:tool(spec)` — register a tool the model can call.
+    /// `ctx:tool(spec)`, register a tool the model can call.
     ///
     /// The name comes from the tool itself, so a plugin cannot register one
     /// name and answer to another.
@@ -154,19 +154,19 @@ impl Ctx {
         Ok(())
     }
 
-    /// `ctx:command(spec)` — register a slash command.
+    /// `ctx:command(spec)`, register a slash command.
     ///
     /// A [`PluginCommand`] rather than a type of the kernel's own, for the same
     /// reason [`Ctx::provider`] takes a [`ProviderDescriptor`]: the consumer
-    /// defines the shape. What a slash command *is* — a name, an argument hint,
-    /// a description, which surfaces run it — is `src/commands/`'s question,
+    /// defines the shape. What a slash command *is*, a name, an argument hint,
+    /// a description, which surfaces run it, is `src/commands/`'s question,
     /// and a second answer here would be a second thing for the palette to
     /// merge.
     ///
     /// Refuses a name a built-in owns or another plugin already registered; see
     /// [`crate::commands::plugin`] for why it refuses rather than shadows. The
-    /// caller may discard the error and carry on — a warning is logged either
-    /// way — which is the degrade path a plugin with a fallback name wants.
+    /// caller may discard the error and carry on, a warning is logged either
+    /// way, which is the degrade path a plugin with a fallback name wants.
     pub fn command(&self, command: PluginCommand) -> Result<(), KernelError> {
         let name = self.kernel.slots().insert_command(&self.plugin, command)?;
         self.ledger().record_command(name);
@@ -199,7 +199,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// `ctx:on(event, handler, priority)` — subscribe.
+    /// `ctx:on(event, handler, priority)`, subscribe.
     pub fn on(&self, event: Event, priority: i32, handler: Arc<dyn EventHandler>) -> HandlerId {
         let id = self
             .kernel
@@ -219,12 +219,12 @@ impl Ctx {
         self.on(event, priority, Arc::new(handler))
     }
 
-    /// `ctx:emit(event, payload)` — publish one.
+    /// `ctx:emit(event, payload)`, publish one.
     pub async fn emit(&self, event: Event, payload: Value) -> Dispatch {
         self.kernel.emit(event, payload).await
     }
 
-    /// `ctx:provide(name, service)` — expose a service to other plugins.
+    /// `ctx:provide(name, service)`, expose a service to other plugins.
     pub fn provide(&self, name: impl Into<String>, service: Service) {
         let name = name.into();
         self.kernel
@@ -254,7 +254,7 @@ impl Ctx {
         self.kernel.slots().services.reference(name)
     }
 
-    /// `ctx:plugin(child, config)` — load a child plugin under this one.
+    /// `ctx:plugin(child, config)`, load a child plugin under this one.
     ///
     /// The child is disposed with the parent. `config` overrides the child's
     /// slice of `config.toml`, which is the point of the call: a plugin that
@@ -278,7 +278,7 @@ impl Ctx {
     /// Record a child the Lua host loaded directly.
     ///
     /// `Ctx::plugin` does this for a Rust child; a Lua child is loaded through
-    /// [`crate::ext::kernel::lua::load_dir`], which returns an id rather than taking
+    /// [`crate::ext::kernel::vm::load_dir`], which returns an id rather than taking
     /// a `Ctx`, so the host records it here. Recording a child nothing loaded
     /// would arrange for it to be disposed twice, which is why this is not on
     /// the public surface.
@@ -286,7 +286,7 @@ impl Ctx {
         self.ledger().record_child(id);
     }
 
-    /// `ctx:effect(dispose)` — register a teardown.
+    /// `ctx:effect(dispose)`, register a teardown.
     ///
     /// The escape hatch for state the kernel cannot see: an open socket, a temp
     /// directory, a child process. Runs after every registry entry is gone, in

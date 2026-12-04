@@ -20,7 +20,7 @@ pub struct SessionRecord {
     pub timestamp: DateTime<Utc>,
     pub message: ChatMessage,
     /// True for injected system context (background-task notes, subagent
-    /// reports, hook output) that must replay into history on resume —
+    /// reports, hook output) that must replay into history on resume,
     /// unlike the system prompt, which is recomposed fresh. Old files
     /// (no field) default to false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -75,7 +75,7 @@ pub struct SessionHeader {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnMarker {
     pub timestamp: DateTime<Utc>,
-    /// Checkpoint turn id (monotonic per project — see
+    /// Checkpoint turn id (monotonic per project, see
     /// [`crate::agent::checkpoint::CheckpointStore::begin_turn`]).
     pub turn: u64,
     /// First line of the user prompt that started the turn (truncated).
@@ -84,7 +84,7 @@ pub struct TurnMarker {
 }
 
 /// Any kind of session line. Untagged: a marker has a `turn` field, a header
-/// has `cwd`, a message record has `message` — old files (messages only, or
+/// has `cwd`, a message record has `message`, old files (messages only, or
 /// messages + markers) parse unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -94,7 +94,7 @@ enum SessionLine {
     Message(SessionRecord),
 }
 
-/// One parsed session line, publicly enumerable in file order — the GUI's
+/// One parsed session line, publicly enumerable in file order, the GUI's
 /// transcript replay needs messages *and* turn markers interleaved, which
 /// [`Session::load_messages`] discards. See [`Session::entries`].
 #[derive(Debug, Clone)]
@@ -323,7 +323,7 @@ impl Session {
     }
 
     /// [`Session::create`] with an explicit working directory recorded in
-    /// the header instead of the process cwd — the GUI server runs tasks in
+    /// the header instead of the process cwd, the GUI server runs tasks in
     /// workspaces other than its own.
     pub fn create_in(dir: &Path, cwd: &Path) -> Result<Self> {
         Self::create_with_cwd(dir, Some(cwd.display().to_string()))
@@ -560,7 +560,7 @@ impl Session {
         Ok(file)
     }
 
-    /// Every line of this session in file order — header, turn markers, and
+    /// Every line of this session in file order, header, turn markers, and
     /// message records interleaved as written. Corrupt lines are skipped.
     /// Powers the GUI's transcript replay, which renders turn boundaries
     /// between messages.

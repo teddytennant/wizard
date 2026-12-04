@@ -38,8 +38,8 @@
 //! debating, wrapped as an [`LlmProvider`] so the agent loop never learns about
 //! it. Both names still work, and both mean what they always did.
 //!
-//! **Advisory, never fatal.** Every failure — a dead candidate, a step budget
-//! hit, an empty draft, a timeout, an unreachable provider — degrades to the
+//! **Advisory, never fatal.** Every failure, a dead candidate, a step budget
+//! hit, an empty draft, a timeout, an unreachable provider, degrades to the
 //! ordinary single-agent turn. [`run`] therefore returns an [`UltraOutcome`]
 //! and not a `Result`: a council must not be able to lose a turn that would
 //! otherwise have worked.
@@ -47,9 +47,9 @@
 //! **Turn-scoped.** The guidance is N drafts and a verdict about *one* request,
 //! so it lives exactly as long as the turn it was built for: the agent drops it
 //! again on the way out ([`is_guidance`], [`GUIDANCE_HEADING`]) and never writes
-//! it to the session. What the user keeps is the surface's copy —
+//! it to the session. What the user keeps is the surface's copy,
 //! `AgentEvent::UltraGuidance`, which the TUI folds into a collapsed transcript
-//! card — because the candidates' rail panes retire within seconds of finishing
+//! card, because the candidates' rail panes retire within seconds of finishing
 //! and a system message is never rendered anywhere.
 
 use std::collections::HashSet;
@@ -74,14 +74,14 @@ use super::{AgentEvent, CancelHandle, breaker, cancelled, emit};
 /// Lenses a fresh `[ultra]` runs. Deliberately three, not five: the pre-phase
 /// is `lenses × candidate_max_steps` model calls before the main agent emits
 /// its first token, and `edge-cases`/`architect` earn their keep only on gnarly
-/// work — add them with `/ultra config`.
+/// work, add them with `/ultra config`.
 pub const DEFAULT_LENSES: &[&str] = &["implementer", "skeptic", "minimalist"];
 
 /// Ceiling on candidates. Past this the pre-phase dominates the turn's cost and
 /// latency, and the drafts start repeating each other.
 pub const MAX_LENSES: usize = 6;
 
-/// Ceiling on judges. Verdicts do not vote — the main agent decides — so past a
+/// Ceiling on judges. Verdicts do not vote, the main agent decides, so past a
 /// handful it is pure spend.
 pub const MAX_JUDGES: u8 = 3;
 
@@ -90,7 +90,7 @@ pub const MAX_JUDGES: u8 = 3;
 pub const MIN_DRAFT_CHARS: usize = 500;
 
 /// Name of the definition that compares the drafts. Resolves through the same
-/// shadowing rule as a lens, so `~/.wizard/subagents/judge.toml` replaces it —
+/// shadowing rule as a lens, so `~/.wizard/subagents/judge.toml` replaces it,
 /// but it is not itself a lens, and never appears in the lens roster.
 pub const JUDGE_NAME: &str = "judge";
 
@@ -100,8 +100,8 @@ pub const JUDGE_NAME: &str = "judge";
 /// the agent drops it again at the end of the turn it was injected for
 /// ([`is_guidance`] is how it finds it). Left in, a turn's worth of drafts
 /// (tens of KB) would ride in history forever, be re-sent on every later turn,
-/// and — on Anthropic, where every `Role::System` message is hoisted into the
-/// single top-level system prompt — describe a request that was answered three
+/// and, on Anthropic, where every `Role::System` message is hoisted into the
+/// single top-level system prompt, describe a request that was answered three
 /// turns ago as if it were the standing instruction.
 pub const GUIDANCE_HEADING: &str = "[Ultra]";
 
@@ -120,7 +120,7 @@ const CONTEXT_MESSAGES: usize = 8;
 const CONTEXT_TOOL_RESULT_CHARS: usize = 400;
 /// Cap on one injected system note inside that tail. Roomier than a tool
 /// result because the notes that land there are summaries of things the tail no
-/// longer holds — above all the compaction summary, which is the session's only
+/// longer holds, above all the compaction summary, which is the session's only
 /// record of everything it dropped.
 const CONTEXT_NOTE_CHARS: usize = 2_000;
 
@@ -134,7 +134,7 @@ const ELISION_MARKER: &str =
 /// Ultra's built-in lenses: the same request, five different postures toward it
 /// (`implementer`, `skeptic`, `minimalist`, `edge-cases`, `architect`).
 ///
-/// The `max_steps` and `tool_scope` fields here are placeholders —
+/// The `max_steps` and `tool_scope` fields here are placeholders,
 /// [`UltraEngine::build`] overwrites both, because a lens contributes a posture
 /// and nothing else. Every prompt states the read-only constraint itself:
 /// [`subagent::spawn`] enforces it by stripping the tools, but a candidate that
@@ -227,7 +227,7 @@ pub fn builtin_judge() -> SubagentConfig {
 /// `~/.wizard/subagents/` (and the active harness bundle) layered over it by
 /// name, reusing [`subagent::available_configs`]'s shadowing rule verbatim. So
 /// a lens can be retuned or replaced with a TOML file, and any subagent the
-/// user already wrote can serve as one. [`JUDGE_NAME`] is excluded — it has its
+/// user already wrote can serve as one. [`JUDGE_NAME`] is excluded, it has its
 /// own row in `/ultra config`, not a lens row.
 pub fn lens_catalog(user_dir: &Path) -> Vec<SubagentConfig> {
     let mut catalog = builtin_lenses();
@@ -240,7 +240,7 @@ pub fn lens_catalog(user_dir: &Path) -> Vec<SubagentConfig> {
 }
 
 /// The judge definition: the user's `judge.toml` if they wrote one, else
-/// [`builtin_judge`]. Same shadowing rule as a lens, deliberately — retuning the
+/// [`builtin_judge`]. Same shadowing rule as a lens, deliberately, retuning the
 /// comparison is the second thing anyone will want to do after retuning a lens.
 fn resolve_judge(user_dir: &Path) -> SubagentConfig {
     subagent::available_configs(user_dir)
@@ -998,8 +998,8 @@ pub(crate) async fn collect_text(stream: ChatStream) -> Result<String> {
 /// The caller that needs the metered spelling is a Lua plugin's
 /// `wizard.model.complete`: that call spends the user's money on the user's
 /// key, and spend that reaches no tracker is spend `/cost` cannot show. It
-/// bills through `record_delegated` for the same reason a subagent does — the
-/// prompt was not this turn's prompt, so it must not drive compaction — and
+/// bills through `record_delegated` for the same reason a subagent does, the
+/// prompt was not this turn's prompt, so it must not drive compaction, and
 /// through `record_cache` so a cached plugin prompt is not counted as fresh
 /// input.
 pub(crate) async fn collect_text_billed(
@@ -1210,7 +1210,7 @@ impl UltraEngine {
     /// or budget out of range, and a zero timeout all fail here with the
     /// offending field named, rather than being silently clamped into something
     /// the user did not ask for. Ultra overrides each lens's `max_steps` and
-    /// forces `tool_scope: None` — a lens contributes a prompt and a name,
+    /// forces `tool_scope: None`, a lens contributes a prompt and a name,
     /// nothing else.
     pub fn build(cfg: &UltraConfig, user_dir: &Path) -> Result<Self> {
         if cfg.lenses.is_empty() {
@@ -1342,7 +1342,7 @@ impl UltraEngine {
             .timed_out_after(self.timeout)
     }
 
-    /// Number of candidates — which *is* `lenses.len()`, by construction. The
+    /// Number of candidates, which *is* `lenses.len()`, by construction. The
     /// `ULTRA ×N` badge reads this, so it cannot lie.
     pub fn candidates(&self) -> usize {
         self.lenses.len()
@@ -1389,7 +1389,7 @@ impl UltraEngine {
 pub enum UltraOutcome {
     /// The system message to inject before the main loop runs.
     Guidance(String),
-    /// Ultra produced nothing usable — every candidate failed, timed out, or
+    /// Ultra produced nothing usable, every candidate failed, timed out, or
     /// returned no final text. The turn runs as an ordinary one; the string is
     /// the reason, surfaced as a notice.
     Skipped(String),
@@ -1403,7 +1403,7 @@ pub enum UltraOutcome {
 /// the main agent executes from.
 ///
 /// `request` is this turn's user message and `context` the conversation as it
-/// stood *before* it — a follow-up like "now do the same for the other file" is
+/// stood *before* it, a follow-up like "now do the same for the other file" is
 /// meaningless without it, and a candidate sees no message history of its own.
 ///
 /// Each candidate streams into its own rail pane. This function opens no panes
@@ -1416,7 +1416,7 @@ pub enum UltraOutcome {
 /// `ctx` is the agent's own context and carries no event channel (an `Agent` is
 /// built with `events: None`; the dispatcher injects the turn's channel per
 /// call). Wiring `events` into it is therefore this function's job, not the
-/// caller's — [`subagent::spawn`] streams a run's progress to `ctx.events`, so a
+/// caller's, [`subagent::spawn`] streams a run's progress to `ctx.events`, so a
 /// context handed down bare would open every pane and never write a line to one
 /// or close it.
 #[allow(clippy::too_many_arguments)]
@@ -1482,7 +1482,7 @@ pub async fn run(
 
 /// The tool set a candidate or judge gets.
 ///
-/// **Safety is not this function's job** — `SpawnOptions`' read-only scope is
+/// **Safety is not this function's job**, `SpawnOptions`' read-only scope is
 /// what holds the no-write, no-recurse invariant: [`Tool::access`] defaults to
 /// [`ToolAccess::Execute`], so [`subagent::read_only_registry`] already strips
 /// `spawn_subagent`, `run_command`, `exit_plan`, `execute`, `write_file`,
@@ -1492,7 +1492,7 @@ pub async fn run(
 ///
 /// This is **step-budget hygiene**: `interview` and `todo` are classed
 /// `ReadOnly` and therefore survive that filter, and both are pure waste in a
-/// candidate — `interview` has no surface to ask (it returns "No interactive
+/// candidate, `interview` has no surface to ask (it returns "No interactive
 /// user is available to answer") and `todo` writes to the throwaway list spawn
 /// hands it. Across N candidates, a burnt step is a real cost.
 ///
@@ -1550,7 +1550,7 @@ fn lens_brief(brief: &Brief) -> String {
 }
 
 /// The judge's brief: the request plus every usable draft, verbatim and
-/// unclipped — the judge is the one reader that needs the whole thing.
+/// unclipped, the judge is the one reader that needs the whole thing.
 fn judge_brief(brief: &Brief, drafts: &[&Draft]) -> String {
     let mut task = String::new();
     if !brief.context.is_empty() {
@@ -1575,17 +1575,17 @@ fn judge_brief(brief: &Brief, drafts: &[&Draft]) -> String {
 }
 
 /// The bounded conversation tail both briefs open with: the last
-/// [`CONTEXT_MESSAGES`] messages, with tool results clipped — a candidate needs
+/// [`CONTEXT_MESSAGES`] messages, with tool results clipped, a candidate needs
 /// to know what was already discussed, not to re-read a 50 KB grep through the
 /// parent's eyes.
 ///
-/// `context[0]` — and only it — is dropped: it is the parent's system prompt,
+/// `context[0]`, and only it, is dropped: it is the parent's system prompt,
 /// which describes tools and a personality the candidate does not have. Every
 /// *other* `Role::System` message is an injected note (a compaction summary, a
 /// background task's result, a subagent's report), and those are conversation.
 /// The compaction summary in particular is the session's only record of
 /// everything older than the tail, so when it has already fallen outside the
-/// window it is pulled back in — a compacted session is exactly the one where a
+/// window it is pulled back in, a compacted session is exactly the one where a
 /// follow-up like "now do the same for the other file" cannot be resolved from
 /// the tail alone.
 fn render_context(context: &[ChatMessage]) -> String {
@@ -1652,7 +1652,7 @@ pub fn is_guidance(message: &ChatMessage) -> bool {
 }
 
 /// How one draft is introduced, wherever it is rendered. An incomplete draft is
-/// kept — its last message is still evidence — but never presented as a finished
+/// kept, its last message is still evidence, but never presented as a finished
 /// answer: a plan that ran out of budget half way through is a partial thought,
 /// and both the judge and the main agent have to weigh it as one.
 ///
@@ -1697,7 +1697,7 @@ fn guidance_budget(window: Option<u32>) -> usize {
 /// Keep the head and the tail, elide the middle with an explicit marker, on char
 /// boundaries. Local rather than [`crate::tools::truncate_output`]: that marker
 /// tells the reader to re-run a narrower command, which is nonsense inside a
-/// draft — and a draft ends in its conclusion, so head-only truncation throws
+/// draft, and a draft ends in its conclusion, so head-only truncation throws
 /// away the part worth reading.
 ///
 /// The result never exceeds `max_chars` bytes, which is what lets
@@ -1876,7 +1876,7 @@ mod tests {
         /// more to do, so it ends on its step budget with a last message that
         /// is still worth reading.
         chatty: HashSet<String>,
-        /// Padding added to every draft, in bytes — for the budget tests.
+        /// Padding added to every draft, in bytes, for the budget tests.
         bulk: usize,
         /// What `context_window` reports.
         window: Option<u32>,
@@ -2137,7 +2137,7 @@ mod tests {
             Self::with_cancel(CancelHandle::default(), provider)
         }
 
-        /// A harness whose provider already holds the cancel handle — the only
+        /// A harness whose provider already holds the cancel handle, the only
         /// way to fire cancellation from inside a run.
         fn with_cancel(cancel: CancelHandle, provider: LensProvider) -> Self {
             let tmp = TempDir::new();
@@ -2187,7 +2187,7 @@ mod tests {
             drained
         }
 
-        /// The user message of the single request served to `lens` — a
+        /// The user message of the single request served to `lens`, a
         /// subagent's brief.
         fn brief_for(&self, lens: &str) -> String {
             let requests = self.provider.requests_for(lens);
@@ -2394,7 +2394,7 @@ mod tests {
                 .empty(&["minimalist"]),
         );
         // `edge-cases` is outside LENS_NAMES, so the stub does not recognize it
-        // and it drafts as "unknown" — still a perfectly usable draft.
+        // and it drafts as "unknown", still a perfectly usable draft.
         let outcome = harness
             .run(&engine(
                 &["implementer", "skeptic", "minimalist", "edge-cases"],
@@ -2447,7 +2447,7 @@ mod tests {
     #[tokio::test]
     async fn an_incomplete_draft_is_kept_but_marked() {
         // `skeptic` speaks *and* calls a tool every step, so with a one-step
-        // budget it ends unfinished — with a last message still worth reading.
+        // budget it ends unfinished, with a last message still worth reading.
         let engine = UltraEngine {
             lenses: vec![lens("implementer", 2), lens("skeptic", 1)],
             judge: lens(JUDGE_NAME, 2),
@@ -2641,7 +2641,7 @@ mod tests {
             ChatMessage::system("You are wizard. You have these tools: write_file…"),
             summary.clone(),
         ];
-        // A tail long enough to push the summary out of the window entirely —
+        // A tail long enough to push the summary out of the window entirely,
         // which is the case the drop was silently losing.
         for i in 0..CONTEXT_MESSAGES {
             context.push(ChatMessage::user(format!("turn {i}")));

@@ -1,7 +1,7 @@
 //! The home screens: what fills the transcript before the first message.
 //!
 //! One per [`WelcomeStyle`], because a home screen is the loudest thing a skin
-//! says and they say it in genuinely different shapes — three plain lines, a
+//! says and they say it in genuinely different shapes, three plain lines, a
 //! `>_` banner, a block behind an accent bar. They agree on content: what you
 //! are talking to, where, how to begin, and anything that went wrong at
 //! startup. A screen that dropped the last of those to look tidier would be
@@ -256,7 +256,7 @@ fn draw_welcome_bar(frame: &mut Frame, app: &App, area: Rect) {
         Line::raw(""),
     ];
     lines.extend(welcome_hints(app));
-    // The bar runs the height of the block, blank rows included — the same
+    // The bar runs the height of the block, blank rows included, the same
     // rule `gutter_block` follows, and for the same reason.
     let bar = Span::styled("┃ ", accent());
     let lines = lines

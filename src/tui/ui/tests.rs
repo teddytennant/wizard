@@ -438,7 +438,7 @@ fn hanging_indent_detects_gutter_marks() {
 /// user Enter now types into a command instead of the agent, which makes it
 /// the worst line in the composer to render unreadably.
 ///
-/// The audit that found this could not reproduce it on screen — it needs a
+/// The audit that found this could not reproduce it on screen, it needs a
 /// live console, and opening one costs a paid agent turn. It is a pure
 /// function, so it does not need one.
 #[test]
@@ -540,7 +540,7 @@ fn markdown_table_pads_ragged_rows_as_empty_cells() {
 fn markdown_table_fits_narrow_width_without_soft_wrap_mid_grid() {
     // Natural width of this table is well over 40 columns. Laid out into 40,
     // every row (and the header rule) must fit, and every data row still
-    // carries a `│` separator — soft-wrapping the whole line would drop
+    // carries a `│` separator, soft-wrapping the whole line would drop
     // columns off the right edge or split mid-cell without a rule.
     let md = "\
 | Stage | What people actually do | What it buys |
@@ -563,7 +563,7 @@ fn markdown_table_fits_narrow_width_without_soft_wrap_mid_grid() {
         flats.iter().any(|line| line.contains('┼')),
         "expected a header rule, got {flats:?}"
     );
-    // At least one body line still has a column separator — the grid
+    // At least one body line still has a column separator, the grid
     // survived the shrink, it wasn't flattened into free text.
     let body: Vec<_> = flats.iter().filter(|line| line.contains('│')).collect();
     assert!(
@@ -621,7 +621,7 @@ fn latex_to_unicode_maps_greek_and_scripts() {
     assert_eq!(latex_to_unicode(r"x^2 + y_1"), "x² + y₁");
     assert_eq!(latex_to_unicode(r"\mathbb{E}[X]"), "𝔼[X]");
     assert_eq!(latex_to_unicode(r"\mathbb{R}"), "ℝ");
-    // \frac becomes a slash form — readable in one terminal row.
+    // \frac becomes a slash form, readable in one terminal row.
     assert_eq!(latex_to_unicode(r"\frac{1}{2}"), "1/2");
     assert_eq!(latex_to_unicode(r"\sqrt{x}"), "√x");
     // Whole-command matching: `\in` must not nibble `\infty`.
@@ -922,7 +922,7 @@ fn todo_band_sits_above_the_composer_without_covering_chat() {
 /// theme with no indication the name was wrong, and the notice only became
 /// The mark appears when there is room and yields when there is not.
 ///
-/// The hints under the name are the useful half of this screen — "type a
+/// The hints under the name are the useful half of this screen, "type a
 /// message and press Enter to begin" is what a first-time reader needs. A
 /// thirteen-line drawing that pushed them off a short terminal would be a
 /// splash actively getting in the way, so the art is conditional and this
@@ -1155,7 +1155,7 @@ fn the_diff_rule_uses_the_themes_border_glyphs() {
 
     // Built here rather than loaded by name: the property under test is
     // that the rule takes its glyph from the theme, and every palette that
-    // ships draws either rounded or plain borders — both of which are `│`
+    // ships draws either rounded or plain borders, both of which are `│`
     // down the side, so a shipped one could not tell the two apart. A
     // theme declaring a border style nothing else uses can.
     let thick = theme::Theme::parse(
@@ -1497,7 +1497,7 @@ fn adversarial_app() -> App {
 /// to break a width calculation.
 ///
 /// A panic inside a renderer is not a glitched frame. It unwinds the draw,
-/// runs the process-wide panic hook — which tears the terminal down — and
+/// runs the process-wide panic hook, which tears the terminal down, and
 /// then either ends the process or leaves a live TUI painting into a
 /// terminal that is no longer in raw mode. Either way what the user reports
 /// is that Wizard died on its own. The widths below are the ones that
@@ -1543,7 +1543,7 @@ fn no_skin_panics_on_an_empty_session_at_any_terminal_size() {
 /// The same sweep with each modal surface open in turn.
 ///
 /// Overlays are the code most likely to build a fixed-size rect out of thin
-/// air — a centred box, a one-row footer hint, a bordered card — and the
+/// air, a centred box, a one-row footer hint, a bordered card, and the
 /// least likely to have been looked at on a terminal that cannot hold them.
 /// They are also the worst place to crash: a plan review or an interview is
 /// a turn parked on a `oneshot` waiting for an answer, so a panic there

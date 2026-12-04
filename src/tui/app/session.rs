@@ -10,13 +10,11 @@ use anyhow::{Context, Result};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::agent::skills::Skill;
-use crate::agent::{Agent, session::Session, subagent};
+use crate::agent::{Agent, session::Session};
 use crate::config::{Config, ProviderConfig, ProviderKind};
-use crate::ext::hooks::HookEngine;
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::LlmProvider;
 use crate::tools::CommandDispatch;
-use crate::tools::registry::ToolRegistry;
 use crate::tui::event::Event;
 
 use super::{AgentRebuild, App};
@@ -32,26 +30,6 @@ pub(super) fn load_skill_roots() -> Vec<Skill> {
             Vec::new()
         }
     }
-}
-
-/// The TUI's registry, which is [`crate::agent::build_tool_registry`] and
-/// nothing else.
-///
-/// It used to be a second copy of that function — same native/scripted/MCP
-/// composition, same subagent spawner — with `evolve` and `publish` bolted on
-/// afterwards by a helper of its own. Every tool added to the shared builder had
-/// to be remembered here too, and `run_code` was not: `code_mode = true` in
-/// `~/.wizard/config.toml` gave the tool to `wizard -p`, ACP, the gateway and the
-/// GUI, and silently gave the interactive TUI nothing — not refused, not
-/// explained, and `/reload` did not fix it, because `/reload` came back through
-/// the same copy. The duplication was the defect; deleting it is the fix.
-pub(super) async fn build_registry(
-    config: &Config,
-    manager: &McpManager,
-    client: &Arc<dyn LlmProvider>,
-    hooks: &Arc<HookEngine>,
-) -> Result<(ToolRegistry, subagent::SharedActiveModel)> {
-    crate::agent::build_tool_registry(config, client, hooks, manager).await
 }
 
 /// Which session a freshly built [`Agent`] attaches to.
@@ -85,31 +63,23 @@ pub(super) async fn build_agent(
         SessionTarget::Latest => open_latest_or_fresh()?,
         SessionTarget::Id(id) => match Session::open_by_id(&sessions_dir, &id)? {
             Some(session) => session,
-            // The id vanished (deleted, or empty after a fallback) — degrade
+            // The id vanished (deleted, or empty after a fallback), degrade
             // to the latest session rather than silently starting blank.
             None => open_latest_or_fresh()?,
         },
     };
-    let hooks = Arc::new(crate::ext::hooks::engine_for(
+    let model = config.active().model;
+    let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
+    let mut agent = crate::agent::assemble_agent(
+        Arc::clone(client),
         config,
         project_root,
-        session.id.clone(),
-    ));
-    crate::ext::hooks::set_ambient(&hooks);
-    let (registry, subagent_model) = build_registry(config, manager, client, &hooks).await?;
-    let model = config.active().model;
-    crate::ext::hooks::backend::attach(&hooks, client, model.clone(), manager, project_root).await;
-    let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
-    let mut agent = Agent::new(
-        Arc::clone(client),
-        registry,
-        config.clone(),
-        skills.to_vec(),
-        project_root.to_path_buf(),
         session,
+        manager,
+        skills.to_vec(),
         native_tools,
-        hooks,
-    )?;
+    )
+    .await?;
     // The TUI has a home for every command the agent may queue, so it dispatches
     // all of them (the GUI runs the subset its executor implements; headless and
     // gateway runs, none).
@@ -119,7 +89,6 @@ pub(super) async fn build_agent(
     // composer claims the console gate and relays what is typed. Everywhere
     // else leaves this at `None` and keeps `/dev/null` on fd 0.
     agent.set_console_access(crate::tools::ConsoleAccess::Interactive);
-    agent.bind_subagent_model(subagent_model);
     Ok(agent)
 }
 
@@ -147,7 +116,7 @@ pub(super) fn spawn_session_rebuild(
     // `App::rebuilding` is cleared only by the `AgentRebuilt` below, and while
     // it is set the main loop refuses to start any turn. A panic in here
     // (session decode, a provider client's model probe) therefore did not just
-    // lose the rebuild — it made every later message queue silently, forever.
+    // lose the rebuild, it made every later message queue silently, forever.
     // See [`crate::tui::app::recover::spawn_answering`].
     super::recover::spawn_answering(
         notify,
@@ -196,18 +165,9 @@ pub(super) fn spawn_session_rebuild(
     );
 }
 
-/// Re-arm `/ultra` on a freshly built agent, and a no-op when ultra is off.
-///
-/// [`build_agent`] hands back an agent with ultra unset, so every rebuild — a
-/// `/model` switch, a provider switch, a `/resume` — silently drops the
-/// mixture-of-agents pre-phase while [`App::ultra`] keeps the badge lit and the
-/// user keeps paying attention to a fan-out that is no longer happening. Call
-/// this at every site that installs a rebuilt agent.
-///
-/// The engine holds no client: the agent supplies the live one at run time. So
-/// the same handle re-arms unchanged across a model switch, and the candidates
-/// simply follow whatever model is now active — which is the whole point of
-/// ultra being agent-level rather than model-level.
+/// Re-arm `/ultra` on a rebuilt agent; a no-op when ultra is off. [`build_agent`]
+/// returns an agent with ultra unset, so every site that installs a rebuilt
+/// agent calls this, or the badge stays lit over a fan-out that stopped.
 pub(super) fn restore_ultra(app: &App, agent: &mut Agent) {
     agent.set_ultra(app.ultra.clone());
 }
@@ -221,26 +181,6 @@ pub(super) fn restore_ultra(app: &App, agent: &mut Agent) {
 pub(super) fn is_local_kind(kind: &ProviderKind) -> bool {
     crate::llm::registry::installed(kind)
         .is_some_and(|descriptor| descriptor.credentials().is_local())
-}
-
-/// Build `provider`'s client and prove it usable: run whatever readiness step
-/// the backend declares (llama.cpp spawns its server, Ollama pulls the model),
-/// then the provider's own health probe.
-///
-/// The readiness step used to be two open-coded `if provider.kind == …` blocks
-/// here and two identical ones in [`crate::agent::build_client`]. It is now
-/// [`ProviderConfig::prepare`], so the startup path no longer knows which
-/// backends have a local process at all.
-pub(super) async fn try_provider(provider: &ProviderConfig) -> Result<Arc<dyn LlmProvider>> {
-    let client = provider
-        .build()
-        .with_context(|| format!("building provider '{}'", provider.name))?;
-    provider.prepare(&provider.model).await?;
-    client
-        .health()
-        .await
-        .with_context(|| format!("LLM health check failed for {}", client.label()))?;
-    Ok(client)
 }
 
 /// Cloud providers synthesized from standard API-key env vars when the local
@@ -280,14 +220,14 @@ const BYOP_ENV_FALLBACKS: &[(&str, ProviderKind, &str, &str, &str)] = &[
 /// Resolve a working LLM client at startup. The active provider is tried
 /// first. A failing *local* backend (llama.cpp not installed, server not
 /// running, no model file, …) is not fatal: Wizard falls back to
-/// bring-your-own-provider — any configured cloud provider, then one
+/// bring-your-own-provider, any configured cloud provider, then one
 /// synthesized from a standard API-key env var, then (interactively) the
 /// onboarding wizard. The chosen fallback becomes the active provider in the
 /// in-memory config so the session's picker and status bar reflect it; only
 /// onboarding persists anything to disk.
 pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmProvider>> {
     let active = config.active();
-    // Cloud provider: build the client (cheap — it just reads cached
+    // Cloud provider: build the client (cheap, it just reads cached
     // credentials) and return immediately. The health probe is a network
     // round-trip that would block the first paint, so `run_tui` runs it in the
     // background and surfaces a failure as a notice. A *build* error is a config
@@ -298,7 +238,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             .build()
             .with_context(|| format!("building provider '{}'", active.name));
     }
-    let local_err = match try_provider(&active).await {
+    let local_err = match crate::agent::ready_client(&active).await {
         Ok(client) => return Ok(client),
         Err(err) => err,
     };
@@ -309,7 +249,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
         if is_local_kind(&provider.kind) || provider.name == active.name {
             continue;
         }
-        match try_provider(&provider).await {
+        match crate::agent::ready_client(&provider).await {
             Ok(client) => {
                 println!(
                     "falling back to provider '{}' ({})",
@@ -347,7 +287,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
             vision: None,
             model_pinned: None,
         };
-        match try_provider(&provider).await {
+        match crate::agent::ready_client(&provider).await {
             Ok(client) => {
                 println!("falling back to {model} via ${key_env}");
                 // Replace any same-named (failed) entry so active() resolves
@@ -366,7 +306,7 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
         println!("no working provider — opening setup so you can pick one (Esc to cancel).");
         if let Some((picked, _)) = crate::tui::onboarding::run().await? {
             let active = picked.active();
-            let client = try_provider(&active).await?;
+            let client = crate::agent::ready_client(&active).await?;
             // The first-run screen wrote a default config with that one
             // provider. Everything else here (gateway, mode, skin, the other
             // providers) still stands, so the pick is merged in and the file

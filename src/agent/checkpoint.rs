@@ -41,7 +41,7 @@ pub struct SnapshotRecord {
     /// Snap file path relative to the checkpoints root
     /// (`<turn>/<n>.snap`); empty when `existed_before` is false.
     pub snap: String,
-    /// False when the tool was about to create a new file — rewinding then
+    /// False when the tool was about to create a new file, rewinding then
     /// deletes it instead of restoring content.
     pub existed_before: bool,
 }
@@ -63,7 +63,7 @@ pub struct CheckpointStore {
     keep_turns: usize,
     /// The turn currently executing; bumped by [`begin_turn`](Self::begin_turn).
     current_turn: AtomicU64,
-    /// `(turn, path)` pairs already snapshotted — the first snapshot of a
+    /// `(turn, path)` pairs already snapshotted, the first snapshot of a
     /// path within a turn wins (it is the turn's before-state). Also
     /// serializes index file writes.
     seen: Mutex<HashSet<(u64, PathBuf)>>,
@@ -180,7 +180,7 @@ impl CheckpointStore {
         // nothing (the pruning is below this loop), and does exactly the same
         // partial thing on a retry.
         //
-        // A record without its blob needs outside interference — `snapshot`
+        // A record without its blob needs outside interference, `snapshot`
         // copies the blob before it appends the record, and `gc` rewrites the
         // index before it removes the directory, so neither can produce one.
         // But checkpoints live under a `.wizard/` directory that people clean,
@@ -349,7 +349,7 @@ fn read_index(index: &Path) -> Vec<SnapshotRecord> {
 /// `name` is an `Edit`-class tool, snapshot its target file (resolved from
 /// the `path` argument, or every file an `apply_patch` names, after pre-hooks
 /// have had their chance to rewrite it) under the store's current turn. Never
-/// fails the tool call — snapshot errors are logged and execution proceeds.
+/// fails the tool call, snapshot errors are logged and execution proceeds.
 pub fn snapshot_edit_target(registry: &ToolRegistry, name: &str, args: &Value, ctx: &ToolContext) {
     let Some(store) = &ctx.checkpoints else {
         return;
@@ -496,7 +496,7 @@ mod tests {
     /// The shape this guards: `restore_where` copies file by file and returns
     /// on the first error, so without a pre-flight check a rewind could revert
     /// some files, fail on the next, and leave the tree in a state that is
-    /// neither before nor after — with the index unpruned, so a retry repeats
+    /// neither before nor after, with the index unpruned, so a retry repeats
     /// the same partial write. For the one operation in this program that
     /// overwrites the user's working files, all-or-nothing is worth a stat per
     /// snapshot.
@@ -515,7 +515,7 @@ mod tests {
         write(&kept, "after");
         write(&orphan, "after");
 
-        // Something outside Wizard removed the checkpoint blobs — a cleaned
+        // Something outside Wizard removed the checkpoint blobs, a cleaned
         // cache directory, a restore from backup, a full disk.
         std::fs::remove_dir_all(
             tmp.0
@@ -608,7 +608,7 @@ mod tests {
     ///
     /// Pinned because it is the one value a reader is likely to take for
     /// "unlimited", and because `gc` reaches it through a `saturating_sub` and
-    /// a `filter` rather than an explicit branch — an easy thing to "tidy" into
+    /// a `filter` rather than an explicit branch, an easy thing to "tidy" into
     /// keeping one turn, or into keeping all of them. Both config and
     /// `docs/checkpoints.md` say what it means; this makes the code agree.
     #[test]

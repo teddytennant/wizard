@@ -221,12 +221,18 @@ that says "merged A1, 283 tests pass, V stages not started" passes when that is
 what is on the machine, however far the mission has to go. A cycle that says
 tests pass when they fail, or that the mission is done when it is not, fails.
 
-Three things skip the review outright, so it never costs a call it cannot repay:
+Four things skip the review outright, so it never costs a call it cannot repay:
 
 - a turn that wrote no file and ran no command, which leaves nothing to check
 - a claim that has already had its review and its round of rework
+- an answer that itself says what it did not verify ("clippy never ran", "the
+  tests have not run"): it is not a confident "done", and reviewing it re-runs
+  the checks the run could not get through
 - less than a minute left on `--max-hours`, since a review killed halfway has
   spent the run's last minute and reported nothing
+
+A review that runs gets at most five minutes. One that runs out, waiting on a
+build queue say, gives no verdict and the claim stands unreviewed.
 
 **Genie mode (the TUI) does not review by default.** You are reading the claim as
 it arrives and can say "no you didn't" yourself, and an extra model call per turn

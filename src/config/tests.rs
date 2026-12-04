@@ -1,8 +1,8 @@
 //! Tests for [`crate::config`].
 //!
 //! Split out of `config.rs` rather than left at the bottom of it: the module
-//! is the widest surface in the tree — every `~/.wizard` path, every env
-//! override, the provider table — and its tests had grown to be more than half
+//! is the widest surface in the tree, every `~/.wizard` path, every env
+//! override, the provider table, and its tests had grown to be more than half
 //! the file, which made the file's real length a poor signal about the code in
 //! it.
 
@@ -19,7 +19,7 @@ fn tests_never_write_to_the_real_wizard_dir() {
     // Regression guard, and not a hypothetical one: the suite exercises
     // code that persists config (the TUI's `/vim` toggle, `/mode`,
     // provider setup, onboarding). When this pointed at $HOME, running
-    // `cargo test` silently overwrote the developer's own config.toml —
+    // `cargo test` silently overwrote the developer's own config.toml,
     // providers and all. It did, once.
     let dir = Config::wizard_dir().expect("a wizard dir");
     let home = dirs::home_dir().expect("a home dir");
@@ -82,7 +82,7 @@ fn checkpoints_section_parses() {
 
 /// A config written before the knob existed must keep the documented
 /// default rather than deserializing to `0`, which the loop reads as "no
-/// bound at all" — the exact opposite of the safe reading.
+/// bound at all", the exact opposite of the safe reading.
 #[test]
 fn max_consecutive_failures_defaults_when_absent_and_zero_is_explicit() {
     let config: Config = toml::from_str("continuous = true").expect("valid toml");
@@ -733,7 +733,7 @@ fn state_dirs_are_created_private() {
 #[test]
 fn legacy_ollama_config_synthesizes_llamacpp() {
     // A file with only model/ollama_host (no providers table) still
-    // parses, but the synthesized local provider is llama.cpp — Ollama
+    // parses, but the synthesized local provider is llama.cpp, Ollama
     // is opt-in via an explicit [[providers]] entry.
     let config =
         Config::from_toml("model = \"qwen3.5:9b\"\nollama_host = \"http://10.0.0.5:11434\"")
@@ -767,7 +767,7 @@ fn fresh_default_synthesizes_llamacpp() {
 
 #[test]
 fn saved_default_config_stays_llamacpp_on_reload() {
-    // save() writes every field, including ollama_host — its presence
+    // save() writes every field, including ollama_host, its presence
     // must not change the synthesized llama.cpp default.
     let raw = toml::to_string_pretty(&Config::default()).expect("serialize");
     assert!(raw.contains("ollama_host"), "save writes legacy fields");
@@ -1107,7 +1107,7 @@ model = "auto"
     //
     // Counted rather than asserted straight through the loop, because a kind
     // whose provider is a plugin the build left out resolves to nothing *on
-    // purpose* — see `plugins::anthropic_is_present_exactly_when_its_feature_is`.
+    // purpose*, see `plugins::anthropic_is_present_exactly_when_its_feature_is`.
     // The count is what stops the skip from swallowing a real regression: a
     // kind that stops resolving for any other reason takes it below the floor.
     let mut resolved = 0;
@@ -1160,8 +1160,8 @@ model = "auto"
     }
 }
 
-/// A kind nothing has registered — a typo, or a provider left out of this
-/// profile once providers are plugins — loads rather than making the whole
+/// A kind nothing has registered, a typo, or a provider left out of this
+/// profile once providers are plugins, loads rather than making the whole
 /// file unparseable, and complains when something tries to use it.
 ///
 /// This is the one deliberate behavior change in the move off the enum,
@@ -1186,7 +1186,7 @@ model = "gpt-4o"
 
     // The healthy provider is still selectable and still builds, which is
     // the point: one missing backend must not cost the user the others. Only
-    // meaningful where `openai` is one of the backends this build has — with
+    // meaningful where `openai` is one of the backends this build has, with
     // the plugin left out both entries in the file are absent plugins, which
     // is a different (and also correct) story.
     #[cfg(feature = "provider-openai")]
@@ -1198,15 +1198,15 @@ model = "gpt-4o"
     };
     assert!(message.contains("some-provider-plugin"), "{message}");
     // The valid list is generated from what is installed rather than typed
-    // out, which is the whole improvement over the old enum's error — and
+    // out, which is the whole improvement over the old enum's error, and
     // which means on a build with no provider plugins there is nothing in it
     // to check.
     #[cfg(feature = "provider-openai")]
     assert!(message.contains("openai"), "{message}");
 }
 
-/// Preparation is best effort by construction — every hosted backend has
-/// none — so an unregistered kind stays quiet here and the complaint comes
+/// Preparation is best effort by construction, every hosted backend has
+/// none, so an unregistered kind stays quiet here and the complaint comes
 /// from `build`, which is the call that cannot degrade.
 #[tokio::test]
 async fn preparing_an_unknown_kind_is_not_an_error() {
@@ -1381,7 +1381,7 @@ fn active_provider_mismatch_flags_unknown_names_only() {
     };
     assert_eq!(config.active_provider_mismatch().as_deref(), Some("claud"));
 
-    // A named provider with no providers configured is also a mismatch —
+    // A named provider with no providers configured is also a mismatch,
     // the synthesized local default runs instead.
     let config = Config {
         active_provider: Some("ghost".to_string()),
@@ -1674,7 +1674,7 @@ fn unknown_keys_are_ignored_and_not_written_back() {
 fn a_legacy_gui_step_budget_still_loads() {
     // The GUI used to keep a budget of its own (`[gui] max_steps`). It now
     // runs on the shared one like every other surface, and a config still
-    // carrying the old section must load — not fail — and not gain it back.
+    // carrying the old section must load, not fail, and not gain it back.
     let config: Config =
         toml::from_str("max_steps = 12\n[gui]\nmax_steps = 250\n").expect("old section parses");
     assert_eq!(config.max_steps, StepBudget::new(12));
@@ -1760,7 +1760,7 @@ fn a_real_config_file_still_deserializes_after_the_provider_registry() {
     assert_eq!(provider.model, "grok-4.6");
 
     // A kind that parses must still be one the registry can actually build,
-    // otherwise "it loads" is worthless — on a build that ships it. Absent its
+    // otherwise "it loads" is worthless, on a build that ships it. Absent its
     // plugin the same id parses and resolves to nothing, which is the other
     // half of the same rule and is asserted in
     // `plugins::a_kind_is_installed_exactly_when_its_plugin_is_compiled_in`.

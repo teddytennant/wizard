@@ -361,7 +361,7 @@ fn comment_safe(path: &Path) -> String {
 }
 
 /// The include path of an `@path` line, or `None` when the line is ordinary
-/// content. The whole (trimmed) line must be `@` followed by a single path —
+/// content. The whole (trimmed) line must be `@` followed by a single path,
 /// `@` mid-line or a line with multiple words is left alone.
 fn include_target(line: &str) -> Option<&str> {
     let target = line.trim().strip_prefix('@')?;

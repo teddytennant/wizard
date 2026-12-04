@@ -359,7 +359,7 @@ mod tests {
         let dest = parent.join("0");
 
         // Exercises the reflink path on btrfs/XFS/APFS, the plain fallback on
-        // ext4/tmpfs (here) — both must yield the identical clean checkout.
+        // ext4/tmpfs (here), both must yield the identical clean checkout.
         worktree_add_cow(&repo, &dest, "HEAD")
             .await
             .expect("cow worktree");

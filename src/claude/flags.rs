@@ -412,9 +412,9 @@ impl ClaudeFlags {
         // runs don't inherit it: a `cargo test` or a nested `wizard` started
         // from a `--safe-mode` session would otherwise come out bare too.
         let mut published = Vec::new();
-        let mut flag = |key: &'static str, value: OsString| {
+        let mut flag = |key: &str, value: OsString| {
             set(key, value);
-            published.push(key);
+            published.push(key.to_string());
         };
         if let Some(text) = self.appended_prompt() {
             flag(env::APPEND_SYSTEM_PROMPT, text.into());
@@ -475,8 +475,8 @@ impl ClaudeFlags {
         if let Some(list) = self.tool_filter() {
             flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
+        published.extend(unsafe { crate::config::key_helper::export() });
         crate::platform::shell::hide_env(published);
-        unsafe { crate::config::key_helper::export() };
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
         {

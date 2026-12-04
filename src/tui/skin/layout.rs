@@ -3,7 +3,7 @@
 //! This is the part that makes a skin more than a glyph table, and the part
 //! Wizard did not have. The old transcript was a flat list of lines with a
 //! two-column marker glued to the front of each *logical* line, wrapped
-//! afterwards — so a paragraph that soft-wrapped lost its marker on every row
+//! afterwards, so a paragraph that soft-wrapped lost its marker on every row
 //! but the first. That is invisible when the marker is two spaces and fatal
 //! when it is a colored bar down the side of the block, which is exactly what
 //! Grok Build's UI is.
@@ -14,7 +14,7 @@
 //! (`codex-rs/tui/src/render/line_utils.rs`); Grok Build does it by laying out
 //! a dedicated accent column and painting it down the block's full height
 //! (`crates/codegen/xai-grok-pager/src/scrollback/layout.rs`). The column
-//! structure here — accent, left pad, content, right pad — is Grok Build's,
+//! structure here, accent, left pad, content, right pad, is Grok Build's,
 //! and so are the default pad widths. Both Apache-2.0; see `docs/ui-skins.md`.
 //!
 //! ```text
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn a_theme_that_declares_no_slab_paints_none() {
         // `minimal` gives both background tokens `reset`, which is the house
-        // rule — this UI paints on the terminal's own background. A block that
+        // rule, this UI paints on the terminal's own background. A block that
         // asks for a tint under such a theme gets no slab, and therefore no
         // padding carrying one out to the edge.
         let _theme = crate::tui::theme::pin(crate::tui::theme::minimal());
@@ -395,7 +395,7 @@ mod tests {
             animate: true,
         });
         // Without truecolor and a known background there is nothing to
-        // interpolate, so the two are identical — the 16-color path.
+        // interpolate, so the two are identical, the 16-color path.
         let still = decorate(&style, vec![row("x")], 12, 0, false);
         let moving = decorate(&style, vec![row("x")], 12, 3, true);
         assert_eq!(still.len(), moving.len());

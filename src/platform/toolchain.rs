@@ -20,7 +20,7 @@ const PROBE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(20);
 /// into it. The one that bites is `ETXTBSY`: a file written and made
 /// executable a moment ago cannot be `exec`ed while any process still holds a
 /// write descriptor to it, and a *concurrent* `fork` elsewhere in the process
-/// briefly inherits one — the child holds the copy until its own `exec`
+/// briefly inherits one, the child holds the copy until its own `exec`
 /// completes. Rust opens with `O_CLOEXEC`, so the window is short, but it is
 /// not zero and it is entered whenever something else spawns at the wrong
 /// microsecond.
@@ -114,7 +114,7 @@ pub fn find_cargo() -> Option<PathBuf> {
 /// `PATH` with the directory of the chosen `cargo` prepended, and
 /// `~/.cargo/bin` available when that is the working toolchain. When a
 /// non-rustup cargo wins (Termux `pkg install rust`), `~/.cargo/bin` is
-/// *not* prepended — a broken rustup shim there must not shadow `rustc`.
+/// *not* prepended, a broken rustup shim there must not shadow `rustc`.
 pub fn augmented_path() -> std::ffi::OsString {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let mut paths: Vec<PathBuf> = std::env::split_paths(&current).collect();

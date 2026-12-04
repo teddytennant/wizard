@@ -1076,7 +1076,7 @@ mod tests {
     /// `Voice:` block and three wording changes that the installer's copy never
     /// got, so somebody who ran `curl | bash` had a documenter that wrote
     /// differently from the one a contributor got, with no way to tell and
-    /// nothing failing. Prompts drift quietly like that — there is no compile
+    /// nothing failing. Prompts drift quietly like that, there is no compile
     /// error for a subagent that is a paragraph out of date.
     #[test]
     fn install_sh_ships_the_same_subagents_as_the_loadout() {
