@@ -254,8 +254,8 @@ impl Triggers {
         if !trigger.enabled {
             return Ok(());
         }
-        let (cron, once) = match (&trigger.cron_expression, trigger.run_once_at) {
-            (Some(cron), _) => (cron.clone(), false),
+        let (cron, once, expires_at) = match (&trigger.cron_expression, trigger.run_once_at) {
+            (Some(cron), _) => (cron.clone(), false, None),
             (None, Some(at)) => {
                 use chrono::{Datelike, Timelike};
                 let local = at.with_timezone(&Local);
@@ -268,6 +268,8 @@ impl Triggers {
                         local.month()
                     ),
                     true,
+                    // The cron is yearly: a minute the scheduler missed must not wait a year.
+                    Some(at + chrono::Duration::minutes(2)),
                 )
             }
             (None, None) => return Ok(()),
@@ -281,7 +283,7 @@ impl Triggers {
             max_hours: trigger.max_hours,
             enabled: true,
             once,
-            expires_at: None,
+            expires_at,
         };
         schedule::add_entry(&self.schedule, entry).map_err(|e| ApiError::new(400, format!("{e:#}")))
     }
