@@ -7,7 +7,7 @@
 //! next prompt starts a fresh host that the same cleanup kills again. The
 //! transcript never says why, because the tool call that did it never returns.
 //!
-//! [`refusal`] reads a command before it runs and refuses one that would
+//! `refusal` reads a command before it runs and refuses one that would
 //! signal this process or any of its parents. It is a check on the text of the
 //! command, so it covers what a model writes (`kill PID`, `kill 0`, `pkill -f
 //! PATTERN`, `killall NAME`, `pgrep ... | xargs kill`,
@@ -19,6 +19,7 @@
 //! way: a `pkill zeron` that takes down the GUI's engine ends the session as
 //! surely as one that names Wizard.
 
+use crate::platform::text::clip;
 use std::path::Path;
 
 /// A process a command must not signal: the host, or one of its parents.
@@ -54,12 +55,12 @@ fn message(reason: &str, chain: &[Process]) -> String {
         "Refused, and not run: this command would signal the Wizard process running you. \
          It targets {reason}. You are pid {} (`{}`)",
         host.pid,
-        clip(&host.cmdline, 80),
+        clip(&host.cmdline, 80, "..."),
     );
     let parents: Vec<String> = chain[1..]
         .iter()
         .take(4)
-        .map(|p| format!("{} (`{}`)", p.pid, clip(&p.cmdline, 60)))
+        .map(|p| format!("{} (`{}`)", p.pid, clip(&p.cmdline, 60, "...")))
         .collect();
     if !parents.is_empty() {
         text.push_str(&format!(", started by {}", parents.join(", ")));
@@ -74,14 +75,6 @@ fn message(reason: &str, chain: &[Process]) -> String {
         host.pid
     ));
     text
-}
-
-fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(max).collect();
-    format!("{head}...")
 }
 
 /// What one command in the line aims at.
@@ -140,7 +133,7 @@ fn hit(targets: &[Target], chain: &[Process]) -> Option<String> {
             .map(|p| {
                 format!(
                     "`{text}`, which matches `{}` (pid {})",
-                    clip(&p.cmdline, 60),
+                    clip(&p.cmdline, 60, "..."),
                     p.pid
                 )
             }),

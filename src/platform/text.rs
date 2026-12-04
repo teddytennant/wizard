@@ -7,8 +7,29 @@
 //! defanging a fetched page. Core holds the one audited answer and both ask
 //! core; what is invisible is a property of Unicode.
 //!
-//! [`panic_message`] and [`hex_lower`] live here too: two small text helpers
-//! that three modules each carried a copy of.
+//! [`panic_message`], [`hex_lower`], [`clip`] and [`fit`] live here too: small text helpers
+//! that several modules each carried a copy of.
+
+/// The first `max` characters of `text` followed by `ending`, or `text` as it is when it
+/// has no more than `max`.
+pub(crate) fn clip(text: &str, max: usize, ending: &str) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str(ending);
+    out
+}
+
+/// `text` in at most `max` characters, the last one an ellipsis when something was cut.
+pub(crate) fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
 
 /// Whether a conforming renderer is entitled to draw `ch` as nothing at all.
 ///
@@ -163,6 +184,21 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{clip, fit};
+
+    #[test]
+    fn clip_cuts_by_characters_and_marks_the_cut() {
+        assert_eq!(clip("short", 10, "…"), "short");
+        assert_eq!(clip("exactly ten", 11, "…"), "exactly ten");
+        assert_eq!(clip("héllo wörld", 5, "..."), "héllo...");
+    }
+
+    #[test]
+    fn fit_never_exceeds_its_budget() {
+        assert_eq!(fit("short", 10), "short");
+        assert_eq!(fit("héllo wörld", 5), "héll…");
+    }
+
     use super::*;
 
     #[test]

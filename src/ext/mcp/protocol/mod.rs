@@ -32,6 +32,7 @@ pub mod plugin;
 mod resources;
 pub mod serve;
 
+use crate::platform::text::clip;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -540,7 +541,7 @@ impl McpConnection {
             let body = response.text().await.unwrap_or_default();
             bail!(
                 "MCP server '{name}' returned HTTP {status}: {}",
-                truncate(&body, 500)
+                clip(&body, 500, "…")
             );
         }
         let content_type = response
@@ -692,7 +693,7 @@ async fn read_stdio_response(io: &mut StdioIo, id: u64, name: &str) -> Result<Va
                 warn!(
                     server = %name,
                     "ignoring non-JSON line on MCP server stdout: {}",
-                    truncate(trimmed, 200)
+                    clip(trimmed, 200, "…")
                 );
                 continue;
             }
@@ -1054,16 +1055,6 @@ fn block_image(data: Option<&Value>) -> Result<Image> {
         .decode(data.trim())
         .context("payload is not valid base64")?;
     Ok(Image::from_bytes(&bytes)?)
-}
-
-/// Cap `s` at `max` characters for error messages and logs.
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let cut: String = s.chars().take(max).collect();
-        format!("{cut}…")
-    }
 }
 
 fn json_type_name(value: &Value) -> &'static str {
@@ -2028,9 +2019,9 @@ done"#;
 
     #[test]
     fn truncate_caps_long_strings() {
-        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(clip("short", 10, "…"), "short");
         let long = "x".repeat(20);
-        let cut = truncate(&long, 10);
+        let cut = clip(&long, 10, "…");
         assert!(cut.starts_with("xxxxxxxxxx") && cut.ends_with('…'));
     }
 }

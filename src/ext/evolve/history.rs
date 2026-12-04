@@ -9,10 +9,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{EvolveOutcome, EvolveTier, truncate};
+use super::{EvolveOutcome, EvolveTier};
 use crate::config::Config;
 use crate::ext::mcp::McpConfig;
 use crate::platform::exe_swap;
+use crate::platform::text::clip;
 use crate::tools::scripted::ScriptManifest;
 
 /// `wizard evolve` subcommands. Self-contained: they read
@@ -107,7 +108,7 @@ impl DeepFailureEvent {
             stage: stage.to_string(),
             build_ok,
             tests_ok,
-            detail: truncate(detail, MAX_FAILURE_CHARS),
+            detail: clip(detail, MAX_FAILURE_CHARS, "…"),
             diff: diff.map(str::to_string),
         }
     }
@@ -216,7 +217,7 @@ fn list_events(path: &Path) -> Result<i32> {
             i + 1,
             event.timestamp.format("%Y-%m-%d %H:%M"),
             outcome_label(&event.outcome),
-            truncate(&event.description, 70).replace('\n', " ")
+            clip(&event.description, 70, "…").replace('\n', " ")
         );
     }
     Ok(0)
