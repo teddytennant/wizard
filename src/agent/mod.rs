@@ -2453,7 +2453,7 @@ pub async fn build_headless_agent(
     project_root: &Path,
     resume: bool,
 ) -> Result<Agent> {
-    build_headless_agent_inner(config, project_root, resume, None, None).await
+    build_headless_agent_inner(config, project_root, resume, None, None, true).await
 }
 
 /// [`build_headless_agent`] on a session the caller chose (ACP, the gateway,
@@ -2466,7 +2466,29 @@ pub async fn build_headless_agent_for_session(
     session: Session,
     mcp: Option<&McpManager>,
 ) -> Result<Agent> {
-    build_headless_agent_inner(config, project_root, false, Some(session), mcp).await
+    build_headless_agent_inner(config, project_root, false, Some(session), mcp, true).await
+}
+
+/// [`build_headless_agent_for_session`] for a surface with its own
+/// `/provider`. With `must_answer` off, a provider that fails its health
+/// check still gets its agent: the first turn reports what is wrong, and the
+/// session is there to switch providers from.
+pub async fn build_agent_for_session(
+    config: &Config,
+    project_root: &Path,
+    session: Session,
+    mcp: &McpManager,
+    must_answer: bool,
+) -> Result<Agent> {
+    build_headless_agent_inner(
+        config,
+        project_root,
+        false,
+        Some(session),
+        Some(mcp),
+        must_answer,
+    )
+    .await
 }
 
 /// The agent's whole tool set: native, scripted (`~/.wizard/tools`), the MCP
@@ -2688,12 +2710,20 @@ async fn build_headless_agent_inner(
     resume: bool,
     session: Option<Session>,
     mcp: Option<&McpManager>,
+    must_answer: bool,
 ) -> Result<Agent> {
     use crate::platform::logging::timing::{Kind, scope};
     let mut boot = scope(Kind::Startup, "health");
     let active = config.active();
     let model = active.model.clone();
-    let client = ready_client(&active).await?;
+    let client = match ready_client(&active).await {
+        Ok(client) => client,
+        Err(err) if !must_answer => {
+            tracing::warn!("starting on a provider that is not answering: {err:#}");
+            active.build()?
+        }
+        Err(err) => return Err(err),
+    };
 
     boot.advance(Kind::Startup, "probe");
     let native_tools = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
