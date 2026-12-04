@@ -44,6 +44,9 @@ struct ScriptedProvider {
     /// error before the scripted responses resume.
     fail: Mutex<u32>,
     fixed_tools: bool,
+    /// What `small_model` names, and a model whose requests are refused.
+    small: Option<String>,
+    refuse: Option<String>,
 }
 
 impl ScriptedProvider {
@@ -54,6 +57,8 @@ impl ScriptedProvider {
             context_window: None,
             fail: Mutex::new(0),
             fixed_tools: false,
+            small: None,
+            refuse: None,
         })
     }
 
@@ -64,6 +69,8 @@ impl ScriptedProvider {
             context_window: Some(window),
             fail: Mutex::new(0),
             fixed_tools: false,
+            small: None,
+            refuse: None,
         })
     }
 
@@ -89,7 +96,15 @@ impl LlmProvider for ScriptedProvider {
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
+        let refused = self.refuse.as_ref() == Some(&request.model);
         self.requests.lock().unwrap().push(request);
+        if refused {
+            return Err(crate::llm::http_error_with_retry_after(
+                404,
+                "no such model",
+                None,
+            ));
+        }
         {
             let mut fail = self.fail.lock().unwrap();
             if *fail > 0 {
@@ -114,6 +129,10 @@ impl LlmProvider for ScriptedProvider {
 
     fn fixed_tools(&self) -> bool {
         self.fixed_tools
+    }
+
+    fn small_model(&self, _model: &str) -> Option<String> {
+        self.small.clone()
     }
 
     fn label(&self) -> String {
@@ -2475,6 +2494,56 @@ async fn a_provider_with_fixed_tools_is_offered_them_up_front() {
     assert!(names.contains(&"browser_click".to_string()), "{names:?}");
     assert!(!names.contains(&"tool_search".to_string()), "{names:?}");
     assert!(!agent.dispatcher.registry().is_deferred("browser_click"));
+}
+
+/// The reviewer reads files and reruns checks, so it runs on the provider's
+/// small model unless the config names one, and on the run's own model when
+/// the small one is refused.
+#[tokio::test]
+async fn the_completion_review_runs_on_the_small_model() {
+    let review = |provider: ScriptedProvider, configured: Option<String>| async move {
+        let provider = Arc::new(provider);
+        let tmp = TempDir::new();
+        let mut agent = test_agent_with(
+            &tmp,
+            Arc::clone(&provider),
+            Vec::new(),
+            ToolRegistry::with_native_tools(),
+        );
+        agent.config.review_model = configured;
+        let verdict = agent
+            .review_completion(critic::Claim::Finished("write a.txt"), None)
+            .await
+            .expect("the review runs");
+        assert_eq!(verdict, critic::ReviewVerdict::Pass);
+        let models: Vec<String> = provider
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.model.clone())
+            .collect();
+        models
+    };
+    let pass = || vec![final_chunk("PASS\na.txt is there")];
+    let small = |refuse: Option<&str>| ScriptedProvider {
+        small: Some("small".to_string()),
+        refuse: refuse.map(str::to_string),
+        ..Arc::into_inner(ScriptedProvider::new(vec![pass()])).expect("one owner")
+    };
+
+    let main = Config::default().active().model;
+    assert_eq!(review(small(None), None).await, ["small"]);
+    assert_eq!(
+        review(small(None), Some("chosen".to_string())).await,
+        ["chosen"]
+    );
+    assert_eq!(
+        review(small(Some("small")), None).await,
+        ["small".to_string(), main.clone()]
+    );
+    let plain = Arc::into_inner(ScriptedProvider::new(vec![pass()])).expect("one owner");
+    assert_eq!(review(plain, None).await, [main]);
 }
 
 #[tokio::test]

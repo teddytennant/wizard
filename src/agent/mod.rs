@@ -113,6 +113,8 @@ pub struct ForkContext {
 pub struct CritiqueContext {
     client: Arc<dyn LlmProvider>,
     model: String,
+    /// What the completion review runs on (see `Config::review_model`).
+    review_model: String,
     registry: ToolRegistry,
     hooks: Arc<HookEngine>,
     ctx: ToolContext,
@@ -129,7 +131,7 @@ impl CritiqueContext {
     pub async fn critique(&self, claim: critic::Claim<'_>) -> Result<critic::GoalVerdict> {
         let (config, task) = critic::critic_run(claim, &self.ctx.cwd);
         let output = self
-            .run(config, task, subagent::RunScope::Inspect, None)
+            .run(&self.model, config, task, subagent::RunScope::Inspect, None)
             .await?;
         Ok(critic::parse_verdict(&output).unwrap_or_else(|| {
             critic::GoalVerdict::NotAchieved(
@@ -159,9 +161,40 @@ impl CritiqueContext {
         let budget = budget.map_or(critic::REVIEW_MAX_TIME, |left| {
             left.min(critic::REVIEW_MAX_TIME)
         });
-        let output = self
-            .run(config, task, subagent::RunScope::Inspect, Some(budget))
-            .await?;
+        let scope = subagent::RunScope::Inspect;
+        let reviewed = self
+            .run(
+                &self.review_model,
+                config.clone(),
+                task.clone(),
+                scope,
+                Some(budget),
+            )
+            .await;
+        // A small model the account does not offer is no reason to leave the
+        // claim unchecked. Only a refusal counts: a review that ran out of
+        // time on the small model would run out of it on this one too.
+        let refused = |err: &anyhow::Error| {
+            err.chain()
+                .filter_map(|cause| cause.downcast_ref::<crate::llm::ProviderError>())
+                .any(|error| {
+                    error
+                        .status
+                        .is_some_and(|status| (400..500).contains(&status))
+                })
+        };
+        let output = match reviewed {
+            Err(err) if self.review_model != self.model && refused(&err) => {
+                tracing::warn!(
+                    "review on {} failed ({err:#}); using {}",
+                    self.review_model,
+                    self.model
+                );
+                self.run(&self.model, config, task, scope, Some(budget))
+                    .await?
+            }
+            other => other?,
+        };
         Ok(critic::parse_review(&output).unwrap_or(critic::ReviewVerdict::Unclear))
     }
 
@@ -173,6 +206,7 @@ impl CritiqueContext {
     /// default.
     async fn run(
         &self,
+        model: &str,
         config: subagent::SubagentConfig,
         task: String,
         scope: subagent::RunScope,
@@ -180,7 +214,7 @@ impl CritiqueContext {
     ) -> Result<String> {
         let default = subagent::DEFAULT_DEADLINE;
         let options = subagent::SpawnOptions {
-            model: Some(self.model.clone()),
+            model: Some(model.to_string()),
             scope,
             cancel: self.cancel.clone(),
             breaker: self.breaker.clone(),
@@ -1806,8 +1840,11 @@ impl Agent {
         let mut ctx = self.ctx.clone();
         ctx.events = events;
         let registry = self.dispatcher.registry();
+        let review_model = self.config.review_model.clone();
+        let review_model = review_model.or_else(|| self.client.small_model(&self.model));
         CritiqueContext {
             client: Arc::clone(&self.client),
+            review_model: review_model.unwrap_or_else(|| self.model.clone()),
             model: self.model.clone(),
             record: critic::run_record(self.history(), |name| {
                 registry.get(name).map(|tool| tool.access())

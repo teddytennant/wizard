@@ -48,7 +48,7 @@
 use crate::agent::DoneReason;
 use crate::agent::subagent::SubagentConfig;
 use crate::config::StepBudget;
-use crate::llm::{ChatMessage, Role, ToolResultBlock};
+use crate::llm::{ChatMessage, Role, ToolCall, ToolResultBlock};
 use crate::tools::ToolAccess;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -931,22 +931,17 @@ pub fn plan_review(
 /// passing last command vouches for too little of what the run did.
 pub const REVIEW_LONG_EFFECTS: u64 = 40;
 
-/// Whether the run's last effect was a check that passed: a command run in
-/// the foreground that succeeded and sent no output into a file.
+/// Whether the run's last effect was a check that passed: a command that
+/// succeeded and changed nothing, run in the foreground or in the background
+/// with a `task_output` that saw it exit 0.
 ///
 /// The claim of done then sits right after its own evidence, which is what a
 /// reviewer would read and run again. A write after the check, a check that
-/// failed, a command still running in the background, or a run that never
-/// checked at all leaves something to catch, so those are still reviewed. A
-/// command that writes without a redirect (`sed -i`, a script) passes for a
-/// check here; a short run is the only kind this lets through.
+/// failed or was never waited for, or a run that never checked at all leaves
+/// something to catch, so those are still reviewed. What counts as changing
+/// nothing is read off the command line (see [`writes_files`]).
 pub fn ends_checked(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolAccess>) -> bool {
-    let results: HashMap<&str, &ToolResultBlock> = history
-        .iter()
-        .flat_map(ChatMessage::tool_results)
-        .map(|result| (result.tool_use_id.as_str(), result))
-        .collect();
-    let last = history
+    let calls: Vec<&ToolCall> = history
         .iter()
         .flat_map(ChatMessage::tool_calls)
         .filter(|call| {
@@ -955,31 +950,86 @@ pub fn ends_checked(history: &[ChatMessage], access: impl Fn(&str) -> Option<Too
                 Some(ToolAccess::Edit | ToolAccess::Execute)
             )
         })
-        .last();
-    let Some(call) = last else {
+        .collect();
+    let Some(call) = calls.last() else {
         return false;
     };
     let args = &call.function.arguments;
-    let passed = results
-        .get(call.id.as_str())
-        .is_some_and(|result| result.is_error != Some(true));
-    let command = args.get("command").and_then(Value::as_str);
-    let background = args.get("run_in_background").and_then(Value::as_bool) == Some(true);
-    access(&call.function.name) == Some(ToolAccess::Execute)
-        && passed
-        && !background
-        && command.is_some_and(|command| !writes_a_file(command))
+    let Some(command) = args.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if access(&call.function.name) != Some(ToolAccess::Execute) || writes_files(command) {
+        return false;
+    }
+    let results: Vec<&ToolResultBlock> =
+        history.iter().flat_map(ChatMessage::tool_results).collect();
+    let Some(at) = results
+        .iter()
+        .position(|result| result.tool_use_id == call.id)
+    else {
+        return false;
+    };
+    if results[at].is_error == Some(true) {
+        return false;
+    }
+    if args.get("run_in_background").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    let finished = format!("[exit 0]: {command}");
+    results[at + 1..].iter().any(|result| {
+        result.content.starts_with("Background task #") && result.content.contains(&finished)
+    })
 }
 
-/// Whether `command` sends output into a file: a `>` or `>>` aimed at
-/// anything but another descriptor or `/dev/null`, or a `tee`.
-fn writes_a_file(command: &str) -> bool {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    words.contains(&"tee")
-        || command.match_indices('>').any(|(at, _)| {
-            let target = command[at..].trim_start_matches('>').trim_start();
-            !(target.starts_with('&') || target.starts_with("/dev/null"))
-        })
+/// Programs that change files.
+const WRITERS: [&str; 16] = [
+    "cp", "mv", "rm", "mkdir", "touch", "ln", "tee", "install", "patch", "truncate", "dd", "chmod",
+    "chown", "rsync", "tar", "unzip",
+];
+
+/// Interpreters. Code run through one, inline or from a file, can change
+/// anything, and editing through a script is how a model writes when it is
+/// not using the edit tools.
+const INTERPRETERS: [&str; 11] = [
+    "python", "python3", "node", "ruby", "perl", "bash", "sh", "zsh", "deno", "bun", "lua",
+];
+
+/// `git` subcommands that change the working tree.
+const GIT_WRITES: [&str; 10] = [
+    "apply", "checkout", "commit", "merge", "rebase", "reset", "restore", "stash", "mv", "rm",
+];
+
+/// Whether `command` can change files: output sent into a file, an in-place
+/// edit, a program from [`WRITERS`], code through one of the
+/// [`INTERPRETERS`], or a `git` subcommand that rewrites the tree. A program
+/// run by its path (`./check.sh`) is taken as a check, since that is how an
+/// acceptance check is usually given. A command read wrongly as a write only
+/// costs a review.
+fn writes_files(command: &str) -> bool {
+    let redirects = command.match_indices('>').any(|(at, _)| {
+        let target = command[at..].trim_start_matches('>').trim_start();
+        !(target.starts_with('&') || target.starts_with("/dev/null"))
+    });
+    redirects
+        || command
+            .split(['\n', ';', '|', '&', '(', ')'])
+            .any(|segment| segment_writes(segment.split_whitespace()))
+}
+
+/// [`writes_files`] for one simple command, as its words.
+fn segment_writes<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+    let mut words = words.skip_while(|word| word.contains('=') || *word == "env");
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let rest: Vec<&str> = words.collect();
+    match program {
+        "sed" | "perl" => rest
+            .iter()
+            .any(|arg| arg.starts_with("-i") || arg.starts_with("-pi") || *arg == "--in-place"),
+        "git" => rest.first().is_some_and(|sub| GIT_WRITES.contains(sub)),
+        _ => WRITERS.contains(&program) || INTERPRETERS.contains(&program),
+    }
 }
 
 /// How an answer says it did not check its own work, lowercased.
@@ -1598,6 +1648,20 @@ mod tests {
             (read, false)
         ]));
         assert!(ends_on(&[(run("make check >/dev/null"), false)]));
+        assert!(ends_on(&[(
+            run("export X=1; ~/bin/slot.sh cargo test && git diff --stat"),
+            false
+        )]));
+        for writes in [
+            "sed -i s/a/b/ src/lib.rs && cargo test",
+            "cargo fmt; python3 - <<'EOF'\nopen('a','w').write('b')\nEOF",
+            "bash fix.sh",
+            "cp a b && ./check.sh",
+            "git checkout -- src && cargo test",
+            "FOO=1 perl -pi -e s/a/b/ x",
+        ] {
+            assert!(!ends_on(&[(run(writes), false)]), "{writes}");
+        }
 
         assert!(!ends_on(&[]), "never checked");
         assert!(!ends_on(&[(run("./check.sh"), true)]), "the check failed");
@@ -1618,7 +1682,21 @@ mod tests {
             "execute",
             json!({"command": "./check.sh", "run_in_background": true}),
         );
-        assert!(!ends_on(&[(background, false)]), "still running");
+        assert!(!ends_on(&[(background.clone(), false)]), "never waited for");
+        let waited = |status: &str| {
+            let output = ToolCall::new("task_output", json!({"id": 1}));
+            let mut history = vec![
+                ChatMessage::assistant_turn("", vec![], vec![background.clone()]),
+                answered(&background, "Background task #1 started: ./check.sh", false),
+                ChatMessage::assistant_turn("", vec![], vec![output.clone()]),
+            ];
+            let text = format!("Background task #1 [{status}]: ./check.sh\nCHECK-OK");
+            history.push(answered(&output, &text, false));
+            ends_checked(&history, access)
+        };
+        assert!(waited("exit 0"), "a background check seen passing");
+        assert!(!waited("exit 1"));
+        assert!(!waited("running"));
     }
 
     #[test]

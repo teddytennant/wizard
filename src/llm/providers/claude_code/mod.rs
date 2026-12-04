@@ -294,6 +294,11 @@ impl LlmProvider for ClaudeCodeProvider {
             .context("Claude Code took too long to list its models")?
     }
 
+    /// Claude Code's own alias for the newest Haiku.
+    fn small_model(&self, model: &str) -> Option<String> {
+        (!model.contains("haiku")).then(|| "haiku".to_string())
+    }
+
     /// The tools go to `claude` when its process starts, and it keeps them.
     fn fixed_tools(&self) -> bool {
         true
