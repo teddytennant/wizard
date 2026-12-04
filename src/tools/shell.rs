@@ -1357,11 +1357,9 @@ mod tests {
         assert!(!out.is_error);
         assert!(out.content.len() > 4_000, "{}", out.content.len());
         assert!(out.content.len() <= EXECUTE_CAP, "{}", out.content.len());
-        assert!(
-            out.content.ends_with("1200 matched line"),
-            "{}",
-            out.content
-        );
+        // Another test may have a spill sink installed, which puts the notice
+        // after the tail; either way the tail is kept.
+        assert!(out.content.contains("1200 matched line"), "{}", out.content);
     }
 
     /// The bug this fixes, in the shape it was found in: an `apt-get install`
