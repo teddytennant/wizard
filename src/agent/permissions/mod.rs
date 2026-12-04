@@ -156,6 +156,11 @@ impl Policy {
             && self.mode == PermissionMode::Default
     }
 
+    /// Claude Code's `default` is in force: edits and commands ask first.
+    pub fn asks_first(&self) -> bool {
+        self.claude_defaults && self.mode == PermissionMode::Default
+    }
+
     /// Decide one call. `access` is the tool's own claim about what it
     /// touches ([`ToolAccess`]).
     pub fn check(&self, tool: &str, access: ToolAccess, args: &Value) -> Decision {
@@ -352,7 +357,7 @@ impl Policy {
     /// Rules grouped for `/permissions`.
     pub fn summary(&self) -> String {
         let mut out = format!("mode: {}\n", self.mode);
-        if self.claude_defaults && self.mode == PermissionMode::Default {
+        if self.asks_first() {
             out.push_str("asks before file edits, commands, the web and MCP tools\n");
         }
         if self.mode == PermissionMode::Auto {

@@ -432,10 +432,20 @@ impl Dispatcher {
         // refuses it. A refusal feeds back to the model as an ordinary tool
         // error (not fatal), so the failure breakers cover repeated blocked
         // calls too.
-        let access = self
-            .registry
-            .get(&name)
-            .map_or(ToolAccess::Execute, |tool| tool.access());
+        //
+        // A call the tool already knows cannot work (an edit whose text is not
+        // in the file) changes nothing, so it is checked as a read: nobody is
+        // asked to approve it, and it is answered with that failure below.
+        let tool = self.registry.get(&name);
+        let failure = match &tool {
+            Some(tool) => tool.would_fail(&args, ctx).await,
+            None => None,
+        };
+        let access = match (&failure, &tool) {
+            (Some(_), _) => ToolAccess::ReadOnly,
+            (None, Some(tool)) => tool.access(),
+            (None, None) => ToolAccess::Execute,
+        };
         let pre_context = match self
             .hooks
             .before_tool_cancellable(
@@ -456,18 +466,11 @@ impl Dispatcher {
                 args = next;
                 context
             }
-            Before::Blocked(message) => {
-                let output = ToolOutput::error(message);
-                if !sink.tool_started(&name, &args).await || !sink.tool_denied(&name, &args).await {
-                    return DispatchOutcome::stopped();
-                }
-                // A fault: the call did not happen, so nothing in the machine's
-                // state changed and nothing the model reads in this result is
-                // news about the world. A model that keeps making a call policy
-                // refuses is talking to itself.
-                return self
-                    .bookkeep(&name, &args, output, Grade::Fault, sink)
-                    .await;
+            Before::Blocked(message) => return self.refuse(&name, &args, message, sink).await,
+            Before::Stopped(message) => {
+                let mut outcome = self.refuse(&name, &args, message, sink).await;
+                outcome.done.get_or_insert(DoneReason::Stopped);
+                return outcome;
             }
         };
 
@@ -478,7 +481,8 @@ impl Dispatcher {
         // the parent's store, so `/rewind` undoes delegated work too.
         crate::agent::checkpoint::snapshot_edit_target(&self.registry, &name, &args, ctx);
 
-        let Some((mut output, grade)) = self.execute(&name, args.clone(), ctx, sink).await else {
+        let Some((mut output, grade)) = self.execute(&name, args.clone(), ctx, sink, failure).await
+        else {
             return DispatchOutcome::stopped();
         };
 
@@ -528,6 +532,25 @@ impl Dispatcher {
             }
         }
         outcome
+    }
+
+    /// Answer a call that policy refused, without running it.
+    async fn refuse(
+        &mut self,
+        name: &str,
+        args: &Value,
+        message: String,
+        sink: &Sink,
+    ) -> DispatchOutcome {
+        let output = ToolOutput::error(message);
+        if !sink.tool_started(name, args).await || !sink.tool_denied(name, args).await {
+            return DispatchOutcome::stopped();
+        }
+        // A fault: the call did not happen, so nothing in the machine's
+        // state changed and nothing the model reads in this result is
+        // news about the world. A model that keeps making a call policy
+        // refuses is talking to itself.
+        self.bookkeep(name, args, output, Grade::Fault, sink).await
     }
 
     /// Count this result against earlier identical ones (sovereign turns
@@ -580,6 +603,7 @@ impl Dispatcher {
         args: Value,
         ctx: &ToolContext,
         sink: &Sink,
+        failure: Option<Result<ToolOutput, crate::tools::ToolError>>,
     ) -> Option<(ToolOutput, Grade)> {
         if !sink.tool_started(name, &args).await {
             return None;
@@ -610,7 +634,10 @@ impl Dispatcher {
             (name, args.to_string()).hash(&mut hasher);
             timed.identity(hasher.finish());
         }
-        let result = self.registry.execute(name, args, &ctx).await;
+        let result = match failure {
+            Some(failure) => failure,
+            None => self.registry.execute(name, args, &ctx).await,
+        };
         timed.end(matches!(&result, Ok(output) if !output.is_error));
         Some(match result {
             Ok(output) if output.is_error => (output, Grade::Reported),
@@ -1026,6 +1053,104 @@ mod tests {
             started_and_finished(&mut rx),
             ["start write_file", "finish write_file"]
         );
+    }
+
+    /// A named `default` mode: every edit and command is asked about.
+    fn asks_first() -> crate::agent::permissions::Policy {
+        crate::agent::permissions::Policy {
+            claude_defaults: true,
+            ..Default::default()
+        }
+    }
+
+    /// An edit whose text is not in the file is answered with the tool's own
+    /// error. Asking someone to approve it first was asking them to approve
+    /// nothing.
+    #[tokio::test]
+    async fn an_edit_that_cannot_apply_is_answered_without_asking() {
+        use crate::agent::turn::Sink;
+
+        let dir = std::env::temp_dir().join(format!("wizard-badedit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tools::file::EditFileTool));
+        let hooks = Arc::new(HookEngine::new(Vec::new(), dir.clone(), "test".to_string()));
+        hooks.set_policy(asks_first());
+        let mut dispatcher = Dispatcher::new(
+            registry,
+            Mode::Genie,
+            hooks,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tx, mut rx) = mpsc::channel(64);
+        let call = call_with(
+            "edit_file",
+            json!({ "path": "main.rs", "old_string": "not in the file", "new_string": "x" }),
+        );
+        let ctx = ToolContext::new(dir.clone());
+        let sink = Sink::Turn(tx);
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            dispatcher.dispatch(&call, &ctx, &sink),
+        )
+        .await
+        .expect("the call waited on a prompt nobody should have seen");
+        let output = outcome.output.expect("an answer");
+        assert!(output.is_error);
+        assert!(
+            output.content.starts_with("old_string not found"),
+            "{}",
+            output.content
+        );
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(event, AgentEvent::PermissionRequest { .. }),
+                "asked about an edit that cannot apply"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A no with nothing typed refuses the call and ends the turn.
+    #[tokio::test]
+    async fn a_bare_no_at_the_prompt_ends_the_turn() {
+        use crate::agent::turn::Sink;
+        use crate::agent::{DoneReason, PermissionAnswer};
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "execute",
+            access: ToolAccess::Execute,
+            fails: false,
+        }));
+        let hooks = Arc::new(HookEngine::new(
+            Vec::new(),
+            dir_for_hooks(),
+            "test".to_string(),
+        ));
+        hooks.set_policy(asks_first());
+        let mut dispatcher = Dispatcher::new(
+            registry,
+            Mode::Genie,
+            hooks,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (tx, mut rx) = mpsc::channel(64);
+        let surface = tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if let AgentEvent::PermissionRequest { gate, .. } = event {
+                    gate.answer(PermissionAnswer::Deny { feedback: None });
+                }
+            }
+        });
+        let call = call_with("execute", json!({ "command": "touch x" }));
+        let outcome = dispatcher
+            .dispatch(&call, &ToolContext::new(dir_for_hooks()), &Sink::Turn(tx))
+            .await;
+        surface.abort();
+        assert_eq!(outcome.done, Some(DoneReason::Stopped));
+        assert!(outcome.output.expect("a refusal").is_error);
     }
 
     fn call_with(name: &str, args: Value) -> ToolCall {

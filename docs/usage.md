@@ -49,11 +49,14 @@ controls and where the borrowed ones come from.
 
 ### Compact view
 
-Compact view is the default. It shows your messages and the model's prose, and folds each turn's
-commands, edits, reads and other tool calls into one line: `▸ ran 3 commands · edited 2 files`.
-Click that line, or Tab to it and press Enter, to open its cards, diffs included. Ctrl-T opens or
-closes every turn. `/view full` or Ctrl-O shows every card; `/view compact` or Ctrl-O again goes
-back. In the full view Ctrl-T opens or closes the last tool card.
+Compact view is the default. It shows your messages, the model's prose, and what was done to the
+machine: each command with the first lines of its output, and each edit as a line diff. Reads,
+searches and other tool calls fold into one line, `▸ read 3 files`. So do a turn's older commands
+and edits once it has more than five: the latest five stay on screen under `▸ ran 48 commands`.
+Click that line, or Tab to it and press Enter, to open every card. Ctrl-T opens or closes every
+turn. A long output or diff shows its start and `… +N lines`; click the card for the rest.
+`/view full` or Ctrl-O shows every card; `/view compact` or Ctrl-O again goes back. In the full
+view Ctrl-T opens or closes the last tool card.
 
 The choice is saved as `[ui] compact`; set `compact = false` to start in the full view. It changes
 the screen only: the model still sees every tool result, and a subagent's pane is always full.

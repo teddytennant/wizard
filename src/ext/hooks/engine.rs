@@ -167,6 +167,9 @@ pub enum Before {
     },
     /// Refuse the call; the string is the tool error the model reads.
     Blocked(String),
+    /// Refuse the call and end the turn: the person said no and nothing
+    /// else, so the next word is theirs.
+    Stopped(String),
 }
 
 /// Runs the configured hooks for lifecycle events. Built once per agent and
@@ -331,6 +334,23 @@ impl HookEngine {
     /// Change only the permission mode (`--permission-mode`, Shift+Tab).
     pub fn set_mode(&self, mode: crate::agent::permissions::PermissionMode) {
         self.policy.write().unwrap().mode = mode;
+    }
+
+    /// Ask before edits and commands, as Claude Code's `default` mode does
+    /// (Shift+Tab's ask stop). Returns what it replaced, for
+    /// [`Self::restore_mode`].
+    pub fn ask_first(&self) -> (crate::agent::permissions::PermissionMode, bool) {
+        let mut policy = self.policy.write().unwrap();
+        let was = (policy.mode, policy.claude_defaults);
+        policy.mode = crate::agent::permissions::PermissionMode::Default;
+        policy.claude_defaults = true;
+        was
+    }
+
+    /// Put back the mode [`Self::ask_first`] replaced.
+    pub fn restore_mode(&self, was: (crate::agent::permissions::PermissionMode, bool)) {
+        let mut policy = self.policy.write().unwrap();
+        (policy.mode, policy.claude_defaults) = was;
     }
 
     pub(crate) fn session_id(&self) -> String {
@@ -578,7 +598,10 @@ impl HookEngine {
                                 let text =
                                     crate::agent::permissions::rejection(feedback.as_deref());
                                 self.denied(tool, &args, &text, mode, events).await;
-                                Before::Blocked(text)
+                                match feedback {
+                                    Some(_) => Before::Blocked(text),
+                                    None => Before::Stopped(text),
+                                }
                             }
                             PermissionAnswer::Unavailable => {
                                 let text = if policy.claude_defaults {

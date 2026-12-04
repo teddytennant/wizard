@@ -16,18 +16,20 @@ case "$1 $2" in
 *)
     printf '%s\n' "$@" >"$here/args"
     env >"$here/env"
-    mcp=
+    mcp= control=
     while [ $# -gt 0 ]; do
         [ "$1" = --system-prompt-file ] && cp "$2" "$here/system"
         [ "$1" = --mcp-config ] && mcp=$2
+        [ "$1" = --setting-sources ] && control=1
         shift
     done
-    if [ -e "$here/usage" ]; then
-        # Control requests: answered with the input still open, as claude does.
+    if [ -n "$control" ] && [ -z "$mcp" ]; then
+        # Control requests: answered with the input still open, as claude
+        # does, from `usage` when there is one.
         IFS= read -r init
         IFS= read -r ask
         printf '%s\n%s\n' "$init" "$ask" >"$here/stdin"
-        cat "$here/usage"
+        [ -e "$here/usage" ] && cat "$here/usage"
         exit
     fi
     if [ -z "$mcp" ]; then
@@ -35,20 +37,24 @@ case "$1 $2" in
         cat "$here/events"
         exit
     fi
-    # A session: stay up, answer each line. The first reply calls a tool
-    # through the bridge the config names and waits for its result.
+    # A session: stay up, answer each line. The first reply (every reply,
+    # with call-every) calls a tool through the bridge the config names and
+    # waits for its result.
     url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$mcp")
     auth=$(sed 's/.*"Authorization":"\([^"]*\)".*/\1/' "$mcp")
     echo started >>"$here/starts"
+    echo $$ >>"$here/pids"
     first=1
     while IFS= read -r line; do
         printf '%s\n' "$line" >>"$here/stdin"
-        if [ -n "$first" ]; then
+        if [ -n "$first" ] || [ -e "$here/call-every" ]; then
             first=
             cat "$here/call-events"
             curl -s -X POST -H "Authorization: $auth" -d "$(cat "$here/call")" "$url" >"$here/tool-result"
         fi
         cat "$here/events"
     done
+    # With linger, outlive the end of input the way a slow claude can.
+    [ -e "$here/linger" ] && exec sleep 30
     ;;
 esac

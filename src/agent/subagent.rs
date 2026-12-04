@@ -3473,7 +3473,7 @@ mod tests {
             .find(|message| {
                 message
                     .text()
-                    .starts_with(crate::agent::COMPACT_SUMMARY_HEADING)
+                    .contains(crate::agent::COMPACT_SUMMARY_HEADING)
             })
             .expect("the summary replaced the span");
         assert!(note.text().contains("a terse progress note"));

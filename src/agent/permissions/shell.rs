@@ -1461,6 +1461,56 @@ fn finish(scan: &mut Scan, redirect: &mut Option<char>, out: &mut Vec<Word>) -> 
     Some(())
 }
 
+/// True when one subcommand throws work away with no way back: a recursive
+/// or forced `rm`, `git reset --hard`, a forced `git clean` or `git push`,
+/// `find -delete`, and the disk tools. `sudo` and `xargs` in front are looked
+/// past. This reads the text, so it is a seat belt and not a sandbox: a
+/// script that deletes is not seen.
+pub fn is_destructive(cmd: &str) -> bool {
+    let stripped = strip_prefixes(cmd);
+    let mut words: Vec<&str> = stripped.split_whitespace().collect();
+    while matches!(words.first(), Some(&"sudo" | &"xargs")) {
+        words.remove(0);
+        while words.first().is_some_and(|word| word.starts_with('-')) {
+            words.remove(0);
+        }
+    }
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    // `-rf` carries `r` and `f`; `--force` is itself.
+    let flag = |short: char, long: &str| {
+        rest.iter().any(|word| match word.strip_prefix("--") {
+            Some(name) => name == long || name.starts_with(&format!("{long}-")),
+            None => word.starts_with('-') && word.contains(short),
+        })
+    };
+    match *program {
+        "rm" => flag('r', "recursive") || flag('R', "recursive") || flag('f', "force"),
+        "git" => match git_subcommand(rest.iter().copied()) {
+            Some("reset") => rest.contains(&"--hard"),
+            Some("clean" | "push") => flag('f', "force"),
+            _ => false,
+        },
+        "find" => rest.contains(&"-delete"),
+        "dd" | "shred" | "wipefs" => true,
+        other => other.starts_with("mkfs"),
+    }
+}
+
+/// The subcommand in the words after `git`. `-C` and `-c` take a value,
+/// which is skipped: `git -C dir reset` is a `reset`.
+fn git_subcommand<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        if matches!(word, "-C" | "-c") {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
+}
+
 /// Programs `acceptEdits` runs without asking, because all they do is
 /// create, move, copy or rewrite files inside the project.
 const FILE_COMMANDS: [&str; 7] = ["mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed"];
@@ -1849,6 +1899,43 @@ mod tests {
             "wc -l -- -odd-name",
         ] {
             assert!(is_read_only(yes), "{yes}");
+        }
+    }
+
+    #[test]
+    fn commands_that_throw_work_away_are_destructive() {
+        for yes in [
+            "rm -rf build",
+            "rm -r build",
+            "rm -f a.txt",
+            "rm --recursive --force x",
+            "sudo rm -rf /",
+            "FOO=1 timeout 5 rm -fr x",
+            "xargs -0 rm -rf",
+            "git reset --hard HEAD~1",
+            "git -C sub reset --hard",
+            "git clean -fd",
+            "git push --force-with-lease origin main",
+            "git push -f",
+            "find . -name '*.o' -delete",
+            "dd if=/dev/zero of=disk.img",
+            "mkfs.ext4 /dev/sdb1",
+        ] {
+            assert!(is_destructive(yes), "{yes}");
+        }
+        for no in [
+            "rm a.txt",
+            "rmdir empty",
+            "git reset HEAD a.txt",
+            "git clean -n",
+            "git push origin main",
+            "git commit -m 'rm -rf'",
+            "echo rm -rf build",
+            "cargo build --release",
+            "find . -name '*.o'",
+            "",
+        ] {
+            assert!(!is_destructive(no), "{no}");
         }
     }
 

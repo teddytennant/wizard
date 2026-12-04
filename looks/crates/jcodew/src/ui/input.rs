@@ -203,7 +203,13 @@ pub fn draw_status(buf: &mut Buffer, area: Rect, app: &App) {
 
 pub fn draw_notification(buf: &mut Buffer, area: Rect, app: &App) {
     let mut spans = Vec::new();
-    if let Some((text, _)) = &app.notice {
+    // wizard's permission request has the row, and the keys, until it is answered
+    if let Some(what) = tuikit::ask::what(&app.asks, area.width as usize) {
+        let warn = Style::default().fg(theme::rgb(255, 193, 7));
+        spans.push(Span::styled(what, warn));
+        let keys = Style::default().fg(theme::dim());
+        spans.push(Span::styled(app.asks.keys(), keys));
+    } else if let Some((text, _)) = &app.notice {
         spans.push(Span::styled(
             text.clone(),
             Style::default().fg(theme::accent()),

@@ -315,14 +315,6 @@ pub fn run(command: &str, payload: &str, at: &RunIn, max_rows: usize) -> Vec<Str
         .collect()
 }
 
-/// Set (`Some`) or remove (`None`) `statusLine` in the user's settings file.
-/// A file that is not valid JSON is left alone and the error says so.
-pub fn save(home: &Path, command: Option<&str>) -> Result<(), String> {
-    let line = command.map(|c| serde_json::json!({ "type": "command", "command": c }));
-    crate::claude::usersettings::set_at(home.join(".claude/settings.json"), "statusLine", line)
-        .map(drop)
-}
-
 /// A line with ANSI colour codes as styled spans. Other escape sequences (cursor moves, OSC 8
 /// links) are dropped, so only text and colour get through.
 pub fn ansi_spans(line: &str) -> Vec<Span<'static>> {

@@ -3782,9 +3782,13 @@ fn status_chip_spans(app: &App) -> Vec<Span<'static>> {
         chips.push(vec![Span::styled(label, crate::tui::ui::dim())]);
     }
     let used = app.status.context_tokens;
-    let total = app.config.max_context_tokens as u64;
+    let total = app.context_window();
+    let meter = match total {
+        0 => fmt_tokens(used),
+        total => format!("{} / {}", fmt_tokens(used), fmt_tokens(total)),
+    };
     chips.push(vec![Span::styled(
-        format!("{} / {}", fmt_tokens(used), fmt_tokens(total)),
+        meter,
         theme::style(context_chip_token(used, total)),
     )]);
     if !app.message_queue.is_empty() {
@@ -4160,6 +4164,9 @@ fn draw_info_line(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else if app.plan_mode {
         left.push(sep());
         left.push(Span::styled("plan", theme::style(Token::Warning)));
+    } else if app.asking {
+        left.push(sep());
+        left.push(Span::styled("ask", theme::style(Token::Warning)));
     }
     if app.fusion_active {
         left.push(sep());

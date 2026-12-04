@@ -7,8 +7,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use agent_core::{
-    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
-    SessionInfo, SlashCommand, StopReason, Subagent, Todo, ToolCall,
+    Config, DecideScope, Event, HistoryItem, NoticeLevel, PermissionRequest, Request,
+    RewindPreview, SessionInfo, SlashCommand, StopReason, Subagent, Todo, ToolCall,
 };
 use serde_json::{json, Value};
 
@@ -153,8 +153,6 @@ pub struct Core {
     session_cwds: HashMap<String, String>,
     /// This one only lists the sessions, and opens none.
     lists: bool,
-    /// Put wizard's questions to the frontend instead of answering them here.
-    ask: bool,
     /// Questions waiting on the frontend: our id, then wizard's request id and its options.
     asks: HashMap<String, (Value, Vec<Value>)>,
     /// The user's messages in this session, in order: what a rewind's `turn` counts.
@@ -196,7 +194,6 @@ impl Core {
             subagents: Vec::new(),
             session_cwds: HashMap::new(),
             lists: false,
-            ask: false,
             asks: HashMap::new(),
             prompts: Vec::new(),
             rewind: None,
@@ -231,13 +228,6 @@ impl Core {
             .iter()
             .find(|(_, p)| matches!(p, Pending::Probe))
             .map(|(id, _)| *id)
-    }
-
-    /// Show wizard's `session/request_permission` (a finished plan) to the frontend as
-    /// [`Event::Permission`] and answer with its [`Request::Decide`]. Off, the core answers
-    /// with the first allow option, for frontends that have no prompt to show.
-    pub fn set_asking(&mut self, ask: bool) {
-        self.ask = ask;
     }
 
     /// Ask wizard to answer a `/name` nothing runs as unknown, instead of sending it to the
@@ -455,14 +445,20 @@ impl Core {
             }
             Request::Shutdown => self.out.push(Action::CloseStdin),
             Request::Decide {
-                id, allow, note, ..
+                id,
+                allow,
+                scope,
+                note,
             } => {
                 if let Some((rpc, options)) = self.asks.remove(&id) {
-                    let want = if allow { "allow" } else { "reject" };
-                    let pick = options
-                        .iter()
-                        .find(|o| str_of(o, "kind").starts_with(want))
-                        .map(|o| str_of(o, "optionId").to_string());
+                    let of =
+                        |kind: &str| options.iter().find(|o| str_of(o, "kind").starts_with(kind));
+                    let pick = match (allow, scope) {
+                        (false, _) => of("reject"),
+                        (true, DecideScope::Always) => of("allow_always").or_else(|| of("allow")),
+                        (true, DecideScope::Once) => of("allow_once").or_else(|| of("allow")),
+                    };
+                    let pick = pick.map(|o| str_of(o, "optionId").to_string());
                     self.answer_permission(rpc, pick, &note);
                 }
             }
@@ -678,10 +674,12 @@ impl Core {
         ));
     }
 
-    /// The agent calling us. Only `session/request_permission` is expected (a finished plan);
-    /// everything else is answered "not found" so a turn can never wedge on us.
+    /// The agent calling us. `session/request_permission` (a tool call to approve, a finished
+    /// plan) goes to the frontend as [`Event::Permission`] and is answered by its
+    /// [`Request::Decide`]: a look draws the screen, it does not answer for the person.
+    /// Everything else is answered "not found" so a turn can never wedge on us.
     fn on_server_request(&mut self, method: &str, id: Value, msg: &Value) {
-        if method == "session/request_permission" && self.ask {
+        if method == "session/request_permission" {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let call = params.get("toolCall").cloned().unwrap_or(Value::Null);
             let options = params
@@ -707,6 +705,20 @@ impl Core {
                 }
                 name
             });
+            // What "always" would allow: the rule out of wizard's sentence, `git commit:*` from
+            // "Yes, and don't ask again for git commit:* commands in /proj".
+            let rule = options
+                .iter()
+                .find(|o| str_of(o, "kind") == "allow_always")
+                .map(|o| str_of(o, "name"))
+                .map(
+                    |name| match name.strip_prefix("Yes, and don't ask again for ") {
+                        Some(rule) => rule.split(" commands ").next().unwrap_or(rule),
+                        None => name.strip_prefix("Yes, ").unwrap_or(name),
+                    },
+                )
+                .unwrap_or_default()
+                .to_string();
             self.asks.insert(key.clone(), (id, options));
             self.emit(Event::Permission(PermissionRequest {
                 id: key,
@@ -715,33 +727,13 @@ impl Core {
                 title,
                 input,
                 diff: None,
-                rule: String::new(),
+                rule,
             }));
             return;
         }
-        let reply = if method == "session/request_permission" {
-            // Prefer an allow option; wizard says it never asks.
-            let opt = msg
-                .pointer("/params/options")
-                .and_then(Value::as_array)
-                .and_then(|a| {
-                    a.iter()
-                        .find(|o| str_of(o, "kind").starts_with("allow"))
-                        .or_else(|| a.first())
-                })
-                .map(|o| str_of(o, "optionId").to_string());
-            match opt {
-                Some(o) => {
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "selected", "optionId": o}}})
-                }
-                None => {
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
-                }
-            }
-        } else {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
-        };
-        self.out.push(Action::Send(reply));
+        self.out.push(Action::Send(
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}}),
+        ));
     }
 
     fn on_notification(&mut self, method: &str, msg: &Value) {

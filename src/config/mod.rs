@@ -372,6 +372,10 @@ fn default_compact() -> bool {
     true
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -1360,14 +1364,11 @@ pub struct Config {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_compact: bool,
     /// Treat the provider's context window as no larger than this many
-    /// tokens (`0` uses the whole window). Compaction triggers at 80% of it,
-    /// so the default compacts at 120k tokens whatever the model claims to
-    /// hold.
-    ///
-    /// A fraction of the window is the right rule at 32k and the wrong one at
-    /// 500k, where 80% is 400k tokens and nothing ever reaches it. The cap is
-    /// what keeps the fraction meaningful on a large window without making it
-    /// useless on a small one.
+    /// tokens. Compaction triggers at 80% of it. `0`, the default, uses the
+    /// model's own window as the provider reports it, so the pressure notes
+    /// and compaction move with the model instead of stopping at a number
+    /// picked for a 200k model.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub max_context_tokens: u32,
     /// Fraction of a timed run's wall clock (`--max-hours`, a schedule
     /// entry's `max_hours`) spent before each step's note starts asking for
@@ -1536,7 +1537,7 @@ impl Default for Config {
             auto_compact: true,
             time_wrap_up_at: default_wrap_up_at(),
             time_finish_at: default_finish_at(),
-            max_context_tokens: 150_000,
+            max_context_tokens: 0,
             prune_after_tokens: 0,
             providers: Vec::new(),
             active_provider: None,

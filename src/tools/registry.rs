@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -76,6 +77,8 @@ pub struct Deferral {
     /// Defer MCP tools only and keep every other tool core, whatever is
     /// registered later (the default `safe` profile). `core` is unused then.
     mcp_only: bool,
+    /// Defer nothing for now: see [`Deferral::suspend`].
+    suspended: AtomicBool,
 }
 
 impl Deferral {
@@ -89,6 +92,7 @@ impl Deferral {
                 .collect(),
             catalog: RwLock::new(Vec::new()),
             mcp_only: false,
+            suspended: AtomicBool::new(false),
         }
     }
 
@@ -98,6 +102,16 @@ impl Deferral {
             mcp_only: true,
             ..Self::default()
         }
+    }
+
+    /// While `suspended`, advertise every tool from the start, MCP ones
+    /// included, but `tool_search` and the Claude Code names that are only
+    /// loaded on request. For a provider that fixes a conversation's tools
+    /// when it starts (`claude` holds them for the life of its process):
+    /// loading one there later would cost a new process and the whole
+    /// history sent again.
+    pub fn suspend(&self, suspended: bool) {
+        self.suspended.store(suspended, Ordering::Relaxed);
     }
 
     /// Full specs of the non-core tools as of the last request.
@@ -302,9 +316,16 @@ impl ToolRegistry {
         deferral.is_core(name)
     }
 
+    /// The deferral in force: none while it is suspended.
+    fn active_deferral(&self) -> Option<&Arc<Deferral>> {
+        self.deferral
+            .as_ref()
+            .filter(|deferral| !deferral.suspended.load(Ordering::Relaxed))
+    }
+
     /// True when `name` is registered but deferred and not loaded yet.
     pub fn is_deferred(&self, name: &str) -> bool {
-        self.deferral.as_ref().is_some_and(|deferral| {
+        self.active_deferral().is_some_and(|deferral| {
             self.tools.contains_key(name)
                 && !self.is_core_tool(deferral, name)
                 && !deferral.is_loaded(name)
@@ -315,7 +336,7 @@ impl ToolRegistry {
     /// loaded or not. Stable for the session, so the system prompt that lists
     /// them does not change when one is loaded.
     pub fn deferrable_names(&self) -> Vec<String> {
-        let Some(deferral) = &self.deferral else {
+        let Some(deferral) = self.active_deferral() else {
             return Vec::new();
         };
         self.order
@@ -329,8 +350,20 @@ impl ToolRegistry {
     /// (identical to [`specs`](Self::specs)), otherwise the core tools in
     /// registration order followed by loaded tools in load order.
     pub fn advertised_specs(&self) -> Vec<ToolSpec> {
-        let Some(deferral) = &self.deferral else {
+        if self.deferral.is_none() {
             return self.specs();
+        }
+        let Some(deferral) = self.active_deferral() else {
+            // Suspended: nothing is left to look up, and the Claude Code
+            // names stay out, as they are until loaded anywhere else.
+            return self
+                .order
+                .iter()
+                .filter(|name| name.as_str() != super::tool_search::TOOL_SEARCH_TOOL_NAME)
+                .filter_map(|name| self.tools.get(name))
+                .filter(|tool| !tool.deferred_by_default())
+                .map(|tool| tool.spec())
+                .collect();
         };
         if let Ok(mut catalog) = deferral.catalog.write() {
             *catalog = self
@@ -1018,6 +1051,47 @@ mod tests {
         assert_eq!(out.content, "clicked");
         assert!(!registry.is_deferred("browser_click"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Suspended, a deferral advertises every tool but `tool_search` and
+    /// defers nothing, and picks up where it was when resumed.
+    #[test]
+    fn a_suspended_deferral_advertises_every_tool() {
+        use crate::tools::tool_search::{TOOL_SEARCH_TOOL_NAME, ToolSearchTool};
+        let mut registry = ToolRegistry::with_native_tools();
+        let everything: Vec<String> = registry
+            .specs()
+            .into_iter()
+            .map(|s| s.function.name)
+            .collect();
+        let deferral = Arc::new(Deferral::new(
+            &["read_file", TOOL_SEARCH_TOOL_NAME],
+            Vec::new(),
+        ));
+        registry.register(Arc::new(ToolSearchTool::new(Arc::clone(&deferral))));
+        registry.set_deferral(Arc::clone(&deferral));
+        let advertised = |r: &ToolRegistry| -> Vec<String> {
+            r.advertised_specs()
+                .into_iter()
+                .map(|s| s.function.name)
+                .collect()
+        };
+
+        deferral.suspend(true);
+        assert_eq!(
+            advertised(&registry),
+            everything,
+            "tool_search is not offered"
+        );
+        assert!(!registry.is_deferred("list_files"));
+        assert!(registry.deferrable_names().is_empty());
+
+        deferral.suspend(false);
+        assert_eq!(
+            advertised(&registry),
+            vec!["read_file", TOOL_SEARCH_TOOL_NAME]
+        );
+        assert!(registry.is_deferred("list_files"));
     }
 
     /// A deferred tool is not advertised, a call to it by name runs and loads

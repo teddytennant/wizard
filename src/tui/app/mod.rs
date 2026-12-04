@@ -271,6 +271,8 @@ pub struct App {
     /// Background-subagent registry, so the rail can kill a detached run even
     /// while a turn holds the agent. `None` until the agent is built.
     pub subagents: Option<Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>>,
+    /// The window the agent last measured against, by the same route.
+    pub context_window: Option<Arc<std::sync::atomic::AtomicU32>>,
     /// Background-shell-task registry, for the same reason and by the same
     /// route: `/bashes` has to answer while a turn holds the agent, which is
     /// the only time somebody asks it. `None` until the agent is built.
@@ -403,6 +405,12 @@ pub struct App {
     /// Whether omakase (chef's-choice) mode is active (mirrors the agent's
     /// flag; toggled by `/omakase`). Implies `plan_mode`.
     pub omakase: bool,
+    /// Edits and commands ask first, for the status line: Shift+Tab's ask
+    /// stop, or a session whose own permission mode asks.
+    pub asking: bool,
+    /// The permission mode Shift+Tab's ask stop replaced, put back when the
+    /// cycle moves on. `None` while the stop is off.
+    pub ask_restore: Option<(crate::agent::permissions::PermissionMode, bool)>,
     /// Whether the active client is a [`FusionProvider`](crate::llm::fusion)
     /// (`/fusion` toggled on). Drives the loud status-bar indicator and lets
     /// `/fusion` toggle back to the underlying single provider.
@@ -626,6 +634,18 @@ fn mix_seed(mut x: u64) -> u64 {
 }
 
 impl App {
+    /// The context window the meter counts against: what the agent last
+    /// measured, or the configured cap before it has measured anything.
+    pub fn context_window(&self) -> u64 {
+        let measured = self.context_window.as_ref().map_or(0, |window| {
+            window.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        match measured {
+            0 => u64::from(self.config.max_context_tokens),
+            window => u64::from(window),
+        }
+    }
+
     pub fn new(config: Config) -> Self {
         // Install the active skin and theme before anything can draw. Both
         // resolve config > environment > default, and `[ui] skin` / `[ui]
@@ -677,6 +697,7 @@ impl App {
             show_dashboard: false,
             panes: Vec::new(),
             subagents: None,
+            context_window: None,
             tasks: None,
             rail_focus: None,
             attached: None,
@@ -718,6 +739,8 @@ impl App {
             killed: String::new(),
             plan_mode,
             omakase,
+            asking: false,
+            ask_restore: None,
             fusion_active: false,
             ultra: None,
             plan_review: None,
@@ -2304,6 +2327,14 @@ impl App {
         });
     }
 
+    /// Shift+Tab's ask stop lives in the agent's policy, and a rebuilt agent
+    /// starts without it.
+    pub(crate) fn keep_asking(&self, agent: &crate::agent::Agent) {
+        if self.ask_restore.is_some() {
+            agent.hooks().ask_first();
+        }
+    }
+
     /// `/view [compact|full]`: switch the main transcript between the full
     /// view and the compact one, or flip it with no argument, and persist the
     /// choice to `[ui] compact`. A subagent's pane stays full: opening one is
@@ -2316,7 +2347,7 @@ impl App {
             self.notice(format!("could not save config: {err:#}"));
         }
         self.notice(if on {
-            "compact view: a turn's work is one line. tab, enter or click opens it. /view full for everything"
+            "compact view: commands and edits stay, the rest of a turn's work is one line. tab, enter or click opens it. /view full for everything"
         } else {
             "full view"
         });
@@ -3557,7 +3588,7 @@ impl App {
                 }
                 None
             }
-            // Shift+Tab cycles genie → plan → omakase. Sovereign and chat
+            // Shift+Tab cycles genie → ask → plan → omakase. Sovereign and chat
             // stay put: `/mode` is what leaves them. A picker captures
             // BackTab before this arm, so it still moves a selection.
             KeyCode::BackTab => {
@@ -4962,7 +4993,7 @@ pub enum AppAction {
     /// Interrupt the running turn (Ctrl-C): ask it to stop cooperatively, and
     /// abort its task if it does not (see [`INTERRUPT_GRACE`]).
     Interrupt,
-    /// Shift+Tab: genie → plan → omakase → genie. Applied by the main loop,
+    /// Shift+Tab: genie → ask → plan → omakase → genie. Applied by the main loop,
     /// which owns the agent the flags have to be mirrored onto.
     CycleMode,
     /// Copy the current mouse selection to the clipboard. Handled in the main

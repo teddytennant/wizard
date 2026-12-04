@@ -61,6 +61,13 @@ async fn pre(engine: &HookEngine, tool: &str, args: Value) -> Before {
         .await
 }
 
+fn stopped(before: &Before) -> &str {
+    match before {
+        Before::Stopped(message) => message,
+        other => panic!("expected the turn to stop, got {other:?}"),
+    }
+}
+
 fn blocked(before: &Before) -> &str {
     match before {
         Before::Blocked(message) => message,
@@ -964,9 +971,72 @@ async fn the_claude_alias_is_asked_about_too() {
     .await;
     assert!(request.is_some(), "Bash must reach the surface");
     assert!(
-        blocked(&before).starts_with("The user doesn't want to proceed"),
+        stopped(&before).starts_with("The user doesn't want to proceed"),
         "{before:?} {request:?}"
     );
+}
+
+/// A no with nothing typed ends the turn: the refusal tells the model to
+/// stop and wait, and calling it again would not be waiting.
+#[tokio::test]
+async fn a_bare_no_stops_the_turn() {
+    let engine = engine(vec![]);
+    engine.set_policy(named_default(&std::env::temp_dir()));
+    let (before, _) = asked(
+        &engine,
+        "execute",
+        json!({"command": "touch x"}),
+        PermissionAnswer::Deny { feedback: None },
+    )
+    .await;
+    assert!(stopped(&before).ends_with("wait for the user to tell you how to proceed."));
+}
+
+/// Wizard's own default, with nothing named, asks about nothing: a destructive
+/// command runs without a word to the surface. Prompts are opt-in.
+#[tokio::test]
+async fn the_unnamed_default_asks_about_nothing() {
+    let engine = engine(vec![]);
+    let no = PermissionAnswer::Deny { feedback: None };
+    for command in ["rm -rf build", "git reset --hard", "touch x"] {
+        let (before, request) = asked(
+            &engine,
+            "execute",
+            json!({ "command": command }),
+            no.clone(),
+        )
+        .await;
+        assert!(request.is_none(), "{command} was put to the surface");
+        assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+    }
+}
+
+/// Shift+Tab's ask stop turns Claude Code's prompts on, and leaving it puts
+/// the session's own mode back.
+#[tokio::test]
+async fn the_ask_stop_asks_about_a_command_and_can_be_left() {
+    let engine = engine(vec![]);
+    let touch = || json!({"command": "touch x"});
+    assert!(matches!(
+        pre(&engine, "execute", touch()).await,
+        Before::Proceed { .. }
+    ));
+    let was = engine.ask_first();
+    assert!(engine.policy().asks_first());
+    let (_, request) = asked(
+        &engine,
+        "execute",
+        touch(),
+        PermissionAnswer::Allow { remember: false },
+    )
+    .await;
+    assert!(request.is_some(), "the ask stop did not ask");
+    engine.restore_mode(was);
+    assert!(engine.policy().is_inert());
+    assert!(matches!(
+        pre(&engine, "execute", touch()).await,
+        Before::Proceed { .. }
+    ));
 }
 
 #[tokio::test]
@@ -1150,7 +1220,7 @@ async fn cancelling_the_turn_lets_go_of_an_open_prompt() {
         )
         .await;
     assert!(
-        blocked(&before).starts_with("The user doesn't want to proceed"),
+        stopped(&before).starts_with("The user doesn't want to proceed"),
         "{before:?}"
     );
 }

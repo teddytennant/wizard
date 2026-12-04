@@ -2264,9 +2264,6 @@ fn screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
 /// `assets/themes/minimal.toml`), so a cell painted in RGB is an image cell
 /// and nothing else. That makes this both the "it drew" check and the "it left
 /// nothing behind" check.
-///
-/// The one other RGB source is the syntax highlighter's gray ramp, which these
-/// fixtures never render.
 fn pixel_rows(buf: &ratatui::buffer::Buffer) -> Vec<u16> {
     use ratatui::style::Color;
     // An image paints a background into the cell. The house accent is a
@@ -4307,6 +4304,14 @@ fn edit(app: &mut App, name: &str, args: serde_json::Value) {
     });
 }
 
+/// Five commands, so that every call before them is old enough for compact
+/// view to fold into the summary line.
+fn bury(app: &mut App) {
+    for _ in 0..5 {
+        edit(app, "execute", serde_json::json!({ "command": "true" }));
+    }
+}
+
 /// One edited file is named, however many calls touched it. More than one is
 /// a count of files, not of calls.
 #[test]
@@ -4316,15 +4321,18 @@ fn the_summary_names_the_one_file_a_turn_edited() {
     app.transcript.user("fix it".to_string(), Vec::new());
     let args = serde_json::json!({ "path": "src/main.rs", "old_string": "a", "new_string": "b" });
     edit(&mut app, "edit_file", args.clone());
+    bury(&mut app);
     assert_eq!(summary(&app), "▸ edited main.rs");
     edit(&mut app, "edit_file", args);
-    assert_eq!(summary(&app), "▸ edited main.rs");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 5 commands · edited main.rs");
     edit(
         &mut app,
         "write_file",
         serde_json::json!({ "path": "notes.md", "content": "x" }),
     );
-    assert_eq!(summary(&app), "▸ edited 2 files");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 10 commands · edited 2 files");
 }
 
 /// Esc on a running command is the user's doing, so the summary does not
@@ -4351,9 +4359,11 @@ fn a_command_the_user_stopped_is_not_counted_as_failed() {
         });
     };
     run(&mut app, true);
+    bury(&mut app);
     assert_eq!(summary(&app), "▸ ran 1 command · 1 stopped");
     run(&mut app, false);
-    assert_eq!(summary(&app), "▸ ran 2 commands · 1 failed · 1 stopped");
+    bury(&mut app);
+    assert_eq!(summary(&app), "▸ ran 7 commands · 1 failed · 1 stopped");
 }
 
 #[test]
@@ -4602,10 +4612,9 @@ fn the_theme_fixture_contains_every_transcript_item_variant() {
 
 /// The distinct colors a frame painted, sorted and formatted stably.
 ///
-/// Syntect's grayscale ramp collapses into a single `rgb` entry: it is the one
-/// color in the UI computed rather than named by a token (see
-/// `ui::syntect_style`), so a snapshot that listed every shade would break on
-/// any highlighting change while saying nothing about the theme.
+/// Every 24-bit color collapses into a single `rgb` entry: a snapshot that
+/// listed each one would break on any change of shade while saying nothing
+/// about which tokens reached the screen.
 fn palette(buf: &Buffer) -> Vec<String> {
     let mut seen: Vec<String> = buf
         .content()
@@ -4686,8 +4695,8 @@ fn minimal_theme_snapshot_over_the_fixture_transcript() {
     let buf = assert_fixture_paints_tokens("minimal");
     // The default look: greys, with the accent following the terminal
     // (`Reset`) so the same frame reads on a light background. Hues only
-    // where a diff makes them conventional. `rgb` is the syntax highlighter's
-    // grey ramp.
+    // where a diff makes them conventional. Code is colored from the same
+    // tokens, so it adds nothing to the list.
     assert_eq!(
         palette(&buf),
         [
@@ -4696,7 +4705,6 @@ fn minimal_theme_snapshot_over_the_fixture_transcript() {
             "Green".to_string(),
             "Red".to_string(),
             "Reset".to_string(),
-            "rgb".to_string(),
         ]
     );
     // Borders are theme data too, not only colors.
@@ -4724,7 +4732,6 @@ fn a_skin_palette_snapshot_over_the_fixture_transcript() {
             "Reset".to_string(),
             "White".to_string(),
             "Yellow".to_string(),
-            "rgb".to_string(),
         ],
         "every color the palette defines reaches the screen, and no color it \
          does not define does: a token that stopped being asked for would drop \

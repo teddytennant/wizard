@@ -43,6 +43,7 @@ struct ScriptedProvider {
     /// Upcoming chat_stream calls that fail with a transient transport
     /// error before the scripted responses resume.
     fail: Mutex<u32>,
+    fixed_tools: bool,
 }
 
 impl ScriptedProvider {
@@ -52,6 +53,7 @@ impl ScriptedProvider {
             requests: Mutex::new(Vec::new()),
             context_window: None,
             fail: Mutex::new(0),
+            fixed_tools: false,
         })
     }
 
@@ -61,6 +63,7 @@ impl ScriptedProvider {
             requests: Mutex::new(Vec::new()),
             context_window: Some(window),
             fail: Mutex::new(0),
+            fixed_tools: false,
         })
     }
 
@@ -107,6 +110,10 @@ impl LlmProvider for ScriptedProvider {
 
     async fn context_window(&self, _model: &str) -> Option<u32> {
         self.context_window
+    }
+
+    fn fixed_tools(&self) -> bool {
+        self.fixed_tools
     }
 
     fn label(&self) -> String {
@@ -2410,6 +2417,93 @@ async fn context_pressure_bands_follow_window_fill() {
     let pressure = agent.context_pressure().await;
     assert_eq!(pressure.level, PressureLevel::Critical);
     assert!(pressure.signal_line().contains("critical"));
+}
+
+/// An MCP tool, which the default profile defers.
+struct FakeMcp(&'static str);
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for FakeMcp {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "Click."
+    }
+    fn parameters(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+    fn kind(&self) -> crate::tools::ToolKind {
+        crate::tools::ToolKind::Mcp
+    }
+    async fn execute(
+        &self,
+        _args: Value,
+        _ctx: &crate::tools::ToolContext,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        Ok(ToolOutput::ok("clicked"))
+    }
+}
+
+/// A provider that keeps a conversation's tools from its first request is
+/// offered the deferred ones up front, so `tool_search` never has to change
+/// them mid-conversation.
+#[tokio::test]
+async fn a_provider_with_fixed_tools_is_offered_them_up_front() {
+    let tmp = TempDir::new();
+    let mut registry = ToolRegistry::with_native_tools();
+    registry.register(Arc::new(FakeMcp("browser_click")));
+    let advertised = |agent: &Agent| -> Vec<String> {
+        let specs = agent.dispatcher.registry().advertised_specs();
+        specs.into_iter().map(|spec| spec.function.name).collect()
+    };
+
+    let deferring = test_agent_with(
+        &tmp,
+        ScriptedProvider::new(vec![]),
+        Vec::new(),
+        registry.snapshot(),
+    );
+    assert!(!advertised(&deferring).contains(&"browser_click".to_string()));
+
+    let fixed = Arc::new(ScriptedProvider {
+        fixed_tools: true,
+        ..Arc::into_inner(ScriptedProvider::new(vec![])).expect("one owner")
+    });
+    let agent = test_agent_with(&tmp, fixed, Vec::new(), registry);
+    let names = advertised(&agent);
+    assert!(names.contains(&"browser_click".to_string()), "{names:?}");
+    assert!(!names.contains(&"tool_search".to_string()), "{names:?}");
+    assert!(!agent.dispatcher.registry().is_deferred("browser_click"));
+}
+
+#[tokio::test]
+async fn pressure_follows_the_models_window_unless_a_cap_is_set() {
+    let provider = ScriptedProvider::with_context_window(vec![], 1_000_000);
+    let tmp = TempDir::new();
+    let mut agent = test_agent_with(
+        &tmp,
+        provider,
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    agent.usage.record(Some(300_000), Some(1));
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(1_000_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Ok,
+        "30% of the model's window"
+    );
+
+    agent.config.max_context_tokens = 200_000;
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(200_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Critical,
+        "a cap the user set still counts"
+    );
 }
 
 #[tokio::test]

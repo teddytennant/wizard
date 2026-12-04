@@ -8,6 +8,11 @@
 //! meaning when color is gone. A fold sits on the first column of code
 //! in the lines it hides. Nothing is filled.
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
@@ -62,6 +67,76 @@ pub(super) fn render(old: &str, new: &str, origin: u32) -> Rendered {
         added,
         removed,
     }
+}
+
+/// Files larger than this are not read for a diff.
+const READ_LIMIT: u64 = 4 << 20;
+
+/// `path` as text, when it is a regular file small enough to diff. This runs
+/// while drawing, so a FIFO or a device must not be opened.
+pub(super) fn read_small(path: &Path) -> Option<String> {
+    let meta = path.metadata().ok()?;
+    (meta.is_file() && meta.len() <= READ_LIMIT)
+        .then(|| std::fs::read_to_string(path).ok())
+        .flatten()
+}
+
+/// The replacement an `edit_file` call made at `line`, widened to the whole
+/// lines it touched with [`CONTEXT`] lines either side: `(old, new, first
+/// line)`, read back from the file the edit landed in. The model sends the
+/// replaced text, which is often part of a line, and half a line is not what
+/// changed.
+///
+/// `None` when the file does not hold `new` at exactly one place on `line`:
+/// it has changed since (a resumed session), or the place is ambiguous. The
+/// card then shows the replaced text alone.
+///
+/// Remembered per edit, because the first frame after the edit is the one
+/// moment the file is known to match it.
+pub(super) fn whole_lines(
+    path: &str,
+    old: &str,
+    new: &str,
+    line: u32,
+) -> Option<(String, String, u32)> {
+    type Widened = Option<(String, String, u32)>;
+    static SEEN: OnceLock<Mutex<HashMap<u64, Widened>>> = OnceLock::new();
+    let mut hasher = std::hash::DefaultHasher::new();
+    (path, old, new, line).hash(&mut hasher);
+    let key = hasher.finish();
+    let mut seen = SEEN.get_or_init(Mutex::default).lock().ok()?;
+    if let Some(widened) = seen.get(&key) {
+        return widened.clone();
+    }
+    let widened = read_small(Path::new(path)).and_then(|file| widen(&file, old, new, line));
+    if seen.len() >= 512 {
+        seen.clear();
+    }
+    seen.insert(key, widened.clone());
+    widened
+}
+
+fn widen(file: &str, old: &str, new: &str, line: u32) -> Option<(String, String, u32)> {
+    let first = (line as usize).checked_sub(1)?;
+    let line_start: usize = file.split_inclusive('\n').take(first).map(str::len).sum();
+    let rest = file.get(line_start..)?;
+    let line_len = rest.find('\n').unwrap_or(rest.len());
+    let mut starts = rest
+        .match_indices(new)
+        .map(|(at, _)| at)
+        .take_while(|at| *at <= line_len);
+    let (false, Some(at), None) = (new.is_empty(), starts.next(), starts.next()) else {
+        return None;
+    };
+    let at = line_start + at;
+    let before = format!("{}{old}{}", &file[..at], &file[at + new.len()..]);
+    let from = first.saturating_sub(CONTEXT);
+    let window = |text: &str, changed: &str| {
+        let lines = first - from + changed.matches('\n').count() + 1 + CONTEXT;
+        let window: Vec<&str> = text.lines().skip(from).take(lines).collect();
+        window.join("\n")
+    };
+    Some((window(&before, old), window(file, new), from as u32 + 1))
 }
 
 fn split(text: &str) -> Vec<&str> {
@@ -475,6 +550,46 @@ fn split_chars(line: &str, start: usize, end: usize) -> (String, String, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FILE: &str = "fn main() {\n    println!(\"hi\");\n}\n";
+
+    #[test]
+    fn an_edit_inside_a_line_widens_to_the_line_and_its_neighbors() {
+        let (old, new, first) = widen(FILE, "hello", "hi", 2).expect("the edit is there");
+        assert_eq!(old, "fn main() {\n    println!(\"hello\");\n}");
+        assert_eq!(new, "fn main() {\n    println!(\"hi\");\n}");
+        assert_eq!(first, 1);
+        let rows = text(&render(&old, &new, first).rows);
+        assert_eq!(
+            rows,
+            [
+                "1   fn main() {",
+                "2 -     println!(\"hello\");",
+                "2 +     println!(\"hi\");",
+                "3   }",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_across_lines_keeps_two_lines_of_context() {
+        let file = "a\nb\nc\nONE\nTWO\nd\ne\nf\n";
+        let (old, new, first) = widen(file, "c1\nc2\nc3", "ONE\nTWO", 4).unwrap();
+        assert_eq!(old, "b\nc\nc1\nc2\nc3\nd\ne");
+        assert_eq!(new, "b\nc\nONE\nTWO\nd\ne");
+        assert_eq!(first, 2);
+    }
+
+    #[test]
+    fn a_file_that_no_longer_matches_the_edit_is_not_widened() {
+        // changed since, the wrong line, past the end, or nothing to find
+        assert_eq!(widen("fn main() {}\n", "hello", "hi", 2), None);
+        assert_eq!(widen(FILE, "hello", "hi", 1), None);
+        assert_eq!(widen(FILE, "hello", "hi", 9), None);
+        assert_eq!(widen(FILE, "hello", "", 2), None);
+        // two places on the line it could have been: not guessed at
+        assert_eq!(widen("x = hi; y = hi\n", "hello", "hi", 1), None);
+    }
 
     fn text(rows: &[Line]) -> Vec<String> {
         rows.iter()

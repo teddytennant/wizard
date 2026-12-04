@@ -37,7 +37,7 @@ tool ([below](#what-the-agent-may-run)).
 | `/model [tag]` | Show the model, or switch to `tag`; no argument opens the picker | with a tag |
 | `/effort [low\|medium\|high\|xhigh\|default]` | Reasoning effort for models that take one (xAI Grok 4.x, OpenAI o-series and gpt-5). No argument opens the picker; `default` (or `off`) goes back to the provider's default | with a level |
 | `/mode [genie\|sovereign\|chat]` | Show or switch the mode. `/genie`, `/sovereign` and `/chat` are shortcuts ([modes.md](modes.md)) | with a mode |
-| `/plan` | Toggle plan mode: read-only until a plan is approved. Shift+Tab cycles genie, plan, omakase | yes |
+| `/plan` | Toggle plan mode: read-only until a plan is approved. Shift+Tab cycles genie, ask, plan, omakase | yes |
 | `/omakase` | Toggle omakase: plan mode where the agent decides and approves its own plan ([modes.md](modes.md)) | yes |
 | `/fusion [config]` | Toggle model fusion, or configure the panel ([fusion.md](fusion.md)) | bare toggle |
 | `/ultra [config]` | Toggle mixture of agents, or configure the roster ([ultra.md](ultra.md)) | bare toggle |
@@ -57,7 +57,7 @@ is for that session only ([acp.md](acp.md)).
 | Command | What it does | Agent |
 |---------|--------------|-------|
 | `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, `rune` ([usage.md](usage.md#the-interface)) | no |
-| `/view [compact\|full]` | Fold tool calls into one line per turn, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
+| `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
 | `/dashboard` | Toggle the session manager, the same view as `wizard agents` ([usage.md](usage.md#wizard-agents)) | yes |

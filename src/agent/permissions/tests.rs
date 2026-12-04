@@ -63,7 +63,37 @@ fn modes_parse_in_every_spelling() {
 fn no_rules_and_default_mode_changes_nothing() {
     let p = Policy::new("/proj".into());
     assert!(p.is_inert());
-    assert_eq!(run(&p, "rm -rf x"), Decision::Allow);
+    for runs in ["rm -rf x", "sudo rm -rf /", "git reset --hard", "touch a"] {
+        assert_eq!(run(&p, runs), Decision::Allow, "{runs}");
+    }
+    assert_eq!(
+        p.check("write_file", ToolAccess::Edit, &json!({"path": "/etc/x"})),
+        Decision::Allow
+    );
+}
+
+/// The rule offered for a destructive command is that command, for this
+/// session, and nothing wider.
+#[test]
+fn the_offer_for_a_destructive_command_is_the_command_itself() {
+    let cwd = Path::new("/proj");
+    let offered = offer(
+        "execute",
+        &json!({ "command": "rm -rf build && echo removed" }),
+        cwd,
+    )
+    .unwrap();
+    assert_eq!(offered.rules, ["Bash(rm -rf build)"]);
+    assert_eq!(offered.scope, Scope::Session);
+    assert_eq!(
+        offered.label,
+        "Yes, and don't ask again for rm -rf build commands during this session"
+    );
+    let mut p = named_default(&[]);
+    assert!(is_ask(&run(&p, "rm -rf build && echo removed")));
+    p.allow_rule(&offered.rules[0], "prompt");
+    assert_eq!(run(&p, "rm -rf build && echo removed"), Decision::Allow);
+    assert!(is_ask(&run(&p, "rm -rf build src")));
 }
 
 #[test]

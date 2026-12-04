@@ -329,6 +329,9 @@ pub struct App {
     pub default_effort: Option<String>,
     /// The transcript search box (`ctrl+shift+f`); it owns the keyboard while it is open.
     pub search: Option<Search>,
+    /// Wizard's permission requests, one line above the editor. Pi asks nothing, so there is
+    /// no dialog of its to copy; it owns the keyboard while one is up.
+    pub asks: agent_core::ask::Asks,
     /// Messages flashed at the top right of the screen, with the time they go away.
     pub flashes: Vec<(String, Duration)>,
     /// Blocks a click expanded or collapsed (tool id), hid or showed (message, thinking run), or
@@ -439,6 +442,7 @@ impl App {
             default_model: None,
             default_effort: None,
             search: None,
+            asks: Default::default(),
             flashes: Vec::new(),
             tool_exp: HashMap::new(),
             think_hidden: HashMap::new(),
@@ -999,7 +1003,8 @@ impl App {
                 self.transcript.apply(&ev);
                 self.sync_items();
             }
-            Event::Todos(_) | Event::Permission(_) | Event::RewindPreview(_) => {}
+            Event::Permission(request) => self.asks.push(request.clone()),
+            Event::Todos(_) | Event::RewindPreview(_) => {}
             // subagent rows are drawn in the dock; a steer is said in the transcript
             Event::Subagents(_) | Event::Steered { .. } => {
                 self.transcript.apply(&ev);
@@ -1011,6 +1016,7 @@ impl App {
             }
             Event::TurnEnd(reason) => {
                 let reason = *reason;
+                self.asks.clear();
                 self.aborting = false;
                 self.transcript.apply(&ev);
                 self.sync_items();
@@ -1036,6 +1042,7 @@ impl App {
             }
             Event::Notice { level, text } => self.on_notice(*level, text),
             Event::Fatal(text) => {
+                self.asks.clear();
                 self.transcript.busy = false;
                 self.compacting = false;
                 self.aborting = false;
@@ -1744,6 +1751,12 @@ impl App {
             return;
         }
         self.dirty = true;
+        if self.asks.open() {
+            if let Some(answer) = tuikit::ask::key(&mut self.asks, &key) {
+                self.send(answer);
+            }
+            return;
+        }
         if Search::is_toggle(&key) {
             self.search = match self.search.take() {
                 Some(_) => None,
@@ -2071,6 +2084,10 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
+        if self.asks.open() {
+            self.asks.paste();
+            return;
+        }
         if let Some(s) = &mut self.search {
             s.paste(text, self.scroll.top());
             return;

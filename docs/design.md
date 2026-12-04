@@ -80,9 +80,12 @@ and glyphs that say something.
   on a `╰`, dim. A running command shows its tail, or one progress line when
   the command is a build; a finished one its head, then `… +N lines`; a
   failed one stays open.
-- **Compact view** (on by default): a turn's tools are one line,
-  `▸ ran 3 commands  edited 2 files`. Enter or a click opens it (`▾`). The
-  full view is Ctrl-O or `/view`, and the choice is saved.
+- **Compact view** (on by default): a turn's latest five commands and edits
+  stay as cards, each with the start of its output or diff. The rest of its
+  tools are one line, `▸ ran 48 commands · read 3 files`. Enter or a click
+  opens it (`▾`). The full view is Ctrl-O or `/view`, and the choice is saved.
+- **Code blocks** take the theme's colors: keywords the accent, strings the
+  success tone, comments dim. `minimal` stays near monochrome.
 - **Diff**: the file name once, on the tool header, with `+n −m` in the
   status tones (the minus is U+2212). The body is a line diff: a dim gutter,
   a `-` or `+` only on a changed line, and dim unchanged lines as context.
@@ -134,7 +137,9 @@ Kitty, Ghostty, WezTerm, and iTerm2 (`TERM_PROGRAM`, or `TERM` containing
 - **`!cmd`** runs `cmd` as an `execute` call of your own, under the same
   permission rules and hooks as the model's, and adds the command and its
   output to the conversation.
-- **Shift+Tab** cycles genie → plan → omakase, and back. Sovereign and chat
+- **Shift+Tab** cycles genie → ask → plan → omakase, and back. Ask is the
+  named `default` permission mode: edits and commands ask first
+  ([permissions.md](permissions.md)). Sovereign and chat
   stay where `/mode` put them; Shift+Tab does not leave those. Inside a
   picker, Shift+Tab still moves the selection.
 - **Ctrl-F** searches the transcript. **Ctrl-R** searches input history.

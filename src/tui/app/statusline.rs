@@ -55,7 +55,7 @@ impl App {
             output_tokens: self.status.completion_tokens,
             cached_tokens: 0,
             context_tokens: self.status.context_tokens,
-            window: self.config.max_context_tokens as u64,
+            window: self.context_window(),
             cost_usd: 0.0,
             duration_ms: 0,
             vim_mode: self.vim.label(),
@@ -127,7 +127,7 @@ impl App {
                 self.notice(said);
             }
             "off" | "remove" | "clear" => {
-                if let Err(err) = crate::claude::statusline::save(home, None) {
+                if let Err(err) = save(home, None) {
                     self.notice(format!("status line not removed: {err}"));
                     return;
                 }
@@ -136,7 +136,7 @@ impl App {
                 self.notice("status line removed");
             }
             command => {
-                if let Err(err) = crate::claude::statusline::save(home, Some(command)) {
+                if let Err(err) = save(home, Some(command)) {
                     self.notice(format!("status line not set: {err}"));
                     return;
                 }
@@ -147,4 +147,15 @@ impl App {
             }
         }
     }
+}
+
+/// Set (`Some`) or remove (`None`) `statusLine` in the user's settings file. A file that is not
+/// valid JSON is left alone and the error says so.
+///
+/// Here and not beside the reader in `claude::statusline`: that file is compiled into the claude
+/// look as well, which has no settings writer to call.
+fn save(home: &Path, command: Option<&str>) -> Result<(), String> {
+    let line = command.map(|c| serde_json::json!({ "type": "command", "command": c }));
+    crate::claude::usersettings::set_at(home.join(".claude/settings.json"), "statusLine", line)
+        .map(drop)
 }
