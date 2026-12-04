@@ -401,6 +401,7 @@ impl HostBridge for WizardHost {
     async fn run(&self, plugin: &str, command: &str) -> anyhow::Result<String> {
         let ctx = self.context();
         let mut process = crate::platform::shell::tokio_command(command);
+        ctx.apply_env(&mut process);
         process.current_dir(&ctx.cwd);
         let timeout = Duration::from_secs(ctx.shell.timeout_secs.max(1));
         let label = format!("wizard.process.run({plugin})");

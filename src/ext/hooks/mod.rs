@@ -186,14 +186,13 @@ fn load_specs_with(
 pub fn engine_for(config: &Config, project_root: &Path, session_id: String) -> HookEngine {
     let (mut specs, settings) = load_specs(project_root);
     specs.extend(crate::ext::pi::ext::hook_specs());
-    crate::platform::shell::set_session_env(
-        settings
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    );
-    let engine = HookEngine::from_specs(specs, project_root.to_path_buf(), session_id);
+    let env = settings
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let engine =
+        HookEngine::from_specs(specs, project_root.to_path_buf(), session_id).with_env(env);
     engine.set_policy(crate::agent::permissions::build(
         config,
         &settings,

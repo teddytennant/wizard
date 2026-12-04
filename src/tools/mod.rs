@@ -211,6 +211,10 @@ pub struct ToolContext {
     /// The report a subagent gave through `SubagentHandback`; the subagent
     /// loop returns it in place of the last message.
     pub handback: Arc<Mutex<Option<String>>>,
+    /// Extra environment for every command a tool runs: the `env` map of
+    /// Claude-format `settings.json` files, set at agent construction. Per
+    /// session, because one process hosts many (`wizard acp`, the gateway).
+    pub env: Arc<Vec<(String, String)>>,
 }
 
 impl ToolContext {
@@ -236,6 +240,7 @@ impl ToolContext {
             parent_inbox: None,
             worktree: Arc::default(),
             handback: Arc::default(),
+            env: Arc::default(),
         }
     }
 
@@ -267,6 +272,18 @@ impl ToolContext {
     pub fn with_shell(mut self, shell: crate::config::ShellConfig) -> Self {
         self.shell = Arc::new(shell);
         self
+    }
+
+    /// This context with the session's command environment (agent
+    /// construction).
+    pub fn with_env(mut self, env: &[(String, String)]) -> Self {
+        self.env = Arc::new(env.to_vec());
+        self
+    }
+
+    /// `command` with the session's extra environment applied.
+    pub fn apply_env(&self, command: &mut tokio::process::Command) {
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
     }
 
     /// This context with the draft store attached (agent construction).

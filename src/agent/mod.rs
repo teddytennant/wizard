@@ -1254,6 +1254,7 @@ impl Agent {
             .with_vision(config.active().vision.unwrap_or(true))
             .with_checkpoints(Arc::clone(&checkpoints))
             .with_usage(Arc::clone(&usage))
+            .with_env(hooks.env())
             .with_cancel(cancel.clone());
         if let Ok(mut todos) = ctx.todos.lock() {
             *todos = crate::tools::todo::last_written(&prior);

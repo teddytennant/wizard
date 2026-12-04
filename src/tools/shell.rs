@@ -1178,6 +1178,7 @@ impl Tool for ExecuteTool {
         let timeout = crate::llm::warm::cap(timeout);
 
         let mut command = shell::tokio_command_pipefail(&args.command);
+        ctx.apply_env(&mut command);
         command.current_dir(&ctx.cwd);
 
         if args.run_in_background {
@@ -1348,6 +1349,22 @@ mod tests {
             text.contains("bytes omitted from the middle"),
             "the gap is named rather than silently closed"
         );
+    }
+
+    /// Two sessions in one process each run commands with their own settings
+    /// `env`; building the second used to replace the first's.
+    #[tokio::test]
+    async fn execute_runs_with_its_own_sessions_env() {
+        let tmp = TempDir::new();
+        let a = tmp.ctx().with_env(&[("WIZ_SESSION".into(), "a".into())]);
+        let b = tmp.ctx().with_env(&[("WIZ_SESSION".into(), "b".into())]);
+        for (ctx, want) in [(&a, "a"), (&b, "b"), (&a, "a")] {
+            let out = ExecuteTool
+                .execute(json!({ "command": "echo $WIZ_SESSION" }), ctx)
+                .await
+                .unwrap();
+            assert_eq!(out.content, want);
+        }
     }
 
     #[tokio::test]

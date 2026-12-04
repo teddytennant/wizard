@@ -199,6 +199,9 @@ pub struct HookEngine {
     todos: Mutex<BTreeMap<String, String>>,
     /// Where plugin `on` handlers live. `None` means the process kernel's bus.
     bus: Option<EventBus>,
+    /// The `env` map of Claude-format settings: extra variables for every
+    /// command this session runs, hooks included.
+    env: Vec<(String, String)>,
 }
 
 impl HookEngine {
@@ -262,7 +265,19 @@ impl HookEngine {
             request: Mutex::new(String::new()),
             todos: Mutex::new(BTreeMap::new()),
             bus: None,
+            env: Vec::new(),
         }
+    }
+
+    /// This engine with the session's extra command environment.
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Extra variables for every command this session runs.
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
     }
 
     /// Send plugin events to `bus` instead of the process kernel's.
@@ -1344,8 +1359,9 @@ impl HookEngine {
         };
         let spec = hook.spec.clone();
         let cwd = self.cwd.clone();
+        let env = self.env.clone();
         tokio::spawn(async move {
-            let _ = run_command(&spec, &cwd, &payload).await;
+            let _ = run_command(&spec, &cwd, &env, &payload).await;
         });
     }
 
@@ -1358,7 +1374,9 @@ impl HookEngine {
         );
         let work = async {
             match &hook.spec.handler {
-                Handler::Command { .. } => run_command(&hook.spec, &self.cwd, payload).await,
+                Handler::Command { .. } => {
+                    run_command(&hook.spec, &self.cwd, &self.env, payload).await
+                }
                 Handler::Http {
                     url,
                     headers,
@@ -1608,7 +1626,12 @@ fn substitute(input: &Value, payload: &Value) -> Value {
 /// Joining the write with the wait also closes the other half: a hook that
 /// reads stdin but prints more than a pipe's worth first would otherwise
 /// deadlock against a writer that is not draining its stdout.
-async fn run_command(spec: &HookSpec, cwd: &std::path::Path, payload: &Value) -> RunResult {
+async fn run_command(
+    spec: &HookSpec,
+    cwd: &std::path::Path,
+    env: &[(String, String)],
+    payload: &Value,
+) -> RunResult {
     let Handler::Command { command, args } = &spec.handler else {
         return RunResult::Failed("not a command hook".to_string());
     };
@@ -1625,6 +1648,7 @@ async fn run_command(spec: &HookSpec, cwd: &std::path::Path, payload: &Value) ->
         None => crate::platform::shell::tokio_command(command),
     };
     process
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(cwd)
         .env("CLAUDE_PROJECT_DIR", cwd)
         .env("WIZARD_PROJECT_DIR", cwd)

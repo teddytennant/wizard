@@ -101,6 +101,23 @@ async fn every_event_reaches_a_hook_with_its_claude_name() {
     assert_eq!(seen, want, "all 34 events fired, in order");
 }
 
+/// A hook runs with its own session's settings `env`.
+#[tokio::test]
+async fn a_hook_gets_its_sessions_env() {
+    let out = std::env::temp_dir().join(format!("wizard-hook-env-{}", uuid::Uuid::new_v4()));
+    let cmd = format!("echo $WIZ_SESSION >> {}", out.display());
+    for who in ["a", "b", "a"] {
+        let engine = engine(vec![claude(HookEvent::Stop, None, &cmd)])
+            .with_env(vec![("WIZ_SESSION".into(), who.into())]);
+        engine
+            .emit(HookEvent::Stop, None, json!({}), Mode::default(), None)
+            .await;
+    }
+    let text = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(text, "a\nb\na\n");
+}
+
 #[tokio::test]
 async fn a_claude_hook_reads_claude_names_on_stdin() {
     let engine = engine(vec![claude(

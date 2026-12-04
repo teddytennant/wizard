@@ -91,6 +91,7 @@ impl Tool for MonitorTool {
             .min(MAX_TIMEOUT_MS);
 
         let mut cmd = shell::tokio_command_pipefail(command);
+        ctx.apply_env(&mut cmd);
         cmd.current_dir(&ctx.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -157,6 +157,8 @@ pub struct Gates {
     commands: Vec<String>,
     /// Where gates run, and what the fingerprint covers.
     root: PathBuf,
+    /// The session's extra command environment.
+    env: Vec<(String, String)>,
     /// Per-gate wall clock, also clamped to the run's own deadline.
     timeout_secs: u64,
     /// Consecutive failed checks tolerated before the run gives up. `0` is
@@ -180,7 +182,12 @@ impl Gates {
     /// `None` rather than an empty set so the caller's hot path is a single
     /// `Option` test: a run without gates must cost nothing, not one
     /// fingerprint of the tree per finished turn.
-    pub fn for_run(config: &Config, cli_gates: &[String], project_root: &Path) -> Option<Self> {
+    pub fn for_run(
+        config: &Config,
+        cli_gates: &[String],
+        project_root: &Path,
+        env: &[(String, String)],
+    ) -> Option<Self> {
         let commands = gate_commands(config, cli_gates, project_root);
         if commands.is_empty() {
             return None;
@@ -188,6 +195,7 @@ impl Gates {
         Some(Self {
             commands,
             root: project_root.to_path_buf(),
+            env: env.to_vec(),
             timeout_secs: config.gate_timeout_secs,
             max_attempts: config.gate_max_attempts,
             attempts: 0,
@@ -297,6 +305,7 @@ impl Gates {
     /// Run one gate through the platform shell in the project root.
     async fn run_one(&self, command: &str, budget: Duration) -> GateOutcome {
         let mut process = crate::platform::shell::tokio_command(command);
+        process.envs(self.env.iter().map(|(k, v)| (k, v)));
         process.current_dir(&self.root);
         let _timed = crate::platform::logging::timing::scope(
             crate::platform::logging::timing::Kind::Gate,
@@ -676,6 +685,7 @@ mod tests {
                 .collect::<Vec<_>>())
             .gate,
             root,
+            &[],
         )
         .expect("gates were configured")
     }
@@ -788,6 +798,7 @@ mod tests {
             &config,
             &cli(&["--gate", command.as_str()]).gate,
             project.path(),
+            &[],
         )
         .expect("a gate was configured");
         let (tx, mut rx) = channel();
@@ -853,8 +864,13 @@ mod tests {
             gate_max_attempts: 2,
             ..sovereign()
         };
-        let mut gates = Gates::for_run(&config, &cli(&["--gate", "false"]).gate, project.path())
-            .expect("a gate was configured");
+        let mut gates = Gates::for_run(
+            &config,
+            &cli(&["--gate", "false"]).gate,
+            project.path(),
+            &[],
+        )
+        .expect("a gate was configured");
         let (tx, _rx) = channel();
 
         assert!(matches!(
@@ -911,7 +927,7 @@ mod tests {
             gate_commands(&genie, &flags.gate, project.path()).is_empty(),
             "a human is watching; the suite must not run behind their back"
         );
-        assert!(Gates::for_run(&genie, &flags.gate, project.path()).is_none());
+        assert!(Gates::for_run(&genie, &flags.gate, project.path(), &[]).is_none());
 
         // The same three sources, in sovereign mode, all arrive.
         let sovereign = Config {
@@ -950,8 +966,13 @@ mod tests {
             gate_timeout_secs: 1,
             ..sovereign()
         };
-        let mut gates = Gates::for_run(&config, &cli(&["--gate", "sleep 30"]).gate, project.path())
-            .expect("a gate was configured");
+        let mut gates = Gates::for_run(
+            &config,
+            &cli(&["--gate", "sleep 30"]).gate,
+            project.path(),
+            &[],
+        )
+        .expect("a gate was configured");
         let (tx, _rx) = channel();
         let started = Instant::now();
         assert!(matches!(
@@ -1071,6 +1092,7 @@ mod tests {
             &config,
             &cli(&["--gate", command.as_str()]).gate,
             project.path(),
+            &[],
         )
         .expect("a gate was configured");
         let (tx, _rx) = channel();
