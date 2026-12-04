@@ -441,13 +441,17 @@ fn a_streaming_answer_costs_about_the_same_frame_at_any_length() {
     let mut h = Harness::new(100, 30);
     h.app.send_prompt("go".into());
     h.event(Event::TurnStart);
+    // the fastest of several frames: load on the machine only ever adds to a frame's time
     let frame = |h: &mut Harness| {
         h.render(); // lay out what is new
-        let t0 = std::time::Instant::now();
-        for _ in 0..3 {
-            h.render();
-        }
-        t0.elapsed() / 3
+        (0..15)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                h.render();
+                t0.elapsed()
+            })
+            .min()
+            .unwrap()
     };
     let mut at = 0;
     let mut grow = |h: &mut Harness, to_bytes: usize| {
@@ -475,12 +479,16 @@ fn a_long_transcript_costs_a_frame_by_its_items_not_its_rows() {
     }
     h.render();
     let cx = h.app.cx(100);
+    // the fastest of several runs: load on the machine only ever adds to the time
     let time = |f: &mut dyn FnMut()| {
-        let t0 = std::time::Instant::now();
-        for _ in 0..5 {
-            f();
-        }
-        t0.elapsed() / 5
+        (0..9)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                f();
+                t0.elapsed()
+            })
+            .min()
+            .unwrap()
     };
     let shared = time(&mut || {
         let c = h.app.transcript_chunks(&cx);

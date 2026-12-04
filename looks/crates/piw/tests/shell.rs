@@ -109,8 +109,20 @@ async fn output_is_kept_as_a_bounded_tail_and_the_command_can_still_be_stopped()
     h.app.opts.cwd = std::env::temp_dir();
     // about 600 MB in the time this test lets it run; the old runner held all of it
     bang(&mut h, "yes 0123456789abcdef");
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    h.deliver();
+    // until the runner has dropped the head of its output: it is as fast as the machine lets it,
+    // so how long that takes is the machine's business and not this test's
+    let mut polls = 0;
+    while !h
+        .app
+        .bashes
+        .last()
+        .is_some_and(|b| b.output.starts_with("[earlier output not kept]"))
+    {
+        polls += 1;
+        assert!(polls < 1200, "the output was never cut to a tail");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.deliver();
+    }
     let kept = h.app.bashes.last().unwrap().output.len();
     assert!(
         (1..=piw::shell::TAIL_BYTES + 200).contains(&kept),
