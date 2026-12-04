@@ -35,6 +35,13 @@ pub trait LlmProvider: Send + Sync {
         false
     }
 
+    /// A smaller, cheaper model of this provider to run side work on (the
+    /// completion review) while `model` does the task, or `None` to use
+    /// `model` itself.
+    fn small_model(&self, _model: &str) -> Option<String> {
+        None
+    }
+
     /// Whether a conversation's tools are fixed when it starts, so a tool
     /// added later costs the conversation its cache. Such a provider is
     /// offered every tool from the first request instead of deferring some.

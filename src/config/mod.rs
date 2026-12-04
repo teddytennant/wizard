@@ -1341,6 +1341,12 @@ pub struct Config {
     /// money. Set it to `true` or `false` and that answer holds everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_review: Option<bool>,
+    /// The model the completion review runs on. Unset, the provider's small
+    /// model when it names one (Haiku on `claudecode` and `anthropic`), else
+    /// the run's own: the reviewer reads files and reruns checks, which does
+    /// not need the model that did the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<String>,
     /// Send a turn that ran long and changed something back to the agent once,
     /// in the same conversation, to check its work against the request (see
     /// [`crate::agent::critic::SELF_CHECK_PROMPT`]). Off by default. Where the
@@ -1530,6 +1536,7 @@ impl Default for Config {
             gate_max_attempts: 3,
             gate_timeout_secs: 1_800,
             completion_review: None,
+            review_model: None,
             self_check: false,
             token_profile: None,
             compact_threshold_bytes: 48_000,

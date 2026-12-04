@@ -782,6 +782,13 @@ impl LlmProvider for AnthropicProvider {
         context_window(model)
     }
 
+    /// The newest Haiku, for a first-party Claude id. A Bedrock or Vertex id
+    /// names its own versions, so those keep the model they asked for.
+    fn small_model(&self, model: &str) -> Option<String> {
+        let first_party = model.starts_with("claude-") && !model.contains('@');
+        (first_party && !model.contains("haiku")).then(|| SMALL_MODEL.to_string())
+    }
+
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream> {
         let body = self.build_request_body(&request);
         let response = self
@@ -814,6 +821,9 @@ impl LlmProvider for AnthropicProvider {
 /// (Fable 5 / Mythos 5, Opus 4.8, Sonnet 5) has a 1M window, as do older
 /// variants flagged `1m` in the model name; every other `claude-*` model has
 /// 200k. Unknown (non-claude) tags report `None`.
+/// See [`AnthropicProvider::small_model`].
+const SMALL_MODEL: &str = "claude-haiku-5-5";
+
 fn context_window(model: &str) -> Option<u32> {
     let model = model.to_ascii_lowercase();
     if !model.starts_with("claude") {
