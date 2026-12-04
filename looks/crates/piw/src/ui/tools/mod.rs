@@ -407,7 +407,11 @@ fn bash(call: &ToolCall, eff: &Eff, tcx: &ToolCx, c: &mut Ctx) {
     // a command that has held the turn a while can be moved out of its way
     if eff.running
         && tcx.time.elapsed >= Duration::from_secs(2)
-        && call.input.get("run_in_background").and_then(|v| v.as_bool()) != Some(true)
+        && call
+            .input
+            .get("run_in_background")
+            .and_then(|v| v.as_bool())
+            != Some(true)
     {
         c.push_spans(vec![span(
             format!("({})", agent_core::turn_keys::background_hint()),
