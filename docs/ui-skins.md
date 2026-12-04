@@ -7,12 +7,12 @@ the commands the full looks add, and where the borrowed looks come from.
 
 Each look is its own program, `wizard-ui-<name>`, built from the cargo workspace in `looks/`,
 which `wizard` starts and which talks to `wizard acp`. `codex` and `grok` are also drawn by the
-TUI inside `wizard` itself, for when their program is missing; a missing program of any other look
-falls back to that `codex` frame.
+TUI inside `wizard` itself (`src/tui/ui/looks/codex.rs` and `src/tui/ui/looks/grok/`), for when their
+program is missing; a missing program of any other look, rune included, falls back to the `codex` frame.
 
 ## What a skin controls
 
-An in-process skin is a static table (`Chrome` in `src/tui/skin/mod.rs`) that sets:
+The in-process looks share a static table (`Chrome` in `src/tui/skin/mod.rs`) that sets:
 
 | Part | What it sets |
 |------|--------------|
@@ -82,9 +82,9 @@ Ported from `codex-rs/tui/src/` into the in-process skin:
 | `style.rs`: `user_message_bg_rgb`'s alphas (white at 0.12 over dark, black at 0.04 over light) | `src/tui/skin/blend.rs::Tint` |
 | `shimmer.rs`: the sweeping band (raised cosine, half-width 5, 10 columns of lead-in and out, the DIM/normal/BOLD fallback) | `src/tui/skin/motion.rs::shimmer` |
 | `render/line_utils.rs`: `prefix_lines`, and the wrap-then-prefix order | `src/tui/ui/mod.rs::prefix_rows` |
-| `exec_cell/render.rs`: the `  └ ` output arm and the head/tail elision | `src/tui/ui/mod.rs::tool_card_lines` |
-| `bottom_pane/chat_composer.rs`: the unframed composer, `LIVE_PREFIX_COLS = 2`, the bold and dim `›` prompt | `ComposerFrame::Bare` |
-| `status_indicator_widget.rs`: `Working (… • esc to interrupt)` | `BusyStyle::Working` |
+| `exec_cell/render.rs`: the `  └ ` output arm and the head/tail elision | `src/tui/ui/looks/codex.rs` (`arm`, `truncate_rows_middle`) |
+| `bottom_pane/chat_composer.rs`: the unframed composer, `LIVE_PREFIX_COLS = 2`, the bold and dim `›` prompt | `src/tui/ui/looks/codex.rs::draw_composer` |
+| `status_indicator_widget.rs`: `Working (… • esc to interrupt)` | `src/tui/ui/looks/codex.rs` (the status row) |
 
 The codex full look (`looks/crates/codexw`, `wizard-ui-codex`) follows Codex 0.174.0-alpha.6
 (`openai/codex` commit `06f334aa`); its rows and colors are still checked against captures of

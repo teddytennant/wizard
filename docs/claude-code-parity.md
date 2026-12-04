@@ -308,7 +308,7 @@ telemetry. The output styles `default`, `explanatory` and `learning` are built i
 
 Typing after `/` narrows the menu the way Claude Code 2.1.314 does (`src/tui/fuse.rs`): a Fuse.js fuzzy search
 (threshold 0.3) over each command's name, its parts and its aliases, so a letter left out of a longer name still
-finds it, then the commands whose description has a word starting with what you typed. The house terminal UI
+finds it, then the commands whose description has a word starting with what you typed. The in-process TUI
 and the claude look use the same ranking, held to what the real program showed for 64 queries.
 
 ### Missing
@@ -490,7 +490,7 @@ the model never called its tool; Wizard sets it whenever the text validated.
 
 ## Keys and the prompt
 
-The house terminal UI and the claude look (`wizard-ui-claude`) compile the same vim engine (`src/tui/vim.rs`, also
+The in-process TUI and the claude look (`wizard-ui-claude`) compile the same vim engine (`src/tui/vim.rs`, also
 used by `wizard-ui-rune`), keybindings reader (`src/claude/keybindings.rs`) and status line runner
 (`src/claude/statusline.rs`), so they cannot read a key or a status line differently.
 
