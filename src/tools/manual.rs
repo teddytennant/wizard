@@ -183,10 +183,16 @@ mod tests {
     /// must not be able to fail (or to pass) an assertion about what *this*
     /// tree promises the model.
     fn compiled_prompt_sections(mode: Mode) -> Vec<PromptSection> {
-        let mut sections: Vec<PromptSection> = system_prompt_sections(mode, &[], None, None)
-            .into_iter()
-            .filter(|section| section.name != "personality")
-            .collect();
+        let mut sections: Vec<PromptSection> = system_prompt_sections(
+            mode,
+            &[],
+            None,
+            None,
+            crate::agent::prompts::DEFAULT_UI_THEME,
+        )
+        .into_iter()
+        .filter(|section| section.name != "personality")
+        .collect();
         // Appended by the agent loop on every ordinary run, so they are part of
         // what the model is told even though they are not prompt *sections*.
         for (name, text) in [("todo", TODO_PROMPT), ("context", CONTEXT_PROMPT)] {

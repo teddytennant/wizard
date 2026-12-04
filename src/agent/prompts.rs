@@ -695,7 +695,8 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// two are identical on unix today; the sentence stays narrow so it does not
 /// become false the moment they are not.
 ///
-/// The theme is a snapshot taken when the prompt was composed. The prompt is
+/// The theme name is handed in by the front end (the agent core knows no UI),
+/// and is a snapshot taken when the prompt was composed. The prompt is
 /// recomposed on `/reload`, on a model switch and on plan-mode flips, so a
 /// palette change shows up at the next recomposition rather than immediately;
 /// that is fine for a fact the model only uses to describe what the user sees.
@@ -704,7 +705,11 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// two sessions on the same machine, and a system prompt that differs is one no
 /// other session's cache can serve. [`working_directory_note`] carries it in
 /// the conversation instead.
-fn environment_section() -> String {
+/// The theme name a front end that has not picked one is assumed to wear; the
+/// TUI's own default (`tui::theme::DEFAULT_THEME`) is the same string.
+pub const DEFAULT_UI_THEME: &str = "minimal";
+
+fn environment_section(ui_theme: &str) -> String {
     format!(
         "## Environment\n\n\
          - Shell: `{shell}`. Command lines from `execute` and background tasks \
@@ -714,7 +719,7 @@ fn environment_section() -> String {
         shell = crate::platform::shell::name(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        theme = crate::tui::theme::active().name,
+        theme = ui_theme,
     )
 }
 
@@ -833,8 +838,15 @@ pub fn system_prompt_sections(
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
+    ui_theme: &str,
 ) -> Vec<PromptSection> {
-    sections_from_base(base_system_prompt(mode), skills, agents_md, memory_index)
+    sections_from_base(
+        base_system_prompt(mode),
+        skills,
+        agents_md,
+        memory_index,
+        ui_theme,
+    )
 }
 
 /// [`system_prompt_sections`] with the personality prompt supplied directly,
@@ -846,6 +858,7 @@ fn sections_from_base(
     skills: &[Skill],
     agents_md: Option<&str>,
     memory_index: Option<&str>,
+    ui_theme: &str,
 ) -> Vec<PromptSection> {
     if crate::agent::token_profile::current().min() {
         return min_sections(base, skills, agents_md, memory_index);
@@ -864,7 +877,7 @@ fn sections_from_base(
         },
         PromptSection {
             name: "environment",
-            text: environment_section(),
+            text: environment_section(ui_theme),
         },
     ];
 
@@ -1021,6 +1034,7 @@ pub fn build_system_prompt(
         skills,
         agents_md,
         memory_index,
+        DEFAULT_UI_THEME,
     ))
 }
 
@@ -1639,8 +1653,7 @@ mod tests {
     /// between them: a test that fails on timing rather than on behavior.
     #[test]
     fn environment_names_the_shell_os_and_theme() {
-        let theme = crate::tui::theme::active();
-        let _pinned = crate::tui::theme::pin(theme.clone());
+        assert_eq!(DEFAULT_UI_THEME, crate::tui::theme::DEFAULT_THEME);
 
         let prompt = build_system_prompt(Mode::Genie, &[], None, None);
         assert!(prompt.contains("## Environment"));
@@ -1653,7 +1666,7 @@ mod tests {
             "hooks spawn `sh` directly, so the shell line must not claim them"
         );
         assert!(prompt.contains(&format!("OS: {}", std::env::consts::OS)));
-        assert!(prompt.contains(&format!("UI theme: `{}`", theme.name)));
+        assert!(prompt.contains(&format!("UI theme: `{DEFAULT_UI_THEME}`")));
     }
 
     /// Section order is a cache decision: the memory index is the only part
@@ -1672,6 +1685,7 @@ mod tests {
             &skills,
             Some("<!-- instructions from /tmp/p/AGENTS.md -->\nuse cargo nextest"),
             Some("- [x](x.md) [user] saved fact\n"),
+            DEFAULT_UI_THEME,
         );
         let names: Vec<&str> = sections.iter().map(|section| section.name).collect();
         assert_eq!(
@@ -1690,7 +1704,7 @@ mod tests {
 
         // Optional sections drop out entirely rather than emitting an empty
         // heading, which would cost tokens and cache nothing.
-        let bare = system_prompt_sections(Mode::Genie, &[], None, None);
+        let bare = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
         let names: Vec<&str> = bare.iter().map(|section| section.name).collect();
         assert_eq!(names, ["personality", "charter", "environment", "memory"]);
     }
@@ -1710,7 +1724,8 @@ mod tests {
     #[test]
     fn the_breakdown_accounts_for_every_byte_of_the_prompt() {
         let index = "- [x](x.md) [user] a saved fact\n";
-        let sections = system_prompt_sections(Mode::Genie, &[], None, Some(index));
+        let sections =
+            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
         let prompt = build_system_prompt(Mode::Genie, &[], None, Some(index));
 
         let mut names: Vec<&str> = sections.iter().map(|section| section.name).collect();
@@ -1768,7 +1783,8 @@ mod tests {
     #[test]
     fn the_cache_breakpoint_is_the_stable_prefix() {
         let index = "- [build-system](build-system.md) [project] cargo with lto\n";
-        let sections = system_prompt_sections(Mode::Genie, &[], None, Some(index));
+        let sections =
+            system_prompt_sections(Mode::Genie, &[], None, Some(index), DEFAULT_UI_THEME);
         let prompt = join_sections(&sections);
         let cut = cache_breakpoint(&sections);
 
@@ -1784,7 +1800,7 @@ mod tests {
 
         // With nothing saved there is no volatile section, so the whole prompt
         // is cacheable.
-        let stable = system_prompt_sections(Mode::Genie, &[], None, None);
+        let stable = system_prompt_sections(Mode::Genie, &[], None, None, DEFAULT_UI_THEME);
         assert_eq!(cache_breakpoint(&stable), join_sections(&stable).len());
     }
 
@@ -1823,7 +1839,7 @@ mod tests {
             Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
             Mode::Chat => CHAT_SYSTEM_PROMPT,
         };
-        let sections = sections_from_base(base.to_string(), &[], None, None);
+        let sections = sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME);
         format!(
             "{}{SECTION_SEPARATOR}{TODO_PROMPT}{SECTION_SEPARATOR}{CONTEXT_PROMPT}",
             join_sections(&sections)
@@ -1938,7 +1954,7 @@ mod tests {
             Mode::Sovereign => SOVEREIGN_SYSTEM_PROMPT,
             Mode::Chat => CHAT_SYSTEM_PROMPT,
         };
-        sections_from_base(base.to_string(), &[], None, None)
+        sections_from_base(base.to_string(), &[], None, None, DEFAULT_UI_THEME)
             .iter()
             .map(|section| {
                 format!(

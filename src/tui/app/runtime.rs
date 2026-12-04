@@ -765,6 +765,8 @@ impl Session {
             self.app.message_queue.push_front(prepared);
             return false;
         };
+        // The agent core knows no theme; hand it the one on screen.
+        agent.set_ui_theme(&crate::tui::theme::active().name);
         // Capture conversation context *before* the agent leaves its slot so a
         // mid-turn `/btw` or `/fork` still has something to ground against.
         self.side_question_snapshot = Some(agent.side_question_context());

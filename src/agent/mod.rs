@@ -422,6 +422,28 @@ pub enum DoneReason {
     CircuitBreaker,
 }
 
+/// Process exit code for a finished headless run. Hard errors exit 1 from
+/// `main`; a user-requested stop is a success.
+pub fn exit_code(reason: DoneReason) -> i32 {
+    match reason {
+        DoneReason::Completed | DoneReason::Stopped => 0,
+        DoneReason::MaxSteps => 2,
+        DoneReason::CircuitBreaker => 3,
+        DoneReason::TimeLimit => 4,
+    }
+}
+
+/// Stable snake_case name for a [`DoneReason`] in JSON output.
+pub fn reason_str(reason: DoneReason) -> &'static str {
+    match reason {
+        DoneReason::Completed => "completed",
+        DoneReason::MaxSteps => "max_steps",
+        DoneReason::TimeLimit => "time_limit",
+        DoneReason::Stopped => "stopped",
+        DoneReason::CircuitBreaker => "circuit_breaker",
+    }
+}
+
 /// Verdict on a plan presented via the `exit_plan` tool (plan mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanVerdict {
@@ -907,6 +929,9 @@ pub struct Agent {
     /// memories are saved. Re-read on every system prompt refresh so
     /// `/reload` picks up changes.
     memory_index: Option<String>,
+    /// Name of the palette the front end draws in, for the environment
+    /// section. Only a terminal front end has one; see [`Self::set_ui_theme`].
+    ui_theme: String,
     /// Wall-clock deadline for sovereign runs (`--max-hours`), derived from
     /// [`Self::time_budget`] and cached here because the loop checks it
     /// between every step and inside every wait.
@@ -1225,6 +1250,7 @@ impl Agent {
             skills,
             agents_md,
             memory_index,
+            ui_theme: prompts::DEFAULT_UI_THEME.to_string(),
             deadline: None,
             time_budget: None,
             unattended: false,
@@ -2062,6 +2088,15 @@ impl Agent {
         self.refresh_system_prompt();
     }
 
+    /// Tell the prompt which palette the user sees, and recompose it when that
+    /// changed. Front ends that draw nothing never call this.
+    pub fn set_ui_theme(&mut self, name: &str) {
+        if self.ui_theme != name {
+            self.ui_theme = name.to_string();
+            self.refresh_system_prompt();
+        }
+    }
+
     fn compose_system_prompt(&self) -> String {
         if self.mode == Mode::Chat {
             return self.compose_chat_prompt();
@@ -2071,6 +2106,7 @@ impl Agent {
             &self.skills,
             self.agents_md.as_deref(),
             self.memory_index.as_deref(),
+            &self.ui_theme,
         );
         if let Some(routing) = &self.routing {
             routing::apply(&mut sections, &self.skills, routing);
