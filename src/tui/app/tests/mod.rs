@@ -5537,3 +5537,27 @@ fn an_interrupted_turn_takes_its_plan_review_with_it() {
     });
     assert!(app.plan_review.is_none(), "the review outlived its turn");
 }
+
+#[test]
+fn a_paste_goes_to_the_modal_that_is_open_not_the_composer_behind_it() {
+    let mut app = app();
+    let _rx = open_review(&mut app, "# the plan");
+    press(&mut app, KeyCode::Char('n'));
+    app.handle_event(Event::Paste("too vague\nadd tests".into()))
+        .unwrap();
+    assert_eq!(
+        app.plan_review.as_ref().unwrap().feedback.as_deref(),
+        Some("too vague add tests")
+    );
+    assert!(
+        app.input.is_empty(),
+        "the paste reached the hidden composer"
+    );
+
+    let mut app = self::app();
+    app.show_dashboard = true;
+    app.handle_event(Event::Paste("fix the build".into()))
+        .unwrap();
+    assert_eq!(app.dashboard_input, "fix the build");
+    assert!(app.input.is_empty());
+}

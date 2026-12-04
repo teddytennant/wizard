@@ -2710,9 +2710,10 @@ impl App {
                 Ok(None)
             }
             Event::Paste(text) => {
-                match self.permission_prompts.first_mut() {
-                    Some(prompt) => prompt.paste(&text),
-                    None => self.handle_paste(&text),
+                if let Some(prompt) = self.permission_prompts.first_mut() {
+                    prompt.paste(&text);
+                } else if !self.paste_into_modal(&text) {
+                    self.handle_paste(&text);
                 }
                 Ok(None)
             }
@@ -4220,6 +4221,28 @@ impl App {
 
     /// Handle a bracketed paste: stage image file paths / data-URL images as
     /// attachments, otherwise insert the text into the composer.
+    /// A paste while a modal is open goes to the modal's own line, or nowhere:
+    /// never into the composer hidden behind it. False when no modal is open.
+    fn paste_into_modal(&mut self, text: &str) -> bool {
+        let line: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if let Some(review) = self.plan_review.as_mut() {
+            if let Some(feedback) = review.feedback.as_mut() {
+                feedback.push_str(&line);
+            }
+        } else if let Some(interview) = self.interview.as_mut() {
+            interview.input.push_str(&line);
+        } else if self.show_dashboard {
+            self.dashboard_input.push_str(&line);
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn handle_paste(&mut self, text: &str) {
         // Terminals send a pasted line break as CR, the Enter key, inside
         // the paste brackets as well (tmux, xterm and iTerm2 all do).
