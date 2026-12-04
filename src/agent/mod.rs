@@ -1479,6 +1479,7 @@ impl Agent {
     pub fn clear(&mut self) -> Result<()> {
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
+        crate::llm::providers::close_idle_children();
         self.ctx.tasks = Arc::new(crate::tools::tasks::TaskRegistry::new());
         self.ctx.subagents = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
         self.ctx.todos = Arc::new(std::sync::Mutex::new(Vec::new()));

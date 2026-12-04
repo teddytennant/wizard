@@ -22,6 +22,8 @@
 mod bridge;
 pub mod limits;
 mod session;
+
+pub use session::close_idle;
 pub mod setup;
 
 use std::collections::HashMap;

@@ -1135,6 +1135,7 @@ pub(super) fn catch_signals() {
                     });
                     if !handed {
                         restore_terminal_best_effort();
+                        crate::llm::providers::close_idle_children();
                         std::process::exit(128 + signo);
                     }
                 }

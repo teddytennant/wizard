@@ -143,6 +143,14 @@ fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
     Some((idle.remove(index), next))
 }
 
+/// Kill every idle child, for when the conversations they kept are over. A
+/// child mid-reply is not here: its stream owns it, and dropping the stream
+/// kills it.
+pub fn close_idle() {
+    let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(idle);
+}
+
 fn keep(mut session: Session) {
     session.used = Instant::now();
     let mut idle = IDLE.lock().expect("session lock");

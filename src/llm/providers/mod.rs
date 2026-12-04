@@ -21,3 +21,13 @@ pub mod openai;
 pub mod tool_bridge;
 #[cfg(feature = "provider-xai")]
 pub mod xai;
+
+/// Kill the model processes kept idle between the steps of a conversation
+/// (`claude`, `cursor-agent`). Called when a conversation or the whole run
+/// ends: otherwise only their idle limit would.
+pub fn close_idle_children() {
+    #[cfg(feature = "provider-claude-code")]
+    claude_code::close_idle();
+    #[cfg(feature = "provider-cursor")]
+    cursor::close_idle();
+}

@@ -87,6 +87,13 @@ type Results = Vec<(String, Vec<Value>)>;
 
 static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 
+/// Kill every idle `cursor-agent`, for when the conversations they kept are
+/// over. One mid-reply belongs to its stream, which kills it when dropped.
+pub fn close_idle() {
+    let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(idle);
+}
+
 /// The entry `/provider` writes. The zero rates are what keep `/cost` from
 /// pricing a subscription by the token.
 pub fn provider_config() -> ProviderConfig {

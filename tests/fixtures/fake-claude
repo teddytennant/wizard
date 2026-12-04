@@ -43,6 +43,7 @@ case "$1 $2" in
     url=$(sed 's/.*"url":"\([^"]*\)".*/\1/' "$mcp")
     auth=$(sed 's/.*"Authorization":"\([^"]*\)".*/\1/' "$mcp")
     echo started >>"$here/starts"
+    echo $$ >>"$here/pids"
     first=1
     while IFS= read -r line; do
         printf '%s\n' "$line" >>"$here/stdin"
@@ -53,5 +54,7 @@ case "$1 $2" in
         fi
         cat "$here/events"
     done
+    # With linger, outlive the end of input the way a slow claude can.
+    [ -e "$here/linger" ] && exec sleep 30
     ;;
 esac
