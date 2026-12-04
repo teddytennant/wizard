@@ -83,6 +83,7 @@ const PERMISSIONS: &str = r#"{"permissions":{"allow":["Mcp(wizard:*)"],"deny":["
 /// A result for each tool call a session is waiting on, by call id.
 type Results = Vec<(String, Vec<Value>)>;
 
+// Each turn builds a fresh provider, so the pool of idle sessions cannot live on it.
 static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 
 /// Kill every idle `cursor-agent`, for when the conversations they kept are

@@ -34,6 +34,7 @@ use crate::llm::{
 const KEPT: usize = 4;
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
+// Each turn builds a fresh provider, so the pool of idle children cannot live on it.
 static IDLE: Mutex<Vec<Session>> = Mutex::new(Vec::new());
 
 pub struct Session {

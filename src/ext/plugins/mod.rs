@@ -58,7 +58,7 @@ static HOST: OnceLock<Arc<host::WizardHost>> = OnceLock::new();
 /// the process's working directory is the honest answer.
 static PROJECT_ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// Latched by [`boot`] so the Lua half runs once even if two surfaces call it.
-static LUA_LOADED: OnceLock<()> = OnceLock::new();
+static USER_PLUGINS_LOADED: OnceLock<()> = OnceLock::new();
 
 /// The process kernel, with every compiled-in Rust plugin loaded.
 ///
@@ -152,7 +152,7 @@ pub async fn boot(project_root: Option<&Path>) {
     // `set` is the latch: exactly one caller gets `Ok`, so a second `boot`
     // (a test, a surface that calls it defensively) is a no-op rather than a
     // second copy of every user plugin failing to claim its own tool names.
-    if LUA_LOADED.set(()).is_err() {
+    if USER_PLUGINS_LOADED.set(()).is_err() {
         return;
     }
     load_user_plugins(kernel).await;

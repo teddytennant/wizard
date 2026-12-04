@@ -33,6 +33,7 @@ thread_local! {
     static PINNED: RefCell<Option<MuxState>> = const { RefCell::new(None) };
 }
 
+// Which multiplexer wraps the terminal is a fact about the process; `PINNED` overrides it per test thread.
 static GLOBAL: Mutex<MuxState> = Mutex::new(MuxState {
     kind: MuxKind::None,
     prefixes: Vec::new(),

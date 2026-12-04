@@ -1046,6 +1046,7 @@ impl Contract {
             })
             .max_by_key(|(key, _)| key.len())
             .map(|(_, price)| *price)
+// Contracted rates are installed once from settings and read by every cost estimate.
     }
 }
 

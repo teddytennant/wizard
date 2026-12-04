@@ -82,6 +82,7 @@ impl Kind {
     }
 }
 
+// Spans open on every thread and in every layer, with no handle to pass; one recorder per process.
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static GLOBAL: OnceLock<Recorder> = OnceLock::new();
 
