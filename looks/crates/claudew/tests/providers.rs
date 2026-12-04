@@ -59,6 +59,8 @@ fn the_provider_picker_switches_adds_and_removes_by_keyboard() {
     h.press(KeyCode::Enter);
     assert_eq!(h.sent(), prompt("/provider add openai sk-test"));
     answer(&mut h, "added openai");
+    // no model list yet: enter keeps the default
+    h.press(KeyCode::Enter);
     assert_eq!(h.sent(), prompt("/provider"));
     answer(&mut h, LIST);
 

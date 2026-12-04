@@ -920,6 +920,8 @@ fn provider_picker_adds_switches_and_removes_by_keyboard() {
         )]
     );
     answer(&mut h, "added openai");
+    // no model list yet: enter keeps the default
+    press(&mut h, KeyCode::Enter);
     assert_eq!(
         h.sent(),
         vec![agent_core::Request::Prompt("/provider".into())]

@@ -9,19 +9,20 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::paint::{fill, put_str};
-use crate::width::truncate;
+use crate::width::{display_width, truncate, wrap};
 
 /// Where the panel sits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Place {
     /// A box in the middle of the screen.
+    #[default]
     Centre,
     /// Full width at the bottom, under a rule, where the composer was.
     Bottom,
 }
 
 /// The styles a look draws the panel in. `plain` carries the background.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Palette {
     pub place: Place,
     pub plain: Style,
@@ -128,16 +129,13 @@ impl Picker {
         self.flow.as_ref().filter(|f| f.is_open()).map(Flow::view)
     }
 
-    /// Rows a [`Place::Bottom`] panel needs: the rule, the title, the note, the body, the hint.
-    pub fn height(&self) -> u16 {
+    /// Rows a [`Place::Bottom`] panel needs at `width`: the rule, then what is drawn.
+    pub fn height(&self, width: u16) -> u16 {
         let Some(view) = self.view() else {
             return 0;
         };
-        let body = match &view.body {
-            Body::Rows { rows, .. } => rows.len().min(ROWS),
-            _ => 1,
-        };
-        (3 + usize::from(!view.note.is_empty()) + body) as u16
+        let inner = (width as usize).saturating_sub(2).max(10);
+        1 + lines(&view, inner, &Palette::default()).len() as u16
     }
 
     /// Draw the panel centred in `area`. Does nothing when it is closed.
@@ -151,12 +149,30 @@ impl Picker {
 /// Rows of the list on screen at once.
 const ROWS: usize = 8;
 
+/// A note on as few rows as `width` allows: the parts between its dots share a row while they
+/// fit, and a part too long for a row breaks at its words.
+pub fn note_rows(note: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for part in note.split(" · ").filter(|part| !part.is_empty()) {
+        match rows.last_mut() {
+            Some(last) if display_width(last) + 3 + display_width(part) <= width => {
+                last.push_str(" · ");
+                last.push_str(part);
+            }
+            _ => rows.push(part.to_string()),
+        }
+    }
+    rows.into_iter().flat_map(|row| wrap(&row, width)).collect()
+}
+
 /// The panel's lines, before they are drawn.
 fn lines(view: &View, width: usize, p: &Palette) -> Vec<(String, Style)> {
     let mut out = vec![(view.title.to_string(), p.title.add_modifier(Modifier::BOLD))];
-    if !view.note.is_empty() {
-        out.push((view.note.clone(), p.dim));
-    }
+    out.extend(
+        note_rows(&view.note, width)
+            .into_iter()
+            .map(|row| (row, p.dim)),
+    );
     match &view.body {
         Body::Wait => out.push(("loading…".to_string(), p.dim)),
         Body::Field { text } => out.push((format!("› {text}▏"), p.plain)),
@@ -181,10 +197,9 @@ fn lines(view: &View, width: usize, p: &Palette) -> Vec<(String, Style)> {
 }
 
 fn draw(buf: &mut Buffer, area: Rect, view: &View, p: &Palette) {
-    let width = (area.width as usize).saturating_sub(4);
     let width = match p.place {
-        Place::Centre => width.clamp(10, 72),
-        Place::Bottom => width.max(10),
+        Place::Centre => (area.width as usize).saturating_sub(4).clamp(10, 72),
+        Place::Bottom => (area.width as usize).saturating_sub(2).max(10),
     };
     let rows = lines(view, width, p);
     let (panel, inner) = match p.place {
@@ -306,5 +321,22 @@ mod tests {
         assert!(picker.key(key(KeyCode::Esc)));
         assert!(!picker.showing());
         assert_eq!(picker.drain(), Out::default());
+    }
+
+    #[test]
+    fn a_long_note_shares_a_row_while_it_fits_and_breaks_at_its_dots_and_words() {
+        let note = "127.0.0.1:18081 rejected that key (401) \u{b7} its key \u{b7} or enter alone";
+        assert_eq!(note_rows(note, 80), [note]);
+        assert_eq!(
+            note_rows(note, 40),
+            [
+                "127.0.0.1:18081 rejected that key (401)",
+                "its key \u{b7} or enter alone"
+            ]
+        );
+        assert!(note_rows(note, 20)
+            .iter()
+            .all(|row| row.chars().count() <= 20));
+        assert!(note_rows("", 20).is_empty());
     }
 }

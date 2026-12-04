@@ -32,8 +32,8 @@ fn palette() -> Palette {
 }
 
 impl BottomView for ProviderView {
-    fn desired_height(&self, _width: u16) -> u16 {
-        lock(&self.0).height()
+    fn desired_height(&self, width: u16) -> u16 {
+        lock(&self.0).height(width)
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {

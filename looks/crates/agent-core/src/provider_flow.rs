@@ -6,7 +6,7 @@
 //! storing; the line with a key in it is sent to wizard and nowhere else.
 
 use crate::providers::{self, Addable, Configured, Needs};
-use crate::Event;
+use crate::{Config, Event, ModelOption};
 use std::collections::VecDeque;
 
 /// The keys the picker answers to.
@@ -51,6 +51,8 @@ enum Stage {
     List(Vec<Configured>),
     Add(Vec<Addable>),
     Field(Form),
+    /// The model of the provider just added, from the models wizard has listed.
+    Model(String),
 }
 
 /// What wizard's next answer is for.
@@ -61,6 +63,7 @@ enum Wait {
     Check(Form),
     Use,
     Remove,
+    Model,
 }
 
 /// One row of what [`Flow::view`] draws.
@@ -106,6 +109,10 @@ pub struct Flow {
     queue: VecDeque<(Wait, String)>,
     open: bool,
     said: Option<String>,
+    /// What wizard last said it can run, for the model step.
+    config: Config,
+    /// The model step's cursor has been moved: until then it rests on the model in use.
+    moved: bool,
 }
 
 impl Default for Flow {
@@ -127,6 +134,8 @@ impl Flow {
             queue: VecDeque::new(),
             open: true,
             said: None,
+            config: Config::default(),
+            moved: false,
         };
         flow.ask(Wait::List, "/provider".into(), "");
         flow
@@ -174,6 +183,10 @@ impl Flow {
     /// A backend event. True when it was the flow's: the turn of its own command, and
     /// wizard's answer to it.
     pub fn intercept(&mut self, ev: &Event) -> bool {
+        // the model step reads these; the look still gets them
+        if let Event::ConfigChanged(config) | Event::Ready { config, .. } = ev {
+            self.config = config.clone();
+        }
         if !self.sent {
             return false;
         }
@@ -218,7 +231,12 @@ impl Flow {
                 None => self.fail(text),
             },
             Wait::Check(_) if providers::added(text) => {
-                self.ask(Wait::List, "/provider".into(), "");
+                // `added <name>`, or `added <name>, unchecked: ...`
+                let name = text.trim_start().strip_prefix("added ").unwrap_or_default();
+                let name = name.split([',', '\n', ' ']).next().unwrap_or_default();
+                self.moved = false;
+                self.note = format!("added {name} · pick its model");
+                self.stage = Stage::Model(name.to_string());
             }
             Wait::Check(mut form) => {
                 let error = text.lines().next().unwrap_or("").trim_end_matches('.');
@@ -239,7 +257,7 @@ impl Flow {
                 self.open = false;
                 self.said = Some(text.to_string());
             }
-            Wait::Remove => self.ask(Wait::List, "/provider".into(), ""),
+            Wait::Remove | Wait::Model => self.ask(Wait::List, "/provider".into(), ""),
         }
     }
 
@@ -252,9 +270,13 @@ impl Flow {
     fn field(&mut self, form: Form, error: &str) {
         let label = &form.item.label;
         let what = match (form.field, form.item.needs) {
-            (Field::Url, _) => "the server's base URL, like http://127.0.0.1:8080/v1".to_string(),
+            (Field::Url, _) => {
+                "the server's base URL \u{b7} like http://127.0.0.1:8080/v1".to_string()
+            }
             (Field::Account, _) => format!("{label} account id"),
-            (Field::Key, Needs::Url) => "its key, or enter alone if it takes none".to_string(),
+            (Field::Key, Needs::Url) => {
+                "its key \u{b7} or enter alone if it takes none".to_string()
+            }
             (Field::Key, _) => format!("{label} key"),
         };
         self.note = match error {
@@ -277,13 +299,14 @@ impl Flow {
             Stage::List(rows) => self.list_key(rows.clone(), key),
             Stage::Add(rows) => self.add_key(rows.clone(), key),
             Stage::Field(form) => self.field_key(form.clone(), key),
+            Stage::Model(name) => self.model_key(name.clone(), key),
         }
     }
 
     /// Esc: one screen back, and out of the first.
     fn back(&mut self) {
         match &self.stage {
-            Stage::Add(_) | Stage::Field(_) => {
+            Stage::Add(_) | Stage::Field(_) | Stage::Model(_) => {
                 self.ask(Wait::List, "/provider".into(), "");
             }
             _ => self.open = false,
@@ -347,6 +370,53 @@ impl Flow {
         match field {
             Some(_) => self.field(form, ""),
             None => self.check(form, ""),
+        }
+    }
+
+    /// The models wizard lists for `provider`: (id to send, name to show).
+    fn models_of(&self, provider: &str) -> Vec<(String, String)> {
+        let prefix = format!("{provider}/");
+        let ours = |m: &&ModelOption| m.provider == provider || m.id.starts_with(&prefix);
+        self.config
+            .models
+            .iter()
+            .filter(ours)
+            .map(|m| match m.id.contains('/') {
+                true => (m.id.clone(), m.name.clone()),
+                false => (format!("{prefix}{}", m.id), m.name.clone()),
+            })
+            .collect()
+    }
+
+    /// Where the model cursor is: the model in use until the user moves it.
+    fn model_sel(&self, models: &[(String, String)]) -> usize {
+        match self.moved {
+            true => self.sel.min(models.len().saturating_sub(1)),
+            false => models
+                .iter()
+                .position(|(id, _)| *id == self.config.model)
+                .unwrap_or(0),
+        }
+    }
+
+    fn model_key(&mut self, name: String, key: Key) {
+        let models = self.models_of(&name);
+        let at = self.model_sel(&models);
+        match key {
+            Key::Up | Key::Down if !models.is_empty() => {
+                self.sel = at;
+                self.step(models.len(), key);
+                self.moved = true;
+            }
+            Key::Enter => match models.get(at) {
+                // the one in use is what was added: nothing to change
+                Some((id, _)) if *id != self.config.model => {
+                    let line = format!("/model {id}");
+                    self.ask(Wait::Model, line, "");
+                }
+                _ => self.ask(Wait::List, "/provider".into(), ""),
+            },
+            _ => {}
         }
     }
 
@@ -436,6 +506,23 @@ impl Flow {
                     },
                 )
             }
+            Stage::Model(name) => {
+                let models = self.models_of(name);
+                let sel = self.model_sel(&models);
+                let rows: Vec<Row> = models
+                    .iter()
+                    .map(|(id, label)| Row {
+                        label: label.clone(),
+                        detail: String::new(),
+                        current: *id == self.config.model,
+                    })
+                    .collect();
+                let body = match rows.is_empty() {
+                    true => Body::Wait,
+                    false => Body::Rows { rows, sel },
+                };
+                ("pick a model", "enter picks · esc keeps the default", body)
+            }
             Stage::Field(form) => {
                 let text = match form.field {
                     Field::Key => "•".repeat(self.text.chars().count()),
@@ -469,7 +556,7 @@ fn needs_word(needs: Needs) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NoticeLevel, StopReason};
+    use crate::{Config, ModelOption, NoticeLevel, StopReason};
 
     const LIST: &str = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude (anthropic) sonnet @ https://api.anthropic.com · ready (current)\n";
     const MENU: &str = "providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n- openai · OpenAI · key\n- url · OpenAI-compatible server · url\n";
@@ -571,9 +658,86 @@ mod tests {
             reply(&mut flow, "added openai\n\nswitched to model openai/gpt-x"),
             "/provider add openai sk-secret"
         );
+        // no model list yet: enter keeps the default
+        assert_eq!(flow.view().body, Body::Wait);
+        flow.key(Key::Enter);
         let after = "configured providers:\n- openai (openai) gpt-x @ x · ready (current)";
         assert_eq!(reply(&mut flow, after), "/provider");
         assert_eq!(rows(&flow).0, ["openai", "+ add a provider"]);
+    }
+
+    fn model(provider: &str, name: &str) -> ModelOption {
+        ModelOption {
+            id: format!("{provider}/{name}"),
+            name: name.into(),
+            provider: provider.into(),
+        }
+    }
+
+    /// A flow that has just had `openai` added, with wizard's model list `models` and `gpt-a`
+    /// in use.
+    fn added(models: &[&str]) -> Flow {
+        let mut flow = Flow::new();
+        open(&mut flow);
+        flow.key(Key::Down);
+        flow.key(Key::Enter);
+        reply(&mut flow, MENU);
+        flow.key(Key::Down);
+        flow.key(Key::Enter);
+        type_str(&mut flow, "sk");
+        flow.key(Key::Enter);
+        flow.intercept(&Event::ConfigChanged(Config {
+            model: "openai/gpt-a".into(),
+            models: models
+                .iter()
+                .map(|m| model("openai", m))
+                .chain([model("xai", "grok")])
+                .collect(),
+            ..Config::default()
+        }));
+        reply(&mut flow, "added openai");
+        flow
+    }
+
+    #[test]
+    fn the_model_step_lists_the_providers_models_with_the_one_in_use_picked() {
+        let mut flow = added(&["gpt-a", "gpt-b", "gpt-c"]);
+        assert!(flow.view().note.starts_with("added openai"));
+        let (labels, sel) = rows(&flow);
+        assert_eq!(labels, ["gpt-a", "gpt-b", "gpt-c"], "only its own models");
+        assert_eq!(sel, 0);
+        // enter on the one in use changes nothing and goes on to the list
+        flow.key(Key::Enter);
+        assert_eq!(flow.next_send().as_deref(), Some("/provider"));
+    }
+
+    #[test]
+    fn another_model_is_chosen_with_the_arrows_and_sent_as_a_model_command() {
+        let mut flow = added(&["gpt-a", "gpt-b", "gpt-c"]);
+        flow.key(Key::Down);
+        flow.key(Key::Down);
+        assert_eq!(rows(&flow).1, 2);
+        flow.key(Key::Enter);
+        assert_eq!(
+            reply(&mut flow, "model: openai/gpt-c"),
+            "/model openai/gpt-c"
+        );
+        assert_eq!(
+            reply(
+                &mut flow,
+                "configured providers:\n- openai (openai) gpt-c @ x · ready (current)"
+            ),
+            "/provider"
+        );
+        assert_eq!(rows(&flow).0, ["openai", "+ add a provider"]);
+    }
+
+    #[test]
+    fn esc_in_the_model_step_keeps_the_default_and_shows_the_list() {
+        let mut flow = added(&["gpt-a", "gpt-b"]);
+        flow.key(Key::Down);
+        flow.key(Key::Esc);
+        assert_eq!(flow.next_send().as_deref(), Some("/provider"));
     }
 
     #[test]
