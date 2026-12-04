@@ -3349,10 +3349,10 @@ impl App {
     }
 
     fn started_by_wizard(&self) -> bool {
-        std::env::var_os("CLAUDEW_WIZARD_BIN").is_some_and(|b| !b.is_empty())
+        std::env::var_os("WIZARD_BIN").is_some_and(|b| !b.is_empty())
     }
 
-    /// What the user types to come back. Started by `wizard` (it sets CLAUDEW_WIZARD_BIN),
+    /// What the user types to come back. Started by `wizard` (it sets WIZARD_BIN),
     /// that is `wizard --resume`, which opens the session just closed, the latest in this
     /// directory. Run on its own, it is this binary with the id.
     pub fn resume_command(&self) -> String {

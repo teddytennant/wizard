@@ -286,7 +286,7 @@ impl Core {
             json!({
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": {"name": "openw", "version": env!("CARGO_PKG_VERSION")},
+                "clientInfo": {"name": "wizard", "version": env!("CARGO_PKG_VERSION")},
                 "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true}},
             }),
             Pending::Initialize,

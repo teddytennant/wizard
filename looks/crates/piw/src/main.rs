@@ -230,7 +230,7 @@ fn main() -> ExitCode {
         let code = piw::guard::run(std::env::args_os().skip(2).collect());
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
-    // the shared wizard backend reads OPENW_WIZARD_BIN
+    // the shared wizard backend reads the old name, OPENW_WIZARD_BIN
     if let Some(bin) = std::env::var_os("PIW_WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
