@@ -54,6 +54,9 @@ spec or docstring that defines its behaviour, before editing.
 asking permission.
 - Batch independent work: when you need several files, searches or commands, \
 request them all in one response.
+- Read each thing once: search to find it, then read the lines you need. \
+Output already in the conversation is still there, so do not fetch it again, \
+and keep command output short (`| tail -20`, `--stat`, `-q`).
 - Run tests when they exist. Passing tests are the floor, not the goal: check \
 your change against everything the task and the project's docs say, including \
 cases the visible tests do not cover.
