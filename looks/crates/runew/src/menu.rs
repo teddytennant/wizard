@@ -24,6 +24,10 @@ pub enum Kind {
     Rewind,
     /// wizard's configured providers.
     Providers,
+    /// The providers that can be added.
+    AddProvider,
+    /// One thing to type for a provider being added: a key, a URL. `query` holds it.
+    Field,
     Efforts,
     Modes,
 }
@@ -46,13 +50,19 @@ pub struct List {
     pub complete: bool,
     pub cut: bool,
     pub pick: Option<bool>,
+    /// A line above the rows: what a field asks for, what a check is waiting on, the question
+    /// before a provider is removed.
+    pub note: String,
+    /// What is typed shows as dots: it is a key.
+    pub masked: bool,
 }
 
 /// Rows of the list on screen at once.
 pub const ROWS: usize = 6;
 
-/// What a row of the provider list that adds one starts with, as wizard writes it.
-pub const PROVIDER_ADD: &str = "/provider add ";
+/// The value of the provider list's last row, which opens what can be added. No provider is
+/// named this: a name has no space.
+pub const PROVIDER_ADD: &str = "+ add";
 
 pub type Menu = List;
 
@@ -71,6 +81,8 @@ impl List {
             complete: false,
             cut: false,
             pick: None,
+            note: String::new(),
+            masked: false,
         };
         l.filter("");
         l
@@ -235,82 +247,74 @@ impl List {
         List::new(Kind::History, "history", all)
     }
 
-    /// A provider list still on its way from wizard.
-    pub fn providers_loading() -> List {
-        let mut l = List::new(Kind::Providers, "providers", Vec::new());
+    /// A provider list still on its way from wizard, or with `note` a check that is.
+    pub fn providers_loading(kind: Kind, note: &str) -> List {
+        let mut l = List::new(kind, "providers", Vec::new());
         l.loading = true;
+        l.note = note.to_string();
         l
     }
 
-    /// wizard's answer to a bare `/provider` as a list. A configured provider's row is
-    /// `- name (kind) model @ url · state[: what to do] [(current)]`: Enter uses it and Delete
-    /// removes it. A row under "found here" is `- /provider add name · why`: Enter adds it.
-    /// The last row puts `/provider add ` in the composer, for a name and a key. `None` when
-    /// the text is not that answer.
+    /// wizard's answer to a bare `/provider` as a list: Enter uses a provider, Delete twice
+    /// removes it, and the last row opens the providers that can be added. `None` when the
+    /// text is not that answer.
     pub fn providers(text: &str) -> Option<List> {
-        let t = text.trim_start();
-        if !t.starts_with("configured providers:") && !t.starts_with("no provider is set up.") {
-            return None;
-        }
-        let mut items = Vec::new();
-        let mut current = None;
-        for l in t.lines().skip(1) {
-            let Some(l) = l.strip_prefix("- ") else {
-                continue;
-            };
-            if let Some(found) = l.strip_prefix(PROVIDER_ADD) {
-                let (name, why) = found.split_once(" · ").unwrap_or((found, ""));
-                items.push(Item {
-                    label: format!("+ {name}"),
-                    detail: why.to_string(),
-                    value: format!("{PROVIDER_ADD}{name}"),
-                    takes_arg: false,
-                });
-                continue;
-            }
-            let (l, here) = match l.strip_suffix("(current)") {
-                Some(rest) => (rest.trim_end(), true),
-                None => (l, false),
-            };
-            let Some((name, rest)) = l.split_once(" (") else {
-                continue;
-            };
-            let Some((kind, rest)) = rest.split_once(") ") else {
-                continue;
-            };
-            // a provider with no URL has a bare `@`
-            let (model, rest) = rest.split_once(" @").unwrap_or((rest, ""));
-            // `ready`, or `needs key: what to do`
-            let state = rest.split_once("· ").map_or("", |(_, s)| s);
-            let state = state.split(':').next().unwrap_or("").trim();
-            let mut detail = format!("{kind} · {}", model.trim());
-            for more in [state, if here { "current" } else { "" }] {
-                if !more.is_empty() {
-                    detail.push_str(" · ");
-                    detail.push_str(more);
+        let rows = agent_core::providers::configured(text)?;
+        let current = rows.iter().position(|r| r.current);
+        let mut items: Vec<Item> = rows
+            .into_iter()
+            .map(|r| {
+                let mut detail = format!("{} · {} · {}", r.kind, r.model, r.state);
+                if r.current {
+                    detail.push_str(" · current");
                 }
-            }
-            if here {
-                current = Some(items.len());
-            }
-            items.push(Item {
-                label: name.to_string(),
-                detail,
-                value: name.to_string(),
-                takes_arg: false,
-            });
-        }
+                Item {
+                    label: r.name.clone(),
+                    detail,
+                    value: r.name,
+                    takes_arg: false,
+                }
+            })
+            .collect();
         items.push(Item {
             label: "+ add a provider".to_string(),
-            detail: "a name and its key, or a server's URL · del removes a row".to_string(),
+            detail: "del twice on a row removes it".to_string(),
             value: PROVIDER_ADD.to_string(),
-            takes_arg: true,
+            takes_arg: false,
         });
         let mut l = List::new(Kind::Providers, "providers", items);
-        if let Some(i) = current {
-            l.sel = i;
-        }
+        l.sel = current.unwrap_or(0);
         Some(l)
+    }
+
+    /// The providers that can be added, what is already on this machine first: Enter adds
+    /// one, asking only for what its row says it needs.
+    pub fn add_menu(rows: &[agent_core::providers::Addable]) -> List {
+        use agent_core::providers::Needs;
+        let items = rows
+            .iter()
+            .map(|r| Item {
+                label: r.label.clone(),
+                detail: match (r.found.as_str(), r.needs) {
+                    ("", Needs::Nothing) => String::new(),
+                    ("", Needs::Key) => "asks for its key".to_string(),
+                    ("", Needs::AccountAndKey) => "asks for the account id and a token".to_string(),
+                    ("", Needs::Url) => "asks for its URL, and a key if it takes one".to_string(),
+                    (found, _) => found.to_string(),
+                },
+                value: r.id.clone(),
+                takes_arg: false,
+            })
+            .collect();
+        List::new(Kind::AddProvider, "add a provider", items)
+    }
+
+    /// One thing to type, asked for by `note`.
+    pub fn field(note: String, masked: bool) -> List {
+        let mut l = List::new(Kind::Field, "", Vec::new());
+        l.note = note;
+        l.masked = masked;
+        l
     }
 
     /// The user's messages this session, newest first, to rewind to. `value` is the turn.
@@ -488,7 +492,7 @@ mod tests {
 
     #[test]
     fn wizards_provider_answer_becomes_a_list() {
-        let text = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude-code (claudecode) opus @  · ready\n- claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com · ready (current)\n\nfound here, not added yet:\n- /provider add openai · $OPENAI_API_KEY is set\n\n/provider add <name> [key] adds one (/provider add lists the names), /provider use <name> switches, /provider remove <name> removes.";
+        let text = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com · ready (current)\n\nfound here, not added yet:\n- /provider add openai · $OPENAI_API_KEY is set";
         let l = List::providers(text).expect("parsed");
         let rows: Vec<(&str, &str, &str)> = l
             .all
@@ -499,17 +503,15 @@ mod tests {
             rows,
             [
                 ("xai", "xaioauth · grok-4.7 · signed out", "xai"),
-                ("claude-code", "claudecode · opus · ready", "claude-code"),
                 (
                     "claude",
                     "anthropic · claude-sonnet-5-5 · ready · current",
                     "claude"
                 ),
-                ("+ openai", "$OPENAI_API_KEY is set", "/provider add openai"),
                 (
                     "+ add a provider",
-                    "a name and its key, or a server's URL · del removes a row",
-                    "/provider add "
+                    "del twice on a row removes it",
+                    PROVIDER_ADD
                 ),
             ]
         );
@@ -519,14 +521,31 @@ mod tests {
             "the current one is picked"
         );
         assert!(List::providers("something else").is_none());
+        // with none configured there is still the row that adds one
+        let empty = List::providers("no provider is set up.").expect("parsed");
+        assert_eq!(empty.all.len(), 1);
     }
 
     #[test]
-    fn with_no_provider_the_list_still_offers_to_add_one() {
-        let text = "no provider is set up.\n\nfound here, not added yet:\n- /provider add ollama · running at http://127.0.0.1:11434\n\n/provider add <name> [key] adds one (/provider add lists the names), /provider use <name> switches, /provider remove <name> removes.";
-        let l = List::providers(text).expect("parsed");
-        let values: Vec<&str> = l.all.iter().map(|i| i.value.as_str()).collect();
-        assert_eq!(values, ["/provider add ollama", "/provider add "]);
+    fn the_add_menu_says_what_each_row_will_ask_or_what_is_already_here() {
+        let rows = agent_core::providers::add_menu("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n- openai · OpenAI · key\n- url · OpenAI-compatible server · url").expect("parsed");
+        let l = List::add_menu(&rows);
+        let seen: Vec<(&str, &str)> = l
+            .all
+            .iter()
+            .map(|i| (i.label.as_str(), i.detail.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Groq", "$GROQ_API_KEY is set"),
+                ("OpenAI", "asks for its key"),
+                (
+                    "OpenAI-compatible server",
+                    "asks for its URL, and a key if it takes one"
+                ),
+            ]
+        );
     }
 
     #[test]

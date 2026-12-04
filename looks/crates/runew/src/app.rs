@@ -434,6 +434,8 @@ pub struct App {
     pub quiet_queue: std::collections::VecDeque<String>,
     /// A bare /provider went to wizard for its list, which opens as a menu.
     pub provider_wanted: bool,
+    /// A provider is being added from that list.
+    pub adding: Option<crate::provider::Adding>,
     /// ctrl+o's view, while it is open.
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
@@ -615,6 +617,7 @@ impl App {
             quiet_queue: std::collections::VecDeque::new(),
             view: None,
             provider_wanted: false,
+            adding: None,
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
@@ -1074,6 +1077,9 @@ impl App {
     }
 
     fn show_notice(&mut self, level: NoticeLevel, text: String) {
+        if self.adding.is_some() && crate::provider::answer(self, &text) {
+            return;
+        }
         if self.provider_wanted {
             if let Some(mut list) = crate::menu::List::providers(&text) {
                 self.provider_wanted = false;
@@ -1836,9 +1842,7 @@ impl App {
                     return true;
                 }
                 // wizard answers a bare /provider with a list; it opens as a menu instead
-                self.provider_wanted = true;
-                self.menu = Some(crate::menu::List::providers_loading());
-                self.quiet_command("/provider");
+                crate::provider::open_list(self);
                 true
             }
             "help" | "keys" => {
