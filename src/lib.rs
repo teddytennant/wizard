@@ -796,6 +796,60 @@ mod tests {
         cli::Cli::try_parse_from(args).expect("cli parses")
     }
 
+    /// Every `.rs` file under `dir`.
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The looks compile a few of this crate's files into their own crates with `#[path]`.
+    /// Such a file can name nothing else of this crate: a look has no `crate::claude`, and only
+    /// the looks' own build would say so. This says so in this crate's tests.
+    #[test]
+    fn files_the_looks_compile_name_nothing_else_of_this_crate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut looks = Vec::new();
+        sources(&root.join("looks/crates"), &mut looks);
+        let mut shared = std::collections::BTreeSet::new();
+        for file in &looks {
+            let text = std::fs::read_to_string(file).expect("a look's source");
+            for line in text.lines() {
+                let Some(path) = line.trim().strip_prefix("#[path = \"") else {
+                    continue;
+                };
+                let path = path.trim_end_matches("\"]");
+                let target = file.parent().expect("in a directory").join(path);
+                if let Ok(target) = target.canonicalize()
+                    && target.starts_with(root.join("src"))
+                {
+                    shared.insert(target);
+                }
+            }
+        }
+        assert!(
+            shared.iter().any(|file| file.ends_with("src/tui/vim.rs")),
+            "the scan found no shared files: {shared:?}"
+        );
+        for file in shared {
+            let text = std::fs::read_to_string(&file).expect("a shared source");
+            for (number, line) in text.lines().enumerate() {
+                assert!(
+                    !line.contains("crate::") && !line.starts_with("use super::"),
+                    "{}:{} is compiled into a look, which has no such module: {}",
+                    file.display(),
+                    number + 1,
+                    line.trim()
+                );
+            }
+        }
+    }
+
     #[test]
     fn onboard_flag_forces_onboarding_in_an_interactive_terminal() {
         assert!(should_onboard_given(&parse(&["wizard", "--onboard"]), true).unwrap());
