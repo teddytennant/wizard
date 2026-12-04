@@ -555,6 +555,24 @@ impl Tool for EditFileTool {
     }
 }
 
+/// `old` and `new` with the line endings of `content`, judged by its first
+/// line break. `read_file` shows every file with LF, so a model sends LF to a
+/// CRLF file; the text as sent is the fallback for files that mix both.
+fn in_line_endings_of(content: &str, old: &str, new: &str) -> (String, String) {
+    let crlf = content
+        .find('\n')
+        .is_some_and(|i| content[..i].ends_with('\r'));
+    let convert = |s: &str| {
+        let lf = s.replace("\r\n", "\n");
+        if crlf { lf.replace('\n', "\r\n") } else { lf }
+    };
+    if content.contains(&convert(old)) {
+        (convert(old), convert(new))
+    } else {
+        (old.to_string(), new.to_string())
+    }
+}
+
 /// An edit worked out against the file and not yet written.
 struct PlannedEdit {
     path: PathBuf,
@@ -595,7 +613,9 @@ impl EditFileTool {
             }
         };
 
-        let count = content.matches(&args.old_string).count();
+        let (old_string, new_string) =
+            in_line_endings_of(&content, &args.old_string, &args.new_string);
+        let count = content.matches(&old_string).count();
         if count == 0 {
             let lines: Vec<&str> = content.lines().collect();
             let old: Vec<&str> = args.old_string.lines().collect();
@@ -614,14 +634,14 @@ impl EditFileTool {
 
         // Line of the first match, for the confirmation message.
         let first_line = content
-            .find(&args.old_string)
+            .find(&old_string)
             .map(|idx| content[..idx].matches('\n').count() + 1)
             .unwrap_or(1);
 
         let updated = if args.replace_all {
-            content.replace(&args.old_string, &args.new_string)
+            content.replace(&old_string, &new_string)
         } else {
-            content.replacen(&args.old_string, &args.new_string, 1)
+            content.replacen(&old_string, &new_string, 1)
         };
         let message = if count == 1 {
             format!(
@@ -1150,6 +1170,43 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("not found"));
+    }
+
+    /// Edit `f.txt` in `tmp` and return its bytes.
+    async fn edit_bytes(tmp: &TempDir, old: &str, new: &str) -> Vec<u8> {
+        let out = EditFileTool
+            .execute(
+                json!({ "path": "f.txt", "old_string": old, "new_string": new }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        std::fs::read(tmp.0.join("f.txt")).unwrap()
+    }
+
+    /// `read_file` shows a CRLF file with LF endings, so the model sends LF.
+    /// The edit still matches, and what it writes keeps the file's endings.
+    #[tokio::test]
+    async fn edit_file_keeps_crlf() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("f.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        // Two lines sent with LF.
+        assert_eq!(edit_bytes(&tmp, "a\nb", "x\ny").await, b"x\r\ny\r\nc\r\n");
+        // Two lines sent with CRLF.
+        assert_eq!(
+            edit_bytes(&tmp, "x\r\ny", "a\r\nb").await,
+            b"a\r\nb\r\nc\r\n"
+        );
+        // One line in, two lines out.
+        assert_eq!(
+            edit_bytes(&tmp, "c", "c1\nc2").await,
+            b"a\r\nb\r\nc1\r\nc2\r\n"
+        );
+
+        // An LF file stays LF even when the model sends CRLF.
+        std::fs::write(tmp.0.join("f.txt"), "a\nb\nc\n").unwrap();
+        assert_eq!(edit_bytes(&tmp, "a\r\nb", "x\r\ny").await, b"x\ny\nc\n");
     }
 
     /// A miss answers with the text that is there, so the retry needs no read.
