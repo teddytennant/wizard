@@ -26,11 +26,11 @@
             pkgs.llama-cpp
             pkgs.ollama
           ];
-          # rune, the look `wizard` opens, built from the looks workspace. It
+          # the Wizard TUI, the look `wizard` opens, built from the looks workspace. It
           # reads one file of the main tree (`src/tui/vim.rs`), so the source is
           # the whole repository.
-          rune = pkgs.rustPlatform.buildRustPackage {
-            pname = "wizard-ui-rune";
+          wizardTui = pkgs.rustPlatform.buildRustPackage {
+            pname = "wizard-tui";
             version = cargoToml.package.version;
             src = ./.;
             cargoRoot = "looks";
@@ -38,7 +38,7 @@
             cargoLock.lockFile = ./looks/Cargo.lock;
             cargoBuildFlags = [
               "-p"
-              "runew"
+              "wizard-tui"
             ];
             doCheck = false;
           };
@@ -65,7 +65,7 @@
           # works out of the box.
           # `wizard` looks for its looks beside itself.
           postInstall = ''
-            ln -s ${rune}/bin/runew $out/bin/wizard-ui-rune
+            ln -s ${wizardTui}/bin/wizard-tui $out/bin/wizard-tui
             wrapProgram $out/bin/wizard \
               --prefix PATH : ${lib.makeBinPath runtimeBins}
           '';

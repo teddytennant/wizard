@@ -491,7 +491,7 @@ the model never called its tool; Wizard sets it whenever the text validated.
 ## Keys and the prompt
 
 The in-process TUI and the claude look (`wizard-ui-claude`) compile the same vim engine (`src/tui/vim.rs`, also
-used by `wizard-ui-rune`), keybindings reader (`src/claude/keybindings.rs`) and status line runner
+used by `wizard-tui`), keybindings reader (`src/claude/keybindings.rs`) and status line runner
 (`src/claude/statusline.rs`), so they cannot read a key or a status line differently.
 
 ### Vim mode

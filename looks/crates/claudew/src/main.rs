@@ -12,7 +12,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tuikit::term::{TermGuard, TermOptions};
 
 const LOOK: Look = Look {
-    name: "claude",
+    name: "wizard-ui-claude",
     takes: &[
         "--print",
         "--prompt",

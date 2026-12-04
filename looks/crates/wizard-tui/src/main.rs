@@ -1,4 +1,4 @@
-//! `wizard-ui-rune`: Wizard in the terminal's own scrollback.
+//! `wizard-tui`: Wizard in the terminal's own scrollback.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use agent_core::flags::{self, Extra, Look};
 use agent_core::{Backend, BackendHandle, Request};
-use runew::app::App;
-use runew::run::{self, Msg};
-use runew::termcap::Caps;
 use tokio::sync::mpsc::unbounded_channel;
+use wizard_tui::app::App;
+use wizard_tui::run::{self, Msg};
+use wizard_tui::termcap::Caps;
 
 const LOOK: Look = Look {
-    name: "rune",
+    name: "wizard-tui",
     takes: &["--prompt", "--resume", "--model", "--cwd"],
     extras: &[
         Extra {
@@ -20,7 +20,7 @@ const LOOK: Look = Look {
             value: None,
             help: "Draw inline above the shell instead of on the whole screen",
         },
-        // rune runs this in a Rex split
+        // the TUI runs this in a Rex split
         Extra {
             flag: "--follow",
             value: Some("SOCKET"),
@@ -31,14 +31,21 @@ const LOOK: Look = Look {
     ignored: &[],
     ignored_value: &[],
     refused: &[],
-    env: "  RUNEW_BACKEND=mock        Scripted backend, no model calls
-  RUNEW_WIZARD_BIN          The wizard binary to run as `wizard acp`
+    env: "  WIZARD_TUI_BACKEND=mock   Scripted backend, no model calls
+  WIZARD_TUI_WIZARD_BIN     The wizard binary to run as `wizard acp`
   WIZARD_REDUCED_MOTION=1   Nothing moves
   NO_COLOR=1                No color, the glyphs still say everything
 ",
 };
 
-/// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "rune"`),
+/// A setting of this look: `WIZARD_TUI_<name>`, or `RUNEW_<name>` as the look was called before.
+fn env(name: &str) -> Option<std::ffi::OsString> {
+    ["WIZARD_TUI_", "RUNEW_"]
+        .iter()
+        .find_map(|prefix| std::env::var_os(format!("{prefix}{name}")).filter(|v| !v.is_empty()))
+}
+
+/// What reopens this session, in this look. Started by `wizard` (with `[ui] skin = "wizard"`),
 /// `wizard --resume` comes back here with the newest session of the project; started on its
 /// own, it is this binary as it was typed, with the session's id.
 fn resume_command(by_wizard: bool, session: &str) -> String {
@@ -47,7 +54,7 @@ fn resume_command(by_wizard: bool, session: &str) -> String {
     }
     let me = std::env::args()
         .next()
-        .unwrap_or_else(|| "wizard-ui-rune".into());
+        .unwrap_or_else(|| "wizard-tui".into());
     let path = std::path::Path::new(&me);
     // a name found on PATH is shown as the name, anything else as the path that ran
     let on_path = path.parent().is_some_and(|d| {
@@ -65,7 +72,7 @@ fn resume_command(by_wizard: bool, session: &str) -> String {
 
 struct Opts {
     cwd: PathBuf,
-    /// Be the viewer of the rune that listens here.
+    /// Be the viewer of the TUI that listens here.
     follow: Option<PathBuf>,
     resume: Option<String>,
     model: Option<String>,
@@ -90,29 +97,34 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
         resume: f.resume.clone(),
         model: f.model.clone(),
         prompt: f.task(),
-        mock: std::env::var("RUNEW_BACKEND").as_deref() == Ok("mock"),
-        inline: f.has("--inline")
-            || std::env::var_os("RUNEW_INLINE").is_some_and(|v| !v.is_empty() && v != "0"),
+        mock: env("BACKEND").is_some_and(|v| v == "mock"),
+        inline: f.has("--inline") || env("INLINE").is_some_and(|v| v != "0"),
         // wizard sets every look's variable when it starts one; a person sets only this one
-        by_wizard: ["RUNEW_WIZARD_BIN", "CLAUDEW_WIZARD_BIN"]
-            .iter()
-            .all(|k| std::env::var_os(k).is_some_and(|b| !b.is_empty())),
+        by_wizard: env("WIZARD_BIN").is_some()
+            && std::env::var_os("CLAUDEW_WIZARD_BIN").is_some_and(|b| !b.is_empty()),
     }))
 }
 
 fn state_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("RUNEW_STATE_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = env("STATE_DIR") {
         return Some(PathBuf::from(d));
     }
-    std::env::var_os("XDG_STATE_HOME")
+    let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|s| !s.is_empty())
-        .map(|s| PathBuf::from(s).join("rune"))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/rune")))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let dir = base.join("wizard-tui");
+    // what this look kept while it was called rune comes along
+    let old = base.join("rune");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(old, &dir);
+    }
+    Some(dir)
 }
 
 async fn real_main(o: Opts) -> anyhow::Result<()> {
     if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        anyhow::bail!("rune draws in a terminal; for scripts use `wizard -p`");
+        anyhow::bail!("wizard-tui draws in a terminal; for scripts use `wizard -p`");
     }
     let BackendHandle { tx, mut rx } = if o.mock {
         agent_core::mock::MockBackend::spawn(o.cwd.clone(), o.resume.clone())?
@@ -122,21 +134,19 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let (msg_tx, msg_rx) = unbounded_channel::<Msg>();
     run::watch_job_signals(msg_tx.clone());
     let fwd_tx = msg_tx.clone();
-    // RUNEW_LOG=file: every backend event, one per line, for a bug report
-    let mut log = std::env::var_os("RUNEW_LOG")
-        .filter(|p| !p.is_empty())
-        .and_then(|p| {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(p)
-                .ok()?;
-            // the whole session is in it, and one that was there can be open to others
-            f.set_permissions(PermissionsExt::from_mode(0o600)).ok()?;
-            Some(f)
-        });
+    // WIZARD_TUI_LOG=file: every backend event, one per line, for a bug report
+    let mut log = env("LOG").filter(|p| !p.is_empty()).and_then(|p| {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(p)
+            .ok()?;
+        // the whole session is in it, and one that was there can be open to others
+        f.set_permissions(PermissionsExt::from_mode(0o600)).ok()?;
+        Some(f)
+    });
     let fwd = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             if let Some(f) = log.as_mut() {
@@ -151,19 +161,19 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let caps = Caps::from_env();
     let mut app = App::new(caps, o.cwd.clone(), tx.clone());
     app.fullscreen = !o.inline;
-    app.hold = o.resume.as_ref().map(|_| runew::app::Hold::Start);
-    if !o.mock || std::env::var_os("RUNEW_STATE_DIR").is_some() {
+    app.hold = o.resume.as_ref().map(|_| wizard_tui::app::Hold::Start);
+    if !o.mock || env("STATE_DIR").is_some() {
         if let Some(d) = state_dir() {
             app.load_history(d.join("history.jsonl"));
-            app.kept = runew::kept::Kept::new(d.join("edits"));
-            app.feel = runew::app::FeelState::load(d.join("feel.json"));
+            app.kept = wizard_tui::kept::Kept::new(d.join("edits"));
+            app.feel = wizard_tui::app::FeelState::load(d.join("feel.json"));
         }
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             let config = std::env::var_os("WIZARD_HOME")
                 .filter(|d| !d.is_empty())
                 .map_or_else(|| home.join(".wizard"), PathBuf::from)
                 .join("config.toml");
-            let on = runew::modal::starts_on(&config, &home, &o.cwd);
+            let on = wizard_tui::modal::starts_on(&config, &home, &o.cwd);
             app.vim.set_enabled(on);
             app.vim_config = Some(config);
             app.load_status_line(&home);
@@ -221,7 +231,7 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
-    if let Some(bin) = std::env::var_os("RUNEW_WIZARD_BIN").filter(|b| !b.is_empty()) {
+    if let Some(bin) = env("WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
     let o = match parse(std::env::args().skip(1)) {
@@ -231,7 +241,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("wizard-ui-rune: {e}");
+            eprintln!("wizard-tui: {e}");
             return ExitCode::from(2);
         }
     };
@@ -242,18 +252,18 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("wizard-ui-rune: {e}");
+            eprintln!("wizard-tui: {e}");
             return ExitCode::FAILURE;
         }
     };
     let done = match &o.follow {
-        Some(socket) => rt.block_on(runew::pop::follow(socket)),
+        Some(socket) => rt.block_on(wizard_tui::pop::follow(socket)),
         None => rt.block_on(real_main(o)),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("wizard-ui-rune: {e:#}");
+            eprintln!("wizard-tui: {e:#}");
             ExitCode::FAILURE
         }
     }

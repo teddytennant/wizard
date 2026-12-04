@@ -1,10 +1,10 @@
-//! Where rune puts what only its user may read.
+//! Where the TUI puts what only its user may read.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-/// A directory of rune's for this login, or under /tmp.
+/// A directory of the TUI's for this login, or under /tmp.
 pub fn runtime_dir(name: &str) -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
@@ -50,10 +50,10 @@ mod tests {
 
     #[test]
     fn a_socket_has_a_short_path() {
-        let fine = PathBuf::from("/run/user/1000/rune-view");
-        assert_eq!(short_enough(fine.clone(), "rune-view"), fine);
+        let fine = PathBuf::from("/run/user/1000/wizard-tui-view");
+        assert_eq!(short_enough(fine.clone(), "wizard-tui-view"), fine);
         let long = PathBuf::from("/run").join("x".repeat(90));
-        let short = short_enough(long, "rune-view");
+        let short = short_enough(long, "wizard-tui-view");
         assert!(
             short.starts_with("/tmp") && short.as_os_str().len() < 40,
             "{short:?}"

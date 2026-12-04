@@ -394,8 +394,8 @@ mod tests {
 
     impl Project {
         fn new(name: &str) -> Project {
-            let dir =
-                std::env::temp_dir().join(format!("rune-edits-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("wizard-tui-edits-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join(".wizard/checkpoints")).unwrap();
             let mut p = Project {

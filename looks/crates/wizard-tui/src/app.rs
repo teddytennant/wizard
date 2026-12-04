@@ -1,4 +1,4 @@
-//! The session as rune sees it, and what each backend event does to it.
+//! The session as the TUI sees it, and what each backend event does to it.
 //!
 //! The rule everything here follows: a thing goes into the scrollback the moment it is final,
 //! and nothing that is final stays in the live region. The live region is only what is still
@@ -54,7 +54,7 @@ pub struct Turn {
     pub prompt: String,
     /// A `/command`: no reel and no payout, its answer is a notice.
     pub command: bool,
-    /// rune's own command, which nobody typed: nothing shows it, and nothing stops it.
+    /// the TUI's own command, which nobody typed: nothing shows it, and nothing stops it.
     pub quiet: bool,
     /// Text of the block being streamed since the last tool call.
     pub text: String,
@@ -217,7 +217,7 @@ fn is_unavailable(c: &SlashCommand) -> bool {
 /// What messages wait for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// The session rune was started with. It is there, or a new one in its place, at `Ready`.
+    /// The session the TUI was started with. It is there, or a new one in its place, at `Ready`.
     Start,
     /// Another session, or this one being cut: a refusal comes as a notice and nothing more.
     Switch,
@@ -646,7 +646,7 @@ impl App {
     }
 
     /// What the session is doing, for the terminal's tab (OSC 7501 in Rex): working, blocked
-    /// on a permission or a question, done, or failed. rune says it itself, from what is on
+    /// on a permission or a question, done, or failed. The TUI says it itself, from what is on
     /// screen, whatever the backend tells the terminal or does not.
     pub fn tab_status(&self) -> agent_core::status::Status {
         use agent_core::status::{Kind, State, Status};
@@ -720,7 +720,7 @@ impl App {
         self.session_log_start = self.log.len();
     }
 
-    /// The one row rune starts with, written before anything else.
+    /// The one row the TUI starts with, written before anything else.
     pub fn commit_header(&mut self) {
         if !self.header_done {
             self.header_done = true;
@@ -729,7 +729,7 @@ impl App {
         }
     }
 
-    /// The one row rune starts with: what is running and where. The model is on the status
+    /// The one row the TUI starts with: what is running and where. The model is on the status
     /// line, which can change; this row cannot.
     fn header(&self) -> Line {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -813,7 +813,7 @@ impl App {
     // -----------------------------------------------------------------------------------
 
     pub fn on_event(&mut self, ev: Event) {
-        // wizard's answer to the picker's own command is the picker's; its turn is rune's
+        // wizard's answer to the picker's own command is the picker's; its turn is the TUI's
         let own = self.providers.event(&ev) && matches!(ev, Event::Notice { .. });
         if !own {
             self.handle_event(ev);
@@ -1120,7 +1120,7 @@ impl App {
             return;
         }
         if let Some(look) = agent_core::switched_look(&text) {
-            if look != "rune" {
+            if !matches!(look, "wizard" | "rune") {
                 self.switch_to = Some(look.to_string());
                 self.quit = true;
                 return;
@@ -1819,7 +1819,7 @@ impl App {
         });
     }
 
-    /// Commands rune answers itself. Returns false for one wizard should get.
+    /// Commands the TUI answers itself. Returns false for one wizard should get.
     fn local_command(&mut self, text: &str) -> bool {
         let mut it = text[1..].splitn(2, char::is_whitespace);
         let name = it.next().unwrap_or("");
@@ -1933,7 +1933,7 @@ impl App {
     /// The last call, whole: output, diff or subagent notes. Opens beside us in Rex, or in a
     /// pager.
     /// ctrl+o: the whole session. In Rex it opens in a split beside this pane, wrapped to the
-    /// split's width; elsewhere in rune's own view, which stays live while it is open.
+    /// split's width; elsewhere in the TUI's own view, which stays live while it is open.
     /// ctrl+f: the whole session, with a search started.
     pub fn find(&mut self) {
         if self.log.is_empty() {
@@ -2240,7 +2240,7 @@ impl App {
         }
     }
 
-    /// There is a turn for Esc and ctrl+c to stop. Not one of rune's own commands: it takes a
+    /// There is a turn for Esc and ctrl+c to stop. Not one of the TUI's own commands: it takes a
     /// moment, and wizard can be restarted over a cancel that it is slow to answer.
     pub fn stoppable(&self) -> bool {
         self.turn.as_ref().is_some_and(|t| !t.quiet)

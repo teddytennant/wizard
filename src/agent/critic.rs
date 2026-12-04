@@ -1111,11 +1111,11 @@ mod tests {
         for unverified in [
             "The fix and the test are written, but I ran out of time before the final clippy \
              and test runs got a build slot, so the final state of the code is unverified.",
-            "The fix and the test are in and the `runew` tests pass, but clippy never ran: it \
+            "The fix and the test are in and the `wizard-tui` tests pass, but clippy never ran: it \
              sat in the build queue for about 14 minutes.",
             "The edits are done, but none of the four requested checks ran: the code has not \
              been compiled or tested.",
-            "The fix and the test are in place, but clippy and the full runew test run never \
+            "The fix and the test are in place, but clippy and the full wizard-tui test run never \
              got a build slot before the 40 minutes ran out, so neither is confirmed.",
             "The hooks tests, trust tests and clippy still need to be run.",
             "That one didn\u{2019}t run.",
@@ -1127,7 +1127,7 @@ mod tests {
             );
         }
         for verified in [
-            "The `nonminimal_bool` failure is fixed, and clippy and the tests for runew are clean.",
+            "The `nonminimal_bool` failure is fixed, and clippy and the tests for wizard-tui are clean.",
             "All requested checks pass, except one test outside my diff.",
             "Fixed. report.txt and required.txt are written and everything passes.",
             "Done; I never ran into the race again in 50 runs.",

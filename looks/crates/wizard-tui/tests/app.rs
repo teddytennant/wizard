@@ -3,10 +3,10 @@
 
 use agent_core::{Event, Request, RewindPreview, StopReason};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use runew::app::App;
-use runew::keys;
-use runew::termcap::Caps;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use wizard_tui::app::App;
+use wizard_tui::keys;
+use wizard_tui::termcap::Caps;
 
 fn app() -> (App, UnboundedReceiver<Request>) {
     let (tx, rx) = unbounded_channel();
@@ -155,7 +155,7 @@ fn rewind_panel(app: &mut App, files: &[&str], message: &str) -> String {
         message: message.into(),
         ..Default::default()
     }));
-    let (rows, ..) = runew::live::build(app);
+    let (rows, ..) = wizard_tui::live::build(app);
     rows.iter().map(|l| l.text() + "\n").collect()
 }
 
@@ -213,7 +213,7 @@ fn a_rewind_that_fails_is_not_said_to_have_happened() {
 #[test]
 fn a_message_sent_while_a_session_loads_waits_for_it() {
     let (mut app, mut rx) = app();
-    app.hold = Some(runew::app::Hold::Start);
+    app.hold = Some(wizard_tui::app::Hold::Start);
     typed(&mut app, "reply pineapple");
     key(&mut app, KeyCode::Enter);
     // neither Enter nor a warning on the way lets it go early
@@ -223,7 +223,7 @@ fn a_message_sent_while_a_session_loads_waits_for_it() {
         text: "an MCP server is slow".into(),
     });
     assert!(sent(&mut rx).is_empty() && app.turn.is_none());
-    let (rows, ..) = runew::live::build(&mut app);
+    let (rows, ..) = wizard_tui::live::build(&mut app);
     assert!(rows
         .iter()
         .any(|l| l.text().contains("loading the session")));
@@ -249,7 +249,7 @@ fn a_message_sent_while_a_session_loads_waits_for_it() {
 fn arm(app: &mut App) {
     app.question_drawn(true);
     if let Some(t) = app.pending.as_mut().and_then(|p| p.shown.as_mut()) {
-        *t -= runew::app::ARM;
+        *t -= wizard_tui::app::ARM;
     }
 }
 
@@ -373,7 +373,7 @@ fn wizards_exit_plan_shows_the_plan_in_full_and_asks_about_it() {
         sb.contains("Rename foo to bar") && sb.contains("Run the tests"),
         "{sb}"
     );
-    let opts: Vec<String> = runew::app::answer_options(&app.pending.as_ref().unwrap().req)
+    let opts: Vec<String> = wizard_tui::app::answer_options(&app.pending.as_ref().unwrap().req)
         .into_iter()
         .map(|o| o.1)
         .collect();
@@ -450,7 +450,7 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
 
 #[test]
 fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
-    let dir = std::env::temp_dir().join(format!("rune-placed-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-tui-placed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let body: String = (1..=40).map(|i| format!("    line {i}\n")).collect();
     // after the edit: line 37 changed
@@ -474,8 +474,8 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
         input: swap.clone(),
         ..Default::default()
     };
-    let placed = runew::edits::rebuilt(&call, &dir).expect("found in the file");
-    let rows: Vec<String> = runew::transcript::diff_rows(&placed, 80, 20)
+    let placed = wizard_tui::edits::rebuilt(&call, &dir).expect("found in the file");
+    let rows: Vec<String> = wizard_tui::transcript::diff_rows(&placed, 80, 20)
         .iter()
         .map(|l| l.text())
         .collect();
@@ -494,7 +494,7 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
     );
     // before the edit, for a permission prompt
     std::fs::write(dir.join("f.py"), &body).unwrap();
-    let placed = runew::edits::proposed("edit_file", &swap, &dir).0;
+    let placed = wizard_tui::edits::proposed("edit_file", &swap, &dir).0;
     let placed = placed.expect("found");
     assert!(
         placed.new.contains("line thirty-seven") && placed.old.unwrap().contains("    line 37\n")
@@ -533,8 +533,8 @@ fn a_test_that_fails_then_passes_is_the_jackpot() {
     app.on_event(Event::Tool(run("3", agent_core::ToolStatus::Completed)));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_ref().expect("a payout");
-    assert_eq!(p.landing, runew::feel::Landing::Jackpot);
-    let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
+    assert_eq!(p.landing, wizard_tui::feel::Landing::Jackpot);
+    let line = wizard_tui::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
         line.contains("1 red → green") && !line.contains("failing"),
         "{line}"
@@ -558,8 +558,8 @@ fn only_checks_color_the_landing() {
     }));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_ref().unwrap();
-    assert_eq!(p.landing, runew::feel::Landing::Clean);
-    assert!(!runew::live::payout_row(p, u64::MAX, true, 120)
+    assert_eq!(p.landing, wizard_tui::feel::Landing::Clean);
+    assert!(!wizard_tui::live::payout_row(p, u64::MAX, true, 120)
         .text()
         .contains("failing"));
 }
@@ -590,8 +590,8 @@ fn a_stopped_command_is_not_a_failure() {
         "{sb}"
     );
     let p = app.payout.as_ref().unwrap();
-    assert_eq!(p.landing, runew::feel::Landing::Stopped);
-    let line = runew::live::payout_row(p, u64::MAX, true, 120).text();
+    assert_eq!(p.landing, wizard_tui::feel::Landing::Stopped);
+    let line = wizard_tui::live::payout_row(p, u64::MAX, true, 120).text();
     assert!(
         line.starts_with("  ◼ Stopped after") && !line.contains("failing"),
         "{line}"
@@ -626,7 +626,7 @@ fn a_denied_call_is_not_a_failure() {
     assert!(sb.contains("denied") && !sb.contains("✕ run"), "{sb}");
     assert_eq!(
         app.payout.as_ref().unwrap().landing,
-        runew::feel::Landing::Clean
+        wizard_tui::feel::Landing::Clean
     );
 }
 
@@ -692,13 +692,13 @@ fn the_tab_says_when_the_session_waits_on_you() {
 
 #[test]
 fn the_file_list_sees_files_made_after_launch() {
-    let dir = std::env::temp_dir().join(format!("rune-files-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-tui-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("old.rs"), "").unwrap();
     let (tx, _rx) = unbounded_channel();
     let mut app = App::new(Caps::from_lookup(&|_| None), dir.clone(), tx);
     let (tx, answers) = std::sync::mpsc::channel();
-    app.finder = Some(runew::finder::spawn(dir.clone(), move |f| {
+    app.finder = Some(wizard_tui::finder::spawn(dir.clone(), move |f| {
         tx.send(f).is_ok()
     }));
     // the last word on what is typed
@@ -863,7 +863,7 @@ fn the_question_is_pinned_and_shows_the_whole_command() {
         "--porcelain ".repeat(8)
     );
     ask(&mut app, "execute", serde_json::json!({ "command": cmd }));
-    let (rows, _, flow) = runew::live::build(&mut app);
+    let (rows, _, flow) = wizard_tui::live::build(&mut app);
     let pinned: Vec<String> = rows[flow..].iter().map(|l| l.text()).collect();
     assert!(
         pinned.iter().any(|r| r.contains("1 allow")),
@@ -878,7 +878,7 @@ fn the_question_is_pinned_and_shows_the_whole_command() {
     app.pending = None;
     let long: String = (0..60).map(|i| format!("echo step-{i}\n")).collect();
     ask(&mut app, "execute", serde_json::json!({ "command": long }));
-    let (rows, _, flow) = runew::live::build(&mut app);
+    let (rows, _, flow) = wizard_tui::live::build(&mut app);
     assert!(
         rows[flow..].len() <= app.rows,
         "{} rows",
@@ -910,11 +910,14 @@ fn a_dialog_title_of_several_lines_wraps_at_any_width() {
     );
     for cols in [20, 33, 80] {
         app.cols = cols;
-        let (rows, _, flow) = runew::live::build(&mut app);
+        let (rows, _, flow) = wizard_tui::live::build(&mut app);
         let text: Vec<String> = rows[flow..].iter().map(|l| l.text()).collect();
         for row in &text {
             assert!(!row.contains('\n'), "{cols}: a break inside a row: {row:?}");
-            assert!(runew::text::width(row) <= cols, "{cols}: {row:?} overflows");
+            assert!(
+                wizard_tui::text::width(row) <= cols,
+                "{cols}: {row:?} overflows"
+            );
         }
         let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let all = squash(&text.concat());
@@ -999,7 +1002,7 @@ fn a_restart_after_a_stop_ends_the_turn() {
     // the conversation is on screen already, so it is not drawn a second time
     let again = app.log[before..]
         .iter()
-        .filter(|e| matches!(e, runew::app::LogEntry::User(_)));
+        .filter(|e| matches!(e, wizard_tui::app::LogEntry::User(_)));
     assert_eq!(again.count(), 0);
     // and the next message goes out
     typed(&mut app, "still there?");
@@ -1034,8 +1037,8 @@ fn a_message_queued_behind_a_stuck_turn_goes_once_wizard_is_back() {
         .is_some_and(|t| t.prompt == "next" && !t.stopping));
 }
 
-/// The turn the jackpot was once wrong about, on rune's own events.
-fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (runew::feel::Landing, String) {
+/// The turn the jackpot was once wrong about, on the TUI's own events.
+fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (wizard_tui::feel::Landing, String) {
     let (mut app, _rx) = app();
     typed(&mut app, "change it");
     key(&mut app, KeyCode::Enter);
@@ -1059,14 +1062,14 @@ fn landed(calls: &[(&str, serde_json::Value, bool)]) -> (runew::feel::Landing, S
     let p = app.payout.as_ref().unwrap();
     (
         p.landing,
-        runew::live::payout_row(p, u64::MAX, true, 120).text(),
+        wizard_tui::live::payout_row(p, u64::MAX, true, 120).text(),
     )
 }
 
 #[test]
 fn one_passing_test_does_not_win_over_a_failing_suite() {
-    use runew::feel::Landing;
     use serde_json::json;
+    use wizard_tui::feel::Landing;
     let edit = ("edit", json!({"path": "main.py"}), true);
     let suite = json!({"command": "python3 -m unittest"});
     let one = json!({"command": "python3 -m unittest test_main.T.test_type"});
@@ -1118,7 +1121,7 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
         call(&mut app, ToolKind::Read, "read_file", f, true);
     }
     // it grows on screen before it is done
-    let (rows, _, flow) = runew::live::build(&mut app);
+    let (rows, _, flow) = wizard_tui::live::build(&mut app);
     let live: Vec<String> = rows[..flow].iter().map(|l| l.text()).collect();
     let fold = "used manual, listed src, read 2 files";
     assert!(live.iter().any(|r| r.trim() == fold), "{live:?}");
@@ -1157,10 +1160,10 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
 }
 
 /// The conversation as full screen shows it: what is committed, then what is still moving.
-fn shown(app: &mut App, past: &mut Vec<runew::piece::Piece>) -> Vec<String> {
-    let (live, _, flow) = runew::live::build(app);
+fn shown(app: &mut App, past: &mut Vec<wizard_tui::piece::Piece>) -> Vec<String> {
+    let (live, _, flow) = wizard_tui::live::build(app);
     past.append(&mut app.commits);
-    let ctx = runew::piece::Ctx {
+    let ctx = wizard_tui::piece::Ctx {
         caps: &app.caps,
         cwd: &app.cwd,
     };
@@ -1310,11 +1313,11 @@ fn the_summary_lands_on_the_row_of_the_status() {
     typed(&mut app, "go");
     key(&mut app, KeyCode::Enter);
     app.below = 9;
-    let (rows, _, flow) = runew::live::build(&mut app);
+    let (rows, _, flow) = wizard_tui::live::build(&mut app);
     assert!(rows[flow..].iter().any(|l| l.text().contains('…')));
     // and so is what it lands on, until the end is in sight or another turn starts
     let pinned = |app: &mut App| {
-        let (rows, _, flow) = runew::live::build(app);
+        let (rows, _, flow) = wizard_tui::live::build(app);
         rows[flow..].iter().any(|l| l.text().contains(" for "))
     };
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
@@ -1459,7 +1462,7 @@ fn a_path_is_not_a_command() {
 fn the_footer_says_plan_only_once_wizard_does() {
     let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
     let footer = |app: &mut App| {
-        let (rows, ..) = runew::live::build(app);
+        let (rows, ..) = wizard_tui::live::build(app);
         rows.last().unwrap().text()
     };
     let says = |app: &mut App, text: &str| {
@@ -1623,7 +1626,7 @@ fn the_transcript_has_running_subagents_and_their_steps_and_holds_still() {
     );
     step.parent_id = Some("a".into());
     app.on_event(Event::Tool(step.clone()));
-    let mut v = runew::view::View::default();
+    let mut v = wizard_tui::view::View::default();
     let first = v.frame(&app, 12);
     assert!(first.contains("survey the callers") && first.contains("deep/inside.rs"));
     // it grows as output comes, and a reader who scrolled up stays where they are
@@ -1642,23 +1645,23 @@ fn the_transcript_has_running_subagents_and_their_steps_and_holds_still() {
 }
 
 /// The screen of a full-screen frame, as the terminal has it.
-struct Screen(runew::full::Full, vt100::Parser);
+struct Screen(wizard_tui::full::Full, vt100::Parser);
 
 impl Screen {
     fn new(app: &mut App, cols: u16, rows: u16) -> Screen {
-        let enc = runew::text::Encoding {
+        let enc = wizard_tui::text::Encoding {
             color: false,
             links: false,
         };
-        let full = runew::full::Full::new(cols, rows, enc);
+        let full = wizard_tui::full::Full::new(cols, rows, enc);
         (app.fullscreen, app.cols, app.rows) = (true, full.row_cols(), rows as usize);
         Screen(full, vt100::Parser::new(rows, cols, 0))
     }
 
     fn rows(&mut self, app: &mut App) -> Vec<String> {
-        let (live, cursor, flow) = runew::live::build(app);
+        let (live, cursor, flow) = wizard_tui::live::build(app);
         let commits = std::mem::take(&mut app.commits);
-        let ctx = runew::piece::Ctx {
+        let ctx = wizard_tui::piece::Ctx {
             caps: &app.caps,
             cwd: &app.cwd,
         };
@@ -1676,7 +1679,7 @@ impl Screen {
 
 #[test]
 fn the_composer_and_the_conversation_stay_put_under_every_menu() {
-    use runew::menu::List;
+    use wizard_tui::menu::List;
     for long in [false, true] {
         for (cols, height) in [(100, 30), (80, 24), (60, 14)] {
             let (mut app, _rx) = app();
@@ -1753,7 +1756,7 @@ fn config() -> agent_core::Config {
 
 fn last_row(app: &mut App) -> String {
     app.flash = None;
-    let (rows, ..) = runew::live::build(app);
+    let (rows, ..) = wizard_tui::live::build(app);
     rows.last().unwrap().text()
 }
 
@@ -1784,7 +1787,7 @@ fn a_setting_is_shown_as_made_only_once_wizard_says_so() {
     let row = last_row(&mut app);
     assert!(row.contains("grok-4.6") && !row.contains('→'), "{row}");
     // one that wizard refuses is not shown any more, and its reason is
-    app.set(runew::app::Setting::Effort, "low");
+    app.set(wizard_tui::app::Setting::Effort, "low");
     assert!(last_row(&mut app).contains("high → low…"));
     app.on_event(Event::Notice {
         level: agent_core::NoticeLevel::Error,
@@ -1826,7 +1829,7 @@ fn help_and_status_open_at_once_and_are_no_turn() {
         ("/status", "xai/grok-4.7"),
     ] {
         app.submit(cmd.into());
-        runew::live::build(&mut app);
+        wizard_tui::live::build(&mut app);
         let text: String = app.overlay.iter().map(|l| l.text() + "\n").collect();
         assert!(text.contains(says), "{cmd}: {text}");
         // Esc closes it, and the turn goes on
@@ -1858,7 +1861,7 @@ fn commands_wizard_does_not_have_are_nowhere() {
 }
 
 #[test]
-fn esc_and_ctrl_c_never_cancel_runes_own_command() {
+fn esc_and_ctrl_c_never_cancel_the_tuis_own_command() {
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     let (mut app, mut rx) = app();
     app.submit("/provider".into());
@@ -1941,7 +1944,7 @@ async fn the_viewer_in_a_split_is_sent_only_what_changed() {
 fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over() {
     let (mut app, _rx) = app();
     (app.cols, app.rows) = (60, 20);
-    let mut rows = runew::app::Rows::default();
+    let mut rows = wizard_tui::app::Rows::default();
     let mut check = |app: &App, what: &str| {
         let before = rows.all.clone();
         let keep = rows.update(app, 60);
@@ -1962,7 +1965,7 @@ fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over()
     app.on_event(Event::TextDelta("Working through item 1.".into()));
     app.on_event(Event::TextDelta(" Working through item 2.".into()));
     check(&app, "text");
-    let mut v = runew::view::View::default();
+    let mut v = wizard_tui::view::View::default();
     let frame = v.frame(&app, 20);
     assert!(
         frame.contains("let me see") && frame.contains("item 2."),
@@ -1991,7 +1994,7 @@ fn plan_arrives(app: &mut App) {
 
 /// Nothing has been typed for long enough, and the question has been on screen since.
 fn pause(app: &mut App) {
-    app.typed_at -= runew::app::PAUSE;
+    app.typed_at -= wizard_tui::app::PAUSE;
     app.expire();
     arm(app);
 }
@@ -2018,7 +2021,7 @@ fn a_question_over_a_draft_waits_for_a_pause_and_gives_the_draft_back() {
         "{}",
         app.editor.text()
     );
-    let (rows, ..) = runew::live::build(&mut app);
+    let (rows, ..) = wizard_tui::live::build(&mut app);
     let text: String = rows.iter().map(|l| l.text() + "\n").collect();
     assert!(
         text.contains("pause typing to answer") && !text.contains('▸'),
@@ -2027,10 +2030,10 @@ fn a_question_over_a_draft_waits_for_a_pause_and_gives_the_draft_back() {
 
     // a pause sets the message aside, and only then do keys answer
     let draft = app.editor.text().to_string();
-    app.typed_at -= runew::app::PAUSE;
+    app.typed_at -= wizard_tui::app::PAUSE;
     app.expire();
     assert!(app.editor.is_empty());
-    let (rows, ..) = runew::live::build(&mut app);
+    let (rows, ..) = wizard_tui::live::build(&mut app);
     let text: String = rows.iter().map(|l| l.text() + "\n").collect();
     assert!(
         text.contains("▸ 1 build it") && text.contains("your message is kept"),
@@ -2178,7 +2181,7 @@ fn time_the_user_takes_is_not_work() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let p = app.payout.as_ref().unwrap();
     assert_eq!(p.took.as_secs(), 9);
-    let row = runew::live::payout_row(p, u64::MAX, true, 100).text();
+    let row = wizard_tui::live::payout_row(p, u64::MAX, true, 100).text();
     assert!(row.contains("9s") || row.contains("9.0s"), "{row}");
 }
 
@@ -2224,11 +2227,11 @@ fn one_thing_moves_and_one_clock_runs() {
 
 #[test]
 fn the_landing_says_the_result_first_and_nothing_twice() {
-    use runew::feel::Landing;
     use serde_json::json;
+    use wizard_tui::feel::Landing;
     let edit = |f: &str| ("edit", json!({ "path": f }), true);
     let run = |cmd: &str, ok| ("run", json!({ "command": cmd }), ok);
-    let words = runew::feel::VERBS.iter().flat_map(|v| [v.0, v.1]);
+    let words = wizard_tui::feel::VERBS.iter().flat_map(|v| [v.0, v.1]);
     let has_word = |row: &str| words.clone().any(|w| row.contains(w));
 
     let (l, row) = landed(&[edit("a.rs"), run("cargo test", false)]);
@@ -2256,8 +2259,8 @@ fn the_landing_says_the_result_first_and_nothing_twice() {
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     let mut p = app.payout.take().unwrap();
     (p.went_green, p.edits, p.added, p.removed) = (1, 3, 40, 12);
-    let wide = runew::live::payout_row(&p, u64::MAX, true, 80).text();
-    let narrow = runew::live::payout_row(&p, u64::MAX, true, 42).text();
+    let wide = wizard_tui::live::payout_row(&p, u64::MAX, true, 80).text();
+    let narrow = wizard_tui::live::payout_row(&p, u64::MAX, true, 42).text();
     assert!(has_word(&wide) && !has_word(&narrow), "{wide} / {narrow}");
     assert!(
         narrow.contains("1 red → green") && narrow.contains("−12"),
@@ -2301,7 +2304,7 @@ fn load(app: &mut App, id: &str, message: &str) {
     ready_in(app, id);
 }
 
-/// Everything rune shows of the session, in every place that does.
+/// Everything the TUI shows of the session, in every place that does.
 fn everywhere(app: &mut App, screen: &mut Screen) -> String {
     app.flash = None;
     let mut text = screen.rows(app).join("\n");
@@ -2329,7 +2332,7 @@ fn opening_a_session_or_a_new_one_replaces_the_conversation() {
             app.submit("/clear".into());
             assert_eq!(sent(&mut rx), [Request::NewSession]);
         } else {
-            app.hold = Some(runew::app::Hold::Switch);
+            app.hold = Some(wizard_tui::app::Hold::Switch);
         }
         assert!(everywhere(&mut app, &mut screen).contains("the old answer"));
         // a message sent meanwhile is for the one that opens
@@ -2412,7 +2415,7 @@ fn inline_marks_where_another_session_begins() {
     app.fullscreen = false;
     in_a_session(&mut app, &mut rx);
     scrollback(&mut app);
-    app.hold = Some(runew::app::Hold::Switch);
+    app.hold = Some(wizard_tui::app::Hold::Switch);
     load(&mut app, "new", "another question");
     let sb = scrollback(&mut app);
     let at = |s: &str| sb.find(s).unwrap_or_else(|| panic!("no {s:?} in {sb}"));
@@ -2425,13 +2428,13 @@ fn the_transcript_of_another_session_of_the_same_size_is_not_the_last_one() {
     let (mut app, _rx) = app();
     (app.cols, app.rows) = (80, 20);
     ready_in(&mut app, "a");
-    app.hold = Some(runew::app::Hold::Switch);
+    app.hold = Some(wizard_tui::app::Hold::Switch);
     load(&mut app, "b", "first one");
-    let mut v = runew::view::View::default();
+    let mut v = wizard_tui::view::View::default();
     assert!(v.frame(&app, 20).contains("answer to first one"));
-    let mut rows = runew::app::Rows::default();
+    let mut rows = wizard_tui::app::Rows::default();
     rows.update(&app, 80);
-    app.hold = Some(runew::app::Hold::Switch);
+    app.hold = Some(wizard_tui::app::Hold::Switch);
     load(&mut app, "c", "other one");
     let frame = v.frame(&app, 20);
     assert!(
@@ -2442,8 +2445,8 @@ fn the_transcript_of_another_session_of_the_same_size_is_not_the_last_one() {
     assert_eq!(rows.all, app.transcript_rows(80));
 }
 
-fn found(query: &str, paths: &[&str], complete: bool) -> runew::finder::Found {
-    runew::finder::Found {
+fn found(query: &str, paths: &[&str], complete: bool) -> wizard_tui::finder::Found {
+    wizard_tui::finder::Found {
         query: query.into(),
         matches: paths.iter().map(|p| (p.to_string(), Vec::new())).collect(),
         total: paths.len(),
@@ -2453,14 +2456,14 @@ fn found(query: &str, paths: &[&str], complete: bool) -> runew::finder::Found {
 }
 
 fn menu_text(app: &mut App) -> String {
-    let (rows, ..) = runew::live::build(app);
+    let (rows, ..) = wizard_tui::live::build(app);
     let rows = rows.iter().chain(&app.overlay);
     rows.map(|l| l.text() + "\n").collect()
 }
 
 #[test]
 fn only_files_found_for_what_was_typed_are_shown_as_such_and_picked() {
-    use runew::finder::Ask;
+    use wizard_tui::finder::Ask;
     let (mut app, mut rx) = app();
     let (tx, asked) = std::sync::mpsc::channel();
     app.finder = Some(tx);
@@ -2518,7 +2521,7 @@ fn a_folder_is_gone_into_and_a_path_with_spaces_goes_as_one() {
     typed(&mut app, "@f");
     let paths: Vec<String> = (0..20).map(|i| format!("f{i}.rs")).collect();
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let more = runew::finder::Found {
+    let more = wizard_tui::finder::Found {
         total: 49_097,
         cut: true,
         ..found("f", &paths, true)
@@ -2567,8 +2570,8 @@ fn what_is_not_known_of_an_edit_is_said_and_never_counted() {
         (&over, ["overwrite", "old text not known"]),
         (&swap, ["6 places", "12 - old"]),
     ] {
-        let head = runew::transcript::tool_header(c, "●", None, 0, 80, &app.cwd).text();
-        let body = runew::transcript::tool_body(c, 80, true);
+        let head = wizard_tui::transcript::tool_header(c, "●", None, 0, 80, &app.cwd).text();
+        let body = wizard_tui::transcript::tool_body(c, 80, true);
         let text: String = body.iter().map(|l| l.text() + "\n").collect();
         assert!(!head.contains("+1") && !head.contains('−'), "{head}");
         let all = format!("{head}\n{text}");
@@ -2622,7 +2625,7 @@ fn answers_can_be_changed_and_are_looked_over_before_they_are_sent() {
     arm(&mut app);
     key(&mut app, KeyCode::Char('3'));
     key(&mut app, KeyCode::Tab);
-    typed(&mut app, "rune");
+    typed(&mut app, "the TUI");
     key(&mut app, KeyCode::Enter);
     arm(&mut app);
     key(&mut app, KeyCode::Enter);
@@ -2631,7 +2634,7 @@ fn answers_can_be_changed_and_are_looked_over_before_they_are_sent() {
         panic!("{all:?}");
     };
     let said: Vec<&str> = answers.iter().map(|a| a.1.as_str()).collect();
-    assert_eq!(said, ["Go", "Tests, also benches", "rune"]);
+    assert_eq!(said, ["Go", "Tests, also benches", "the TUI"]);
     assert!(app.pending.is_none());
 }
 
@@ -2689,9 +2692,10 @@ fn only_the_words_that_changed_are_marked() {
     };
     // no tints here (nothing was asked of a terminal): the words are underlined
     let marked = |d: &agent_core::FileDiff| -> Vec<String> {
-        let rows = runew::transcript::diff_rows(d, 80, 20);
-        let words = |l: &runew::text::Line| -> String {
-            let on = |s: &&runew::text::Span| s.style.add_modifier.contains(Modifier::UNDERLINED);
+        let rows = wizard_tui::transcript::diff_rows(d, 80, 20);
+        let words = |l: &wizard_tui::text::Line| -> String {
+            let on =
+                |s: &&wizard_tui::text::Span| s.style.add_modifier.contains(Modifier::UNDERLINED);
             l.spans.iter().filter(on).map(|s| s.text.as_str()).collect()
         };
         rows.iter().map(words).filter(|w| !w.is_empty()).collect()
@@ -2702,15 +2706,17 @@ fn only_the_words_that_changed_are_marked() {
     assert!(marked(&d("a\n", "a\nb\n")).is_empty());
     assert!(marked(&d("alpha\n", "omega\n")).is_empty());
     // and an added line is not only told by its sign
-    let rows = runew::transcript::diff_rows(&d("", "let x = \"s\";\n"), 80, 20);
+    let rows = wizard_tui::transcript::diff_rows(&d("", "let x = \"s\";\n"), 80, 20);
     let code = rows[0].spans.iter().filter(|s| s.text.contains("let"));
-    assert!(code.clone().count() == 1 && code.into_iter().all(|s| s.style == runew::style::ok()));
+    assert!(
+        code.clone().count() == 1 && code.into_iter().all(|s| s.style == wizard_tui::style::ok())
+    );
 }
 
 #[test]
 fn what_an_edit_did_is_still_there_when_its_session_is_opened_again() {
     use agent_core::{FileDiff, HistoryItem, ToolCall, ToolKind, ToolStatus};
-    let dir = std::env::temp_dir().join(format!("rune-again-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-tui-again-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let call = |id: &str, old: Option<&str>| ToolCall {
         id: id.into(),
@@ -2728,7 +2734,7 @@ fn what_an_edit_did_is_still_there_when_its_session_is_opened_again() {
     };
     let start = || {
         let (mut app, rx) = app();
-        app.kept = runew::kept::Kept::new(dir.clone());
+        app.kept = wizard_tui::kept::Kept::new(dir.clone());
         (app, rx)
     };
     let (mut first, _rx) = start();
@@ -2767,14 +2773,14 @@ fn what_an_edit_did_is_still_there_when_its_session_is_opened_again() {
 fn how_a_call_ended_is_never_cut_off() {
     use agent_core::{ToolCall, ToolKind, ToolStatus};
     let (app, _rx) = app();
-    let ctx = runew::piece::Ctx {
+    let ctx = wizard_tui::piece::Ctx {
         caps: &app.caps,
         cwd: &app.cwd,
     };
     let command = format!("echo {} > LAST.txt", "a long command ".repeat(12));
     for word in ["denied", "stopped"] {
         for cols in [24, 40, 80, 100] {
-            let piece = runew::piece::Piece::Call(Box::new(runew::piece::CallPiece {
+            let piece = wizard_tui::piece::Piece::Call(Box::new(wizard_tui::piece::CallPiece {
                 call: ToolCall {
                     name: "execute".into(),
                     kind: ToolKind::Execute,
@@ -2798,7 +2804,7 @@ fn how_a_call_ended_is_never_cut_off() {
         status: ToolStatus::Failed,
         ..Default::default()
     };
-    assert_eq!(runew::transcript::label(&write), "write");
+    assert_eq!(wizard_tui::transcript::label(&write), "write");
 }
 
 /// An app in vim mode, and the footer it draws.
@@ -2809,7 +2815,7 @@ fn vim() -> (App, UnboundedReceiver<Request>) {
 }
 
 fn bottom(app: &mut App) -> String {
-    let (live, ..) = runew::live::build(app);
+    let (live, ..) = wizard_tui::live::build(app);
     live.last().expect("a footer").text()
 }
 
@@ -2901,7 +2907,7 @@ fn vim_recalls_searches_and_shows_what_is_selected() {
     assert_eq!(app.editor.text(), "an earlier one");
     assert_eq!(app.editor.cursor(), "an earlier on".len(), "on a character");
     typed(&mut app, "0wve");
-    let (live, ..) = runew::live::build(&mut app);
+    let (live, ..) = wizard_tui::live::build(&mut app);
     let picked: String = live
         .iter()
         .flat_map(|l| &l.spans)
@@ -2914,7 +2920,7 @@ fn vim_recalls_searches_and_shows_what_is_selected() {
     typed(&mut app, "/");
     assert_eq!(
         app.menu.as_ref().map(|m| m.kind),
-        Some(runew::menu::Kind::History)
+        Some(wizard_tui::menu::Kind::History)
     );
     // what is typed there is the query
     typed(&mut app, "dd");
@@ -3000,7 +3006,7 @@ fn the_footer_names_the_model() {
         ("local/not-listed", "not-listed"),
     ] {
         app.cfg.model = id.into();
-        let (live, ..) = runew::live::build(&mut app);
+        let (live, ..) = wizard_tui::live::build(&mut app);
         let footer = live.last().expect("a footer").text();
         assert_eq!(footer.trim(), said);
     }
@@ -3012,7 +3018,7 @@ fn the_footer_names_the_model() {
 fn subagents_have_live_rows_above_the_composer() {
     let (mut app, _rx) = app();
     let live = |app: &mut App| -> String {
-        let (rows, ..) = runew::live::build(app);
+        let (rows, ..) = wizard_tui::live::build(app);
         rows.iter().map(|l| l.text() + "\n").collect()
     };
     app.on_event(Event::Subagents(agent_core::subagents::sample()));
@@ -3035,7 +3041,7 @@ fn answered(app: &mut App, text: &str) {
 
 /// The open list, which full screen draws over the conversation.
 fn drawn(app: &mut App) -> String {
-    runew::live::build(app);
+    wizard_tui::live::build(app);
     app.overlay.iter().map(|l| l.text() + "\n").collect()
 }
 
@@ -3187,7 +3193,7 @@ fn a_provider_is_removed_on_a_second_delete() {
 
 #[test]
 fn the_status_line_command_draws_above_the_footer() {
-    let dir = std::env::temp_dir().join(format!("runew-statusline-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-tui-statusline-{}", std::process::id()));
     let (home, project) = (dir.join("home"), dir.join("project"));
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     std::fs::create_dir_all(&project).unwrap();
@@ -3210,7 +3216,7 @@ fn the_status_line_command_draws_above_the_footer() {
         assert!(began.elapsed().as_secs() < 10, "the command never drew");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let (rows, ..) = runew::live::build(&mut app);
+    let (rows, ..) = wizard_tui::live::build(&mut app);
     let text: Vec<String> = rows.iter().map(|l| l.text()).collect();
     let line = text.iter().position(|r| r.contains("on {")).expect("drawn");
     assert_eq!(text[line], "  on {", "indented by two: {text:#?}");

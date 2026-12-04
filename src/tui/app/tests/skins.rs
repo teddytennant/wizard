@@ -221,7 +221,7 @@ fn ui_command_lists_the_skins_and_marks_the_active_one() {
     let mut app = app();
     let listing = command::ui_command(&mut app, None);
     assert!(listing.contains("● codex"), "{listing}");
-    for other in ["rune", "grok", "pi", "claude"] {
+    for other in ["wizard", "grok", "pi", "claude"] {
         assert!(listing.contains(&format!("· {other}")), "{listing}");
     }
     assert!(listing.contains("restarts"), "{listing}");

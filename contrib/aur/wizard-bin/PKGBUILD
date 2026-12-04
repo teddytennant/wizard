@@ -21,7 +21,7 @@ package() {
   install -Dm755 wizard "$pkgdir/usr/bin/wizard"
   # 3.8.2+ tarballs carry the looks. A tarball from before that has none, and
   # bump.sh has not pointed this file at the new release yet.
-  for look in wizard-ui-pi wizard-ui-grok wizard-ui-claude wizard-ui-rune; do
+  for look in wizard-ui-pi wizard-ui-grok wizard-ui-claude wizard-tui; do
     if [ -f "$look" ]; then
       install -Dm755 "$look" "$pkgdir/usr/bin/$look"
     fi

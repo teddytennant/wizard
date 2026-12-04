@@ -18,7 +18,7 @@ pub struct Extra {
 
 /// What one look takes.
 pub struct Look {
-    /// `pi`, for `wizard-ui-pi`.
+    /// The binary: `wizard-ui-pi`.
     pub name: &'static str,
     /// The shared flags it honours, by their main spelling (`--print`, `--model`, ...).
     pub takes: &'static [&'static str],
@@ -210,7 +210,7 @@ pub fn state_dir(var: &str, dir: &str, mock: bool) -> Option<PathBuf> {
 /// `wizard-ui-pi 2026.12.3`: the look's name and Wizard's version, which is what the release
 /// builds every look as.
 pub fn version(look: &Look) -> String {
-    format!("wizard-ui-{} {}", look.name, env!("CARGO_PKG_VERSION"))
+    format!("{} {}", look.name, env!("CARGO_PKG_VERSION"))
 }
 
 const HELP_COLUMNS: usize = 100;
@@ -251,7 +251,7 @@ pub fn help(look: &Look) -> String {
     rows.push(("-V, --version".into(), "Print version"));
     let width = rows.iter().map(|(s, _)| s.len()).max().unwrap_or(0);
     let mut out = format!(
-        "Wizard ({} look)\n\nUsage: wizard-ui-{} [OPTIONS] [PROMPT]...\n\nOptions:\n",
+        "Wizard ({})\n\nUsage: {} [OPTIONS] [PROMPT]...\n\nOptions:\n",
         look.name, look.name
     );
     let room = HELP_COLUMNS.saturating_sub(width + 4).max(30);
@@ -323,7 +323,7 @@ pub fn parse(look: &Look, args: impl IntoIterator<Item = String>) -> Result<Pars
         };
         if look.refused.contains(&flag) || look.refused.contains(&spelled.as_str()) {
             return Err(format!(
-                "{spelled} is not supported by wizard, so wizard-ui-{} has no way to honour it",
+                "{spelled} is not supported by wizard, so {} has no way to honour it",
                 look.name
             ));
         }
@@ -344,7 +344,7 @@ pub fn parse(look: &Look, args: impl IntoIterator<Item = String>) -> Result<Pars
         }
         if COMMON.iter().any(|(c, _, _)| *c == flag) && !look.takes.contains(&flag) {
             return Err(format!(
-                "{spelled} is not something wizard-ui-{} does; try `wizard --help`",
+                "{spelled} is not something {} does; try `wizard --help`",
                 look.name
             ));
         }
@@ -383,7 +383,7 @@ pub fn parse(look: &Look, args: impl IntoIterator<Item = String>) -> Result<Pars
             }
             _ => {
                 return Err(format!(
-                    "unknown option {spelled}; try `wizard-ui-{} --help`",
+                    "unknown option {spelled}; try `{} --help`",
                     look.name
                 ));
             }
@@ -409,7 +409,7 @@ mod tests {
         "--name",
     ];
     const LOOK: Look = Look {
-        name: "demo",
+        name: "wizard-ui-demo",
         takes: ALL,
         extras: &[
             Extra {
@@ -601,7 +601,7 @@ mod tests {
         let Ok(Parsed::Exit(text)) = parse(&NARROW, ["--help".to_string()]) else {
             panic!()
         };
-        assert!(text.starts_with("Wizard (demo look)"));
+        assert!(text.starts_with("Wizard (wizard-ui-demo)"));
         assert!(
             text.contains("--model <MODEL>") && !text.contains("--print"),
             "{text}"

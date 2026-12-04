@@ -12,7 +12,7 @@ use grokw::term::TermGuard;
 use tokio::sync::mpsc::unbounded_channel;
 
 const LOOK: Look = Look {
-    name: "grok",
+    name: "wizard-ui-grok",
     takes: &[
         "--print",
         "--prompt",

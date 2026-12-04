@@ -34,13 +34,13 @@ pub enum Msg {
     PopGone(Option<String>),
     /// Stopped from outside (SIGTSTP from a script, the shell's `suspend`).
     Stop,
-    /// Continued (SIGCONT), after any stop: one rune could tidy up for or not (SIGSTOP).
+    /// Continued (SIGCONT), after any stop: one the TUI could tidy up for or not (SIGSTOP).
     Cont,
 }
 
 /// Turn SIGTSTP and SIGCONT into messages for the loop, which owns the terminal. A stop from
 /// anywhere then puts the terminal back before the process stops, and a continue takes the
-/// terminal again and draws everything, the way rune's own ctrl+z does.
+/// terminal again and draws everything, the way the TUI's own ctrl+z does.
 pub fn watch_job_signals(tx: UnboundedSender<Msg>) {
     use signal_hook::consts::{SIGCONT, SIGTSTP};
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTSTP, SIGCONT]) else {
@@ -71,7 +71,7 @@ pub fn options(full: bool) -> TermOptions {
     }
 }
 
-/// A status rune never posts, so the next real one always goes out.
+/// A status the TUI never posts, so the next real one always goes out.
 fn unsent_status() -> agent_core::status::Status {
     agent_core::status::Status {
         state: agent_core::status::State::Error,
@@ -97,7 +97,7 @@ fn term_size() -> Option<(u16, u16)> {
     }
 }
 
-/// The two ways rune draws: the whole screen, or inline above the shell's prompt.
+/// The two ways the TUI draws: the whole screen, or inline above the shell's prompt.
 pub enum Render {
     Inline(Screen),
     Full(Box<crate::full::Full>),
@@ -215,7 +215,7 @@ pub async fn run(
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
     let mut own_stop = false;
-    // not a status rune would post, so the first frame says "idle" too
+    // not a status the TUI would post, so the first frame says "idle" too
     let mut last_status = unsent_status();
     let mut last_view = String::new();
     let mut in_view = false;
@@ -280,7 +280,7 @@ pub async fn run(
                     termcap::emit(&screen.clear());
                 }
                 Effect::PopOut => {
-                    let dir = crate::files::socket_dir("rune-view");
+                    let dir = crate::files::socket_dir("wizard-tui-view");
                     match crate::pop::listen(&dir, msg_tx.clone()) {
                         Ok(l) => {
                             crate::pop::open(app, l.path(), msg_tx.clone());
@@ -298,7 +298,7 @@ pub async fn run(
                         &mut guard,
                         &input_ctl,
                         &cwd,
-                        "rune",
+                        "wizard-tui",
                         &draft,
                         Some("vi"),
                     ) {
@@ -327,7 +327,7 @@ pub async fn run(
                     guard.suspend();
                     // the stopped job is not this session working
                     tuikit::status::clear();
-                    termcap::emit("rune is suspended · fg to bring it back\r\n");
+                    termcap::emit("the TUI is suspended · fg to bring it back\r\n");
                     // the whole job stops, not just this process: wizard, and the commands it
                     // runs in process groups of their own, would otherwise go on editing the
                     // tree while the shell says the job is stopped
@@ -552,7 +552,7 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
         TermEvent::Msg(Msg::Cont) => app.effects.push(Effect::Continue),
         TermEvent::Msg(Msg::Image(Some(image))) => keys::attach(app, &image),
         TermEvent::Msg(Msg::Image(None)) => {
-            app.flash("no image on the clipboard of the machine rune runs on")
+            app.flash("no image on the clipboard of the machine the TUI runs on")
         }
         TermEvent::Msg(Msg::PopOpen(tx, busy)) => app.pop_opened(tx, busy),
         TermEvent::Msg(Msg::PopCols(cols)) => app.pop_cols(cols),

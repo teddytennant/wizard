@@ -43,7 +43,7 @@
 #                     no prompts. You choose the model: Wizard does not ship,
 #                     endorse, or maintain third-party model weights; you are
 #                     responsible for their licenses.
-#   WIZARD_MINIMAL=1  wizard and its rune look only — like the default but
+#   WIZARD_MINIMAL=1  wizard and its TUI only — like the default but
 #                     also skips the loadout and the other looks; the first
 #                     `wizard` run starts onboarding
 #
@@ -1853,11 +1853,27 @@ build_from_source() {
 # --- full looks ---------------------------------------------------------
 #
 # Current releases ship wizard-ui-pi, wizard-ui-grok, wizard-ui-claude
-# and wizard-ui-rune in the same tarball as
+# and wizard-tui in the same tarball as
 # wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
 # source install, or a tarball that did not contain them. A missing toolchain
 # or a failed build is a warning: wizard itself is already installed, and /ui
 # says which look is missing.
+
+# A look's installed name and the cargo package that builds it. `tui` is
+# Wizard's own TUI, the others are the borrowed looks.
+look_bin() {
+    case "$1" in
+        tui) echo "wizard-tui" ;;
+        *) echo "wizard-ui-$1" ;;
+    esac
+}
+
+look_pkg() {
+    case "$1" in
+        tui) echo "wizard-tui" ;;
+        *) echo "${1}w" ;;
+    esac
+}
 
 # Names already placed from the release tarball, space-padded so a substring
 # match is exact.
@@ -1872,28 +1888,28 @@ look_bundled() {
 
 install_bundled_looks() {
     local unpack="$1" name bin
-    for name in pi grok claude rune; do
-        bin="$(find "$unpack" -type f -name "wizard-ui-${name}" | head -n1 || true)"
+    for name in pi grok claude tui; do
+        bin="$(find "$unpack" -type f -name "$(look_bin "$name")" | head -n1 || true)"
         if [ -z "$bin" ]; then
             continue
         fi
         chmod 755 "$bin"
         if ! "$bin" --version >/dev/null 2>&1; then
-            warn "wizard-ui-${name} is in the release but did not run on this system"
+            warn "$(look_bin "$name") is in the release but did not run on this system"
             continue
         fi
-        place_binary "$bin" "wizard-ui-${name}"
+        place_binary "$bin" "$(look_bin "$name")"
         BUNDLED_LOOKS="${BUNDLED_LOOKS}${name} "
-        say "Installed wizard-ui-${name} to ${PLACED_PATH}"
+        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
     done
 }
 
 install_looks() {
-    # rune is the look wizard opens, so a minimal install still gets it
-    local wanted="grok pi claude rune"
+    # the TUI is the look wizard opens, so a minimal install still gets it
+    local wanted="grok pi claude tui"
     if [ "$WIZARD_MINIMAL" = "1" ]; then
-        say "Minimal install: only the rune look (wizard-ui-rune)"
-        wanted="rune"
+        say "Minimal install: only the Wizard TUI (wizard-tui)"
+        wanted="tui"
     fi
     local missing=0 name
     for name in $wanted; do
@@ -1904,7 +1920,7 @@ install_looks() {
     fi
     if ! cargo_works; then
         warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-grok, wizard-ui-pi, wizard-ui-claude, wizard-ui-rune next to wizard."
+        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-grok, wizard-ui-pi, wizard-ui-claude, wizard-tui next to wizard."
         return
     fi
     # A source install has already cloned the tree the looks are in.
@@ -1930,7 +1946,7 @@ install_looks() {
     fi
     local packages=""
     for name in $wanted; do
-        packages="$packages -p ${name}w"
+        packages="$packages -p $(look_pkg "$name")"
     done
     say "Building the looks ($wanted) ..."
     # shellcheck disable=SC2086 # one word per package flag
@@ -1943,13 +1959,13 @@ install_looks() {
         if look_bundled "$name"; then
             continue
         fi
-        bin="${src}/looks/target/release/${name}w"
+        bin="${src}/looks/target/release/$(look_pkg "$name")"
         if [ ! -f "$bin" ]; then
             warn "build produced no ${name} binary"
             continue
         fi
-        place_binary "$bin" "wizard-ui-${name}"
-        say "Installed wizard-ui-${name} to ${PLACED_PATH}"
+        place_binary "$bin" "$(look_bin "$name")"
+        say "Installed $(look_bin "$name") to ${PLACED_PATH}"
     done
 }
 

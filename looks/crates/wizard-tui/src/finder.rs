@@ -36,7 +36,7 @@ pub fn spawn(cwd: PathBuf, answer: impl Fn(Found) -> bool + Send + 'static) -> S
     let (tx, rx) = channel();
     let run = move || run(&cwd, &rx, answer);
     let _ = std::thread::Builder::new()
-        .name("rune-files".into())
+        .name("wizard-tui-files".into())
         .spawn(run);
     tx
 }
@@ -251,7 +251,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rune-find-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("wizard-tui-find-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

@@ -1039,7 +1039,7 @@ impl App {
                 self.transcript.apply(&ev);
                 self.sync_items();
             }
-            // only rune sends a pi extension's message on
+            // only the Wizard TUI sends a pi extension's message on
             Event::UserMessage(_) => {}
             Event::Usage(_) => {
                 self.transcript.apply(&ev);

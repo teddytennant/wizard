@@ -1,8 +1,8 @@
-//! ctrl+o in Rex: the session in a split beside rune, as it happens.
+//! ctrl+o in Rex: the session in a split beside the TUI, as it happens.
 //!
-//! The split runs rune again, as a viewer. It is fed over a socket that only the user can
+//! The split runs itself again, as a viewer. It is fed over a socket that only the user can
 //! reach and nothing of the session is written to disk. It says how wide it is, so the session
-//! is laid out for it, and it ends when rune does.
+//! is laid out for it, and it ends when the TUI does.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +61,7 @@ impl Drop for Listener {
     }
 }
 
-/// Sockets of runes that were killed and could not take them away.
+/// Sockets of viewers that were killed and could not take them away.
 fn sweep(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -153,8 +153,8 @@ pub fn open(app: &App, socket: &Path, tx: UnboundedSender<Msg>) {
     if let Some(b) = &app.caps.rex_block {
         cmd.args(["-b", b]);
     }
-    let exe = std::env::current_exe().unwrap_or_else(|_| "wizard-ui-rune".into());
-    // a rune that was replaced while it runs is still at its path
+    let exe = std::env::current_exe().unwrap_or_else(|_| "wizard-tui".into());
+    // a viewer that was replaced while it runs is still at its path
     let exe = exe
         .to_string_lossy()
         .trim_end_matches(" (deleted)")
@@ -294,7 +294,7 @@ enum Fed {
 pub async fn follow(socket: &Path) -> Result<()> {
     let stream = UnixStream::connect(socket)
         .await
-        .context("the rune this belongs to is gone")?;
+        .context("the session this belongs to is gone")?;
     let (read, mut write) = stream.into_split();
     let (tx, rx) = unbounded_channel::<Fed>();
     tokio::spawn(async move {
@@ -476,10 +476,10 @@ mod tests {
     #[tokio::test]
     async fn a_viewer_is_told_what_changes_and_leaves_no_file() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("rune-pop-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wizard-tui-pop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (tx, mut rx) = unbounded_channel();
-        // one that a killed rune left, and one that is another's
+        // one that a killed viewer left, and one that is another's
         crate::files::private_dir(&dir).unwrap();
         std::fs::write(dir.join("999999999-0.sock"), "").unwrap();
         std::fs::write(dir.join("notes.txt"), "").unwrap();

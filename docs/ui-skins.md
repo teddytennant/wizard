@@ -1,14 +1,14 @@
 # UI skins
 
-`/ui` switches between five looks: `rune` (Wizard's own, the default), `codex`, `grok`,
-`pi` and `claude`. A saved `opencode` or `jcode` opens `rune` with a one-line notice. [usage.md](usage.md#the-interface) has what each
+`/ui` switches between five looks: `wizard` (Wizard's own TUI, the default), `codex`, `grok`,
+`pi` and `claude`. A saved `opencode` or `jcode` opens `wizard` with a one-line notice. [usage.md](usage.md#the-interface) has what each
 looks like, how to switch, and where the choice is saved. This page covers what a look controls,
 the commands the full looks add, and where the borrowed looks come from.
 
-Each look is its own program, `wizard-ui-<name>`, built from the cargo workspace in `looks/`,
+Each look is its own program, `wizard-ui-<name>` (`wizard-tui` for `wizard`), built from the cargo workspace in `looks/`,
 which `wizard` starts and which talks to `wizard acp`. `codex` is also drawn by the TUI inside
 `wizard` itself (`src/tui/ui/looks/codex.rs`); a missing or unstartable program of any look, `grok`
-and rune included, falls back to that `codex` frame with a one-line warning.
+and `wizard` included, falls back to that `codex` frame with a one-line warning.
 
 ## What a skin controls
 
@@ -60,7 +60,7 @@ Each look also keeps a few commands that change only how it draws or takes input
 | `grok` | `/theme`, `/timestamps`, `/compact-mode`, `/scroll-keys` (vim keys in the scrollback), `/multiline`, `/copy` |
 | `pi` | `/scoped-models`, `/copy` |
 | `claude` | `/vim` (editor mode, kept in `~/.claude/settings.json`) |
-| `rune` | `/copy`, `/view` (the whole session uncut), `/rewind`, `/keys` |
+| `wizard` | `/copy`, `/view` (the whole session uncut), `/rewind`, `/keys` |
 
 `/copy` copies the last response in every look that has it.
 

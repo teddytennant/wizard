@@ -74,7 +74,7 @@ const THEME: &str = r##"{
 pub fn theme() -> &'static Theme {
     static T: OnceLock<Theme> = OnceLock::new();
     T.get_or_init(|| {
-        Theme::from_json_named("rune", THEME, tuikit::Mode::Dark)
+        Theme::from_json_named("wizard", THEME, tuikit::Mode::Dark)
             .expect("the built-in theme parses")
     })
 }

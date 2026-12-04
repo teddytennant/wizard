@@ -15,11 +15,12 @@ use crate::platform::trust::{self, Gate};
 
 /// Env vars the full UIs read to find the wizard binary they should spawn as
 /// `wizard acp`. Set all of them so a renamed binary still finds this one.
-const WIZARD_BIN_ENVS: [&str; 5] = [
+const WIZARD_BIN_ENVS: [&str; 6] = [
     "OPENW_WIZARD_BIN",
     "PIW_WIZARD_BIN",
     "GROKW_WIZARD_BIN",
     "CLAUDEW_WIZARD_BIN",
+    "WIZARD_TUI_WIZARD_BIN",
     "RUNEW_WIZARD_BIN",
 ];
 
@@ -174,16 +175,23 @@ impl Drop for IgnoreInterrupts {
     }
 }
 
-/// `wizard-ui-*` beside `wizard`, then on `PATH`.
+/// `wizard-ui-*` beside `wizard`, then on `PATH`. An install that has not been brought up to date
+/// still has the Wizard TUI under its old name, `wizard-ui-rune`, and that starts too.
 pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
-    if let Some(found) = search_dirs(wizard)
-        .into_iter()
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-    {
-        return Ok(found);
+    let old = (name == "wizard-tui").then_some("wizard-ui-rune");
+    for name in std::iter::once(name).chain(old) {
+        if let Some(found) = search_dirs(wizard)
+            .into_iter()
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+        {
+            return Ok(found);
+        }
     }
-    let look = name.strip_prefix("wizard-ui-").unwrap_or(name);
+    let look = name
+        .strip_prefix("wizard-ui-")
+        .or_else(|| name.strip_prefix("wizard-"))
+        .unwrap_or(name);
     bail!(
         "the {look} look is not installed. Re-run the installer, or put {name} next to wizard ({}) or on PATH.",
         wizard
@@ -331,6 +339,24 @@ mod tests {
         assert!(
             !format!("{err:#}").contains("wizard-ui-wizard-ui"),
             "{err:#}"
+        );
+    }
+
+    #[test]
+    fn an_install_with_only_the_old_wizard_tui_name_still_finds_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _search = pin_search(dir.path());
+        let wizard = dir.path().join("wizard");
+        assert!(find_companion(&wizard, "wizard-tui").is_err());
+        std::fs::write(dir.path().join("wizard-ui-rune"), "").expect("write");
+        assert_eq!(
+            find_companion(&wizard, "wizard-tui").expect("found"),
+            dir.path().join("wizard-ui-rune")
+        );
+        std::fs::write(dir.path().join("wizard-tui"), "").expect("write");
+        assert_eq!(
+            find_companion(&wizard, "wizard-tui").expect("found"),
+            dir.path().join("wizard-tui")
         );
     }
 

@@ -1,6 +1,6 @@
 //! ctrl+o: the whole session, nothing cut, in a view of its own.
 //!
-//! This is the one place rune takes the alternate screen, and only while it is open: the
+//! This is the one place the TUI takes the alternate screen, and only while it is open: the
 //! scrollback keeps a few lines of each call, and this is where the rest is. It is live (a
 //! call that finishes while it is open appears in it), it scrolls and searches with the keys
 //! a pager has, and the loop keeps running underneath, so a question from the model is said
@@ -30,11 +30,11 @@ pub struct View {
     pub note: String,
     pub select: Selector,
     window: Window,
-    /// The session here, for the view in rune itself.
+    /// The session here, for the view in the TUI itself.
     session: crate::app::Rows,
 }
 
-/// Enter the alternate screen, with wheel scrolling sent as arrow keys (mode 1007) since rune
+/// Enter the alternate screen, with wheel scrolling sent as arrow keys (mode 1007) since the TUI
 /// does not take the mouse.
 pub const ENTER: &str = "\x1b[?1049h\x1b[?1007h\x1b[H\x1b[2J";
 pub const LEAVE: &str = "\x1b[2J\x1b[?1007l\x1b[?1049l";

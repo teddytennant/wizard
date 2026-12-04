@@ -1,4 +1,4 @@
-//! rune: Wizard's terminal UI that lives in the terminal instead of on top of it.
+//! The TUI: Wizard's terminal UI that lives in the terminal instead of on top of it.
 
 pub mod app;
 pub mod checks;

@@ -1081,7 +1081,7 @@ const LOOK_BINS: &[&str] = &[
     "wizard-ui-pi",
     "wizard-ui-grok",
     "wizard-ui-claude",
-    "wizard-ui-rune",
+    "wizard-tui",
 ];
 
 fn is_look_name(name: &str) -> bool {

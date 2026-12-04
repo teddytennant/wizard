@@ -15,7 +15,7 @@ use tuikit::input::Input;
 use tuikit::term::{TermGuard, TermOptions};
 
 const LOOK: Look = Look {
-    name: "pi",
+    name: "wizard-ui-pi",
     takes: &[
         "--print",
         "--continue",

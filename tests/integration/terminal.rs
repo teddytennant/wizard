@@ -189,7 +189,7 @@ fn a_signal_to_wizard_reaches_the_look_it_started() {
         let home = Home::new(&mock);
         let looks = home.0.join("looks");
         std::fs::create_dir_all(&looks).expect("looks dir");
-        let look = looks.join("wizard-ui-rune");
+        let look = looks.join("wizard-tui");
         std::fs::write(
             &look,
             "#!/bin/sh\ntrap 'echo restored; exit 0' TERM HUP\necho look up\n\
@@ -200,8 +200,11 @@ fn a_signal_to_wizard_reaches_the_look_it_started() {
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let config = home.0.join(".wizard/config.toml");
         let text = std::fs::read_to_string(&config).expect("config");
-        std::fs::write(&config, text.replace("skin = \"codex\"", "skin = \"rune\""))
-            .expect("config");
+        std::fs::write(
+            &config,
+            text.replace("skin = \"codex\"", "skin = \"wizard\""),
+        )
+        .expect("config");
         let mut command = home.command(&[]);
         let path = std::env::var_os("PATH").expect("PATH");
         let mut dirs = vec![looks];

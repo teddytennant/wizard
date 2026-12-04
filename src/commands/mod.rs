@@ -186,8 +186,8 @@ pub enum SlashCommand {
     /// `/vim`, toggle modal (vim-style) editing of the input composer.
     Vim,
     /// `/ui [name]`: list the available interfaces (`wizard`, `codex`, `grok`,
-    /// `pi`, `claude`, `rune`), or wear one. `None` lists; `Some` switches. A full
-    /// look restarts into `wizard-ui-*`; `wizard` stays in this process.
+    /// `pi`, `claude`), or wear one. `None` lists; `Some` switches. A full
+    /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `codex` stays in this process.
     ///
     /// Separate from [`Self::Theme`] because they are separate settings: a
     /// skin is the shape of the chrome, a theme is its palette, and wanting
@@ -1912,7 +1912,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ui",
-        args: "[wizard|codex|grok|pi|claude|rune]",
+        args: "[wizard|codex|grok|pi|claude]",
         description: "list the looks, or switch to one",
         takes_args: false,
         tui: Execution::Ui,
@@ -3588,7 +3588,7 @@ mod look_hints {
 
     use super::{Surface, available};
 
-    const LOOKS: &[&str] = &["grokw", "piw", "claudew", "runew"];
+    const LOOKS: &[&str] = &["grokw", "piw", "claudew", "wizard-tui"];
     /// Path segments that read like a command inside a string.
     const PATHS: &[&str] = &["proc", "tmp"];
 

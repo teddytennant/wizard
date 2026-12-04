@@ -1,14 +1,14 @@
 [package]
-name = "runew"
+name = "wizard-tui"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "runew"
+name = "wizard-tui"
 path = "src/main.rs"
 
 [lib]
-name = "runew"
+name = "wizard_tui"
 path = "src/lib.rs"
 
 [dependencies]

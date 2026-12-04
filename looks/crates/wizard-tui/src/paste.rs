@@ -234,13 +234,13 @@ fn private_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("no free name"))
 }
 
-/// Where rune keeps images it had to write: wizard reads one when the message is sent, and a
+/// Where the TUI keeps images it had to write: wizard reads one when the message is sent, and a
 /// message can wait in the queue or come back later.
 pub fn image_dir() -> PathBuf {
-    crate::files::runtime_dir("rune-images")
+    crate::files::runtime_dir("wizard-tui-images")
 }
 
-/// The image on the clipboard of the machine rune runs on, written to a file in `dir`.
+/// The image on the clipboard of the machine the TUI runs on, written to a file in `dir`.
 pub async fn clipboard_image(dir: PathBuf) -> Option<PathBuf> {
     const READ: &[&[&str]] = &[
         &["wl-paste", "--no-newline", "--type", "image/png"],
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn an_image_goes_out_as_a_path_wizard_reads() {
-        let dir = std::env::temp_dir().join(format!("rune-image-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wizard-tui-image-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("with space")).unwrap();
         let plain = dir.join("shot.png");

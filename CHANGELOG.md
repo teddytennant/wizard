@@ -13,14 +13,15 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 - `/provider` is one list in Wizard's own screen and in every look (opencode's Connect provider row opens it too): every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
 - `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
 - The first run offers a key that is already exported as its first row.
-- In rune, a pi extension's `sendUserMessage` shows as a message and starts a turn, as in the terminal, through a `_wizard/message` notification ([docs/acp.md](docs/acp.md#questions-and--commands)).
+- In the Wizard TUI, a pi extension's `sendUserMessage` shows as a message and starts a turn, as in the terminal, through a `_wizard/message` notification ([docs/acp.md](docs/acp.md#questions-and--commands)).
 - Ctrl-F in the grok frame scrolls to the match and marks it, as in the codex frame.
 
 ### Changed
 
-- `wizard` opens rune, Wizard's own look (`wizard-ui-rune`). The house look is gone: `[ui] skin = "wizard"` and `WIZARD_SKIN=wizard` mean rune. `wizard --prompt "task"` opens rune with that first message, and `--resume`, `-c`, `--plan` and `--mode` reach it. When `wizard-ui-rune` is missing, `wizard` says how to install it and draws the codex look. A minimal install and the nix package include rune.
-- `!cmd` in rune runs through Wizard, under the same permission rules and hooks as the model's commands, and the command and its output stay in the conversation. In rune Ctrl-Y puts back what Ctrl-W, Ctrl-K or Ctrl-U cut (with nothing cut it still copies the last reply), Ctrl-C keeps the draft it clears for `↑`, Ctrl-F searches the session, and a command keeps its row with the first lines of its output.
-- rune asks Wizard's `interview` questions and pi extensions' dialogs, and draws Claude Code's `statusLine`. Over ACP a client gets the questions as a permission request on an `interview` call when it asks for them (`"_meta": {"wizard": {"questions": true}}` in `initialize`), with the answers back in `_meta.answers`; other clients have them declined as before.
+- The look called rune is now the Wizard TUI: the skin is `wizard` and the program is `wizard-tui`. `skin = "rune"`, `/ui rune`, `WIZARD_SKIN=rune`, `RUNEW_*` settings and an installed `wizard-ui-rune` keep working, and its saved state moves to `~/.local/state/wizard-tui`.
+- `wizard` opens the Wizard TUI (`wizard-tui`), Wizard's own look. The house look is gone: `[ui] skin = "wizard"` and `WIZARD_SKIN=wizard` mean the Wizard TUI. `wizard --prompt "task"` opens it with that first message, and `--resume`, `-c`, `--plan` and `--mode` reach it. When `wizard-tui` is missing, `wizard` says how to install it and draws the codex look. A minimal install and the nix package include it.
+- `!cmd` in the Wizard TUI runs through Wizard, under the same permission rules and hooks as the model's commands, and the command and its output stay in the conversation. In the Wizard TUI Ctrl-Y puts back what Ctrl-W, Ctrl-K or Ctrl-U cut (with nothing cut it still copies the last reply), Ctrl-C keeps the draft it clears for `↑`, Ctrl-F searches the session, and a command keeps its row with the first lines of its output.
+- The Wizard TUI asks Wizard's `interview` questions and pi extensions' dialogs, and draws Claude Code's `statusLine`. Over ACP a client gets the questions as a permission request on an `interview` call when it asks for them (`"_meta": {"wizard": {"questions": true}}` in `initialize`), with the answers back in `_meta.answers`; other clients have them declined as before.
 - The codex and grok looks `wizard` draws itself show the `?` keys, Ctrl-R, Ctrl-F, Ctrl-B and the workflow panel. They opened and drew nothing. Ctrl-F in codex scrolls to the match and marks it.
 - A destructive command asks before it runs: `rm -r` or `rm -f`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `dd`, `shred`, `wipefs`, `mkfs`. Before, a bare `wizard` ran `rm -rf` without a word. Only a person at the screen is asked. Sovereign and headless runs, subagents, fleet runs and the gateway run the command as before, and so does a session with `--dangerously-skip-permissions`, `bypassPermissions` or an allow rule for it ([docs/permissions.md](docs/permissions.md#destructive-commands)).
 - Every look shows Wizard's permission prompts once you turn them on (`--permission-mode default`, `[permissions]`, Shift+Tab). The codex, opencode, pi, grok and jcode looks answered yes for you without showing them, a finished plan included. The pi, grok and jcode looks draw one line, `? run rm -rf build  y yes · n no`. Wizard still runs every tool call without asking by default ([docs/permissions.md](docs/permissions.md)).
@@ -38,7 +39,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
-- A dialog title in rune wraps at the width of the window and keeps its line breaks (pi's `ctx.ui.confirm` joins title and message), and a long header wraps too.
+- A dialog title in the Wizard TUI wraps at the width of the window and keeps its line breaks (pi's `ctx.ui.confirm` joins title and message), and a long header wraps too.
 - A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
 - `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
 - Esc cancels a waiting xAI sign-in and frees its callback port.
@@ -52,7 +53,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Added
 
-- `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#rune)).
+- `/vim` in rune, with the same keys as the house UI and the `claude` look. It is kept in `[ui] vim`, and `editorMode: "vim"` in Claude's settings turns it on too ([docs/usage.md](docs/usage.md#the-wizard-tui)).
 
 ### Changed
 

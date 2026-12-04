@@ -58,7 +58,7 @@ class Wizard < Formula
 
   def install
     bin.install "wizard", "wizard-ui-pi", "wizard-ui-grok",
-                "wizard-ui-claude", "wizard-ui-rune"
+                "wizard-ui-claude", "wizard-tui"
   end
 
   test do

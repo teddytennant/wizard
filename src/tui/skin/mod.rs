@@ -3,10 +3,9 @@
 //! [`crate::tui::theme`] answers "what color is an accent". This module answers the
 //! other half: which look is on. Five ship:
 //!
-//! - `rune`, Wizard's own look and the default: the conversation above, the
+//! - `wizard`, Wizard's own TUI and the default: the conversation above, the
 //!   composer pinned at the bottom; `--inline` writes into the terminal's
-//!   scrollback instead. `wizard`, the name of the house look it replaced,
-//!   means `rune`.
+//!   scrollback instead. It was called `rune`, and that name still means `wizard`.
 //! - `codex`, `grok`, `pi`, `claude`, with those layouts. `grok`, `pi` and `claude`
 //!   are full terminal UIs of their own.
 //!
@@ -56,7 +55,7 @@ pub use layout::{Accent, BlockKind, BlockStyle, Marker};
 pub const LIVE_PREFIX_COLS: usize = 2;
 
 /// Skin used when nothing else is chosen.
-pub const DEFAULT_SKIN: &str = "rune";
+pub const DEFAULT_SKIN: &str = "wizard";
 
 /// Environment variable naming the skin, below `[ui] skin` in `config.toml`
 /// ([`crate::config::UiConfig::skin`]) and above [`DEFAULT_SKIN`].
@@ -74,7 +73,7 @@ pub const ENV_PROVIDER: &str = "WIZARD_RUN_PROVIDER";
 pub enum Skin {
     /// Wizard's own look (default).
     #[default]
-    Rune,
+    Wizard,
     /// Codex's layout, as a full UI.
     Codex,
     /// Grok Build's layout, as a full UI.
@@ -87,12 +86,18 @@ pub enum Skin {
 
 impl Skin {
     /// Every skin, in the order pickers and listings show them.
-    pub const ALL: [Skin; 5] = [Skin::Rune, Skin::Codex, Skin::Grok, Skin::Pi, Skin::Claude];
+    pub const ALL: [Skin; 5] = [
+        Skin::Wizard,
+        Skin::Codex,
+        Skin::Grok,
+        Skin::Pi,
+        Skin::Claude,
+    ];
 
     /// The key written to `[ui] skin` and accepted by `/ui <name>`.
     pub fn key(self) -> &'static str {
         match self {
-            Skin::Rune => "rune",
+            Skin::Wizard => "wizard",
             Skin::Codex => "codex",
             Skin::Grok => "grok",
             Skin::Pi => "pi",
@@ -108,7 +113,7 @@ impl Skin {
     /// One line for `/ui` and the onboarding picker.
     pub fn description(self) -> &'static str {
         match self {
-            Skin::Rune => "wizard's own look (default)",
+            Skin::Wizard => "wizard's own TUI (default)",
             Skin::Codex => "the codex layout: >_ banner, › prompts, a bare composer",
             Skin::Grok => "the grok layout, as its own UI (restarts into it)",
             Skin::Pi => "the pi layout, as its own UI (restarts into it)",
@@ -120,7 +125,7 @@ impl Skin {
     /// drawn in process (its name is never started).
     pub fn companion_bin(self) -> &'static str {
         match self {
-            Skin::Rune => "wizard-ui-rune",
+            Skin::Wizard => "wizard-tui",
             Skin::Codex => "wizard-ui-codex",
             Skin::Grok => "wizard-ui-grok",
             Skin::Pi => "wizard-ui-pi",
@@ -139,12 +144,16 @@ impl Skin {
     pub fn from_key(key: &str) -> Option<Skin> {
         let key = key.trim().to_ascii_lowercase();
         match key.replace([' ', '_'], "-").as_str() {
-            // `wizard` named the house look rune replaced
-            "rune" | "runew" | "inline" | "wizard" | "default" | "house" => Some(Skin::Rune),
+            // `rune` and `runew` are what the look was called before it was just Wizard's TUI
+            "wizard" | "wizard-tui" | "tui" | "rune" | "runew" | "inline" | "default" | "house" => {
+                Some(Skin::Wizard)
+            }
             "codex" | "openai" | "openai-codex" => Some(Skin::Codex),
             "grok" | "grok-build" | "grokbuild" | "xai" => Some(Skin::Grok),
-            // looks that were removed: the config still loads and opens rune
-            "opencode" | "open-code" | "openw" | "jcode" | "j-code" | "jcodew" => Some(Skin::Rune),
+            // looks that were removed: the config still loads and opens the Wizard TUI
+            "opencode" | "open-code" | "openw" | "jcode" | "j-code" | "jcodew" => {
+                Some(Skin::Wizard)
+            }
             "pi" | "piw" => Some(Skin::Pi),
             "claude" | "claude-code" | "claudecode" | "claudew" => Some(Skin::Claude),
             _ => None,
@@ -172,7 +181,7 @@ impl Skin {
 }
 
 /// The look a saved name asked for, if it is one that was removed (`opencode`, `jcode`).
-/// [`Skin::from_key`] opens rune for these, and this is what says so.
+/// [`Skin::from_key`] opens the Wizard TUI for these, and this is what says so.
 pub fn retired(name: &str) -> Option<&'static str> {
     match name
         .trim()
@@ -472,8 +481,10 @@ mod tests {
             ("grok build", Skin::Grok),
             ("grok_build", Skin::Grok),
             ("Claude Code", Skin::Claude),
-            ("default", Skin::Rune),
-            ("wizard", Skin::Rune),
+            ("default", Skin::Wizard),
+            ("wizard", Skin::Wizard),
+            ("rune", Skin::Wizard),
+            ("runew", Skin::Wizard),
         ] {
             assert_eq!(Skin::from_key(spelling), Some(expected), "{spelling}");
         }
@@ -493,12 +504,23 @@ mod tests {
     }
 
     #[test]
-    fn a_config_naming_a_removed_look_still_loads_and_opens_rune() {
+    fn a_config_saying_rune_still_opens_the_wizard_tui() {
+        let cfg: crate::config::UiConfig = toml::from_str("skin = \"rune\"").expect("parses");
+        let name = resolve_name(cfg.skin.as_deref(), None);
+        assert_eq!(Skin::from_key(&name), Some(Skin::Wizard));
+        assert_eq!(retired(&name), None);
+        let (skin, warning) = init_skin(cfg.skin.as_deref(), None);
+        assert_eq!((skin, warning), (Skin::Wizard, None));
+        assert_eq!(Skin::Wizard.key(), "wizard");
+    }
+
+    #[test]
+    fn a_config_naming_a_removed_look_still_loads_and_opens_the_wizard_tui() {
         for gone in ["opencode", "jcode", "OpenCode", "j-code"] {
             let cfg: crate::config::UiConfig =
                 toml::from_str(&format!("skin = \"{gone}\"")).expect("old config parses");
             let name = resolve_name(cfg.skin.as_deref(), None);
-            assert_eq!(Skin::from_key(&name), Some(Skin::Rune), "{gone}");
+            assert_eq!(Skin::from_key(&name), Some(Skin::Wizard), "{gone}");
             assert!(retired(&name).is_some(), "{gone} is announced");
         }
         assert_eq!(retired("grok"), None);
@@ -518,7 +540,7 @@ mod tests {
     #[test]
     fn an_unknown_name_warns_and_falls_back_rather_than_failing() {
         let (skin, warning) = init_skin(Some("emacs"), None);
-        assert_eq!(skin, Skin::Rune);
+        assert_eq!(skin, Skin::Wizard);
         let warning = warning.expect("a typo must be reported");
         assert!(warning.contains("emacs"), "{warning}");
         assert!(warning.contains(DEFAULT_SKIN), "{warning}");

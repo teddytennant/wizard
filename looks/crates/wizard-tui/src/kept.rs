@@ -151,7 +151,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn kept(name: &str) -> (Kept, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("rune-kept-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wizard-tui-kept-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Kept::new(dir.clone()), dir)
     }
@@ -213,7 +214,7 @@ mod tests {
         // one is missing: which one is not known
         let fewer = [user(), again(&a), user(), again(&a)];
         assert_eq!(olds(&k, "s", &fewer), [None, some("three")]);
-        // one more than rune saw, another turn, another answer, another session
+        // one more than the TUI saw, another turn, another answer, another session
         let more = [user(), again(&a), again(&a), again(&a)];
         assert_eq!(olds(&k, "s", &more), [None, None, None]);
         assert_eq!(olds(&k, "s", &[user(), user(), user(), again(&a)]), [None]);

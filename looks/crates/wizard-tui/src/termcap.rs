@@ -1,7 +1,7 @@
-//! Which terminal rune is in, and the sequences it can send that terminal.
+//! Which terminal the TUI is in, and the sequences it can send that terminal.
 //!
 //! Nothing here asks the terminal anything: a query whose answer never comes hangs the UI, so
-//! what the environment says is all rune goes on. Every sequence here is one a terminal that
+//! what the environment says is all the TUI goes on. Every sequence here is one a terminal that
 //! does not know it ignores, but some are only sent where they are known to be read: OSC 9 is
 //! a desktop notification in iTerm2, so the progress form of it goes only to terminals that
 //! draw progress.
@@ -102,7 +102,7 @@ impl Caps {
     }
 
     /// Rex's split API can put a pane beside this one. Not through a nested multiplexer:
-    /// the block Rex names is then the one tmux runs in, not the pane rune is in.
+    /// the block Rex names is then the one tmux runs in, not the pane the TUI is in.
     pub fn in_rex(&self) -> bool {
         self.rex_block.is_some() && !self.nested_mux
     }

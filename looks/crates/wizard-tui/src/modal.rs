@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("rune-vim-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("wizard-tui-vim-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("home/.claude")).unwrap();
         std::fs::create_dir_all(d.join("project/.claude")).unwrap();

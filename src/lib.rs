@@ -528,7 +528,7 @@ async fn run_interactive(
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
     let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
     if let Some(gone) = tui::skin::retired(&saved) {
-        eprintln!("the {gone} look is gone; starting rune");
+        eprintln!("the {gone} look is gone; starting the Wizard TUI");
     }
     let (mut look, mut args) = startup_look(&config, &cli).unzip();
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
@@ -588,7 +588,7 @@ async fn run_interactive(
 /// The look to start in, and the arguments it gets. A subcommand
 /// (`wizard agents`) or a completion-review flag keeps the in-process TUI,
 /// which knows what to do with them, and so does a prompt for any look but
-/// rune, the one that takes `--prompt`.
+/// the Wizard TUI, the one that takes `--prompt`.
 fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec<String>)> {
     if cli.command.is_some() || cli.completion_review || cli.no_completion_review {
         return None;
@@ -596,7 +596,7 @@ fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
     let skin = full_look(chosen_skin(config, env.as_deref()))?;
     let args = match &cli.prompt {
-        Some(prompt) if skin == tui::skin::Skin::Rune => vec!["--prompt".into(), prompt.clone()],
+        Some(prompt) if skin == tui::skin::Skin::Wizard => vec!["--prompt".into(), prompt.clone()],
         Some(_) => return None,
         None => Vec::new(),
     };
@@ -851,18 +851,18 @@ mod tests {
     }
 
     #[test]
-    fn rune_opens_by_default_and_takes_the_prompt() {
+    fn the_wizard_tui_opens_by_default_and_takes_the_prompt() {
         let config = Config::default();
-        let rune = |args: &[&str]| {
+        let wizard = |args: &[&str]| {
             Some((
-                tui::skin::Skin::Rune,
+                tui::skin::Skin::Wizard,
                 args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
             ))
         };
-        assert_eq!(startup_look(&config, &parse(&["wizard"])), rune(&[]));
+        assert_eq!(startup_look(&config, &parse(&["wizard"])), wizard(&[]));
         assert_eq!(
             startup_look(&config, &parse(&["wizard", "--prompt", "fix it"])),
-            rune(&["--prompt", "fix it"])
+            wizard(&["--prompt", "fix it"])
         );
     }
 

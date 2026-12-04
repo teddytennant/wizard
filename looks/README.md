@@ -1,8 +1,8 @@
 # looks
 
-The four full Wizard terminal looks: wizard-ui-pi, wizard-ui-grok, wizard-ui-claude and wizard-ui-rune. Each is its own binary that `/ui` restarts into, talking to `wizard acp`.
+The four full Wizard terminal looks: wizard-ui-pi, wizard-ui-grok, wizard-ui-claude and wizard-tui. Each is its own binary that `/ui` restarts into, talking to `wizard acp`.
 
-This is its own cargo workspace. `cargo build --release` here builds `piw`, `grokw`, `claudew` and `runew`; the release copies them into the tarball beside wizard as `wizard-ui-<look>`, and that is also where a local build has to go for `/ui` to find it.
+This is its own cargo workspace. `cargo build --release` here builds `piw`, `grokw`, `claudew` and `wizard-tui`; the release copies them into the tarball beside wizard as `wizard-ui-<look>` (`wizard-tui` keeps its name), and that is also where a local build has to go for `/ui` to find it.
 
 Every look reads Wizard's own flags (`--model`, `--continue`, `--resume`, `--cwd`, `--print` and the rest it can honour), prints `wizard-ui-<look>` and Wizard's version for `--version`, and lists what it takes in `--help`. The parser is `crates/agent-core/src/flags.rs`; a look adds a few of its own, like `--theme`.
 

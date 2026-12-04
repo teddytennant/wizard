@@ -1,4 +1,4 @@
-//! Claude Code's `statusLine` setting in rune: a command handed the session as JSON on stdin,
+//! Claude Code's `statusLine` setting in the TUI: a command handed the session as JSON on stdin,
 //! whose rows sit above the footer. Running it, its payload and its colours are the shared
 //! `src/claude/statusline.rs`, the same as in the claude look.
 

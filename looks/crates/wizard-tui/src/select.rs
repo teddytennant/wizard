@@ -329,7 +329,7 @@ mod tests {
         let rows = crate::transcript::markdown("> quoted words that go on past the row", 20);
         let got = drag(&rows, (0, 4), (rows.len() - 1, 99));
         assert_eq!(got, "quoted words that go on past the row");
-        // and rune's own wrapping
+        // and the TUI's own wrapping
         let l = Line::new(vec![plain("  a  bb ccc dddd eeeee ffffff")]);
         let rows = wrap(&l, 12, 4);
         assert_eq!(

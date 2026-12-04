@@ -1302,28 +1302,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "runew"
-version = "2026.12.3"
-dependencies = [
- "agent-core",
- "anyhow",
- "backend-wizard",
- "base64",
- "crossterm",
- "futures-util",
- "libc",
- "ratatui",
- "serde_json",
- "signal-hook",
- "similar",
- "tokio",
- "toml_edit",
- "tuikit",
- "unicode-segmentation",
- "vt100",
-]
-
-[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2123,6 +2101,28 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wizard-tui"
+version = "2026.12.3"
+dependencies = [
+ "agent-core",
+ "anyhow",
+ "backend-wizard",
+ "base64",
+ "crossterm",
+ "futures-util",
+ "libc",
+ "ratatui",
+ "serde_json",
+ "signal-hook",
+ "similar",
+ "tokio",
+ "toml_edit",
+ "tuikit",
+ "unicode-segmentation",
+ "vt100",
+]
 
 [[package]]
 name = "zlib-rs"

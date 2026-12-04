@@ -2,8 +2,8 @@
 //! live region redraws, and that nothing is left behind when it shrinks.
 
 use ratatui::style::Style;
-use runew::screen::Screen;
-use runew::text::{Encoding, Line};
+use wizard_tui::screen::Screen;
+use wizard_tui::text::{Encoding, Line};
 
 fn line(s: &str) -> Line {
     Line::from_str(s, Style::default())

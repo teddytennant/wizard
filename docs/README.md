@@ -16,7 +16,7 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | --- | --- |
 | [Using the TUI](usage.md) | The interface, resuming, cost and limits, compaction, the todo list, project instructions |
 | [Commands](commands.md) | Every slash command, your own commands, `@file` references |
-| [Looks](ui-skins.md) | `/ui`: the `codex`, `grok`, `pi`, `claude` and `rune` looks |
+| [Looks](ui-skins.md) | `/ui`: the `wizard`, `codex`, `grok`, `pi` and `claude` looks |
 | [Modes](modes.md) | Genie, sovereign, `--continuous`, chat, plan mode, quality gates, completion review |
 | [Headless](headless.md) | `wizard -p` and `--print`, JSON and stream-JSON output, exit codes |
 | [Checkpoints](checkpoints.md) | `/rewind` and what it restores |

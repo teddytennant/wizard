@@ -6,12 +6,12 @@ instructions. Every `/command` is in [commands.md](commands.md).
 
 ## The interface
 
-Wizard opens in its own look, rune, and can wear another coding agent's chrome. `/ui` lists the
+Wizard opens in its own TUI and can wear another coding agent's chrome. `/ui` lists the
 looks and `/ui <name>` switches:
 
 | Look | What it is |
 |------|------------|
-| `rune` (default) | Wizard's own look (`wizard-ui-rune`); see [rune](#rune) |
+| `wizard` (default) | Wizard's own TUI (`wizard-tui`); see [the Wizard TUI](#the-wizard-tui) |
 | `codex` | OpenAI Codex's: a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
 | `grok` | Grok Build's, as its own program (`wizard-ui-grok`): a `┃` bar down the left of every block, colored by whose block it is, a boxed composer, and `Thinking… step 3 · 12s` |
 | `pi` | Pi's layout (`wizard-ui-pi`) |
@@ -20,10 +20,10 @@ looks and `/ui <name>` switches:
 Every look but `codex` is its own program next to `wizard` that talks to `wizard acp`; the installer
 puts them there from the release tarball. `codex` is drawn by `wizard` itself, and any look whose
 program is missing falls back to it with a line saying how to install it. A saved `opencode` or
-`jcode` (those looks are gone) opens `rune`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
+`jcode` (those looks are gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
 the new one.
 
-`wizard --prompt "task"` opens rune with that first message, and `--resume`, `-c`, `--plan` and
+`wizard --prompt "task"` opens the Wizard TUI with that first message, and `--resume`, `-c`, `--plan` and
 `--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the
 in-process TUI.
 
@@ -34,9 +34,9 @@ The full looks add a few display commands of their own
 ([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
 
 `/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run starts in rune without asking, and the Interface row in `/settings` cycles the two the TUI
-draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `rune`; a blank
-value counts as unset, and `wizard`, the name of the house look rune replaced, means `rune`. Each
+run starts in the Wizard TUI without asking, and the Interface row in `/settings` cycles the two the TUI
+draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
+value counts as unset, and `rune`, the old name of `wizard`, still means `wizard`. Each
 look brings its own palette ([Color](#color)).
 
 Every look keeps two rules: no background colors (everything paints on the terminal's own
@@ -59,13 +59,13 @@ The choice is saved as `[ui] compact`; set `compact = false` to start in the ful
 the screen only: the model still sees every tool result, and a subagent's pane is always full.
 `/compact` is an unrelated command that summarizes the model's context.
 
-### rune
+### The Wizard TUI
 
-`/ui rune`, or `wizard-ui-rune` on its own, draws on the whole screen: the conversation fills it
+`/ui wizard`, or `wizard-tui` on its own, draws on the whole screen: the conversation fills it
 from the top, and the composer and a line of model, mode and branch are pinned to the bottom.
 The wheel and PgUp/PgDn scroll; End, with an empty composer, goes back to the bottom.
 
-`--inline` (or `RUNEW_INLINE=1`) never takes the alternate screen or the mouse. Each finished thing
+`--inline` (or `WIZARD_TUI_INLINE=1`) never takes the alternate screen or the mouse. Each finished thing
 is written once into the terminal's scrollback, so the terminal's search, selection, reflow and
 jump-to-prompt work on it and it stays after you quit.
 
@@ -80,17 +80,17 @@ Once they have worked, reads, searches and other calls that only look around sha
 of their own: a command with the first lines of what it printed, a failure with its last. A call
 you stopped or refused says `stopped` or `denied` on its row.
 
-**Diffs.** Wizard sends what an edit asked for, not the file, so rune works out the diff and shows
+**Diffs.** Wizard sends what an edit asked for, not the file, so the Wizard TUI works out the diff and shows
 it only when it can check it. What a file held comes from the copy Wizard makes before an edit, or
-from what rune saw the last edit leave; after a command, a subagent or anything else that could
+from what the Wizard TUI saw the last edit leave; after a command, a subagent or anything else that could
 have changed files, that is not used. What an edit replaced has to match the number of places and
 the line Wizard reports. When something is not certain the row says so in place of its `+` and `−`
 (`old text not known`, `6 places`), and the turn's total leaves it out.
 
-A resumed session shows the diffs rune knew: the text before and after each edit is kept in
-`~/.local/state/rune/edits`, readable only by you (edits up to 256 KB, 2 MB a session, the last 20
+A resumed session shows the diffs the Wizard TUI knew: the text before and after each edit is kept in
+`~/.local/state/wizard-tui/edits`, readable only by you (edits up to 256 KB, 2 MB a session, the last 20
 sessions; delete it whenever you like). It is used only for a call with the same turn, input and
-result, and a rewind in rune deletes that session's. Any other edit in a resumed session is placed
+result, and a rewind in the Wizard TUI deletes that session's. Any other edit in a resumed session is placed
 in the file as it is now, where it fits in only one way. An approval shows the change against the
 file as it is. Changed lines sit on a red or green tint, with the changed words on a stronger one,
 mixed from your terminal's background, red and green; where the terminal does not report those,
@@ -122,9 +122,9 @@ When the turn ends the moon lands on one glyph: `✦ Scried for 12s`. `✦` is a
 (`✕ 1 check failing after 12s`). After the clock come only what the rows above do not add up to:
 `1 red → green`, the total of several edits, the cost. A check that failed reads `1 red → green`
 only once the same check passes in the same directory with no edit since; when the status could
-belong to something else (`cargo test; echo done`) rune claims nothing. A turn that changed code
+belong to something else (`cargo test; echo done`) the Wizard TUI claims nothing. A turn that changed code
 and left every check it ran passing gets a bright band along the line. The word is decoration and
-does not come back for dozens of turns (`~/.local/state/rune/feel.json` keeps the last ones).
+does not come back for dozens of turns (`~/.local/state/wizard-tui/feel.json` keeps the last ones).
 `WIZARD_REDUCED_MOTION=1` shows every frame at rest.
 
 **Keys.** `?` on an empty composer lists them.
@@ -135,7 +135,7 @@ does not come back for dozens of turns (`~/.local/state/rune/feel.json` keeps th
 | `↑` on an empty composer | Take the queued message back to edit |
 | Esc | Stop the turn; the queue goes next |
 | Ctrl-C | Stop the turn and send nothing after; what was queued comes back to the composer. With no turn, clear the draft (`↑` brings it back), then quit |
-| Esc Esc | Pick an earlier message and go back to before it ([below](#going-back-in-rune)) |
+| Esc Esc | Pick an earlier message and go back to before it ([below](#going-back)) |
 | `!cmd` | Run a command as your own, under Wizard's permission rules; it and its output stay in the conversation for the model |
 | `@` | Find files and folders |
 | Ctrl-V | Attach the image on the clipboard |
@@ -157,7 +157,7 @@ a running turn like a message, and Esc or Ctrl-C stops it like a turn.
 by any part of the path. A folder opens when picked, and `../`, `~/` and `/` browse outside the
 project. Wizard reads an `@` path up to its first space, so a path with a space goes into the
 message in quotes, without the `@`. A pasted or dropped image path becomes `[image #1 · shot.png]`
-and is sent as `@path`. Ctrl-V reads the clipboard of the machine rune runs on (with `wl-paste`,
+and is sent as `@path`. Ctrl-V reads the clipboard of the machine the Wizard TUI runs on (with `wl-paste`,
 `xclip` or `pngpaste`); over SSH that is not your clipboard.
 
 `/provider` opens Wizard's providers as a list, and `/model`, `/effort` and `/mode` open lists. A
@@ -174,12 +174,12 @@ Wizard says it has switched.
 cursor is a bar in INSERT and a block in NORMAL. Esc leaves INSERT, and from NORMAL does what it
 does without vim, so stopping a turn from INSERT takes two. `/` in NORMAL searches what you sent.
 
-#### Going back in rune
+#### Going back
 
 Esc Esc picks an earlier message and goes back to before it: Wizard restores the conversation and
 the files, undoing the edits of that message and every one after it and deleting files they
 created. The panel names those files first, and there is no undo. Files changed by a shell command
-are not restored. If rune cannot tell which of Wizard's turns the message is, it refuses and the
+are not restored. If the Wizard TUI cannot tell which of Wizard's turns the message is, it refuses and the
 message comes back to the composer.
 
 #### The transcript view
@@ -190,7 +190,7 @@ its last row when Wizard is waiting for an answer, scrolls with `j k space b g G
 searches with `/`, `n` and `N`, and `q` puts the terminal back. In a Rex pane, Ctrl-O opens the
 same view in a split beside the pane instead, and again closes it.
 
-#### What rune asks of the terminal
+#### What the Wizard TUI asks of the terminal
 
 Where the terminal is known to support it:
 
@@ -211,7 +211,7 @@ Where the terminal is known to support it:
   triple-click a line. Wizard takes the mouse so the wheel scrolls, which replaces your terminal's
   own drag selection; hold Shift while you drag to get the terminal's back. A click without a drag
   opens a `▸` line or a tool card instead.
-- **`/copy`** (Ctrl-Y in rune) copies the last reply, whole. Use it for an answer: a drag copies only what is on
+- **`/copy`** (Ctrl-Y in the Wizard TUI) copies the last reply, whole. Use it for an answer: a drag copies only what is on
   screen, and there is nothing to drag with on a serial console or a terminal that eats mouse
   events.
 
@@ -242,7 +242,7 @@ setting:
 
 | Palette | Looks | What it is |
 |---------|-------|------------|
-| `minimal` | `pi`, `claude`, `rune` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
+| `minimal` | `pi`, `claude`, `wizard` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
 | `codex` | `codex` | Near-monochrome with one cyan |
 | `grok` | `grok` | Violet and steel on neutral gray |
 

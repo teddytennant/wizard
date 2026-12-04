@@ -1,7 +1,7 @@
 //! Styled text and its ANSI encoding.
 //!
 //! Lines are built as spans and written straight to the terminal: there is no cell buffer,
-//! because most of what rune draws goes into the terminal's own scrollback and never comes back.
+//! because most of what the TUI draws goes into the terminal's own scrollback and never comes back.
 //! Colors are palette indices or `Reset`, so the user's terminal theme decides how they look.
 
 use std::sync::Arc;
@@ -481,7 +481,7 @@ impl Default for Encoding {
 }
 
 /// One row as bytes. Ends with every attribute and link closed, so nothing leaks into the next
-/// row or into the shell after rune exits.
+/// row or into the shell after the TUI exits.
 pub fn encode(line: &Line, enc: Encoding) -> String {
     let mut out = String::new();
     out.push_str(&line.raw);

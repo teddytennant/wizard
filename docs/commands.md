@@ -56,7 +56,7 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/ui [name]` | List the looks, or switch to one: `rune`, `codex`, `grok`, `pi`, `claude` ([usage.md](usage.md#the-interface)) | no |
+| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `pi`, `claude` ([usage.md](usage.md#the-interface)) | no |
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |

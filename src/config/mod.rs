@@ -325,7 +325,7 @@ pub struct UiConfig {
     #[serde(default = "default_compact", skip_serializing_if = "is_true")]
     pub compact: bool,
     /// Which coding agent's terminal chrome the TUI wears: `wizard` (default),
-    /// `codex`, `grok`, `pi`, or `claude` (`opencode` and `jcode` open rune). See [`crate::tui::skin`], which owns the
+    /// `codex`, `grok`, `pi`, or `claude` (`opencode` and `jcode` open the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
     ///
     /// A skin brings its own palette ([`crate::tui::skin::Skin::companion_theme`]),

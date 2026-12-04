@@ -58,7 +58,7 @@ async fn next(h: &mut BackendHandle) -> Event {
 
 #[tokio::test]
 async fn esc_stops_a_command_whose_text_ps_does_not_have_and_all_it_started() {
-    let dir = std::env::temp_dir().join(format!("rune-exec-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-exec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("wizard");

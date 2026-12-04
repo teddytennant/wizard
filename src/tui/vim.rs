@@ -2,7 +2,7 @@
 //!
 //! This file is a pure engine: it takes the text and a cursor (a character index) and edits
 //! them in place, with no terminal, no app and no dependencies. The wizard TUI uses it
-//! directly, and the `claude` and `rune` looks in `looks/` compile the same file (`#[path]`),
+//! directly, and the `claude` and `wizard-tui` looks in `looks/` compile the same file (`#[path]`),
 //! so they cannot drift.
 //!
 //! Keys, as Claude Code 2.1.314 has them:

@@ -40,7 +40,7 @@ async fn next(h: &mut BackendHandle) -> Event {
 
 #[tokio::test]
 async fn a_slow_list_holds_nothing_up_and_a_forgotten_cancel_is_sent_again() {
-    let dir = std::env::temp_dir().join(format!("rune-early-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wizard-early-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("wizard");

@@ -451,7 +451,7 @@ fn near_target(call: &ToolCall, cwd: &Path) -> String {
     }
 }
 
-/// A call that worked and changed no file rune knows of: a read, a search, a plain command. A
+/// A call that worked and changed no file the TUI knows of: a read, a search, a plain command. A
 /// check keeps its row, since it is why the end of the turn says what it says.
 pub fn is_routine(call: &ToolCall) -> bool {
     call.status == ToolStatus::Completed && may_be_routine(call)
@@ -870,7 +870,7 @@ pub fn target_of_request(req: &PermissionRequest) -> String {
     format!("{} {}", label(&call), target(&call))
 }
 
-/// A notice from the backend or from rune itself.
+/// A notice from the backend or from the TUI itself.
 pub fn notice(level: agent_core::NoticeLevel, msg: &str, cols: usize) -> Vec<Line> {
     use agent_core::NoticeLevel::*;
     let (glyph, st) = match level {
