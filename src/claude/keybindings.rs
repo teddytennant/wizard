@@ -370,7 +370,13 @@ impl Keymap {
     /// [`Keymap::reload`].
     pub fn load(home: &Path, project: &Path) -> Keymap {
         let mut km = Keymap::new();
-        km.project_file = Some(project.join(".claude/keybindings.json"));
+        // Started in the home folder, the project's file is the user's own.
+        let project_file = project.join(".claude/keybindings.json");
+        let same = |a: &Path, b: &Path| {
+            a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        };
+        km.project_file =
+            (!same(&project_file, &home.join(".claude/keybindings.json"))).then_some(project_file);
         // the file `/keybindings init` writes comes first, so Claude's own files win over it
         km.files = vec![
             (home.join(".wizard/keybindings.json"), None),

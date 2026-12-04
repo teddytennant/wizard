@@ -213,5 +213,11 @@ fn a_project_file_cannot_bind_a_key_to_a_slash_command() {
         km.resolve(CHAT, key("ctrl+k"), Instant::now()),
         Resolved::Action("command:background x".into())
     );
+    // Started in the home folder, the project's file is that same file.
+    let mut km = Keymap::load(&home, &home);
+    assert_eq!(
+        km.resolve(CHAT, key("ctrl+k"), Instant::now()),
+        Resolved::Action("command:background x".into())
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
