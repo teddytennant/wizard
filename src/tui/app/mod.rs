@@ -3084,7 +3084,7 @@ impl App {
         } else {
             self.submit()
         };
-        sent.or_else(|| self.foreground_command().then(|| AppAction::Background))
+        sent.or_else(|| self.foreground_command().then_some(AppAction::Background))
     }
 
     /// The dashboard is modal: ↑/↓ move the selection, typing fills the

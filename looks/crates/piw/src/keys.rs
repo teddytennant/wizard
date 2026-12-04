@@ -24,6 +24,10 @@ pub enum Action {
     ToolsExpand,
     MessageCopy,
     FollowUp,
+    /// Send the draft and what is queued to the running turn now.
+    SendNow,
+    /// Move the command the turn waits on to the background.
+    Background,
     Dequeue,
     PageUp,
     PageDown,
@@ -187,6 +191,8 @@ impl Keymap {
                 b(ToolsExpand, &["ctrl+o"]),
                 b(MessageCopy, &["ctrl+x"]),
                 b(FollowUp, &["alt+enter"]),
+                b(SendNow, &["ctrl+enter"]),
+                b(Background, &["ctrl+b"]),
                 b(Dequeue, &["alt+up"]),
                 b(PageUp, &["pageUp"]),
                 b(PageDown, &["pageDown"]),

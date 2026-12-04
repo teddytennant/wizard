@@ -76,6 +76,14 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 plain(" ".repeat(INDENT)),
                 span(lead, style::dim()),
                 span(q.lines().next().unwrap_or("").to_string(), style::dim()),
+                span(
+                    if i == 0 {
+                        format!("  {}", agent_core::turn_keys::SEND_NOW_HINT)
+                    } else {
+                        String::new()
+                    },
+                    style::dim(),
+                ),
             ])
             .truncate(cols),
         );
@@ -193,6 +201,17 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
             // row of routine calls once it has ended
             if call.kind == agent_core::ToolKind::Execute {
                 calls.extend(running_command(app, call, clock, room));
+                let waiting = elapsed.is_some_and(|e| e >= Duration::from_secs(2));
+                if waiting
+                    && call
+                        .input
+                        .get("run_in_background")
+                        .and_then(|v| v.as_bool())
+                        != Some(true)
+                {
+                    let hint = agent_core::turn_keys::background_hint();
+                    calls.push(Line::new(vec![span(format!("  ({hint})"), style::dim())]));
+                }
                 continue;
             }
             if transcript::may_be_routine(call) {

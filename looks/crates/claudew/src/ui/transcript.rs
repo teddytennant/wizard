@@ -4,6 +4,7 @@
 
 use agent_core::{NoticeLevel, ToolCall, ToolKind, ToolStatus};
 use ratatui::style::{Modifier, Style};
+use std::time::Duration;
 
 use crate::app::{clock_text, App, Block, DONE_VERBS};
 use crate::text::{wrap, wrap_str, Row, Span};
@@ -682,6 +683,18 @@ fn tool(app: &App, t: &ToolCall, w: usize, detail: bool) -> Vec<Row> {
         );
         if let Some(c) = command {
             out.push(Row::of(format!("  ⎿  $ {c}"), th.dim()));
+            // a foreground command that has held the turn a while can be moved out of its way
+            let held = app.clock.elapsed()
+                >= app
+                    .busy
+                    .as_ref()
+                    .map_or(Duration::MAX, |b| b.since + Duration::from_secs(2));
+            let foreground =
+                t.input.get("run_in_background").and_then(|v| v.as_bool()) != Some(true);
+            if held && foreground {
+                let hint = agent_core::turn_keys::background_hint();
+                out.push(Row::of(format!("     ({hint})"), th.dim()));
+            }
         }
         return out;
     }

@@ -484,6 +484,10 @@ impl Core {
                 self.steers.push_back(text.clone());
                 self.emit(Event::Steered { text, read: false });
             }
+            Request::Background => {
+                let sid = self.session.clone();
+                self.notify("_wizard/background", json!({"sessionId": sid}));
+            }
             Request::RewindPreview { turn } => self.rewind_preview(turn),
             Request::Rewind {
                 turn,

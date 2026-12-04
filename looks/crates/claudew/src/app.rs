@@ -1876,6 +1876,9 @@ impl App {
                     self.send(Request::Cancel);
                 }
             }
+            // the command the turn waits on keeps running as a background task; ctrl+x ctrl+b
+            // is the same for tmux, which takes the first ctrl+b
+            KeyCode::Char('b') if ctrl && self.busy.is_some() => self.send(Request::Background),
             KeyCode::Char('x') if ctrl => self.chord = true,
             // ctrl+enter, where the terminal reports it, sends the queue now too
             KeyCode::Enter if ctrl && !self.queued.is_empty() => {

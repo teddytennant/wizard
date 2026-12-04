@@ -33,6 +33,31 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
     crate::modal::settle(app);
 }
 
+/// ctrl+b moves the command the turn waits on to the background; ctrl+enter, or ctrl+x ctrl+s
+/// where the terminal cannot send it, sends the draft and everything queued to the turn now.
+fn turn_key(app: &mut App, key: KeyEvent) -> bool {
+    use agent_core::turn_keys::{Chord, Feed};
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let chord = match key.code {
+        KeyCode::Enter if ctrl => Chord::CtrlEnter,
+        KeyCode::Char('b') if ctrl => Chord::CtrlB,
+        KeyCode::Char('s') if ctrl => Chord::CtrlS,
+        KeyCode::Char('x') if ctrl => Chord::CtrlX,
+        _ => Chord::Other,
+    };
+    match app.turn_keys.feed(chord) {
+        Feed::Pass => return false,
+        Feed::Eat => {}
+        Feed::SendNow => {
+            let text = app.take_draft();
+            app.menu = None;
+            app.send_now(text);
+        }
+        Feed::Background => app.background(),
+    }
+    true
+}
+
 /// The newest queued message back into the composer, to change or drop it.
 pub fn take_queued(app: &mut App) -> bool {
     if !app.editor.is_empty() {
@@ -77,6 +102,9 @@ fn press(app: &mut App, mut key: KeyEvent) {
         return;
     }
     if app.menu.is_some() && menu_key(app, key) {
+        return;
+    }
+    if app.stoppable() && turn_key(app, key) {
         return;
     }
     if crate::modal::key(app, key) {
