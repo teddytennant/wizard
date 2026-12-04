@@ -26,6 +26,7 @@ mod claude_subcommands;
 mod cli;
 mod cloud_equivalents;
 mod headless_shapes;
+mod layers;
 #[cfg(target_os = "linux")]
 mod long_runs;
 #[cfg(feature = "mesh")]

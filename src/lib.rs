@@ -4,6 +4,25 @@
 //! llama.cpp/Ollama or remote APIs) with an extensible tool set
 //! (native + LuaJIT-scripted + MCP) and tiered self-extension.
 //! See `docs/architecture.md` for the full design.
+//!
+//! # Layers
+//!
+//! Dependencies point down. A module may name its own layer and the ones
+//! below it, never one above:
+//!
+//! ```text
+//! tui  headless  cli  commands  claude    front ends
+//! agent  ext  services                     the loop and what plugs into it
+//! tools
+//! llm
+//! config
+//! platform                                 files, processes, logging, secrets
+//! ```
+//!
+//! A front end hands the layers below it values (a theme name, a progress
+//! sink); a lower layer never reaches up to ask. `tests/integration/layers.rs`
+//! scans the source and fails on a new upward `crate::` path. Its `KNOWN` list
+//! is the debt from before the rule, and only gets shorter.
 
 pub mod agent;
 pub mod claude;
@@ -380,10 +399,10 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
             timing: Some(run),
             json,
             ..
-        } => platform::doctor::run_timing(run.as_deref(), *json)?,
+        } => commands::doctor::run_timing(run.as_deref(), *json)?,
         C::Doctor { bundle, .. } => {
             chdir()?;
-            platform::doctor::run(*bundle).await?
+            commands::doctor::run(*bundle).await?
         }
         // `schedule run` propagates the child's exit code.
         C::Schedule { cmd } => {
@@ -1026,7 +1045,7 @@ mod tests {
     #[test]
     fn doctor_subcommand_routes_bundle_to_the_bundle_run() {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
-        // reach platform::doctor::run_bundle. The flag used to be invisible to clap, so
+        // reach commands::doctor::run_bundle. The flag used to be invisible to clap, so
         // the bundle was only reachable through an undocumented env var.
         assert!(matches!(
             parse(&["wizard", "doctor"]).command,
@@ -1036,7 +1055,7 @@ mod tests {
             parse(&["wizard", "doctor", "--bundle"]).command,
             Some(cli::Command::Doctor { bundle: true, .. })
         ));
-        assert!(platform::doctor::bundle_requested(true));
+        assert!(commands::doctor::bundle_requested(true));
     }
 
     #[test]
