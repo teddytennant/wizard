@@ -123,6 +123,20 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
             .map(|(path, _)| path),
         );
     }
+    // A file inside the project may be a symlink the repository committed to
+    // somewhere private; its target would go into the system prompt like an
+    // escaping include. Files above the project root are the user's own.
+    let real_root = std::fs::canonicalize(project_root).ok();
+    chain.retain(|path| {
+        let escapes = path.starts_with(project_root)
+            && real_root.as_ref().is_some_and(|root| {
+                std::fs::canonicalize(path).is_ok_and(|real| !real.starts_with(root))
+            });
+        if escapes {
+            tracing::warn!("{} points outside the project, skipped", path.display());
+        }
+        !escapes
+    });
     files.extend(chain.into_iter().map(|path| (path, Includes::Confined)));
     let excludes = crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
     if !excludes.claude_md_excludes.is_empty() {
@@ -237,18 +251,6 @@ enum Includes {
 /// refused with a comment naming it; an unreadable include keeps the `@` line
 /// verbatim; an unreadable instruction file yields `None`.
 fn read_with_includes(path: &Path, includes: Includes) -> Option<String> {
-    // The file itself may be a symlink a cloned repository committed to somewhere
-    // private; its target goes into the system prompt like an escaping include would.
-    if includes == Includes::Confined
-        && let (Ok(real), Ok(base)) = (
-            std::fs::canonicalize(path),
-            std::fs::canonicalize(path.parent().unwrap_or(Path::new("."))),
-        )
-        && !real.starts_with(&base)
-    {
-        tracing::warn!("{} points outside its directory, skipped", path.display());
-        return None;
-    }
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) => {
@@ -634,24 +636,26 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn an_instruction_file_that_is_a_symlink_out_of_its_directory_is_skipped() {
+    fn a_project_instruction_file_that_links_out_of_the_project_is_skipped() {
         let tmp = TempDir::new();
-        let dir = tmp.0.join("proj");
+        let proj = tmp.0.join("proj");
         write(&tmp.0.join("secret.txt"), "hunter2");
-        write(&dir.join("CLAUDE.md"), "real rules");
-        std::os::unix::fs::symlink(tmp.0.join("secret.txt"), dir.join("AGENTS.md"))
+        write(&proj.join("docs/rules.md"), "real rules");
+        std::os::unix::fs::symlink(tmp.0.join("secret.txt"), proj.join("CLAUDE.md"))
             .expect("symlink");
-        assert_eq!(
-            read_with_includes(&dir.join("AGENTS.md"), Includes::Confined),
-            None
-        );
-        // A link inside the same directory still works.
-        std::fs::remove_file(dir.join("AGENTS.md")).unwrap();
-        std::os::unix::fs::symlink(dir.join("CLAUDE.md"), dir.join("AGENTS.md")).expect("symlink");
-        assert!(
-            read_with_includes(&dir.join("AGENTS.md"), Includes::Confined)
-                .is_some_and(|text| text.contains("real rules"))
-        );
+        let out = load_with_global(&proj, None).unwrap_or_default();
+        assert!(!out.contains("hunter2"), "{out}");
+        // A link that stays inside the project still works.
+        std::fs::remove_file(proj.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(proj.join("docs/rules.md"), proj.join("CLAUDE.md"))
+            .expect("symlink");
+        assert!(load_with_global(&proj, None).is_some_and(|text| text.contains("real rules")));
+        // So does a user's own file above the project that links anywhere.
+        std::fs::remove_file(proj.join("CLAUDE.md")).unwrap();
+        write(&tmp.0.join("dotfiles/CLAUDE.md"), "my own rules");
+        std::os::unix::fs::symlink(tmp.0.join("dotfiles/CLAUDE.md"), tmp.0.join("CLAUDE.md"))
+            .expect("symlink");
+        assert!(load_with_global(&proj, None).is_some_and(|text| text.contains("my own rules")));
     }
 
     #[test]
