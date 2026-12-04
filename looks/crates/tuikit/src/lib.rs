@@ -32,6 +32,7 @@ pub mod link;
 pub mod markdown;
 pub mod paint;
 pub mod private;
+pub mod provider_picker;
 pub mod pump;
 pub mod scroll;
 pub mod select;
