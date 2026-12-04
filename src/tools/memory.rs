@@ -69,10 +69,9 @@ impl Tool for MemoryTool {
         "memory"
     }
 
-    /// The pointer to the memory rules is load-bearing and has already dangled
-    /// once: it named a system-prompt section after that section's rules had
-    /// moved behind the `manual` lookup, so the rules were reachable from
-    /// nowhere. `the_description_sends_the_model_somewhere_that_exists` now
+    /// The pointer to the memory rules is load-bearing: the rules sit behind
+    /// the `manual` lookup, so a pointer at a system-prompt section would
+    /// reach nothing. `the_description_sends_the_model_somewhere_that_exists`
     /// follows it. Point it at a real destination or inline the rule, never at
     /// a place that "should" carry it.
     fn description(&self) -> &str {
@@ -195,13 +194,8 @@ mod tests {
         }
     }
 
-    /// Follow the pointer the description hands the model.
-    ///
-    /// This description used to delegate the memory rules to "the system prompt
-    /// Memory section" after those rules had moved behind the `manual` lookup,
-    /// so the chain ran description -> prompt -> nothing and the rules that keep
-    /// the store from becoming a junk drawer were unreachable. A pointer nobody
-    /// walks is a pointer that rots.
+    /// The description points the model at the `manual` lookup for the memory
+    /// rules, so that lookup has to exist.
     #[test]
     fn the_description_sends_the_model_somewhere_that_exists() {
         let description = MemoryTool.description();

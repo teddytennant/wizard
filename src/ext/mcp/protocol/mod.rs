@@ -64,7 +64,7 @@ pub(crate) const PROTOCOL_VERSION: &str = "2025-03-26";
 /// `wizard doctor` probes at this same budget without knowing the number:
 /// it asks [`Connector::probe`], which applies it, so a slow-starting
 /// `npx`/`uvx` server cannot pass doctor and fail the runtime. Core holding
-/// the constant was the old arrangement and would have meant core holding one
+/// the constant in core would mean core holding one
 /// protocol's timing.
 fn connect_timeout() -> Duration {
     crate::config::claude_env::mcp_connect_timeout(&|n| std::env::var(n).ok())

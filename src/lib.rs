@@ -11,18 +11,24 @@
 //! below it, never one above:
 //!
 //! ```text
-//! tui  headless  cli  commands  claude    front ends
-//! agent  ext  services                     the loop and what plugs into it
-//! tools
-//! llm
-//! config
-//! platform                                 files, processes, logging, secrets
+//! tui  headless                                          front ends
+//! tools  agent  ext  claude  cli  commands  services     the loop and what drives it
+//! config  llm                                            settings, the providers
+//! platform                                               files, processes, secrets
 //! ```
+//!
+//! Rungs hold more than one module where the edges between them run both
+//! ways and are not accidents. `config` holds provider settings that
+//! `llm` builds from, and `llm` reads `config` back. `agent` runs `tools`,
+//! and `tools` such as `task`, `plan` and `workflow` start agents; the slash
+//! commands, the scheduler and the `claude` compat layer read and drive the
+//! same session state. `ext` plugs into all of them. Splitting those apart
+//! would put a trait at every crossing for the sake of a cleaner diagram.
 //!
 //! A front end hands the layers below it values (a theme name, a progress
 //! sink); a lower layer never reaches up to ask. `tests/integration/layers.rs`
-//! scans the source and fails on a new upward `crate::` path. Its `KNOWN` list
-//! is the debt from before the rule, and only gets shorter.
+//! scans the source and fails on a new upward `crate::` path; its `KNOWN` list
+//! holds the few that remain, each with the reason.
 
 pub mod agent;
 pub mod claude;
@@ -65,7 +71,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // surfaces nobody watches.
     //
     // `--cwd` is passed rather than applied: each arm does its own chdir
-    // further down, and the kernel needs the project root now, to confine a
+    // further down, and the kernel needs the project root up front, to confine a
     // sandboxed plugin's file helpers to the directory the user actually
     // meant. Nothing here can fail, a plugin that will not load is a warning
     // in the log; see `ext::plugins::boot`.
@@ -227,11 +233,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.publish {
-        // `--publish` prints what the tool says, because the tool is where the
-        // wording lives now: the plugin composes one summary and the TUI, the
-        // window, the gateway and this arm all print it. The CLI used to lay
-        // the same four facts out as its own labelled block, which was a fifth
-        // spelling of one answer.
+        // `--publish` prints what the tool says: the plugin composes one
+        // summary and the TUI, the window, the gateway and this arm all print
+        // it, so the wording lives in one place.
         let branch = cli
             .prompt
             .as_deref()
@@ -248,7 +252,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.evolve {
-        return ext::evolve::run_cli(config, cli).await.map(|()| 0);
+        return ext::evolve::run_cli(config, cli.prompt.as_deref(), cli.deep)
+            .await
+            .map(|()| 0);
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical
@@ -718,7 +724,7 @@ fn print_company_announcement() {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as usize);
@@ -733,7 +739,7 @@ fn prune_old_sessions(keep: Option<&str>) {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     if let (Some(days), Ok(dir)) = (settings.cleanup_period_days, config::Config::sessions_dir()) {
         let removed = claude::session_flags::prune(&dir, days, keep);
         if removed > 0 {
@@ -949,8 +955,7 @@ mod tests {
     #[test]
     fn doctor_subcommand_routes_bundle_to_the_bundle_run() {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
-        // reach commands::doctor::run_bundle. The flag used to be invisible to clap, so
-        // the bundle was only reachable through an undocumented env var.
+        // reach commands::doctor::run_bundle.
         assert!(matches!(
             parse(&["wizard", "doctor"]).command,
             Some(cli::Command::Doctor { bundle: false, .. })

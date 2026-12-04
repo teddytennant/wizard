@@ -340,8 +340,7 @@ pub(crate) fn no_redirect_client_builder(timeout: Duration) -> reqwest::ClientBu
 }
 
 /// HTTP client for the web tools: desktop UA and a 30s timeout. Redirects are
-/// **not** followed here, see [`get_following_redirects`]. It used to take
-/// `allow_local`, for a redirect policy that no longer lives here.
+/// **not** followed here, see [`get_following_redirects`].
 ///
 /// `pub(crate)` because a Lua plugin's `wizard.http` is the web tool's policy
 /// reached from another caller, not a second web tool: same UA, same budget,
@@ -362,7 +361,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// somebody the user explicitly trusted, goes through a newtype that cannot be
 /// bypassed; web text had nothing.
 ///
-/// Nothing repaints a terminal today, and that is worth stating precisely
+/// Nothing repaints a terminal, and that is worth stating precisely
 /// rather than leaving as luck: ratatui filters control-containing graphemes
 /// when it fills its buffer, so the TUI is covered by a dependency's
 /// implementation detail with no test in this repo asserting it. Headless
@@ -481,11 +480,9 @@ mod tests {
     /// A fetched page cannot carry terminal escapes or invisible text into the
     /// transcript.
     ///
-    /// This is the most hostile text the program handles, anyone can author a
-    /// page, and it used to arrive as a bare `String` and go straight into the
-    /// transcript, the session JSONL and `stream-json`. Peer text, which comes
-    /// from somebody the user explicitly trusted, has always gone through a
-    /// newtype that cannot be bypassed.
+    /// This is the most hostile text the program handles, since anyone can
+    /// author a page. It is sanitized before it reaches the transcript, the
+    /// session JSONL and `stream-json`, the same way peer text is.
     ///
     /// Newlines and tabs survive on purpose: a page is content the model is
     /// meant to read, and collapsing its layout would damage the thing the tool
@@ -575,13 +572,12 @@ mod tests {
             "the private listener was contacted — the redirect was followed"
         );
 
-        // What the run above does *not* prove, said plainly: its hop target is
-        // a literal IP, which the old synchronous check caught too. The actual
-        // hole was a *hostname* that resolves privately, and reproducing that
-        // needs DNS this suite must not depend on. So the resolving check being
-        // the one on the redirect path is asserted from the source instead,
-        // swapping it back for `check_url_sync` is the regression, and it would
-        // not fail either of the assertions above.
+        // What the run above does *not* prove: its hop target is a literal IP,
+        // which a synchronous check catches too. The real hole is a *hostname*
+        // that resolves privately, and reproducing that needs DNS this suite
+        // must not depend on. So the resolving check being the one on the
+        // redirect path is asserted from the source instead: swapping in
+        // `check_url_sync` would not fail either assertion above.
         let source =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools/http.rs"))
                 .expect("this file");

@@ -1,50 +1,91 @@
 //! Where things live on this OS.
 //!
-//! Unix keeps all of Wizard's state in one directory, `~/.wizard`, and always
-//! has: config, sessions, logs, models, the deep-evolve checkout, the update
-//! staging area. The XDG split (`~/.config`, `~/.local/state`, `~/.cache`) was
-//! never adopted, and adopting it now would move every existing install's
-//! state out from under it. So on Unix [`state_dir`], [`config_dir`] and
+//! Unix keeps all of Wizard's state in one directory, `~/.wizard`: config,
+//! sessions, logs, models, the deep-evolve checkout, the update staging area.
+//! The XDG split (`~/.config`, `~/.local/state`, `~/.cache`) is not used,
+//! because adopting it would move every existing install's state out from
+//! under it. So on Unix [`state_dir`], [`config_dir`] and
 //! [`cache_dir`] all answer with the same path.
 //!
 //! They are still three functions, because Windows is where they diverge:
 //! roaming config belongs in `%APPDATA%`, machine-local state and re-fetchable
 //! downloads in `%LOCALAPPDATA%`, and a single directory for both is wrong on
-//! a roaming profile. A caller that asks for the *purpose* it needs keeps
-//! working when that split lands; a caller that writes `wizard_dir().join(..)`
-//! for everything does not.
+//! a roaming profile. A caller that asks for the *purpose* it needs stays
+//! correct under that split; a caller that writes `wizard_dir().join(..)` for
+//! everything does not.
 //!
-//! The root itself is [`crate::config::Config::wizard_dir`] rather than
-//! anything computed here. `WIZARD_HOME`, the first-call-wins pin, and the
-//! redirect that keeps `cargo test` off the developer's real state all have to
-//! have exactly one owner, and that owner is `config`. What this module
-//! extracts is the *shape* of the tree, not its root.
-//!
-//! ## What has not moved yet
-//!
-//! Most of the tree still writes `Config::wizard_dir()?.join(..)` directly:
-//! roughly forty call sites across eighteen modules (local_setup, sync,
-//! server, doctor, config, update, evolve, usage, trust, theme,
-//! session_registry, schedule, onboarding). Those are the migration this
-//! module makes *possible*; they are not a migration it has already done, and
-//! the Windows `%APPDATA%`/`%LOCALAPPDATA%` split cannot land until they move.
-//! Read the paragraph above as the reason these functions exist, not as a
-//! description of how the tree currently calls them.
+//! The root, `WIZARD_HOME`, the first-call-wins pin and the redirect that keeps
+//! `cargo test` off the developer's real state all live here, so that
+//! [`state_dir`] has exactly one owner.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::config::Config;
+/// Relocates `~/.wizard` for this process: set from `WIZARD_HOME`, or by
+/// [`use_wizard_dir`], which the test suite calls, so that a test exercising
+/// something that persists config writes to a temp directory instead of the
+/// developer's real config file. A process-wide pin, because every path into
+/// the state tree has to agree on it and tests share one process.
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Root of Wizard's own state: `~/.wizard`, or wherever `WIZARD_HOME` points.
+/// Point this process at `dir` instead of `~/.wizard`. First call wins, so
+/// parallel tests all land in the same temp dir.
+pub fn use_wizard_dir(dir: PathBuf) {
+    let _ = STATE_DIR.set(dir);
+}
+
+/// Send this test binary's `~/.wizard` to a temp directory of its own.
+#[cfg(test)]
+fn use_temp_wizard_dir() {
+    if STATE_DIR.get().is_some() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("wizard-test-home-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    use_wizard_dir(dir);
+}
+
+/// Root of Wizard's own state: `~/.wizard`, or wherever `WIZARD_HOME` or
+/// [`use_wizard_dir`] points.
 pub fn state_dir() -> Result<PathBuf> {
-    Config::wizard_dir()
+    // Under `cfg(test)` every path into `~/.wizard` lands in a temp dir, which
+    // keeps the suite off the developer's real config.
+    #[cfg(test)]
+    use_temp_wizard_dir();
+    if let Some(dir) = STATE_DIR.get() {
+        return Ok(dir.clone());
+    }
+    if let Some(dir) = std::env::var_os("WIZARD_HOME").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = dirs::home_dir().context("could not determine home directory")?;
+    Ok(home.join(".wizard"))
 }
 
 /// `~/.wizard/logs`: debug traces and session JSONLs.
 pub fn logs_dir() -> Result<PathBuf> {
-    Config::logs_dir()
+    Ok(state_dir()?.join("logs"))
+}
+
+/// Create the state tree (sessions, tools, skills, logs) if it does not exist
+/// yet, each directory private. Idempotent.
+pub fn ensure_state_tree() -> Result<()> {
+    let root = state_dir()?;
+    for dir in [
+        root.clone(),
+        root.join("sessions"),
+        root.join("tools"),
+        root.join("skills"),
+        root.join("subagents"),
+        root.join("memory"),
+        root.join("logs"),
+        root.join("running"),
+    ] {
+        crate::platform::secrets::create_private_dir(&dir)?;
+    }
+    Ok(())
 }
 
 /// The shared system temp directory (`/tmp`, `%TEMP%`).
@@ -60,7 +101,7 @@ pub fn temp_dir() -> PathBuf {
 
 /// A private scratch directory named `purpose`, under the state dir and
 /// created 0700 (and re-restricted on every call, since a directory that
-/// predates this code, or that someone loosened, must not stay loose).
+/// already exists, or that someone loosened, must not stay loose).
 ///
 /// This is the answer to every `std::env::temp_dir().join(...)` that holds
 /// something Wizard cares about: update downloads, unpacked archives,
@@ -118,8 +159,7 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 // Termux) and the Rust side never makes it: `wizard update` and deep evolve
 // both install over `current_exe()`, wherever that happens to be, and
 // `local_setup` puts `llama-server` under `~/.wizard/bin`. A function here
-// would have been a platform decision extracted from no call site, which is
-// the failure mode this module was written to end rather than to commit.
+// would be a platform decision extracted from no call site.
 
 /// Every `.rs` file under `dir`, recursively. For the tests that scan the
 /// source tree for something that must not be there.

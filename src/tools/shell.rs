@@ -19,8 +19,8 @@
 //! one half of the bug it fixes:
 //!
 //! 1. **fd 0 is a pipe this process holds open**, rather than `/dev/null`. An
-//!    installer asking `Do you want to continue? [Y/n]` used to read EOF and
-//!    abort or spin; now it blocks on a `read` that somebody can satisfy.
+//!    installer asking `Do you want to continue? [Y/n]` blocks on a `read`
+//!    that somebody can satisfy, instead of reading EOF and aborting or spinning.
 //! 2. **Output is announced as it arrives**
 //!    ([`AgentEvent::ConsoleOutput`]), not when the process exits. A prompt
 //!    nobody can see is a prompt nobody can answer, which is why fixing only
@@ -31,13 +31,13 @@
 //!    and killing it because the human went to get coffee is the same bug in a
 //!    different costume.
 //!
-//! What the child sees on fd 0 is a **pipe**, not a pty. `isatty(0)` answered
-//! `false` before this change (`/dev/null` is not a terminal) and answers
-//! `false` after, so nothing that branches on it, colour, line buffering,
-//! progress bars, pagers, changes behaviour. The cost of that choice is
+//! What the child sees on fd 0 is a **pipe**, not a pty. `isatty(0)` answers
+//! `false` (`/dev/null` is not a terminal either), so nothing that branches
+//! on it (colour, line buffering, progress bars, pagers) changes behaviour.
+//! The cost of that choice is
 //! written down in `docs/interactive-commands.md`: a program that deliberately
 //! bypasses its own stdin and opens `/dev/tty` (`sudo`'s password prompt,
-//! `ssh`'s host-key confirmation) is not reachable this way, and never was.
+//! `ssh`'s host-key confirmation) is not reachable this way.
 
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -56,16 +56,11 @@ use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
 use crate::platform::process::ProcessGroupExt;
 use crate::platform::shell;
 
-/// Default `execute` foreground budget, in seconds, the value
-/// [`ShellConfig`](crate::config::ShellConfig) defaults to, kept here so the
-/// tool's own description cannot drift from it.
-///
-/// Short because reaching it is a handover, not a kill: see [`OnTimeout`].
-pub const DEFAULT_FOREGROUND_SECS: u64 = 120;
+pub use crate::config::DEFAULT_FOREGROUND_SECS;
 
 /// Default budget for a command whose caller names none.
 ///
-/// No longer `execute`'s: that one takes
+/// Not used by `execute`: that one takes
 /// [`ShellConfig::timeout_secs`](crate::config::ShellConfig) and hands the
 /// command over at the end of it. What is left are the scripted-tool and Lua
 /// paths, where the end of the budget is still a kill, so the number still
@@ -137,13 +132,13 @@ pub(crate) struct Detached {
 /// Bytes of one output stream kept while the command runs: the first
 /// [`CAPTURE_HEAD_BYTES`] and the most recent [`CAPTURE_TAIL_BYTES`].
 ///
-/// There was no bound at all. The reader appended every 8 KiB chunk into a
-/// `Vec` and the cut to [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES) happened *after* the child
-/// exited, so `execute({"command": "yes", "timeout_secs": 600})` bought ten
+/// Without a bound the reader would append every 8 KiB chunk into a
+/// `Vec` and cut to [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES) only *after* the child
+/// exited, so `execute({"command": "yes", "timeout_secs": 600})` would buy ten
 /// minutes of buffering at pipe speed, tens of gigabytes of resident memory
 /// in the agent's own process, for output nobody would ever read. The
-/// background-task path has been capped ([`super::tasks::OUTPUT_CAP_BYTES`])
-/// since it was written; this is the same idea on the foreground path.
+/// background-task path is capped likewise ([`super::tasks::OUTPUT_CAP_BYTES`]);
+/// this is the same idea on the foreground path.
 ///
 /// Head *and* tail rather than a plain tail because [`truncate_output`] frames
 /// what the model finally sees as head + tail: a build whose first line is the
@@ -188,8 +183,8 @@ impl CappedBuffer {
     }
 
     /// Everything captured, as lossy UTF-8, with the gap named when there is
-    /// one. Consumes the buffer rather than copying it: `finish` used to take
-    /// a second full copy of an already-oversized `Vec` on the way out.
+    /// one. Consumes the buffer rather than copying it, so an oversized `Vec`
+    /// is not duplicated on the way out.
     fn into_string(self) -> String {
         let tail: Vec<u8> = self.tail.into();
         if self.dropped == 0 {
@@ -782,7 +777,7 @@ pub(crate) async fn run_command_interactive(
                 }
                 // A human just acted, so the command is demonstrably alive and
                 // the budget starts over. Whatever prompt was on screen has
-                // been answered, so it is no longer one.
+                // been answered, so it is no longer pending.
                 spent = Duration::ZERO;
                 running_since = Some(Instant::now());
                 idle_since = Instant::now();
@@ -1313,13 +1308,11 @@ mod tests {
 
     /// The capture is bounded, and it keeps both ends.
     ///
-    /// The reader used to append every chunk into a plain `Vec` and truncate
-    /// only once the child was gone, so a command that writes forever,
-    /// `execute({"command": "yes", "timeout_secs": 600})`, bought its whole
-    /// timeout worth of memory at pipe speed, inside the agent process.
-    /// Bounding it with a *tail* alone would have been the other bug: the
-    /// model is shown head + tail, and a failure usually announces itself on
-    /// the first line.
+    /// The reader appends into a bounded buffer as chunks arrive, so a command
+    /// that writes forever, `execute({"command": "yes", "timeout_secs": 600})`,
+    /// cannot buy its whole timeout worth of memory inside the agent process.
+    /// A *tail* alone would not do: the model is shown head + tail, and a
+    /// failure usually announces itself on the first line.
     #[test]
     fn a_command_that_writes_forever_cannot_grow_the_buffer_forever() {
         let mut buf = CappedBuffer::default();
@@ -1388,9 +1381,9 @@ mod tests {
         assert!(out.content.contains("1200 matched line"), "{}", out.content);
     }
 
-    /// The bug this fixes, in the shape it was found in: an `apt-get install`
-    /// piped into `tail` failed, the pipeline's status was `tail`'s, and the
-    /// model went on building against a package that was never installed.
+    /// An `apt-get install` piped into `tail` that fails must fail the
+    /// pipeline rather than report `tail`'s status, or the model goes on
+    /// building against a package that was never installed.
     #[tokio::test]
     async fn a_pipeline_whose_first_stage_fails_reports_failure() {
         let tmp = TempDir::new();
@@ -1576,8 +1569,8 @@ mod tests {
     }
 
     /// The handover carries the whole process group with it, so `task_kill`
-    /// reaches a grandchild the shell forked, the same guarantee the timeout
-    /// kill used to give, now given by the thing that replaced it.
+    /// reaches a grandchild the shell forked, the same guarantee a timeout
+    /// kill gives.
     #[cfg(unix)]
     #[tokio::test]
     async fn task_kill_reaches_a_handed_over_process_group() {
@@ -1604,7 +1597,7 @@ mod tests {
         );
     }
 
-    /// Every caller that is not `execute` still gets the old contract: the
+    /// Every caller that is not `execute` gets the kill-at-budget contract: the
     /// budget ends the command, the partial output comes back, and the whole
     /// process group goes with it. A `git diff` or an `rg` that outlives its
     /// budget has nothing left to give and nobody to hand a task id to.
@@ -1675,7 +1668,7 @@ mod tests {
     /// A command that signals the process running the agent is refused before
     /// anything runs, in the foreground and as a background task.
     ///
-    /// `kill -0` sends nothing, so a regression fails this test instead of
+    /// `kill -0` sends nothing, so a failure of the guard fails this test instead of
     /// ending the run that reports it. The `touch` proves the refused line
     /// never started.
     #[cfg(unix)]
@@ -1936,8 +1929,7 @@ mod tests {
     }
 
     /// The user's whole side of a prompt: the answer is only sent once the
-    /// question has actually been shown, which is what the bug report says
-    /// never happened.
+    /// question has actually been shown.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_interactive_command_gets_the_line_the_user_typed() {
@@ -1964,8 +1956,7 @@ mod tests {
     }
 
     /// An empty line is an answer. Pressing Enter at `[Y/n]` is how a person
-    /// accepts the default, and it is the exact keystroke the bug report says
-    /// did nothing.
+    /// accepts the default.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_bare_enter_answers_a_prompt_with_its_default() {
@@ -1988,8 +1979,8 @@ mod tests {
 
     /// Output before exit. The command cannot exit until it is answered, so a
     /// surface that has been shown the prompt has been shown output from a
-    /// process that is still running, which the old buffer-until-`wait()`
-    /// path could not do in any amount of time.
+    /// process that is still running, which buffering until `wait()` could
+    /// not do in any amount of time.
     #[cfg(unix)]
     #[tokio::test]
     async fn output_reaches_the_surface_before_the_command_exits() {
@@ -2310,7 +2301,7 @@ mod tests {
     }
 
     /// Whether `pid` is still a live process. A zombie is not: its parent has
-    /// not reaped it yet, but it is no longer running anything.
+    /// not reaped it yet, but it is not running anything.
     fn running(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
@@ -2356,7 +2347,7 @@ mod tests {
         assert!(gone(child).await, "the forked sleep outlived the drop");
     }
 
-    /// `execute` now watches the turn's cancel handle outside a console too.
+    /// `execute` watches the turn's cancel handle outside a console too.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_interrupt_kills_a_foreground_command_and_what_it_forked() {

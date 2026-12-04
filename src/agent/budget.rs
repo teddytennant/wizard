@@ -1,9 +1,8 @@
 //! What is left of a timed run's wall clock, in words the model can act on.
 //!
 //! A run started with `--max-hours` (or a `schedule.toml` entry's `max_hours`)
-//! has always had a deadline, and until now the deadline was a kill switch
-//! nobody announced: the loop checked it between steps, ended the run when it
-//! passed, and the model was never told the clock existed. A model that does
+//! has a deadline. The loop checks it between steps and ends the run when it
+//! passes, but a deadline nobody announced is a kill switch. A model that does
 //! not know it has four minutes left spends them the way it spent the first
 //! four, which in practice means drafting in its head and being cut off with
 //! nothing on disk.

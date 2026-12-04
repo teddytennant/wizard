@@ -7,12 +7,11 @@
 //! our own ladder, and stop climbing when the budget runs out or the breaker
 //! opens.
 //!
-//! Before it existed the parent turn had all of that and
-//! [`subagent::spawn`](super::subagent::spawn) had a hand-copied half of it,
-//! the backoff, but no breaker, so a sub-run kept dialing an endpoint the
-//! parent had already given up on. `/ultra` fans N candidates at that one
-//! endpoint per turn, which is N loops discovering the same outage
-//! independently and N × 7 requests spent proving it.
+//! The parent turn and [`subagent::spawn`](super::subagent::spawn) both climb
+//! it, with the same breaker, so a sub-run does not keep dialing an endpoint
+//! the parent has already given up on. `/ultra` fans N candidates at that one
+//! endpoint per turn, which without a shared breaker is N loops discovering
+//! the same outage independently and N × 7 requests spent proving it.
 //!
 //! What a caller still owns is what a call *is*; where a wait is *reported* is
 //! the run's [`Sink`], the same one its tool calls and its text go to.
@@ -40,8 +39,8 @@ use super::{AgentEvent, CancelHandle, breaker, cancelled, error_is_transient};
 /// indistinguishable, from here, from a provider that is down, and it will go
 /// on being indistinguishable forever. Without a bound a misconfigured
 /// continuous run would sit in front of an endpoint it can never reach until
-/// somebody happened to look, which is the complaint this change exists to fix
-/// wearing a different hat.
+/// somebody happened to look, which is the same stranded run as a short
+/// outage ending one.
 ///
 /// Half a day: longer than any outage a hosted provider has actually had, and
 /// short enough that a run which is never going to work is over, with a clean
@@ -70,13 +69,12 @@ pub(super) struct Ladder<'a> {
     /// keep working through exactly this, so for it, the breaker's job is to
     /// stop the *hammering*, not to stop the *run*.
     ///
-    /// It used to stop the run. Eight consecutive failures spaced by the
-    /// default ladder (5s doubling to a 300s cap) is about ten minutes, so any
-    /// provider blip longer than a coffee break ended a perpetual agent,
-    /// which is one of the likeliest reasons one is found stopped in the
-    /// morning. With this set the climb sleeps the breaker's (escalating)
-    /// cooldown and takes the half-open probe when it comes up, which is the
-    /// same traffic pattern the breaker wanted and none of the mortality.
+    /// Eight consecutive failures spaced by the default ladder (5s doubling to
+    /// a 300s cap) is about ten minutes, so stopping the run there would let
+    /// any provider blip longer than a coffee break end a perpetual agent.
+    /// With this set the climb sleeps the breaker's (escalating) cooldown and
+    /// takes the half-open probe when it comes up, which is the traffic
+    /// pattern the breaker wants without ending the run.
     pub wait_out_outage: bool,
     pub base_secs: u64,
     pub max_secs: u64,
@@ -473,15 +471,14 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 8, "no call was made");
     }
 
-    /// The complaint this exists for: a continuous run stopping in the night.
+    /// A continuous run must not stop in the night.
     ///
     /// Eight consecutive failures is about ten minutes of backoff on the
-    /// default ladder, and a provider blip that lasted longer than that used to
-    /// trip the breaker, return `LlmBreakerOpen`, and end the whole standing
-    /// mission. A run that
-    /// waits outages out instead keeps climbing across the trip, sits out the
-    /// cooldown, takes the half-open probe, and finishes the call the moment
-    /// the provider comes back.
+    /// default ladder, and a provider blip that lasts longer than that trips
+    /// the breaker, returns `LlmBreakerOpen`, and would end the whole standing
+    /// mission. A run that waits outages out instead keeps climbing across
+    /// the trip, sits out the cooldown, takes the half-open probe, and
+    /// finishes the call the moment the provider comes back.
     #[tokio::test(start_paused = true)]
     async fn a_continuous_run_waits_an_outage_out_instead_of_ending_on_it() {
         let breaker = breaker::LlmBreaker::new();

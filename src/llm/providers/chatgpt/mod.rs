@@ -43,7 +43,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall,
@@ -93,7 +92,7 @@ impl ChatgptTokens {
     ///
     /// "Not signed in" is a permanent 401 rather than a bare message: no
     /// backoff produces a token file that is not there, and an untyped error
-    /// takes [`error_is_transient`](crate::agent::error_is_transient)'s
+    /// takes [`error_is_transient`](crate::llm::error_is_transient)'s
     /// permissive fallback, which spends the whole retry ladder and a
     /// circuit-breaker trip before showing the user the one line that helps.
     fn ensure_loaded(&self, cache: &mut TokenCache) -> Result<StoredTokens> {
@@ -151,9 +150,9 @@ impl ChatgptTokens {
     /// `None` when there is no refresh token to use.
     ///
     /// Takes the locked cache rather than acquiring it, so the whole
-    /// read-refresh-write is one critical section. It used to drop the lock
-    /// around the HTTP call, which let two callers read the same single-use
-    /// refresh token and spend it twice.
+    /// read-refresh-write is one critical section. Dropping the lock around
+    /// the HTTP call would let two callers read the same single-use refresh
+    /// token and spend it twice.
     async fn refresh(&self, cache: &mut TokenCache) -> Result<Option<StoredTokens>> {
         let current = self.ensure_loaded(cache)?;
         let Some(refresh_token) = current.refresh_token.clone() else {
@@ -734,9 +733,8 @@ enum OutputItem {
         #[serde(default)]
         arguments: String,
         /// The id the Responses API issued for this call. It comes straight
-        /// back as the `function_call_output`'s `call_id`; it used to be
-        /// dropped and re-invented, which is what made a parallel batch
-        /// impossible to answer.
+        /// back as the `function_call_output`'s `call_id`. Re-inventing it
+        /// would make a parallel batch impossible to answer.
         #[serde(default)]
         call_id: String,
     },
@@ -1112,56 +1110,6 @@ fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
         },
         reasoning_eval_count: state.reasoning_tokens,
         ..Default::default()
-    }
-}
-
-/// ChatGPT as a kernel plugin.
-///
-/// Transport and sign-in in one plugin, unlike xAI, because nothing outside
-/// it reads the ChatGPT token store: no tool authenticates against
-/// OpenAI's non-chat APIs with it, so the store has exactly one consumer
-/// and belongs with it. The loopback redirect the browser comes back on
-/// is shared with xAI's sign-in and stays in [`crate::llm::oauth_callback`].
-///
-/// A build without this feature has no `--login chatgpt` and no
-/// `kind = \"chatgptoauth\"`, and says so at both.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct ChatGptPlugin {
-    manifest: PluginManifest,
-}
-
-impl ChatGptPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "chatgpt".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "ChatGPT subscription via account sign-in".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for ChatGptPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for ChatGptPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(oauth::descriptor())?;
-        Ok(())
     }
 }
 
@@ -1873,10 +1821,9 @@ mod tests {
     /// A stream that stops before the endpoint says the response is over is a
     /// failure, not a short answer.
     ///
-    /// It used to be flushed into a clean `done: true` carrying whatever had
-    /// arrived, a well-formed completion the agent ends the turn on, with no
-    /// error anywhere. That is what "it randomly stops" looks like from the
-    /// user's side, so the cut has to be typed and transient instead.
+    /// Flushing it into a clean `done: true` carrying whatever had arrived
+    /// would give the agent a well-formed completion to end the turn on, with
+    /// no error anywhere, so the cut has to be typed and transient instead.
     #[tokio::test]
     async fn a_stream_cut_before_response_completed_is_a_transient_failure() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -1947,7 +1894,7 @@ mod tests {
         while let Some(chunk) = out.next().await {
             if let Err(err) = chunk {
                 overflow = crate::llm::error_is_context_overflow(&err);
-                assert!(!crate::agent::error_is_transient(&err), "{err:#}");
+                assert!(!crate::llm::error_is_transient(&err), "{err:#}");
             }
         }
         assert!(overflow);

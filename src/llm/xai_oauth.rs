@@ -75,7 +75,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_MODEL: &str = "grok-4.7";
 
 /// The stamp written by builds that hardcoded the default. An xAI provider
-/// still carrying this, with no pin, was not a user choice.
+/// carrying this, with no pin, is not a user choice.
 pub const LEGACY_STAMP: &str = "grok-4.6";
 /// Default env var holding a plain xAI API key (`kind = "xai"`).
 pub const DEFAULT_KEY_ENV: &str = "XAI_API_KEY";
@@ -628,7 +628,7 @@ fn callback_port() -> u16 {
 }
 
 /// Under test, a private port stands in for the registered one, chosen once,
-/// so it behaves exactly like the fixed port it replaces (tests that bind it
+/// so it behaves exactly like the fixed port (tests that bind it
 /// still queue on [`oauth_callback::serial_callback_port`]).
 ///
 /// [`CALLBACK_PORT`] is machine-wide, and a sign-in the user actually has in
@@ -747,7 +747,7 @@ struct TokenCache {
 /// This is the whole point of the function. A refresh runs on the way into
 /// every model call, so whatever it raises is what the agent sees, and an
 /// untyped `anyhow` error reaches
-/// [`error_is_transient`](crate::agent::error_is_transient)'s permissive
+/// [`error_is_transient`](crate::llm::error_is_transient)'s permissive
 /// fallback and is retried, including the one case that must never be
 /// retried, a grant the user has to sign in again to replace. Naming a status
 /// makes each outcome say what it is: `None` for a transport failure that a
@@ -1283,13 +1283,12 @@ mod tests {
 
     #[test]
     fn saving_tokens_leaves_no_scratch_file_and_never_reuses_a_fixed_name() {
-        // The store went through `platform::secrets`, which owns the scratch
-        // name. The name this module used to hard-code, `.xai_oauth.json.tmp`,
-        // was opened with `truncate(true)`: anything already sitting there was
-        // overwritten, which is both how two concurrent refreshes spliced one
-        // token file and how a name planted by another local user would have
-        // redirected the write. Planting that exact name is therefore the
-        // observation that the old sequence is gone.
+        // The store goes through `platform::secrets`, which owns the scratch
+        // name. A fixed name like `.xai_oauth.json.tmp` opened with
+        // `truncate(true)` would overwrite whatever sits there, which is how
+        // two concurrent refreshes splice one token file and how a name
+        // planted by another local user would redirect the write. Planting
+        // that exact name and seeing it untouched shows no fixed name is used.
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("wizard-home");
         std::fs::create_dir_all(&home).expect("mkdir");

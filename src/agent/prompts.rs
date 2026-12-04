@@ -3,9 +3,9 @@
 //!
 //! ## What is resident, and what is a lookup
 //!
-//! The charter is 6 KB and the memory rules another 1 KB, and both used to be
-//! re-sent verbatim on every model step. Depth that only matters *once a
-//! subject comes up* does not have to be resident to be known: the always-on
+//! The charter is 6 KB and the memory rules another 1 KB, and re-sending both
+//! verbatim on every model step would be wasteful. Depth that only matters
+//! *once a subject comes up* does not have to be resident to be known: the always-on
 //! prompt carries the index, the ladder's rung names, and the handful of rules
 //! that govern every reply, while [`manual_page`] serves any section in full to
 //! the `manual` tool. Skills already work this way (see [`crate::agent::skills`]):
@@ -688,7 +688,7 @@ fn numbered_bold_items(body: &str) -> Vec<String> {
 /// tasks spawn (`crate::tools::tasks`), so the prompt cannot describe a shell
 /// other than the one those actually run.
 ///
-/// Hooks are *not* claimed here, though they were: `crate::ext::hooks` spawns
+/// Hooks are *not* claimed here: `crate::ext::hooks` spawns
 /// `sh -c` directly rather than through the platform layer, so on any target
 /// where [`crate::platform::shell::name`] is not `sh` this line would have the
 /// model writing hook commands in a syntax hooks never feed to that shell. The
@@ -1285,7 +1285,7 @@ mod tests {
         }
 
         // And none of the body that explains them. These are sentences from
-        // §1, §2 and §4 that used to ride along on every single model step.
+        // §1, §2 and §4 that must not ride along on every single model step.
         for buried in [
             "knowledge or procedure, not new code",
             "Don't deep-evolve what a skill covers",
@@ -1338,7 +1338,7 @@ mod tests {
             );
         }
 
-        // The rules that left the prompt in this change are reachable too,
+        // The rules that are not in the prompt are reachable too,
         // under exactly the id MEMORY_ESSENTIALS tells the model to ask for.
         let memory = manual_page("memory").expect("memory rules are a manual page");
         assert_eq!(memory.id, "memory");
@@ -1465,9 +1465,9 @@ mod tests {
 
     /// A project-instructions block that is only a re-copy of the bundled
     /// charter (the common case when working inside the wizard checkout) must
-    /// not appear under "## Project instructions". Since the digest landed this
-    /// is the only path by which the full charter could still reach the prompt,
-    /// so it is also the path that would silently undo the whole diet.
+    /// not appear under "## Project instructions". With the digest in place
+    /// this is the only path by which the full charter could still reach the
+    /// prompt, so it is also the path that would silently undo the whole diet.
     #[test]
     fn project_instructions_drop_bundled_charter_duplicate() {
         let fake_load = format!(

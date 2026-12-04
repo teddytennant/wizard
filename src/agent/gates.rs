@@ -45,7 +45,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentEvent, DoneReason};
-use crate::cli::Cli;
 use crate::config::{Config, Mode};
 use crate::tools::truncate_output;
 
@@ -181,8 +180,8 @@ impl Gates {
     /// `None` rather than an empty set so the caller's hot path is a single
     /// `Option` test: a run without gates must cost nothing, not one
     /// fingerprint of the tree per finished turn.
-    pub fn for_run(config: &Config, cli: &Cli, project_root: &Path) -> Option<Self> {
-        let commands = gate_commands(config, cli, project_root);
+    pub fn for_run(config: &Config, cli_gates: &[String], project_root: &Path) -> Option<Self> {
+        let commands = gate_commands(config, cli_gates, project_root);
         if commands.is_empty() {
             return None;
         }
@@ -391,13 +390,13 @@ pub fn exit_code(reason: DoneReason, gates: Option<&Gates>) -> i32 {
 /// human looking at the result: they can see the tests run, they can see the
 /// claim, and they will say so. Running the suite behind their back at the end
 /// of every turn would be a slow surprise, not a safeguard.
-pub fn gate_commands(config: &Config, cli: &Cli, project_root: &Path) -> Vec<String> {
+pub fn gate_commands(config: &Config, cli_gates: &[String], project_root: &Path) -> Vec<String> {
     if config.mode != Mode::Sovereign {
         return Vec::new();
     }
     let project = project_gates(project_root);
     let mut commands: Vec<String> = Vec::new();
-    for command in config.gates.iter().chain(&project).chain(&cli.gate) {
+    for command in config.gates.iter().chain(&project).chain(cli_gates) {
         let command = command.trim();
         if command.is_empty() || commands.iter().any(|seen| seen == command) {
             continue;
@@ -651,6 +650,8 @@ fn stamp(hasher: &mut Sha256, path: &Path, relative: &[u8]) {
 mod tests {
     use clap::Parser;
 
+    use crate::cli::Cli;
+
     use super::*;
 
     fn cli(args: &[&str]) -> Cli {
@@ -672,7 +673,8 @@ mod tests {
             &cli(&commands
                 .iter()
                 .flat_map(|command| ["--gate", command])
-                .collect::<Vec<_>>()),
+                .collect::<Vec<_>>())
+            .gate,
             root,
         )
         .expect("gates were configured")
@@ -782,9 +784,12 @@ mod tests {
             gate_max_attempts: 0,
             ..sovereign()
         };
-        let mut gates =
-            Gates::for_run(&config, &cli(&["--gate", command.as_str()]), project.path())
-                .expect("a gate was configured");
+        let mut gates = Gates::for_run(
+            &config,
+            &cli(&["--gate", command.as_str()]).gate,
+            project.path(),
+        )
+        .expect("a gate was configured");
         let (tx, mut rx) = channel();
 
         assert!(matches!(
@@ -848,7 +853,7 @@ mod tests {
             gate_max_attempts: 2,
             ..sovereign()
         };
-        let mut gates = Gates::for_run(&config, &cli(&["--gate", "false"]), project.path())
+        let mut gates = Gates::for_run(&config, &cli(&["--gate", "false"]).gate, project.path())
             .expect("a gate was configured");
         let (tx, _rx) = channel();
 
@@ -903,10 +908,10 @@ mod tests {
         };
         let flags = cli(&["--gate", "cargo clippy"]);
         assert!(
-            gate_commands(&genie, &flags, project.path()).is_empty(),
+            gate_commands(&genie, &flags.gate, project.path()).is_empty(),
             "a human is watching; the suite must not run behind their back"
         );
-        assert!(Gates::for_run(&genie, &flags, project.path()).is_none());
+        assert!(Gates::for_run(&genie, &flags.gate, project.path()).is_none());
 
         // The same three sources, in sovereign mode, all arrive.
         let sovereign = Config {
@@ -914,7 +919,7 @@ mod tests {
             ..genie
         };
         assert_eq!(
-            gate_commands(&sovereign, &flags, project.path()),
+            gate_commands(&sovereign, &flags.gate, project.path()),
             vec!["cargo fmt --check", "cargo test", "cargo clippy"],
             "config, then the project's own, then the flags"
         );
@@ -930,7 +935,7 @@ mod tests {
         assert_eq!(
             gate_commands(
                 &config,
-                &cli(&["--gate", "cargo test", "--gate", " "]),
+                &cli(&["--gate", "cargo test", "--gate", " "]).gate,
                 project.path()
             ),
             vec!["cargo test"],
@@ -945,7 +950,7 @@ mod tests {
             gate_timeout_secs: 1,
             ..sovereign()
         };
-        let mut gates = Gates::for_run(&config, &cli(&["--gate", "sleep 30"]), project.path())
+        let mut gates = Gates::for_run(&config, &cli(&["--gate", "sleep 30"]).gate, project.path())
             .expect("a gate was configured");
         let (tx, _rx) = channel();
         let started = Instant::now();
@@ -1062,9 +1067,12 @@ mod tests {
             gate_max_attempts: 2,
             ..sovereign()
         };
-        let mut gates =
-            Gates::for_run(&config, &cli(&["--gate", command.as_str()]), project.path())
-                .expect("a gate was configured");
+        let mut gates = Gates::for_run(
+            &config,
+            &cli(&["--gate", command.as_str()]).gate,
+            project.path(),
+        )
+        .expect("a gate was configured");
         let (tx, _rx) = channel();
 
         assert!(matches!(

@@ -69,10 +69,93 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::cli::SkillsCmd;
+use crate::claude::trust::Console;
 use crate::config::Config;
-use crate::platform::trust::Console;
 use crate::platform::update::sha256_hex;
+
+/// `wizard skills` subcommands. Self-contained like `sync`: they read the
+/// published index (cached under ~/.wizard/registry, so search keeps working
+/// offline) and write only under ~/.wizard/skills and ~/.wizard/tools.
+///
+/// Installing a tool is running its author's code, so the trust decision is
+/// part of this surface rather than a detail behind it.
+/// [`crate::ext::registry::decide_trust`] refuses an entry that declares
+/// capabilities unless a human said yes to the exact author, version,
+/// checksum and capability list that
+/// [`crate::ext::registry::grant_prompt`] prints, and the entry then runs
+/// under [`crate::tools::lua::Stdlib::Full`] rather than the sandbox.
+/// `--grant-full-stdlib` is that yes, given up front; it is spelled out
+/// rather than called `--yes` because a flag in somebody's shell history has
+/// to say what it accepted, and it still prints the grant so what was handed
+/// over is on the screen and not only in the flag.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum SkillsCmd {
+    /// Search the published index, best match first. Every term has to match
+    /// something (name, tag, author or description), so extra terms narrow
+    /// rather than widen. Works offline against the cached index.
+    Search {
+        /// Terms to match.
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+
+        /// Only skills: markdown listed in the system-prompt index; the body
+        /// is read from disk when the skill matches.
+        #[arg(long, conflicts_with = "tools")]
+        skills: bool,
+
+        /// Only tools: LuaJIT scripts the model can call.
+        #[arg(long)]
+        tools: bool,
+    },
+
+    /// Install one entry by name, after verifying its published checksum.
+    ///
+    /// Refuses rather than guessing when a name is published as both a skill
+    /// and a tool; say which with `--skills` or `--tools`. Refuses a name that
+    /// a built-in tool or bundled skill already has, and never overwrites
+    /// something you wrote yourself.
+    Install {
+        /// Entry name as published (`wizard skills search <name>` shows it).
+        name: String,
+
+        /// Resolve the name as a skill.
+        #[arg(long, conflicts_with = "tools")]
+        skills: bool,
+
+        /// Resolve the name as a tool.
+        #[arg(long)]
+        tools: bool,
+
+        /// Accept, before being asked, that this entry's author may run code
+        /// on this machine with your privileges under the full LuaJIT
+        /// standard library (os.execute, io.open, os.getenv). Only entries
+        /// whose manifest declares capabilities are affected; everything else
+        /// installs sandboxed either way. The grant is all or nothing and is
+        /// still printed in full.
+        #[arg(long)]
+        grant_full_stdlib: bool,
+    },
+
+    /// Bring registry installs up to the published version. A new version is
+    /// never taken silently when the name changed hands or when the install
+    /// holds a full-stdlib grant: those are reported and left alone. Exits
+    /// non-zero only when an update genuinely failed.
+    Update {
+        /// Only this entry. Default: everything installed from the registry.
+        name: Option<String>,
+
+        /// Re-grant the full LuaJIT standard library for entries that need
+        /// one, without being asked per entry. Same meaning, and same
+        /// consequences, as on `install`.
+        #[arg(long)]
+        grant_full_stdlib: bool,
+    },
+
+    /// List what is installed from the registry: author, version, and which
+    /// standard library each entry runs under. Read from the receipts beside
+    /// the installs themselves, so deleting an install deletes its record.
+    List,
+}
 
 /// Where the published registry lives. `WIZARD_REGISTRY_URL` overrides it, so
 /// a fork can point at its own registry and the tests can point at a file the
@@ -80,7 +163,7 @@ use crate::platform::update::sha256_hex;
 ///
 /// The default is the in-tree `registry/` directory of this repo, served as
 /// raw.githubusercontent.com. Stock `wizard skills search` fetches
-/// `{DEFAULT_BASE_URL}/registry.json`. A 404 there is no longer the expected
+/// `{DEFAULT_BASE_URL}/registry.json`. A 404 there is not the expected
 /// "not published yet" answer; it means that file is missing on the ref, the
 /// path moved, or GitHub is not serving it. [`RegistryClient::explain_index_failure`]
 /// says so. `docs/market.md` describes the same tree.
@@ -573,7 +656,7 @@ pub struct InstallOptions {
     pub trust: bool,
     /// Whether a blocking question may be put on this terminal. Defaults to
     /// [`Console::Unavailable`], so a caller that has not thought about it
-    /// refuses instead of blocking. Same rule as `crate::platform::trust`.
+    /// refuses instead of blocking. Same rule as `crate::claude::trust`.
     pub console: Console,
     /// Restrict resolution to one kind (`--skills` / `--tools`). `None` looks
     /// at both and refuses a name published as each, rather than picking one.
@@ -958,7 +1041,7 @@ impl RegistryClient {
     /// [`DEFAULT_BASE_URL`] is supposed to serve `registry/` from this repo.
     /// Reporting that as `fetching <url> returned HTTP 404` sends people to
     /// check a URL they did not choose; reporting it as "unreachable, connect
-    /// once" (which is what [`Self::index`] used to append) sends them to debug
+    /// once" sends them to debug
     /// a network that is working perfectly.
     ///
     /// Every other failure, DNS, TLS, a timeout, a 500, a proxy, is left
@@ -1658,7 +1741,7 @@ fn kind_filter(skills: bool, tools: bool) -> Option<EntryKind> {
 /// either never returns or takes whatever byte happens to be on stdin as
 /// consent, so the answer there is [`Console::Unavailable`] and the install
 /// refuses instead of guessing. Same rule, and the same reasoning, as
-/// [`crate::platform::trust`].
+/// [`crate::claude::trust`].
 fn console() -> Console {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         Console::Owned
@@ -2787,7 +2870,7 @@ type = "string"
             "a default 404 has to name where the index lives: {explained}"
         );
         // The status is still in the chain, because "which URL, and what did it
-        // say" is what a bug report needs. It is just no longer the whole
+        // say" is what a bug report needs. It is just not the whole
         // answer.
         assert!(explained.contains("HTTP 404"), "{explained}");
     }

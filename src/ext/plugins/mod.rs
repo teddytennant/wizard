@@ -19,6 +19,7 @@ mod bench;
 pub mod bundled;
 pub mod host;
 pub mod inventory;
+pub mod providers;
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -36,22 +37,15 @@ use crate::tools::registry::ToolRegistry;
 /// (`wizard acp`, `fleet`, `gateway`, `mcp-serve`) are called directly from
 /// [`crate::run`]; their plugins only carry a manifest for `wizard builtins`.
 fn compiled_in() -> Vec<Arc<dyn Plugin>> {
-    vec![
+    let mut plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(crate::services::acp::AcpPlugin::new()),
-        Arc::new(crate::llm::providers::anthropic::AnthropicPlugin::new()),
-        Arc::new(crate::llm::providers::chatgpt::ChatGptPlugin::new()),
-        Arc::new(crate::llm::providers::claude_code::ClaudeCodePlugin::new()),
-        Arc::new(crate::llm::providers::cloudflare::CloudflarePlugin::new()),
-        Arc::new(crate::llm::providers::cursor::CursorPlugin::new()),
         Arc::new(crate::services::fleet::FleetPlugin::new()),
         Arc::new(crate::services::gateway::plugin::GatewayPlugin::new()),
-        Arc::new(crate::llm::providers::llamacpp::LlamaCppPlugin::new()),
         Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()),
-        Arc::new(crate::llm::providers::ollama::OllamaPlugin::new()),
-        Arc::new(crate::llm::providers::openai::OpenAiPlugin::new()),
-        Arc::new(crate::llm::providers::xai::XaiPlugin::new()),
         Arc::new(crate::tools::web::WebPlugin::new()),
-    ]
+    ];
+    plugins.extend(providers::all());
+    plugins
 }
 
 static KERNEL: OnceLock<Kernel> = OnceLock::new();
@@ -64,7 +58,7 @@ static HOST: OnceLock<Arc<host::WizardHost>> = OnceLock::new();
 /// the process's working directory is the honest answer.
 static PROJECT_ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// Latched by [`boot`] so the Lua half runs once even if two surfaces call it.
-static LUA_LOADED: OnceLock<()> = OnceLock::new();
+static USER_PLUGINS_LOADED: OnceLock<()> = OnceLock::new();
 
 /// The process kernel, with every compiled-in Rust plugin loaded.
 ///
@@ -158,7 +152,7 @@ pub async fn boot(project_root: Option<&Path>) {
     // `set` is the latch: exactly one caller gets `Ok`, so a second `boot`
     // (a test, a surface that calls it defensively) is a no-op rather than a
     // second copy of every user plugin failing to claim its own tool names.
-    if LUA_LOADED.set(()).is_err() {
+    if USER_PLUGINS_LOADED.set(()).is_err() {
         return;
     }
     load_user_plugins(kernel).await;

@@ -7,13 +7,11 @@
 //! this machine at all, Wizard does not download a multi-gigabyte model onto
 //! somebody else's disk.
 //!
-//! Both of those used to live in `src/llm/server.rs`, and this file is why they do
-//! not any more. When the llama-server lifecycle became part of the llama.cpp
-//! plugin, leaving them with it would have made "Ollama can report a model
-//! pull" depend on whether a *different* backend was compiled in. They went to
-//! core instead, beside their other callers, and what is left here is a plugin
-//! reaching into core, the direction the boundary allows, and the same kind of
-//! edge as reaching for the shared HTTP client builder.
+//! Both live in core rather than in the llama.cpp plugin, beside their other
+//! callers, so "Ollama can report a model pull" does not depend on whether a
+//! *different* backend is compiled in. This file is a plugin reaching into
+//! core, the direction the boundary allows, and the same kind of edge as
+//! reaching for the shared HTTP client builder.
 //!
 //! Thin `reqwest` wrapper — no `ollama-rs` dependency, keeping the binary
 //! small. Provides a startup health probe, a native-tool-support probe, and
@@ -38,7 +36,6 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{ChatChunk, ChatOptions, ChatRequest, ChatStream, ProviderError};
@@ -85,12 +82,11 @@ impl OllamaError {
     /// than a second opinion about the same numbers. Ollama is rarely reached
     /// directly in a setup that has a status to classify at all: what answers
     /// is a reverse proxy, a Tailscale front end or a hosted
-    /// Ollama-compatible endpoint, and those are the things that emit the 408
-    /// this used to call permanent, a gateway timing out a long generation,
-    /// which is the single most retryable failure there is. Two predicates
-    /// over one set of statuses is how they came to disagree; there is now
-    /// one, and [`typed`] already guarantees both error types are reachable
-    /// from the same `anyhow` chain.
+    /// Ollama-compatible endpoint, and those are the things that emit a 408,
+    /// a gateway timing out a long generation, which is the single most
+    /// retryable failure there is. Two predicates over one set of statuses
+    /// would disagree; there is one, and [`typed`] guarantees both error types
+    /// are reachable from the same `anyhow` chain.
     #[cfg(test)]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -157,15 +153,13 @@ impl OllamaClient {
     /// slashes are trimmed.
     pub fn new(host: impl Into<String>) -> Self {
         let host = host.into().trim_end_matches('/').to_string();
-        // The same builder every other chat backend uses, and for the reason
-        // this one used to be the exception for: Ollama is "the local one", so
-        // it was given a hand-rolled client with a connect timeout and nothing
-        // else. But `WIZARD_OLLAMA_HOST` points at another machine as often as
+        // The same builder every other chat backend uses. Ollama is "the local
+        // one", but `WIZARD_OLLAMA_HOST` points at another machine as often as
         // not, a GPU box on the LAN, a Tailscale address, an SSH tunnel, and
-        // against those a connection that is accepted and then goes silent had
-        // no read timeout at all. `pull_model` and the status probes wait on
-        // that stream, so a half-open NAT binding or a suspended host hung them
-        // with nothing to classify and no retry to make.
+        // against those a connection that is accepted and then goes silent
+        // needs a read timeout. `pull_model` and the status probes wait on
+        // that stream, so a half-open NAT binding or a suspended host would
+        // hang them with nothing to classify and no retry to make.
         //
         // `client_read_timeout_for` is what keeps the local case unchanged: a
         // loopback host still gets `None`, because a local model that is simply
@@ -736,15 +730,13 @@ struct ErrorLine {
 
 /// Type an in-band `{"error": ...}` line so the retry ladder can classify it.
 ///
-/// This used to be a bare `bail!`, which put an untyped `anyhow` on the wire.
-/// [`crate::agent::error_is_transient`] *defaults* an error it does not
+/// An untyped `anyhow` would be retried regardless of what it said:
+/// [`crate::llm::error_is_transient`] *defaults* an error it does not
 /// recognize to transient, the right default, since ending a run over an
-/// unfamiliar error is worse than retrying one, so every mid-stream Ollama
-/// error was retried regardless of what it said. That was survivable while the
-/// breaker ended a continuous run outright; now that such a run waits an open
-/// breaker out, a permanent one would be waited on for hours before the
-/// patience ceiling stopped it. A missing model is never going to appear by
-/// itself, so it is named as the permanent condition it is.
+/// unfamiliar error is worse than retrying one. But a continuous run waits an
+/// open breaker out, so a permanent error would be waited on for hours before
+/// the patience ceiling stopped it. A missing model is never going to appear
+/// by itself, so it is named as the permanent condition it is.
 ///
 /// Anything else stays retryable, but *typed*, a deliberate classification
 /// rather than a fall-through, so the ladder's bound is the one meant for
@@ -796,10 +788,9 @@ struct NdjsonState<S> {
     /// *next* poll rather than immediately, so a trailing line the peer never
     /// newline-terminated is still delivered first.
     ///
-    /// This is the state [`NdjsonState::finished`] used to swallow. Both a
-    /// completed generation and a connection cut mid-generation reach EOF; the
-    /// second used to end the stream with `Ok(None)`, handing the agent every
-    /// token that had arrived and no `done` chunk at all, which is
+    /// Both a completed generation and a connection cut mid-generation reach
+    /// EOF; the second must not end the stream with `Ok(None)`, which would
+    /// hand the agent every token that had arrived and no `done` chunk, and is
     /// indistinguishable from a turn that finished normally.
     cut: bool,
 }
@@ -899,54 +890,6 @@ pub fn descriptor() -> ProviderDescriptor {
     })
 }
 
-/// Ollama as a kernel plugin.
-///
-/// The readiness hook is the interesting half: `prepare` pulls a missing
-/// model before the first health probe, reporting bytes through
-/// [`crate::platform::progress::ByteProgress`] and only when
-/// [`crate::platform::host::local_port`] says the server is on this machine.
-/// Both are core, and this plugin is the reason they are, see the module
-/// docs.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct OllamaPlugin {
-    manifest: PluginManifest,
-}
-
-impl OllamaPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "ollama".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Local Ollama, native /api/chat".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for OllamaPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for OllamaPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,10 +917,10 @@ mod tests {
         assert_eq!(short_digest("sha256:ab"), "sha256:ab");
         assert_eq!(short_digest("no-colon"), "no-colon");
         // Nine two-byte characters: byte 8 lands mid-codepoint, which is
-        // where the old cut panicked.
+        // where a byte-index cut would panic.
         assert_eq!(short_digest("sha256:ééééééééé"), "sha256:éééééééé…");
         // Three four-byte characters: under the limit by count, over it by
-        // bytes, so the old cut panicked here too.
+        // bytes, so a byte-index cut would panic here too.
         assert_eq!(short_digest("sha256:🧙🧙🧙"), "sha256:🧙🧙🧙");
     }
 
@@ -1304,10 +1247,10 @@ mod tests {
     #[test]
     fn an_in_band_error_is_typed_rather_than_left_to_the_transient_default() {
         // A model that is not installed will not install itself, and a
-        // continuous run now *waits out* anything it is told is transient.
+        // continuous run *waits out* anything it is told is transient.
         let missing = classify_stream_error("model 'qwen3.6:27b' not found, try pulling it first");
         assert!(
-            !crate::agent::error_is_transient(&missing),
+            !crate::llm::error_is_transient(&missing),
             "a missing model must not be waited on: {missing:#}"
         );
         assert!(missing.downcast_ref::<OllamaError>().is_some());
@@ -1315,7 +1258,7 @@ mod tests {
         // Anything else stays retryable, but as a typed transport failure
         // rather than an unrecognized error that merely defaults that way.
         let busy = classify_stream_error("server busy, try again");
-        assert!(crate::agent::error_is_transient(&busy), "{busy:#}");
+        assert!(crate::llm::error_is_transient(&busy), "{busy:#}");
         assert!(
             busy.downcast_ref::<ProviderError>().is_some(),
             "the classification must be deliberate, not a fall-through: {busy:#}"
@@ -1351,9 +1294,8 @@ mod tests {
         // The two classifications are one table, not two opinions of it. A
         // gateway in front of Ollama, a reverse proxy, a Tailscale front end,
         // a hosted Ollama-compatible endpoint, answers a long generation with
-        // a 408, and this predicate used to call that permanent while
-        // `ProviderError` called it transient, so which one ran decided
-        // whether the run continued.
+        // a 408, and both predicates must call that transient, or which one
+        // ran would decide whether the run continued.
         for code in [408, 429, 500, 502, 503, 504, 529] {
             let api = OllamaError::Api {
                 status: status(code),
@@ -1642,9 +1584,9 @@ mod tests {
     /// A stream that stops before any line said `done: true` is a failure,
     /// not a shorter reply.
     ///
-    /// This used to end with `Ok(None)`: the agent got every token that had
-    /// arrived and no final chunk at all, which is what a turn that finished
-    /// normally also looks like from there. `ollama serve` being OOM-killed
+    /// Ending with `Ok(None)` would give the agent every token that had
+    /// arrived and no final chunk, which is what a turn that finished normally
+    /// also looks like from there. `ollama serve` being OOM-killed
     /// mid-generation, or a tunnel to a remote box dropping, both land here,
     /// and both are worth another attempt.
     #[tokio::test]

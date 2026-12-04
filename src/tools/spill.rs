@@ -1,12 +1,9 @@
 //! Spill: the bytes [`truncate_output`](super::truncate_output) would
 //! otherwise throw away, kept on disk where the model can go and get them.
 //!
-//! Truncation used to be lossy. A 400 KB test log came back as a head, a tail,
-//! and a note saying "rerun a narrower command", so the only way to see the
-//! middle was to run the command again, pay for it again, and hope the second
-//! run was narrow enough. The middle of a build log is usually where the first
-//! error is, so that instruction sent the model back to the start of the work
-//! it had just done.
+//! Truncation alone is lossy: a 400 KB test log would come back as a head, a
+//! tail and a note saying "rerun a narrower command", so the only way to see
+//! the middle (usually where the first error is) is to run the command again.
 //!
 //! Spilling keeps the same preview and adds a path. The full text is written
 //! to a private file and the model reads it back with `read_file` or searches
@@ -19,7 +16,7 @@
 //! a spill directory to each of them would touch every tool in the tree to
 //! deliver one behaviour change, so the sink lives in a process-wide slot that
 //! a session installs once and `truncate_output` consults. An empty slot means
-//! the old behaviour, byte for byte, which is what a unit test and a
+//! the plain lossy truncation, byte for byte, which is what a unit test and a
 //! short-lived subprocess want: neither has a session, and neither should be
 //! scattering files under the temp dir.
 //!
@@ -27,7 +24,7 @@
 //! [`install`] with [`SpillSink::for_session`] once it knows its id: at agent
 //! construction, and again on `/clear`, which is where the image store is
 //! reopened for the same reason. Until that call exists every tool keeps the
-//! old lossy truncation, which is why an uninstalled slot has to stay a
+//! plain lossy truncation, which is why an uninstalled slot has to stay a
 //! supported state rather than a panic.
 //!
 //! ## Why a spill can fail without anyone hearing about it
@@ -251,8 +248,8 @@ fn random_hex(n: usize) -> Result<String> {
 /// Exclusive, test-only hold on the process-wide sink slot.
 ///
 /// The slot is shared by every test in the binary and the tests run in
-/// parallel, so a test that asserts "no sink installed means the old
-/// behaviour" has to be the only one touching the slot while it runs. The
+/// parallel, so a test that asserts "no sink installed means plain
+/// truncation" has to be the only one touching the slot while it runs. The
 /// mutex gives it that; `Drop` puts the slot back to empty, so a failing
 /// assertion cannot leave a sink pointed at a deleted temp directory for
 /// whichever test acquires the lock next.

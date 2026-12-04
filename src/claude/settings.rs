@@ -15,7 +15,7 @@
 //! layers; scalars and `env` entries are won by the later layer. A project's
 //! files hand Wizard code to run (`hooks`, `env`, `statusLine`, helper
 //! commands), so they sit behind the same trust gate as `.wizard/hooks.toml`;
-//! see [`crate::platform::trust`]. Without trust a project still contributes its `deny`
+//! see [`crate::claude::trust`]. Without trust a project still contributes its `deny`
 //! and `ask` rules, which can only narrow what Wizard does.
 //!
 //! `model` is honored only from the Wizard-named files: a Claude model id
@@ -28,10 +28,10 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
-use super::claude_policy::{self, PolicyKeys};
+use super::policy::{self, PolicyKeys};
 use crate::agent::permissions::{PermissionMode, Rule};
+use crate::claude::trust::Surface;
 use crate::ext::hooks::spec::{self, HookSpec};
-use crate::platform::trust::Surface;
 
 /// Keys that make a project settings file executable. A file with none of
 /// them is only data and is not part of the trust surface.
@@ -97,7 +97,7 @@ pub struct ClaudeSettings {
     pub fallback_model: Option<String>,
     /// `apiKeyHelper`: a command that prints an API key.
     pub api_key_helper: Option<String>,
-    /// `includeCoAuthoredBy`; `false` is the old spelling of an empty
+    /// `includeCoAuthoredBy`; `false` is the legacy spelling of an empty
     /// `attribution.commit`.
     pub include_co_authored_by: Option<bool>,
     /// `verbose`.
@@ -147,7 +147,7 @@ pub struct ClaudeSettings {
     pub skill_overrides: BTreeMap<String, String>,
     /// `spinnerVerbs`: whether they replace the defaults, and the verbs.
     pub spinner_verbs: Option<(bool, Vec<String>)>,
-    /// The allow, deny and scope keys; see [`claude_policy`].
+    /// The allow, deny and scope keys; see [`policy`].
     pub policy: PolicyKeys,
     /// Files that were read, lowest precedence first.
     pub sources: Vec<PathBuf>,
@@ -203,7 +203,7 @@ pub fn claude_dir() -> Option<PathBuf> {
 /// read. Every source is when the flag is absent.
 fn source_enabled(source: &str) -> bool {
     in_sources(
-        std::env::var(crate::claude::flags::env::SETTING_SOURCES)
+        std::env::var(crate::config::flag_env::SETTING_SOURCES)
             .ok()
             .as_deref(),
         source,
@@ -245,7 +245,7 @@ fn layers(project_root: &Path, user_dirs: &[(PathBuf, bool)], managed: &[PathBuf
     }
     // `--settings <file or json>`: the command line outranks every file but
     // the managed ones, and it is the user's own, so it is not behind trust.
-    if let Some(path) = std::env::var_os(crate::claude::flags::env::SETTINGS_FILE) {
+    if let Some(path) = std::env::var_os(crate::config::flag_env::SETTINGS_FILE) {
         out.push(Layer {
             path: PathBuf::from(&path),
             label: format!("--settings ({})", PathBuf::from(&path).display()),
@@ -270,7 +270,7 @@ pub fn load(project_root: &Path, trust: Trust<'_>) -> ClaudeSettings {
     if let Some(dir) = claude_dir() {
         user_dirs.push((dir, false));
     }
-    if let Ok(dir) = super::Config::wizard_dir() {
+    if let Ok(dir) = crate::config::Config::wizard_dir() {
         user_dirs.push((dir, true));
     }
     let managed = vec![
@@ -395,7 +395,7 @@ fn merge_layer(
         }
     }
     merge_data_keys(out, value, layer.managed(), layer.project_rel.is_some());
-    claude_policy::merge(&mut out.policy, value, layer.managed(), !untrusted_project);
+    policy::merge(&mut out.policy, value, layer.managed(), !untrusted_project);
     if layer.honors_model
         && let Some(model) = value.get("model").and_then(Value::as_str)
     {
@@ -585,11 +585,11 @@ impl ClaudeSettings {
     pub fn thinking_effort(&self) -> Option<&'static str> {
         if let Some(tokens) = self.thinking_tokens {
             return Some(
-                match super::claude_env::effort_from_thinking_budget(tokens) {
-                    super::ReasoningEffort::Low => "low",
-                    super::ReasoningEffort::Medium => "medium",
-                    super::ReasoningEffort::High => "high",
-                    super::ReasoningEffort::Xhigh => "xhigh",
+                match crate::config::claude_env::effort_from_thinking_budget(tokens) {
+                    crate::config::ReasoningEffort::Low => "low",
+                    crate::config::ReasoningEffort::Medium => "medium",
+                    crate::config::ReasoningEffort::High => "high",
+                    crate::config::ReasoningEffort::Xhigh => "xhigh",
                 },
             );
         }
@@ -704,7 +704,7 @@ impl ClaudeSettings {
             )),
             None => {}
         }
-        let git_off = super::claude_env::truthy(
+        let git_off = crate::config::claude_env::truthy(
             &|name: &str| std::env::var(name).ok(),
             "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
         );
@@ -733,6 +733,30 @@ fn scalar_text(value: &Value) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+impl crate::config::Config {
+    /// `model` from `~/.wizard/settings.json`, the Claude-format file Wizard
+    /// owns. `config.toml` is read first and this wins over it, because a
+    /// user who writes the key into a second file means it. The environment
+    /// still wins over both.
+    pub(crate) fn apply_wizard_settings_model(&mut self) {
+        let Ok(dir) = crate::platform::paths::state_dir() else {
+            return;
+        };
+        let settings = load_from(
+            std::path::Path::new("/nonexistent-wizard-project"),
+            &[(dir, true)],
+            &[],
+            Trust::Refused,
+        );
+        if let Some(model) = settings.model.filter(|m| !m.trim().is_empty()) {
+            self.model = model.clone();
+            if let Some(index) = self.active_index() {
+                self.providers[index].model = model;
+            }
+        }
     }
 }
 
@@ -1010,9 +1034,9 @@ mod tests {
         write(extra.clone(), r#"{"fallbackModel":"flag-model"}"#);
         // SAFETY: this test is the only one that sets the variable, and the
         // value is removed again before it returns.
-        unsafe { std::env::set_var(crate::claude::flags::env::SETTINGS_FILE, &extra) };
+        unsafe { std::env::set_var(crate::config::flag_env::SETTINGS_FILE, &extra) };
         let s = run(&d, Trust::Approved(&Surface::default()));
-        unsafe { std::env::remove_var(crate::claude::flags::env::SETTINGS_FILE) };
+        unsafe { std::env::remove_var(crate::config::flag_env::SETTINGS_FILE) };
         assert_eq!(s.fallback_model.as_deref(), Some("flag-model"));
     }
 

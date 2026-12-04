@@ -47,9 +47,10 @@ const UNSUPPORTED_REPLY: &str =
 /// Telegram rate-limits a bot to roughly one message per second *per chat*, and
 /// [`super::send_reply`] sends the chunks of a long answer back to back, so a
 /// 429 on chunk two of six is the ordinary case rather than the exotic one. The
-/// old code returned that 429 to the caller, which logged it and moved on: the
-/// answer arrived with holes in it, or, for a single-chunk reply, did not
-/// arrive at all, which from the chat is indistinguishable from a bot that has
+/// 429 on chunk two of six is the ordinary case rather than the exotic one.
+/// Returning that 429 to the caller to be logged would leave the
+/// answer with holes in it, or, for a single-chunk reply, undelivered,
+/// which from the chat is indistinguishable from a bot that has
 /// stopped working. Four attempts covers a flood-wait long enough to matter and
 /// still ends.
 const SEND_ATTEMPTS: u32 = 4;
@@ -96,11 +97,11 @@ pub struct Telegram {
     /// so the moment a turn finishes the in-flight poll future is dropped
     /// wherever it happens to be. `getUpdates` advances `offset` as soon as the
     /// batch is decoded, and conversion below it awaits, a 20 MB photo
-    /// download can take seconds. A drop in that window used to mean the
+    /// download can take seconds. A drop in that window would mean the
     /// updates were confirmed to Telegram and then thrown away: messages the
     /// person had sent, gone, with the bot looking perfectly alive. Staging
     /// them here first, with no await between the decode and the staging, makes
-    /// the loss impossible; the worst a cancellation can now cost is repeating
+    /// the loss impossible; the worst a cancellation can cost is repeating
     /// one attachment download.
     pending: VecDeque<Update>,
     /// Messages already converted and not yet handed to the caller. Same
@@ -748,7 +749,7 @@ enum Attempt {
 /// Split because [`Telegram::send_rich`] can *do* something about a refusal,
 /// resend the same words without the markup, and can do nothing at all about a
 /// rate limit that outlasted its budget except say so. Collapsing both into one
-/// anyhow error is how the HTML fallback used to be reached for a 400 and never
+/// anyhow error would reach the HTML fallback for a 400 and never
 /// for anything else, with no way to tell the difference at the call site.
 #[derive(Debug)]
 enum CallFailure {
@@ -950,9 +951,9 @@ fn attachment_file_name(remote_path: &str, file_id: &str) -> String {
 /// Refusing a name that already exists turns that into a failed download.
 ///
 /// It closes the disclosure half too: a mode passed to `open` applies only to
-/// a file being *created*, so a 0666 file planted at the same name used to be
+/// a file being *created*, so a 0666 file planted at the same name would be
 /// written into and left world-readable, which is exactly the exposure the
-/// 0600 was added for.
+/// 0600 guards against.
 fn write_attachment(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
 
@@ -1325,10 +1326,10 @@ mod tests {
     }
 
     /// Adversarial: the allow-list is only fail-closed if it refuses *before*
-    /// the transport spends anything on the message. This used to check the id
-    /// in `serve`, by which point `getFile` had run, 20 MB of attacker-chosen
-    /// bytes were sitting in `~/.wizard/gateway-attachments` (nothing ever
-    /// deletes them), and every sticker had already drawn an outbound
+    /// the transport spends anything on the message. The id is checked before
+    /// `getFile` runs, so no 20 MB of attacker-chosen
+    /// bytes land in `~/.wizard/gateway-attachments` (nothing ever
+    /// deletes them), and no sticker draws an outbound
     /// `sendMessage` that confirms the bot is live.
     #[tokio::test]
     async fn an_unauthorized_chat_causes_no_download_and_no_transport_reply() {
@@ -1596,7 +1597,7 @@ mod tests {
     /// failure, the generated name has to be genuinely unique or an ordinary
     /// album of photos starts losing downloads. Telegram delivers several
     /// photos in one `getUpdates` batch, all named `file_N.jpg`, and they
-    /// arrive well inside the same millisecond, which is all the old name had.
+    /// arrive well inside the same millisecond, so a timestamp alone is not unique.
     #[test]
     fn attachment_names_are_unique_within_a_millisecond() {
         let names: Vec<String> = (0..64)
@@ -1714,9 +1715,9 @@ mod tests {
     /// spellings a call can be written in: the multi-line chain this file uses
     /// today, and the ordinary one-liner
     /// (`self.http.get(url).send().await.context(...)?`) somebody adds next.
-    /// Matching whole trimmed lines, which is what this used to do, silently
-    /// ignored the second form: a new chained call was neither counted nor
-    /// required to be redacted, and the tripwire below still passed.
+    /// Matching whole trimmed lines would silently
+    /// ignore the second form: a new chained call would be neither counted nor
+    /// required to be redacted, and the tripwire below would still pass.
     fn unredacted_boundaries(source: &str) -> (usize, Vec<String>) {
         let joined: String = source
             .lines()
@@ -1781,7 +1782,7 @@ mod tests {
         );
 
         // The scan itself, proved against a sample: the chained spelling is the
-        // one the old line-based version could not see at all.
+        // one a line-based scan could not see at all.
         let (seen, missed) = unredacted_boundaries(
             "let ok = self.http.get(&self.method_url(\"getMe\")).send().await\
              .context(\"checking the bot token\")?;",
@@ -1980,8 +1981,8 @@ mod tests {
     /// A rate limit is not a lost reply. Telegram allows roughly one message
     /// per second per chat and [`super::send_reply`] sends the chunks of a long
     /// answer back to back, so 429 is the *ordinary* outcome of answering at
-    /// length. It used to come back as a plain error that the serve loop logged
-    /// and dropped, which is how a bot comes to answer half a question.
+    /// length. It is not a plain error that the serve loop logs
+    /// and drops, which is how a bot comes to answer half a question.
     #[tokio::test]
     async fn a_rate_limited_send_waits_the_stated_time_and_lands() {
         let attachments = tempfile::tempdir().expect("tempdir");

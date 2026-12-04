@@ -5,7 +5,7 @@
 //!
 //! [`SlashCommand`](super::SlashCommand) is a closed enum and [`COMMANDS`] is a
 //! `const` table, which together have the same hard consequence
-//! `src/llm/registry.rs` describes for the old nine-variant `ProviderKind`: a
+//! `src/llm/registry.rs` describes for a closed provider enum: a
 //! command can only exist if core names it, so no command can ever come from a
 //! plugin. `docs/plugins.md` requires the opposite, and `ctx:command(spec)` is
 //! in the ten-call `Ctx` API precisely so a plugin can add one.
@@ -13,14 +13,14 @@
 //! # Why the enum stayed anyway
 //!
 //! The obvious move, turn `SlashCommand` into a string plus a lookup, the way
-//! the provider kind went, costs 260 call sites and buys nothing the built-ins
+//! the provider kind works, costs 260 call sites and buys nothing the built-ins
 //! need. Every one of those variants carries *parsed arguments* (`Mode`,
 //! `ReasoningEffort`, `UltraConfig`, `ImportSelection`) that the one dispatcher
 //! matches on exhaustively; a string id would push all of that back into
 //! per-command parsing at the surfaces, which is the drift `src/commands/`
 //! exists to prevent.
 //!
-//! So the enum is now the *built-in spelling* and gains one open variant,
+//! So the enum is the *built-in spelling* and gains one open variant,
 //! [`SlashCommand::Plugin`](super::SlashCommand::Plugin), that carries a name
 //! and the raw rest of the line. A plugin command is a value in this registry
 //! rather than a variant, and everything a surface asks about a command,

@@ -20,13 +20,11 @@ pub fn set(on: bool) {
     FAST.store(on, Ordering::Relaxed);
 }
 
-/// Start the session from the settings: `fastMode` turns it on unless
+/// Whether a session starts with the tier on: `fastMode` turns it on unless
 /// `fastModePerSessionOptIn` says each session starts off, or
 /// `CLAUDE_CODE_DISABLE_FAST_MODE` forbids it.
-pub fn init(settings: &super::claude::ClaudeSettings, get: super::claude_env::Get) {
-    let disabled = super::claude_env::truthy(get, "CLAUDE_CODE_DISABLE_FAST_MODE");
-    let wanted = settings.fast_mode == Some(true) && !settings.fast_mode_per_session_opt_in;
-    set(wanted && !disabled);
+pub fn starts_on(fast_mode: Option<bool>, per_session_opt_in: bool, disabled: bool) -> bool {
+    fast_mode == Some(true) && !per_session_opt_in && !disabled
 }
 
 /// Whether a model has the tier. Only Opus does.
@@ -46,18 +44,12 @@ mod tests {
 
     #[test]
     fn settings_and_the_environment_decide_the_starting_state() {
-        let on = |opt_in: bool| super::super::claude::ClaudeSettings {
-            fast_mode: Some(true),
-            fast_mode_per_session_opt_in: opt_in,
-            ..Default::default()
-        };
-        let none = |_: &str| None;
-        let disabled = |name: &str| (name == "CLAUDE_CODE_DISABLE_FAST_MODE").then(|| "1".into());
-        init(&on(false), &none);
-        assert!(enabled());
-        init(&on(true), &none);
-        assert!(!enabled(), "per-session opt-in starts off");
-        init(&on(false), &disabled);
-        assert!(!enabled());
+        assert!(starts_on(Some(true), false, false));
+        assert!(
+            !starts_on(Some(true), true, false),
+            "per-session opt-in starts off"
+        );
+        assert!(!starts_on(Some(true), false, true));
+        assert!(!starts_on(None, false, false));
     }
 }

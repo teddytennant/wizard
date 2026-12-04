@@ -341,16 +341,16 @@ impl Tool for GenerateImageTool {
 fn resolve_endpoint() -> Result<ImageEndpoint, String> {
     if let Ok(config) = Config::load() {
         let provider = config.active();
-        // Still branching on specific kinds, and it is the one place in this
-        // refactor where that could not become a descriptor lookup. The
+        // Branching on specific kinds is the one place where this cannot
+        // be a descriptor lookup. The
         // question here is "does this backend serve an image API, and under
         // which credential", a *capability*, which the descriptor does not
         // carry. Adding an image field to it to satisfy one tool would put a
         // second, image-shaped protocol on a type whose whole job is the chat
         // one; the right shape is a service the provider plugin provides and
-        // this tool injects, and that is the next phase. Until then this reads
+        // this tool injects. Until then this reads
         // the ids directly, and the `if` chain rather than a `match` is only
-        // because a kind is a string now and strings are not patterns.
+        // because a kind is a string and strings are not patterns.
         if provider.kind == ProviderKind::XAI_OAUTH {
             if xai_signed_in() {
                 let source = XaiTokenSource::new()
@@ -608,13 +608,11 @@ fn download_client() -> Result<reqwest::Client, reqwest::Error> {
 /// only, and the full [`http::check_url`] check, which resolves DNS, on the
 /// URL and on every redirect it leads through.
 ///
-/// The old guard here was neither. It matched local *names* and literal
-/// private IPs without ever resolving anything, and it left reqwest following
-/// up to ten redirects unexamined, so `https://cdn.example.com/i.png` →
-/// `302` → `http://169.254.169.254/latest/meta-data/` fetched the cloud
-/// metadata service and wrote its answer to disk. The web tools already had
-/// the resolving check and the hand-walked chain; this now calls them rather
-/// than keeping a second, weaker copy.
+/// Resolving matters: matching local names and literal private IPs is not
+/// enough, and redirects are walked by hand, so `https://cdn.example.com/i.png`
+/// answering `302` to `http://169.254.169.254/latest/meta-data/` is refused
+/// rather than written to disk. This shares the web tools' resolving check and
+/// redirect walk instead of keeping a second copy.
 async fn download_image(client: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
     let parsed =
         reqwest::Url::parse(url).map_err(|err| anyhow::anyhow!("invalid image url: {err}"))?;
@@ -635,11 +633,10 @@ async fn download_image(client: &reqwest::Client, url: &str) -> anyhow::Result<V
 ///
 /// [`download_image`] vets the starting URL's scheme; this vets every URL the
 /// chain names afterwards, and between them "over HTTPS only" is true of the
-/// whole download. It used to be true of exactly one hop: `https://cdn/…`
-/// answering `302 Location: http://host/x.png` passed the check above and was
-/// then fetched in cleartext and written to the user's disk, because the
-/// generic hop check allows `http` and `https` both — right for `web_fetch`,
-/// wrong for this.
+/// whole download. A hop such as `https://cdn/…` answering
+/// `302 Location: http://host/x.png` is refused here, even though the generic
+/// hop check allows both `http` and `https` (right for `web_fetch`, wrong for
+/// this).
 async fn read_image_body(client: &reqwest::Client, url: reqwest::Url) -> anyhow::Result<Vec<u8>> {
     let response = crate::tools::http::get_following_redirects(
         client,
@@ -857,13 +854,10 @@ mod tests {
     /// A redirect off a generation URL into a private address is refused, and
     /// the private listener is never contacted.
     ///
-    /// The download client used to be the generation client, which carries
-    /// reqwest's default follow-10 policy, and the guard was a name/literal-IP
-    /// check that ran once on the URL the API returned. So one `302` was the
-    /// whole guard: the response body is attacker-influenceable text, and the
-    /// hop it named, the cloud metadata service, say, was fetched and its
-    /// answer written to a file in the project. The chain is walked by hand
-    /// now, with the resolving check on every hop.
+    /// The download client does not follow redirects on its own, and the guard
+    /// runs on every hop. The response body is attacker-influenceable text, so
+    /// a single `302` to the cloud metadata service must not be fetched and
+    /// written to a file in the project.
     #[tokio::test]
     async fn a_redirect_into_a_private_address_is_refused() {
         use std::sync::Arc;
@@ -892,7 +886,7 @@ mod tests {
 
         // The redirecting hop stands in for the CDN the API named. It is on
         // loopback itself, so the test enters below the URL check and asserts
-        // on what the *redirect* does, the hop the old code followed blind.
+        // on what the *redirect* does, the hop that must not be followed blind.
         let hop = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");

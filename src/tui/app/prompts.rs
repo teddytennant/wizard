@@ -334,9 +334,9 @@ mod tests {
         assert_eq!(exported.row, AddRow::Add("openai"));
     }
 
-    /// A server is asked for its URL and a key it may not want. The old
-    /// prompt cancelled on an empty key, so a keyless local server could not
-    /// be added from the menu at all.
+    /// A server is asked for its URL and a key it may not want. An empty key
+    /// must not cancel the prompt, or a keyless local server could not be
+    /// added from the menu at all.
     #[test]
     fn a_server_row_asks_for_the_url_and_an_optional_key() {
         use crate::commands::ProviderAction;

@@ -72,7 +72,7 @@ pub fn load_with_style(project_root: &Path) -> Option<String> {
         .filter(|text| !text.trim().is_empty());
     // `language` and `attribution` from the Claude-format settings files.
     let from_settings =
-        crate::config::claude::load(project_root, crate::config::claude::Trust::Refused)
+        crate::claude::settings::load(project_root, crate::claude::settings::Trust::Refused)
             .prompt_addendum();
     let parts: Vec<String> = [instructions, style, from_settings, appended]
         .into_iter()
@@ -138,7 +138,8 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
         !escapes
     });
     files.extend(chain.into_iter().map(|path| (path, Includes::Confined)));
-    let excludes = crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
+    let excludes =
+        crate::claude::settings::load(project_root, crate::claude::settings::Trust::Refused);
     if !excludes.claude_md_excludes.is_empty() {
         files.retain(|(path, _)| !excludes.excludes_instruction_file(path));
     }
@@ -238,7 +239,7 @@ enum Includes {
     /// The user's own global `~/.wizard/WIZARD.md`: they wrote it, so
     /// `@../notes/house-style.md` and `@/home/me/standards/rust.md` are them
     /// asking for their own files and confinement would only break them for
-    /// no gain. This is the rule `crate::platform::trust` already applies to the global
+    /// no gain. This is the rule `crate::claude::trust` already applies to the global
     /// `~/.wizard/hooks.toml`, for the same reason.
     Free,
 }

@@ -136,7 +136,7 @@ pub fn max_turns(get: Get) -> Option<u32> {
         .filter(|turns| *turns > 0)
 }
 
-/// `ANTHROPIC_DEFAULT_<TIER>_MODEL` and the old `ANTHROPIC_SMALL_FAST_MODEL`,
+/// `ANTHROPIC_DEFAULT_<TIER>_MODEL` and the legacy `ANTHROPIC_SMALL_FAST_MODEL`,
 /// as the alias-to-model map `modelOverrides` also fills: `--model opus`
 /// means whatever the variable names.
 pub fn model_aliases(get: Get) -> BTreeMap<String, String> {
@@ -267,11 +267,11 @@ pub fn mcp_output_tokens(get: Get) -> Option<usize> {
 pub fn publish(get: Get) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if truthy(get, "CLAUDE_CODE_SAFE_MODE") {
-        out.push((crate::claude::flags::env::SAFE_MODE, "1".to_string()));
-        out.push((crate::claude::flags::env::BARE, "1".to_string()));
+        out.push((crate::config::flag_env::SAFE_MODE, "1".to_string()));
+        out.push((crate::config::flag_env::BARE, "1".to_string()));
     }
     if let Some(dirs) = value(get, "CLAUDE_CODE_PLUGIN_DIRS") {
-        out.push((crate::claude::flags::env::PLUGIN_DIRS, dirs));
+        out.push((crate::config::flag_env::PLUGIN_DIRS, dirs));
     }
     if truthy(get, "DISABLE_COLORS") {
         out.push(("NO_COLOR", "1".to_string()));

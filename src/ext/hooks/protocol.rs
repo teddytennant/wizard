@@ -27,7 +27,7 @@ pub struct HookOutput {
     pub stop_reason: Option<String>,
     /// `systemMessage`, a note for the user.
     pub system_message: Option<String>,
-    /// Top-level `decision: "block"` (or the old `"block"` spelling).
+    /// Top-level `decision: "block"` (or the legacy `"block"` spelling).
     pub block: bool,
     /// `reason` next to a decision.
     pub reason: Option<String>,

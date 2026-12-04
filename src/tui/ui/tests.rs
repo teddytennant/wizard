@@ -96,8 +96,8 @@ fn a_one_line_selection_keeps_its_own_indent() {
 #[test]
 fn selection_does_not_grow_a_gutter_on_continuation_rows() {
     // Drag starts on the text, not column 0. Stream selection still
-    // covers column 0 on every row below, which used to paste as a
-    // left margin the first line did not have.
+    // covers column 0 on every row below; that must not paste as a
+    // left margin the first line does not have.
     let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
     buf.set_string(0, 0, "  hello", Style::default());
     buf.set_string(0, 1, "  world", Style::default());
@@ -135,7 +135,7 @@ fn line_selection_skips_the_gutter_and_trailing_blanks() {
 #[test]
 fn a_drag_copy_leaves_the_scrollbar_column_behind() {
     // The thumb sits in the last column. A blank row between two paragraphs
-    // used to copy as the whole width of spaces and then the thumb.
+    // must not copy as the whole width of spaces and then the thumb.
     let mut buf = Buffer::empty(Rect::new(0, 0, 12, 3));
     buf.set_string(2, 0, "hello", Style::default());
     buf.set_string(11, 0, "▐", Style::default());
@@ -1221,8 +1221,8 @@ fn frame_text(app: &App) -> String {
 ///
 /// The frame is drawn after every single event, which is what the event loop
 /// does. `execute` streams its output into the card while it runs, and the
-/// card used to stay open until the result landed, so a fast command drew its
-/// whole output and then snapped shut.
+/// card must not stay open until the result lands, or a fast command draws its
+/// whole output and then snaps shut.
 #[test]
 fn a_long_tool_output_is_folded_from_the_first_frame_it_is_in() {
     use crate::agent::{AgentEvent, ConsoleGate};
@@ -1838,11 +1838,10 @@ fn laid_out(app: &App) -> u64 {
     app.rows.borrow().laid_out
 }
 
-/// Every frame used to lay the whole conversation out again, so a keystroke
-/// under a long session cost time in proportion to its length. Now a frame
-/// lays out only items that changed: a second frame of the same session lays
-/// out nothing, scrolled or not, under every skin, and draws exactly what a
-/// cold cache draws.
+/// A frame lays out only items that changed, so a keystroke under a long
+/// session does not cost time in proportion to its length: a second frame of
+/// the same session lays out nothing, scrolled or not, under every skin, and
+/// draws exactly what a cold cache draws.
 #[test]
 fn a_frame_lays_out_only_what_changed() {
     use crate::tui::skin::Skin;

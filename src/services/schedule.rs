@@ -56,9 +56,9 @@ pub const MAX_HOURS_CAP: f64 = 24.0 * 365.0;
 /// Every conversion goes through here. `Duration::from_secs_f64` panics on a
 /// negative, a NaN and an infinity, and the value reaching it is an `f64` that
 /// came either from a flag or from a hand-edited `schedule.toml`, so
-/// `max_hours = -1` in that file used to take down the scheduler daemon the
-/// moment the job fired, and `--max-hours -1` took down the run it was given
-/// to.
+/// `max_hours = -1` in that file would take down the scheduler daemon the
+/// moment the job fired, and `--max-hours -1` would take down the run it was
+/// given to.
 pub fn max_hours_duration(hours: f64) -> Result<Duration> {
     if !hours.is_finite() || hours <= 0.0 {
         bail!("max_hours must be a positive, finite number of hours, got {hours}");
@@ -279,10 +279,10 @@ pub fn load_schedule(path: &Path) -> Result<ScheduleFile> {
     //
     // `max_hours` is checked for the same reason and one more: the number
     // goes into `Duration::from_secs_f64`, which *panics* on a negative or a
-    // NaN. Before this, `max_hours = -1` here went unremarked all the way to
-    // the daemon spawning the job, and took the daemon down with it, a
+    // NaN. A `max_hours = -1` that went unremarked would reach the daemon
+    // spawning the job and take the daemon down with it, a
     // long-running process killed by a line somebody typed into a config
-    // file. `due_entries` now refuses to fire it and this says why.
+    // file. `due_entries` refuses to fire it and this says why.
     //
     // Warnings rather than an error, deliberately: one bad entry must not
     // stop the other jobs from firing, which is what returning `Err` here
@@ -1054,7 +1054,7 @@ mod tests {
 
     /// A hand-edited `max_hours = -1` cannot take the daemon down.
     ///
-    /// The whole path used to be: `load_schedule` warns about a bad *cron* and
+    /// Without a guard, `load_schedule` warns about a bad *cron* and
     /// nothing else, `due_entries` finds the entry due, and `spawn_job` calls
     /// `Duration::from_secs_f64(-3600.0)`, which panics, in a process that is
     /// meant to run for months. So the entry has to be refused at the same
@@ -1374,7 +1374,7 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].name, "minutely");
 
-        // After recording the fire, the same instant is no longer due...
+        // After recording the fire, the same instant is not due...
         last_fired.insert("minutely".to_string(), now);
         assert!(due_entries(&entries, &last_fired, &started, &now).is_empty());
 

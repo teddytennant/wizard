@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::config::Config;
+use super::Config;
 use crate::platform::secrets;
 
 pub fn path() -> Result<PathBuf, String> {

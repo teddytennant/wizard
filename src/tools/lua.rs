@@ -114,11 +114,10 @@ const SANDBOX_HOOK_INSTRUCTIONS: u32 = 10_000;
 /// Lua stack, so it reports and leaves the thread running for the life of the
 /// process, which is the exact outcome the bounds were added to prevent.
 ///
-/// Both used to be armed for the same instant, and the wrapper won by a hair
-/// every time, because its clock starts before the worker thread does. A
-/// sandboxed chunk that ran out its budget was therefore reported as a plain
-/// timeout *and* abandoned, with the hook raising into a thread nobody was
-/// waiting on any more. The grace is small enough that a wedged C call is still
+/// The wrapper's clock starts before the worker thread does, so the two are
+/// armed with a grace between them: the hook gets to report a sandboxed chunk
+/// that ran out its budget before the wrapper abandons a thread nobody is
+/// waiting on. The grace is small enough that a wedged C call is still
 /// caught promptly, and only applies to a bounded run: an unbounded one has no
 /// hook to wait for.
 const HOOK_GRACE: Duration = Duration::from_secs(2);
@@ -146,15 +145,14 @@ const BLANKED_GLOBALS: [&str; 9] = [
 
 /// How much a chunk may *take*, as opposed to what it may *reach* ([`Stdlib`]).
 ///
-/// These two questions used to be one `if stdlib == Stdlib::Sandboxed` block,
-/// which was an accident of the order the features were written in rather than
-/// a decision. The allowlist answers "whose code is this": a stranger's tool
+/// These two questions are independent. The allowlist answers "whose code is
+/// this": a stranger's tool
 /// gets no `os` and no `io`. The hook answers "can this wedge the process":
 /// `while true do end` burns a core for the life of the process and holds one
 /// of tokio's blocking threads, the pool every native file tool shares, and it
 /// does that whoever wrote the loop.
 ///
-/// Splitting them names the corner that had no name before: code mode
+/// Keeping them apart names the corner that would otherwise have no name: code mode
 /// (`crate::tools::code`) runs a model-authored program under
 /// [`Stdlib::Full`] — it can already call `tool.execute`, so removing
 /// `os.execute` from it would be decoration — and under [`Bounds::Bounded`],
@@ -288,14 +286,14 @@ pub struct JitOff(());
 /// suite on Apple Silicon.
 ///
 /// `jit.off()` with no argument is the *global* switch, and it has to be that
-/// one. `jit.off(true, true)`, which this used to run, on the reading that
-/// `true` meant "everything", selects the function that *called* it, so it
-/// turned the compiler off for a one-line chunk that had already finished and
-/// left it on for the script. The bound looked installed and was not: an
-/// allocating loop still tripped, because `string.rep` is a C call the recorder
-/// will not trace, while `while true do end` compiled on its second pass and
-/// then ran forever with the hook silent. `jit.flush()` drops traces recorded
-/// before the switch, so nothing compiled earlier survives it.
+/// one. `jit.off(true, true)` would be wrong: it selects the function that
+/// *called* it, so it turns the compiler off for a one-line chunk that has
+/// already finished and leaves it on for the script. The bound would look
+/// installed and not be: an allocating loop still trips, because `string.rep`
+/// is a C call the recorder will not trace, while `while true do end` compiles
+/// on its second pass and then runs forever with the hook silent.
+/// `jit.flush()` drops traces recorded before the switch, so nothing compiled
+/// earlier survives it.
 ///
 /// This costs a bounded chunk the JIT and buys the bound being real. An
 /// unbounded chunk is not hooked at all and keeps the compiler.
@@ -368,7 +366,7 @@ fn install_stop_guard(lua: &Lua, stop: &Arc<AtomicU8>) -> mlua::Result<()> {
 /// loop OOM-kills the whole agent.
 ///
 /// `set_memory_limit` makes the next allocation past the limit fail, and
-/// handing LuaJIT an allocation failure is where this used to SIGSEGV on Apple
+/// handing LuaJIT an allocation failure is what would SIGSEGV on Apple
 /// Silicon: LuaJIT on 64-bit does not properly support the foreign allocator
 /// mlua installs to implement the limit, and its out-of-memory path is the part
 /// that does not survive. Reading `used_memory` from the hook reaches the same
@@ -512,9 +510,9 @@ pub fn run_scripted_with(
                 &args,
                 &cwd,
                 stdlib,
-                // The bound is the profile's, today and byte for byte: a
+                // The bound is the profile's, byte for byte: a
                 // stranger's tool gets the clock and the ceiling, a locally
-                // authored one gets neither. See [`Bounds`] for why that is now
+                // authored one gets neither. See [`Bounds`] for why that is
                 // two decisions rather than one.
                 match stdlib {
                     Stdlib::Sandboxed => {
@@ -547,8 +545,8 @@ pub fn run_scripted_with(
             //
             // Reaching here at all means the in-VM hook could not stop the
             // chunk, it is parked in a C call, where the hook does not fire,
-            // so this really is the last resort it was written to be, rather
-            // than the path every bounded overrun took (see [`HOOK_GRACE`]).
+            // so this is the last resort rather
+            // than the path every bounded overrun takes (see [`HOOK_GRACE`]).
             return Err(ToolError::Timeout {
                 tool: tool.to_string(),
                 seconds: timeout.as_secs().max(1),
@@ -599,9 +597,9 @@ pub async fn run_scripted_async_with(
                 &args,
                 &cwd,
                 stdlib,
-                // The bound is the profile's, today and byte for byte: a
+                // The bound is the profile's, byte for byte: a
                 // stranger's tool gets the clock and the ceiling, a locally
-                // authored one gets neither. See [`Bounds`] for why that is now
+                // authored one gets neither. See [`Bounds`] for why that is
                 // two decisions rather than one.
                 match stdlib {
                     Stdlib::Sandboxed => {
@@ -1476,22 +1474,16 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
         // Runaway allocation becomes a Lua error the tool reports.
         //
-        // `tostring(#t)` is load-bearing. This was `string.rep('x', 1000000)`,
-        // which builds the SAME one-megabyte string on every iteration, and Lua
-        // interns strings: all of them were one object, the table grew by a
-        // pointer per entry, and the whole loop peaked at 2.3 MB against a
-        // 64 MB bound. It never came close, so the `||` in the old assertion
-        // was carrying the case on the time budget and the memory bound went
-        // unexercised. Vary the string and the loop allocates for real.
-        //
-        // Measured while getting this wrong: the hook's reading sat at 47701
-        // bytes, unchanged across 30953 of 31721 calls, which is the spin loop
-        // above rather than anything to do with allocation. The bound itself
-        // was always fine.
+        // `tostring(#t)` is load-bearing. `string.rep('x', 1000000)` would
+        // build the SAME one-megabyte string on every iteration, and Lua
+        // interns strings: all of them would be one object, the table would
+        // grow by a pointer per entry, and the loop would peak near 2.3 MB
+        // against a 64 MB bound, leaving the memory bound unexercised. Vary
+        // the string and the loop allocates for real.
         //
         // The budget is 20s and the case takes about 6: it is a ceiling for the
         // memory bound to trip under, not a duration. Do not tune it down to
-        // what a green run happens to take, because then a regression in the
+        // what a green run happens to take, because then a failure of the
         // bound shows up as a timeout that this assertion no longer accepts,
         // which reads as a broken test rather than a broken sandbox. Do not
         // raise the megabytes either, since a big enough `string.rep` parks the
@@ -1508,9 +1500,8 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         )
         .expect_err("unbounded allocation must not reach the host allocator");
         let text = error_text(&err);
-        // Memory, specifically. A time refusal here means the allocation stopped
-        // being the thing that ends this script, which is the failure the old
-        // `|| contains("time budget")` hid for as long as it was written.
+        // Memory, specifically. A time refusal here means the allocation is
+        // not the thing that ends this script.
         assert!(
             text.contains("memory"),
             "expected a memory refusal, got: {text}"
@@ -1720,11 +1711,10 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         )
     }
 
-    /// The two axes are independent, and this is the corner that had no name
-    /// before: the full standard library, because the author is trusted enough
-    /// to be given `os`, with a hook on it, because nobody read the chunk
-    /// before it ran. That is exactly what code mode needs, and the old code
-    /// could not express it: the hook lived inside `if stdlib == Sandboxed`.
+    /// The two axes are independent: the full standard library, because the
+    /// author is trusted enough to be given `os`, with a hook on it, because
+    /// nobody read the chunk before it ran. That is exactly what code mode
+    /// needs, so the hook must not depend on the sandboxed profile.
     #[test]
     fn bounds_are_orthogonal_to_the_library_profile() {
         let tmp = TempDir::new("orthogonal");
@@ -1808,11 +1798,11 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
 
     /// The compiler switch is gone with it.
     ///
-    /// Turning the JIT off and leaving `jit.on` reachable made the bound a
+    /// Turning the JIT off and leaving `jit.on` reachable would make the bound a
     /// suggestion: a registry-installed (stranger-authored) tool, or a
-    /// model-written program, re-enabled the compiler in eight characters and
-    /// the count hook went quiet for the rest of the run, the exact failure
-    /// `disable_jit` was written to close, reachable from inside. `jit.version`
+    /// model-written program, could re-enable the compiler in eight characters
+    /// and the count hook would go quiet for the rest of the run, the exact
+    /// failure `disable_jit` closes. `jit.version`
     /// stays, because `wizard.version` is built from it.
     #[test]
     fn a_bounded_chunk_cannot_turn_the_jit_back_on() {
@@ -1835,8 +1825,8 @@ return "reachable:[" .. table.concat(reachable, ",") .. "]"
         }
 
         // And the bound really holds against a loop LuaJIT would otherwise
-        // compile: this used to run past its budget until the wrapper gave up
-        // and abandoned the thread.
+        // compile; it must not run past its budget until the wrapper gives
+        // up and abandons the thread.
         let bounds = BoundsHandle::fixed(Duration::from_secs(1), SANDBOX_MEMORY_LIMIT);
         let stop = Arc::clone(&bounds.stop);
         let started = std::time::Instant::now();

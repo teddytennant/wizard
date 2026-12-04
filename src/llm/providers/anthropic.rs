@@ -1,20 +1,16 @@
 //! Anthropic, as a plugin: a streaming HTTP client for the **Messages** API
 //! (`POST {base_url}/v1/messages`), registered through [`Ctx::provider`].
 //!
-//! This was the first provider to come out of `src/llm/builtin.rs`'s hardcoded
-//! table, and it was picked because it was the only one with no dependency edge
-//! in either direction: nothing in `src/llm/` reached into it, and it reaches
-//! back only for the streaming helpers every adapter shares
+//! Nothing else in `src/llm/` reaches into this module, and it reaches out
+//! only for the streaming helpers every adapter shares
 //! (`chat_http_builder`, `retry_after_from_headers`, `ensure_tool_call_ids`).
 //! Everything Anthropic-shaped, the block translation, the SSE decoder, the
 //! cache-breakpoint arithmetic, is in this file and nowhere else, which is
 //! what makes `--no-default-features` a build that simply does not have
 //! Anthropic rather than a build with a hole in it.
 //!
-//! Nothing about the transport changed in the move. `kind = "anthropic"` in an
-//! existing `config.toml` resolves to the same descriptor, builds the same
-//! client and puts the same bytes on the wire; the only difference is *who*
-//! registered it, and the day it is registered, see [`crate::ext::plugins`].
+//! `kind = "anthropic"` in `config.toml` resolves to this descriptor; see
+//! [`crate::ext::plugins`] for how and when it is registered.
 //!
 //! Thin `reqwest` wrapper with manual SSE parsing. Wizard's native
 //! [`ChatRequest`] is translated to the Messages request shape (block-array
@@ -81,7 +77,6 @@ use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
@@ -279,7 +274,7 @@ impl AnthropicProvider {
 ///   write hurts most.
 /// * The two history breakpoints move every turn by construction: the newest
 ///   anchor is a message further along each step, so each request writes a
-///   *new* entry and the old one is dead the moment the next step starts. An
+///   *new* entry and the previous one is dead the moment the next step starts. An
 ///   hour of TTL on something with a life measured in seconds is 2x for
 ///   nothing, and 20-odd such writes per turn is not a rounding error.
 ///
@@ -449,12 +444,12 @@ fn thinking_budget(effort: &str, max_tokens: u32) -> u32 {
 /// message list, leaving an empty text block behind if that emptied a turn
 /// (the API rejects a message with no content).
 ///
-/// A `cache_control` marker the removed block was carrying moves to whatever
+/// A `cache_control` marker the removed block carries moves to whatever
 /// block ends up last. [`build_messages`] puts the breakpoint on the last
 /// block of an anchor message, and an assistant turn that reasoned but said
 /// nothing and called nothing has a reasoning block there, so dropping it
-/// naively would silently delete a breakpoint on the way to a model that
-/// cannot take `thinking` at all.
+/// naively would silently delete a breakpoint for a model that cannot take
+/// `thinking` at all.
 fn strip_thinking_blocks(messages: &mut [Value]) {
     for message in messages {
         let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
@@ -491,11 +486,11 @@ fn strip_thinking_blocks(messages: &mut [Value]) {
 /// upstream path does not guarantee it: [`build_final`] keeps a tool call
 /// whose streamed arguments never parsed by degrading them to
 /// `Value::String(raw)`, so the model can at least see what it tried to send.
-/// Passing that straight through produced `"input": "not json"`, which is a
-/// hard 400 from the Messages API, classified permanent, so the turn died
-/// with no retry, and because the assistant message was already persisted,
-/// it came back on every `/resume` of that session. `openai.rs` has handled
-/// exactly this since its own `arguments` became a `Value`.
+/// Passing that straight through would send `"input": "not json"`, which is a
+/// hard 400 from the Messages API, classified permanent, so the turn would
+/// die with no retry, and because the assistant message is already persisted,
+/// it would come back on every `/resume` of that session. `openai.rs` handles
+/// the same case for its own `arguments`.
 ///
 /// A string that really is an encoded object is decoded (a provider or an
 /// imported transcript that double-encoded it). Anything else becomes `{}`:
@@ -878,12 +873,12 @@ enum Event {
     /// A failure the API reported *inside* an HTTP 200 stream.
     ///
     /// The status line goes out before the model runs, so a capacity problem
-    /// that shows up two seconds into a generation cannot be an HTTP status
-    /// any more; Anthropic documents `event: error` with an
-    /// `overloaded_error` payload for exactly that, and it is the single most
-    /// common way a Claude turn fails under load. Falling into
-    /// [`Event::Other`] made it invisible: the stream then ran to EOF and the
-    /// decoder synthesized a *successful* completion holding whatever text had
+    /// that shows up two seconds into a generation cannot be an HTTP status;
+    /// Anthropic documents `event: error` with an `overloaded_error` payload
+    /// for exactly that, and it is the single most common way a Claude turn
+    /// fails under load. Falling into [`Event::Other`] would make it
+    /// invisible: the stream would run to EOF and the decoder would
+    /// synthesize a *successful* completion holding whatever text had
     /// arrived, which the agent has no reason to retry and every reason to
     /// treat as the model's final answer.
     #[serde(rename = "error")]
@@ -971,8 +966,8 @@ enum BlockStart {
     ToolUse {
         /// The `toolu_…` id Anthropic issued. It rides through history on the
         /// [`ToolCall`] and comes back as the answering block's
-        /// `tool_use_id`; it used to be dropped here and re-invented on the
-        /// way out, which is why parallel calls could not be answered.
+        /// `tool_use_id`. Re-inventing it on the way out would leave parallel
+        /// calls unanswerable.
         #[serde(default)]
         id: String,
         name: String,
@@ -1374,7 +1369,7 @@ pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::ANTHROPIC,
         "Anthropic",
-        // No default env var, matching the old `match` arm: `ANTHROPIC_API_KEY`
+        // No default env var: `ANTHROPIC_API_KEY`
         // is picked up by the bring-your-own-provider fallback that synthesizes
         // a provider entry, not by a provider the user already configured.
         Credentials::ApiKey { default_env: None },
@@ -1390,53 +1385,6 @@ pub fn descriptor() -> ProviderDescriptor {
             )))
         },
     )
-}
-
-/// Anthropic as a kernel plugin.
-///
-/// Two methods and no state, which is the shape a provider plugin has: a
-/// [`ProviderDescriptor`] is *how to build a client from a config*, so the
-/// plugin registers the recipe and the clients themselves are built later, one
-/// per configured provider entry, by `ProviderConfig::build`.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it, and a Rust plugin that quietly opens sockets while
-/// declaring nothing teaches users the prompt is decorative.
-pub struct AnthropicPlugin {
-    manifest: PluginManifest,
-}
-
-impl AnthropicPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "anthropic".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Anthropic Messages API".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for AnthropicPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for AnthropicPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1487,11 +1435,10 @@ mod tests {
     ///
     /// `build_final` degrades unparseable streamed arguments to
     /// `Value::String(raw)` so the model can see what it tried to send.
-    /// `build_messages` then emitted `"input": "not json"`, which the Messages
-    /// API answers with a 400, a status this client classifies permanent, so
-    /// the turn ended with no retry. And the assistant message was already in
-    /// the session by then, so every `/resume` of it reproduced the same 400
-    /// on the first request.
+    /// `build_messages` must not pass that through as `"input": "not json"`:
+    /// the Messages API answers with a 400, a status this client classifies
+    /// permanent, and the persisted assistant message would reproduce the same
+    /// 400 on every `/resume`.
     #[test]
     fn a_tool_call_that_never_parsed_is_still_a_legal_request() {
         let mut assistant = ChatMessage::assistant("");
@@ -1610,11 +1557,11 @@ mod tests {
                 options: None,
             })
         };
-        // A Claude 3.5 snapshot: 8192 is its ceiling, and 32000 was a 400.
+        // A Claude 3.5 snapshot: 8192 is its ceiling, and 32000 would be a 400.
         assert_eq!(body_for("claude-3-5-sonnet-20241022")["max_tokens"], 8_192);
         // Claude 3: lower still.
         assert_eq!(body_for("claude-3-opus-20240229")["max_tokens"], 4_096);
-        // The current line is not capped down to the old constant either.
+        // The current line is not capped to the legacy ceiling.
         assert_eq!(body_for("claude-opus-5")["max_tokens"], 128_000);
         // An unrecognized tag (a new release, a proxy's own naming) gets the
         // conservative floor rather than a number that might 400.
@@ -1648,9 +1595,8 @@ mod tests {
 
     /// A whole parallel batch is answered by ONE user message holding every
     /// `tool_result` block. Anthropic requires exactly that: the results for an
-    /// assistant turn must all arrive in the message that follows it, so the
-    /// old one-message-per-result shape was a 400 for any two-call reply, and
-    /// there was no test for a multi-call batch at all.
+    /// assistant turn must all arrive in the message that follows it, so one
+    /// message per result is a 400 for any two-call reply.
     #[test]
     fn a_parallel_batch_is_answered_by_one_message_of_tool_results() {
         let mut assistant = ChatMessage::assistant("on it");
@@ -2434,8 +2380,8 @@ mod tests {
     /// nearly the whole prompt is reported under `cache_read_input_tokens`
     /// instead. Reporting the uncached number alone would tell the agent its
     /// 46k-token prompt was 1.2k, which drives the context meter and the
-    /// compaction trigger: a cache hit would have read as free headroom and
-    /// compaction would never have fired.
+    /// compaction trigger: a cache hit would read as free headroom and
+    /// compaction would never fire.
     #[tokio::test]
     async fn cache_tokens_are_counted_into_the_reported_prompt_size() {
         let parts: Vec<Result<Vec<u8>>> = vec![
@@ -2653,15 +2599,11 @@ mod tests {
     /// A stream that stops before the API says the message is over is a
     /// failure, not a short answer.
     ///
-    /// This used to end the turn cleanly: the trailing line was flushed, a
-    /// `done: true` chunk was synthesized with no `stop_reason`, and the agent
-    /// took the half-sentence that had arrived as the model's reply and
-    /// stopped. Nothing anywhere reported a problem, because from the agent's
-    /// side nothing had gone wrong, which is precisely why "it randomly
-    /// stops" was the only description anyone could give of it. The failure
-    /// has to be typed and transient so the retry ladder re-runs the call.
+    /// Ending the turn cleanly here would hand the agent a half-sentence as
+    /// the model's reply with nothing reporting a problem. The failure has to
+    /// be typed and transient so the retry ladder re-runs the call.
     ///
-    /// The partial text still streams out first: it was already on screen, and
+    /// The partial text still streams out first: it is already on screen, and
     /// [`AgentEvent::StreamRetrying`](crate::agent::AgentEvent::StreamRetrying)
     /// is what tells the surfaces to drop it when the retry starts over.
     #[tokio::test]
@@ -2711,10 +2653,10 @@ mod tests {
     /// `event: error` inside a 200 stream, which is how Anthropic reports an
     /// overload that only becomes apparent after generation has started.
     ///
-    /// It used to land in `Event::Other` and be dropped, so the stream ran to
-    /// EOF and produced a *successful* completion holding whatever text had
-    /// arrived. The agent has no reason to retry a success, so an overloaded
-    /// Claude read as a model that had finished talking.
+    /// Dropping it as `Event::Other` would let the stream run to EOF and
+    /// produce a *successful* completion holding whatever text had arrived.
+    /// The agent has no reason to retry a success, so an overloaded Claude
+    /// would read as a model that had finished talking.
     #[tokio::test]
     async fn an_overloaded_error_inside_the_stream_is_a_transient_failure() {
         let parts: Vec<Result<Vec<u8>>> = vec![

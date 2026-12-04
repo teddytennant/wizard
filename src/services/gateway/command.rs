@@ -5,9 +5,10 @@
 //!
 //! The gateway publishes its command list to Telegram (`setMyCommands`, see
 //! [`super::advertised_commands`]), so the client offers `/status`, `/cost`,
-//! `/model` and twenty-odd others. Typing one used to *ask the model about the
-//! literal text*: [`super::disposition`] matched exactly `/plan` and `/omakase`
-//! and sent everything else down the turn path. A menu that advertises a
+//! `/model` and twenty-odd others. Typing one must run the command, not *ask
+//! the model about the literal text*: [`super::disposition`] matches exactly
+//! `/plan` and `/omakase` and sends everything else down the turn path unless
+//! this dispatcher takes it first. A menu that advertises a
 //! command nothing runs is worse than no menu.
 //!
 //! # It is the same dispatcher the terminal and the window run
@@ -148,7 +149,7 @@ impl GatewaySurface<'_, '_> {
         let Some(fusion) = config.effective_fusion() else {
             return Ok(Vec::new());
         };
-        crate::llm::fusion::panel_seats(&fusion, &config.providers)
+        crate::agent::fusion::panel_seats(&fusion, &config.providers)
     }
 
     /// Re-deal a live `/ultra` roster across the seats the session now offers.
@@ -438,7 +439,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         let model = self.agent.model().to_string();
         let native = crate::llm::provider::probe_native_tools(client.as_ref(), &model).await;
         self.agent.set_client(Arc::clone(&client), native);
-        // The spawn tool captured the old client: without this, subagents would
+        // The spawn tool captures the client: without this, subagents would
         // keep answering from the model the panel just replaced.
         let hooks = Arc::clone(self.agent.hooks());
         let built =

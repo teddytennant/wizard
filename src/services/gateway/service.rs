@@ -36,8 +36,8 @@ const DOCUMENTATION: &str = "https://github.com/teddytennant/wizard/blob/main/do
 ///
 /// The working directory is the whole reason `install` has to be run from
 /// somewhere in particular: a gateway turn edits files, and a service whose
-/// `WorkingDirectory` defaulted to `$HOME`, as the unit pasted in the old
-/// `docs/gateway.md` did, points a sovereign agent at the home directory.
+/// `WorkingDirectory` defaulted to `$HOME` would point a sovereign agent at
+/// the home directory.
 pub fn spec(working_dir: Option<std::path::PathBuf>) -> Result<ServiceSpec> {
     ServiceSpec::for_surface(
         SERVICE_NAME,
@@ -122,8 +122,8 @@ impl TokenPlan {
 /// the order an operator can act on. Returns the notes to print.
 ///
 /// This runs on `install` only. `status`, `logs` and `stop` have to keep
-/// working on a machine whose config has since been broken, being unable to
-/// look at a running service because its config no longer parses is exactly
+/// working on a machine whose config has been broken, being unable to
+/// look at a running service because its config does not parse is exactly
 /// the wrong time to refuse.
 fn preflight() -> Result<Vec<String>> {
     let config = Config::load().context("loading config to check the gateway is configured")?;

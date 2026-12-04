@@ -9,8 +9,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::MutexGuard;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -20,9 +19,11 @@ use crate::commands::TuringAction;
 const SCHEMA_V: u32 = 1;
 const COMPILE_LIMIT: usize = 12;
 
-/// Process-wide override so tests never touch `~/.local/state/turing`.
+/// Lets tests point [`log_path`] at a tempfile instead of `~/.local/state/turing`.
+#[cfg(test)]
 static LOG_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
+#[cfg(test)]
 fn override_slot() -> &'static Mutex<Option<PathBuf>> {
     LOG_OVERRIDE.get_or_init(|| Mutex::new(None))
 }
@@ -30,6 +31,7 @@ fn override_slot() -> &'static Mutex<Option<PathBuf>> {
 /// JSONL preference log. Default: `$TURING_STATE_DIR/log.jsonl`, else
 /// `~/.local/state/turing/log.jsonl`.
 pub fn log_path() -> PathBuf {
+    #[cfg(test)]
     if let Ok(guard) = override_slot().lock()
         && let Some(path) = guard.as_ref()
     {

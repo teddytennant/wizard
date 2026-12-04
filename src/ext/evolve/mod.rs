@@ -26,6 +26,7 @@
 mod deep;
 mod gate;
 mod history;
+pub use history::EvolveCmd;
 mod reply;
 mod runtime;
 
@@ -37,7 +38,6 @@ use chrono::Utc;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::Cli;
 use crate::config::Config;
 use crate::llm::{ChatMessage, ChatOptions, ChatRequest};
 
@@ -95,8 +95,8 @@ pub enum EvolveOutcome {
         reason: String,
         outcome: Box<EvolveOutcome>,
     },
-    /// The user denied the proposed change. Historical: approval gating was
-    /// removed; kept so old `evolution.jsonl` records still deserialize.
+    /// The user denied the proposed change. No longer produced; kept so
+    /// existing `evolution.jsonl` records still deserialize.
     Denied,
 }
 
@@ -240,12 +240,12 @@ impl Evolver {
 
 /// CLI entry point for `wizard --evolve [-p "..."] [--deep]`: runs one
 /// evolution without the full TUI, printing progress to stdout.
-pub async fn run_cli(config: Config, cli: Cli) -> Result<()> {
-    let description = match cli.prompt.as_deref().map(str::trim) {
+pub async fn run_cli(config: Config, prompt: Option<&str>, deep: bool) -> Result<()> {
+    let description = match prompt.map(str::trim) {
         Some(prompt) if !prompt.is_empty() => prompt.to_string(),
         _ => prompt_for_description()?,
     };
-    let tier = if cli.deep {
+    let tier = if deep {
         EvolveTier::Deep
     } else {
         EvolveTier::Runtime

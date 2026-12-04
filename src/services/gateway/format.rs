@@ -191,8 +191,7 @@ fn inline(line: &str) -> String {
 ///
 /// `snake_case_name` is an identifier, and treating its underscores as
 /// emphasis would italicise the middle of every symbol the agent mentions.
-/// Markdown draws the same exception; the test that caught this was written
-/// before the code that needed it.
+/// Markdown draws the same exception.
 fn word_internal(chars: &[char], i: usize, len: usize) -> bool {
     if chars.get(i) != Some(&'_') {
         return false;

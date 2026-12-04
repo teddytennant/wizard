@@ -5,10 +5,10 @@
 //! answers with. A surface supplies the *verbs* (set the model, toggle the
 //! panel, open the picker) through [`CommandSurface`], and gets the semantics
 //! back rather than writing its own copy of them. That is the whole point:
-//! `/goal` used to work in the terminal and do nothing on the second surface,
-//! `/model` meant two different things, and `/help` was a hand-written const on
-//! one surface and derived from the table on the other. All three were the same
-//! bug, which is that a command lived in two places.
+//! `/goal` working in one surface and doing nothing on another, `/model`
+//! meaning two different things, or `/help` being a hand-written const on
+//! one surface and derived from the table on the other would all be the same
+//! bug, which is a command living in two places.
 //!
 //! What a surface cannot do a built-in declares in [`crate::commands::COMMANDS`] as an
 //! [`Execution::Unavailable`] column, and this module refuses it by name. A
@@ -267,8 +267,7 @@ pub struct SessionSnapshot {
     /// `None` where a surface genuinely cannot know, the terminal mid-turn,
     /// where the agent is out of its slot and only the status bar's mirror of
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
-    /// which overstates; it is the answer that was given unconditionally
-    /// before this field existed.
+    /// which overstates it; it is the fallback answer when this is `None`.
     pub cache_tokens: Option<(u64, u64)>,
     /// Completion tokens the model spent reasoning, a subset of
     /// `completion_tokens`. `None` on the surfaces that cannot see it, for the
@@ -558,9 +557,9 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
 
         SlashCommand::Model(None) => choose(surface, Chooser::Model, spec).await,
         SlashCommand::Model(Some(tag)) => {
-            let settings = crate::config::claude::load(
+            let settings = crate::claude::settings::load(
                 &surface.project_root(),
-                crate::config::claude::Trust::Refused,
+                crate::claude::settings::Trust::Refused,
             );
             let tag = settings.resolve_model(&tag);
             match settings.refuse_model(&tag) {

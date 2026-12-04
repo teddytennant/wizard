@@ -2,7 +2,7 @@
 //!
 //! A server entry is a command to run, so a `.mcp.json` that arrives with a
 //! `git clone` is held back until the project is trusted: the same decision
-//! `crate::platform::trust` records for the project's hooks, or `WIZARD_TRUST_PROJECT`.
+//! `crate::claude::trust` records for the project's hooks, or `WIZARD_TRUST_PROJECT`.
 //! The file is part of what that decision covers, so editing it asks again.
 //! Plugin servers come from something the user installed or named with
 //! `--plugin-dir`, so they load.
@@ -53,7 +53,7 @@ fn cli_servers() -> (Vec<McpServerConfig>, Vec<String>) {
 }
 
 /// The same decision that runs the project's hooks: approved with this
-/// `.mcp.json` as it is now, or [`crate::platform::trust::TRUST_ENV`] for a project
+/// `.mcp.json` as it is now, or [`crate::claude::trust::TRUST_ENV`] for a project
 /// nobody has said no to.
 pub(crate) fn project_trusted(project_root: &Path) -> bool {
     approved_servers(project_root).is_some()
@@ -63,12 +63,12 @@ pub(crate) fn project_trusted(project_root: &Path) -> bool {
 /// it was made on rather than from a later read of the file. `None` when the
 /// project is not trusted.
 fn approved_servers(project_root: &Path) -> Option<Vec<McpServerConfig>> {
-    let crate::platform::trust::Gate::Allowed(surface) = crate::platform::trust::gate(project_root)
+    let crate::claude::trust::Gate::Allowed(surface) = crate::claude::trust::gate(project_root)
     else {
         return None;
     };
     let json = surface
-        .contents_of(crate::platform::trust::PROJECT_MCP_FILE)
+        .contents_of(crate::claude::trust::PROJECT_MCP_FILE)
         .and_then(|bytes| serde_json::from_slice(bytes).ok());
     Some(json.map_or_else(Vec::new, |json| {
         crate::claude::import::parse_mcp_servers(&json).0
@@ -310,7 +310,8 @@ pub fn overlay(
         config
     };
     let merged = crate::claude::import::merge_mcp(&base, found.servers).0;
-    let settings = crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
+    let settings =
+        crate::claude::settings::load(project_root, crate::claude::settings::Trust::Refused);
     let (allowed, removed) = settings.policy.filter_mcp(merged);
     for name in removed {
         tracing::warn!("MCP server {name} is not allowed by allowedMcpServers or deniedMcpServers");

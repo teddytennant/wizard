@@ -1491,7 +1491,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Block::default().style(Style::default().bg(color)), area);
     }
 
-    // Too short for the full three rows. Drawing nothing here used to leave the
+    // Too short for the full three rows. Drawing nothing here would leave the
     // bottom of a four-row terminal completely blank, which reads as a hang;
     // the last row gets the prompt and the draft instead.
     let inner = if area.height < 3 {
@@ -2388,8 +2388,7 @@ fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
     // *count*: one agent gets `title_with_agent("Waiting for", label)`, the
     // verb bold, then that agent's own label in cyan, and only two or more
     // fall back to the counted `Waiting for N agents`. Rendering the counted
-    // form at N == 1 is both the wrong cell and the reason this used to read
-    // "1 agents".
+    // form at N == 1 is both the wrong cell and reads "1 agents".
     let verb = if live > 0 { "Waiting for" } else { "Spawned" };
     let counted = if live > 0 { live } else { app.panes.len() };
     let mut header = vec![Span::styled("• ", dim())];

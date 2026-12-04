@@ -505,7 +505,7 @@ impl Evolver {
     /// prior binary beside it as `<name>.prev` for rollback, and return the
     /// path the caller should exec.
     ///
-    /// Fallible on purpose. A failed swap used to degrade to "run the built
+    /// Fallible on purpose. A failed swap must not degrade to "run the built
     /// binary from the source tree", which reads as success to every caller
     /// while `wizard` on `PATH` (and the continuous loop's re-exec of
     /// `current_exe`) keeps running the old binary. The only paths that return
@@ -669,9 +669,9 @@ fn repo_url() -> String {
 /// over the running binary (which is exactly what an install does), Linux
 /// reports `/proc/self/exe` as `<path> (deleted)` for the still-running
 /// process and `canonicalize` fails with ENOENT. Treating that as "nothing
-/// needed installing" reported a rebuild as landed while the binary on `PATH`
-/// was still the old one, and left `evolve undo` pointing at a `wizard.prev`
-/// nobody wrote.
+/// needed installing" would report a rebuild as landed while the binary on
+/// `PATH` is still the old one, and leave `evolve undo` pointing at a
+/// `wizard.prev` nobody wrote.
 fn resolved_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the current executable")?;
     exe.canonicalize()
@@ -681,8 +681,8 @@ fn resolved_exe() -> Result<PathBuf> {
 /// Whether two paths name the same binary on disk.
 ///
 /// Both sides are resolved, and a path that cannot be resolved is never "the
-/// same" as anything: two missing paths comparing equal as text used to be
-/// read as "already installed", which skipped the install and reported
+/// same" as anything: two missing paths comparing equal as text must not be
+/// read as "already installed", which would skip the install and report
 /// success.
 fn is_same_binary(left: &Path, right: &Path) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
@@ -880,8 +880,8 @@ mod tests {
     #[test]
     fn every_gate_stage_reverts_the_patch_and_records_what_it_saw() {
         // The tests rung is covered above; these are the other two, with the
-        // build/test state `run_deep` hands `reject` for each. A regression
-        // that dropped the revert or the log line from the build path would
+        // build/test state `run_deep` hands `reject` for each. Dropping
+        // the revert or the log line from the build path would
         // leave the user's checkout holding a patch that does not compile, and
         // leave nothing in `evolution.jsonl` for the next attempt to read.
         let cases = [
@@ -1024,9 +1024,9 @@ mod tests {
 
     #[test]
     fn an_unresolvable_executable_fails_the_install_instead_of_reporting_one() {
-        // `resolved_exe` used to answer `None` here and the install read that
+        // `resolved_exe` answering `None` here would let the install read that
         // as "nothing needed installing", so a deep evolve whose binary never
-        // moved was recorded as `DeepRebuilt` and printed "Rebuilt Wizard"
+        // moved would be recorded as `DeepRebuilt` and print "Rebuilt Wizard"
         // while `wizard` on PATH stayed at the old version and `evolve undo`
         // pointed at a `wizard.prev` nobody had written. The condition is
         // ordinary: once anything has renamed over the running binary, Linux

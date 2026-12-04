@@ -278,8 +278,8 @@ async fn workflow_runs_a_child_once_and_children_cannot_nest() {
 }
 
 /// Wait until the script has handed `mock` its first agent call, which is the
-/// point at which it is running. A fixed sleep guessed at that, and lost the
-/// guess when the box was busy.
+/// point at which it is running. A fixed sleep would only guess at that, and
+/// lose the guess when the box is busy.
 async fn script_is_running(mock: &Mock) {
     tokio::time::timeout(Duration::from_secs(60), async {
         while mock.seen.lock().unwrap().is_empty() {

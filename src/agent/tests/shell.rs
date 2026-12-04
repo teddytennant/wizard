@@ -56,7 +56,7 @@ async fn a_bang_command_goes_through_the_permission_rules() {
     let mut config = Config::default();
     config.permissions.deny = vec!["Bash(rm:*)".to_string()];
     let (mut agent, _) = shell_agent(&tmp, config.clone());
-    let settings = crate::config::claude::ClaudeSettings::default();
+    let settings = crate::claude::settings::ClaudeSettings::default();
     agent
         .hooks()
         .set_policy(crate::agent::permissions::build(&config, &settings, &tmp.0));

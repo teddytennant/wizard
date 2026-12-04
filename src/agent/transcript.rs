@@ -1021,10 +1021,10 @@ fn carrier_tool(text: &str) -> Option<&str> {
 ///
 /// [`ToolOutput::is_error`](crate::tools::ToolOutput) is not persisted, so this
 /// recognizes the dispatcher's own failure phrasings and calls anything else a
-/// success. It is a guess, but it is a far better one than the alternative the
-/// TUI used to make: hardcoding success meant every ✗ in a resumed conversation
-/// came back as a ✓, so scrolling back could not tell you which calls had
-/// failed, which is precisely what you scroll back to find out.
+/// success. It is a guess, but a far better one than hardcoding success, which
+/// would bring every ✗ in a resumed conversation back as a ✓, so scrolling back
+/// could not tell you which calls had failed, which is precisely what you
+/// scroll back to find out.
 pub fn looks_like_failure(content: &str) -> bool {
     let head = content.trim_start();
     head.starts_with("error")
@@ -1221,7 +1221,7 @@ mod tests {
     /// disagree in it: a prompt, narration, a parallel batch of two calls to
     /// the *same* tool (which name-matching gets backwards), a tool that
     /// returned an image (which has to land on its own row rather than at the
-    /// end), and a system note (which one surface used to drop outright).
+    /// end), and a system note (which a surface could drop outright).
     #[test]
     fn a_live_turn_and_its_replay_agree() {
         let call = |name: &str, id: &str, args: Value| ToolCall {
@@ -1456,9 +1456,9 @@ mod tests {
         );
     }
 
-    /// The TUI used to drop every system message on reload, so a resumed
-    /// conversation lost the background-task and subagent reports the user had
-    /// watched arrive. Hook *context* stays dropped: it is a payload for the
+    /// A reload must not drop every system message, or a resumed conversation
+    /// loses the background-task and subagent reports the user had watched
+    /// arrive. Hook *context* is dropped: it is a payload for the
     /// model, and the hook has a one-line notice of its own.
     #[test]
     fn system_notes_replay_as_notices_but_hook_context_does_not() {

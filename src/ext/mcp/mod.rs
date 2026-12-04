@@ -202,10 +202,10 @@ pub async fn probe(server: &McpServerConfig) -> Result<String> {
 
 /// This process's MCP connections, or the absence of any.
 ///
-/// The name is unchanged from when this type *was* the client, and
+/// The name is kept from when this type *was* the client, and
 /// deliberately: it is still the thing that owns a process's connections and
-/// still what a surface holds for the life of a session. What moved out from
-/// under it is the protocol. `docs/plugins.md` calls this shape "the shape
+/// still what a surface holds for the life of a session. The protocol lives
+/// elsewhere. `docs/plugins.md` calls this shape "the shape
 /// stays, the thing moves", after `src/tui/app/tee.rs`.
 ///
 /// One per process by convention rather than by construction, the TUI, the

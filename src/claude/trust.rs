@@ -39,7 +39,6 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
 use crate::platform::{lockfile, process, secrets};
 
 /// Project-relative path of the file through which a project hands Wizard
@@ -58,7 +57,7 @@ pub const PROJECT_MCP_FILE: &str = ".mcp.json";
 ///
 /// The settings files count only when they carry a key that runs something
 /// (`hooks`, `env`, `statusLine`, a helper command); see
-/// [`crate::config::claude::is_executable`]. A `.claude/settings.json` that
+/// [`crate::claude::settings::is_executable`]. A `.claude/settings.json` that
 /// holds nothing but permission rules is data, and asking about it would
 /// train people to say yes. `.mcp.json` counts when it names a server.
 const EXECUTABLE_SURFACE: [&str; 6] = [
@@ -162,9 +161,9 @@ struct SurfaceFile {
 /// that could be read, with its contents, taken in a single pass.
 ///
 /// The pinning is the point. The bytes the user is asked about, the bytes the
-/// recorded fingerprint covers, and the bytes that actually run used to be
-/// three separate reads of the same path. Wizard is an agentic coding tool
-/// that writes into the project it is working on, so "the file changed between
+/// recorded fingerprint covers, and the bytes that actually run must all come
+/// from one read, not three separate reads of the same path. Wizard is an
+/// agentic coding tool
 /// two of those reads" is an ordinary Tuesday: a `git pull` (or Wizard's own
 /// edit) landing while the user reads the file in another pane ends with the
 /// *new* content approved, permanently, and never asked about. One read,
@@ -206,7 +205,7 @@ impl Surface {
                 let runs = if *rel == PROJECT_MCP_FILE {
                     !mcp_servers(&contents).is_empty()
                 } else {
-                    !rel.ends_with(".json") || crate::config::claude::is_executable(&contents)
+                    !rel.ends_with(".json") || crate::claude::settings::is_executable(&contents)
                 };
                 if !runs {
                     return None;
@@ -307,7 +306,7 @@ struct Entry {
 
 /// `~/.wizard/trusted_projects`, the decision store.
 pub fn store_path() -> Result<PathBuf> {
-    Ok(Config::wizard_dir()?.join("trusted_projects"))
+    Ok(crate::platform::paths::state_dir()?.join("trusted_projects"))
 }
 
 /// The recorded status of `project_root`.
@@ -740,7 +739,7 @@ fn lock_store(dir: &Path) -> Option<lockfile::Guard> {
 /// What "owner-only" means is [`secrets`]' business, not this module's. The
 /// parent directory is created with plain [`std::fs::create_dir_all`] rather
 /// than through [`secrets::create_private_dir_strict`], deliberately: the tree
-/// is already hardened best-effort by [`Config::ensure_dirs`], and a
+/// is already hardened best-effort by [`crate::platform::paths::ensure_state_tree`], and a
 /// filesystem that cannot express the hardening (exFAT, a CIFS mount, WSL
 /// DrvFs, which is where `WIZARD_HOME` gets pointed on exactly the machines
 /// that need it) must not be a filesystem where a recorded "yes" fails to
@@ -1829,10 +1828,7 @@ mod tests {
         ];
         // Plus the files that may merely *name* the capability: this module
         // defines it, and `hooks` documents where the answer comes from.
-        let may_mention: [&Path; 2] = [
-            Path::new("platform/trust.rs"),
-            Path::new("ext/hooks/mod.rs"),
-        ];
+        let may_mention: [&Path; 2] = [Path::new("claude/trust.rs"), Path::new("ext/hooks/mod.rs")];
 
         let mut offenders: Vec<String> = Vec::new();
         let mut wired: Vec<String> = Vec::new();

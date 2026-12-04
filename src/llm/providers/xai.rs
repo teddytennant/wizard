@@ -41,7 +41,6 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, StaticToken, endpoint_takes_a_cache_key, prompt_cache_key};
 use crate::llm::xai_oauth::{DEFAULT_KEY_ENV, XaiTokenSource};
@@ -111,48 +110,6 @@ pub fn oauth_descriptor() -> ProviderDescriptor {
             )))
         },
     )
-}
-
-/// xAI as a kernel plugin, registering both of its kinds.
-///
-/// One plugin rather than two features because the two kinds differ only in
-/// where the bearer token comes from: same endpoint, same wire shape, same
-/// vendor label, forty lines between them. A `provider-xai-oauth` feature
-/// would be a build flag whose entire content is `Credentials::Account`.
-pub struct XaiPlugin {
-    manifest: PluginManifest,
-}
-
-impl XaiPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "xai".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "xAI Grok, by API key or account sign-in".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for XaiPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for XaiPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(key_descriptor())?;
-        ctx.provider(oauth_descriptor())?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

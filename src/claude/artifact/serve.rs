@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{Artifacts, DEFAULT_PORT, PAGE, valid_slug};
-use crate::services::minihttp::{Request, content_type, decode_path, read_request, respond};
+use crate::platform::minihttp::{Request, content_type, decode_path, read_request, respond};
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ArtifactCmd {

@@ -192,8 +192,8 @@ impl Tint {
     ///    off a dark terminal and settles onto a light one.
     /// 2. **The theme's declared color** otherwise. Wizard cannot ask the
     ///    terminal directly: that means writing an escape query and blocking
-    ///    on the reply, which this codebase removed once already for hanging
-    ///    the TUI at startup. So the theme names a value, and it renders.
+    ///    on the reply, which can hang the TUI at startup. So the theme names a
+    ///    value, and it renders.
     /// 3. **Nothing**, when the theme declares `reset`, which is what both
     ///    house themes do, and how the default look keeps its rule of never
     ///    painting a background.

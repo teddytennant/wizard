@@ -117,14 +117,13 @@ pub(super) fn url_host(base_url: &str) -> Option<String> {
 
 /// Whether `host` (already lowercased) names this machine's own loopback.
 ///
-/// A private range used to count, and that is the bug: `10.0.0.5` is as often
-/// a reverse proxy, a gateway or a corporate egress in front of a hosted API
-/// as it is somebody's llama-server, and a proxy is exactly where a silent
-/// hang happens. One benchmark trial sat 604 s on one with no detector to cut
-/// it. `.local`, `.lan` and single-label names went the same way, for the same
-/// reason.
+/// A private range does not count: `10.0.0.5` is as often a reverse proxy, a
+/// gateway or a corporate egress in front of a hosted API as it is somebody's
+/// llama-server, and a proxy is exactly where a silent hang happens. One
+/// benchmark trial sat 604 s on one with no detector to cut it. `.local`,
+/// `.lan` and single-label names are excluded for the same reason.
 ///
-/// A model server on another box on the LAN now gets the 300 s detector. That
+/// A model server on another box on the LAN gets the 300 s detector. That
 /// costs it nothing unless it goes five minutes without a byte, and if Wizard
 /// started it, [`with_local_inference_timeouts`] exempts it wherever it runs.
 pub(super) fn host_is_loopback(host: &str) -> bool {

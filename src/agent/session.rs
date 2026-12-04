@@ -782,7 +782,7 @@ fn read_header_cwd(path: &Path) -> Option<String> {
 /// Placeholder result content synthesized for a tool call whose real result
 /// never landed (crash or interrupt mid-batch).
 ///
-/// It used to say "not executed", which Wizard cannot know: the call was in
+/// It must not say "not executed", which Wizard cannot know: the call was in
 /// flight, and after a SIGKILL its command may still be running. A model told
 /// it never ran runs it again, on top of the first one.
 pub(crate) const INTERRUPTED_TOOL_RESULT: &str = "(interrupted: the run stopped while this call \
@@ -912,9 +912,9 @@ pub(crate) fn assign_legacy_tool_call_ids(messages: &mut [ChatMessage]) {
             }
             // Neither a system note (hook context, background-task reports)
             // nor a user message ends the group. That is not a nicety for old
-            // files: it is exactly what they look like. Wizard used to push a
-            // tool's images back on a user message the moment that tool
-            // returned, so a two-call batch in a pre-v2 session reads
+            // files: it is exactly what they look like. Pre-v2 sessions pushed
+            // a tool's images back on a user message the moment that tool
+            // returned, so a two-call batch in one reads
             // assistant, result, *user*, result. Treating the user message as
             // the end of the batch would leave the second result with no id
             // at all, and an empty `tool_use_id` is a 400 on the first request

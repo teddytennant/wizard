@@ -87,19 +87,15 @@ use crate::tools::{Tool, ToolContext};
 
 /// The longest a `wizard.process.exec` may run, whatever it asked for.
 ///
-/// This used to be `[shell].timeout_secs`, and that was a misreading of what
-/// that setting is. `[shell].timeout_secs` answers "how long is it worth
-/// blocking a *turn* for an answer", thirty seconds by default, and the
+/// This is not `[shell].timeout_secs`, which answers "how long is it worth
+/// blocking a *turn* for an answer", thirty seconds by default; the
 /// shell tool does not kill a command that outruns it, it hands the command to
-/// the background task registry and keeps going. Used as a *ceiling* it became
-/// something it never was: a hard kill, applied to a budget the plugin had
-/// already chosen, silently, at a number the user set for a different question.
-///
-/// The consequence was that no ported tool could outlive half a minute.
-/// `git_status` never noticed because it asks for thirty seconds; the first
-/// port that runs `git clone` or `git push` over a network noticed
-/// immediately, and would have been killed mid-push with the failure reported
-/// as a timeout the plugin had explicitly not asked for.
+/// the background task registry and keeps going. Used as a *ceiling* it would
+/// become a hard kill applied to a budget the plugin had already chosen,
+/// silently, at a number the user set for a different question. No ported tool
+/// could then outlive half a minute: a `git clone` or `git push` over a
+/// network would be killed mid-transfer with the failure reported as a
+/// timeout the plugin had explicitly not asked for.
 ///
 /// So `exec` takes the plugin's own budget as given, bounded by half an hour.
 const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -204,7 +200,7 @@ impl HostBridge for WizardHost {
     /// Redirects are followed for `GET` and refused for `POST`/`PUT`. Following
     /// a redirect with a body means replaying that body, very possibly a
     /// credential, to a host the plugin never named, which is the leak
-    /// `send_following_redirects` was written to prevent for search backends.
+    /// `send_following_redirects` prevents for search backends.
     /// A plugin that means to post to the new location can read the status and
     /// do it.
     async fn http(&self, method: &str, url: &str, body: Option<String>) -> anyhow::Result<String> {
@@ -395,7 +391,7 @@ impl HostBridge for WizardHost {
     /// write correctly: piped capture with a head/tail cap so a chatty command
     /// cannot exhaust memory, a drain grace so a forked grandchild's last bytes
     /// are not lost, its own process group so the timeout kill reaches the
-    /// whole tree, and now the cancel handle so Ctrl-C does too.
+    /// whole tree, and the cancel handle so Ctrl-C does too.
     ///
     /// The budget is `[shell]`'s foreground budget, and a plugin's command is
     /// killed at it rather than detached. Detaching hands the child to the

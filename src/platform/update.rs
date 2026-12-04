@@ -67,12 +67,64 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, UpdateConfig};
-use crate::llm::usage::unix_now;
+use crate::platform::clock::unix_now;
 use crate::platform::exe_swap;
 use crate::platform::paths;
 use crate::platform::text::hex_lower;
 use crate::platform::toolchain;
+
+/// Self-update settings (`[update]` in `config.toml`); see `wizard update`.
+/// The passive startup check is a courtesy notice by default and never
+/// installs anything unless `auto` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Print a one-line notice at startup when a newer release exists
+    /// (default true). Purely informational, no download.
+    #[serde(default = "default_update_notify")]
+    pub notify: bool,
+    /// Download and swap in a newer release on startup, in the background
+    /// (default false). Never hot-swaps the running process, the new binary
+    /// takes effect on the next launch.
+    #[serde(default = "default_update_auto")]
+    pub auto: bool,
+    /// GitHub `owner/repo` for the passive startup check and auto-update
+    /// (default `teddytennant/wizard`). `wizard update` always uses the
+    /// default repo.
+    #[serde(default = "default_update_repo")]
+    pub repo: String,
+    /// Hours between startup checks (default 24); a cache under
+    /// `~/.wizard/update-check.json` throttles network calls to this cadence.
+    #[serde(default = "default_update_interval_hours")]
+    pub interval_hours: u64,
+}
+
+fn default_update_notify() -> bool {
+    true
+}
+
+fn default_update_auto() -> bool {
+    false
+}
+
+fn default_update_repo() -> String {
+    "teddytennant/wizard".to_string()
+}
+
+fn default_update_interval_hours() -> u64 {
+    24
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            notify: default_update_notify(),
+            auto: default_update_auto(),
+            repo: default_update_repo(),
+            interval_hours: default_update_interval_hours(),
+        }
+    }
+}
 
 /// GitHub repo serving Wizard releases. `[update].repo` overrides this for the
 /// passive startup check and auto-update only; `wizard update` always uses it.
@@ -159,7 +211,7 @@ fn normalize_tag(tag: &str) -> Result<String> {
     // The tag is interpolated straight into the URLs this fetches from, and it
     // comes from `--to` or from a `[update].repo` the user was talked into
     // pointing somewhere. `../../` in it redirects the fetch. Nothing is
-    // *installed* that way, the signature is checked either way, and now bound
+    // *installed* that way, the signature is checked either way, and bound
     // to this very string, but a fetch that quietly goes somewhere else is not
     // a thing to leave available, and an unusable tag is better refused with a
     // reason than turned into a 404 three requests later.
@@ -563,7 +615,7 @@ fn interactive() -> bool {
 // The one atomic executable swap (shared with deep evolve)
 // ---------------------------------------------------------------------------
 //
-// It lives in `crate::platform::exe_swap` now: replacing a binary that may be
+// It lives in `crate::platform::exe_swap`: replacing a binary that may be
 // executing right now is the step Windows cannot do the way Unix does (an
 // executing image is locked there), so it belongs with the other decisions the
 // port has to re-make. What stays here is the caller's vocabulary: which
@@ -572,8 +624,8 @@ fn interactive() -> bool {
 /// Private staging directory for downloads and unpacked binaries,
 /// `~/.wizard/update`, created 0700 and re-restricted every time.
 ///
-/// Deliberately not the shared system temp dir: `/tmp` is world-writable, the
-/// old staging names were predictable (`.wizard.update.<pid>`), and on the
+/// Deliberately not the shared system temp dir: `/tmp` is world-writable, names
+/// there are predictable (`.wizard.update.<pid>`), and on the
 /// escalation path the staged file is the argument to `sudo install`. Any
 /// local user who could win that race had root install a binary of their
 /// choosing over `wizard`. That is why [`crate::platform::paths::staging_dir`]
@@ -974,10 +1026,10 @@ fn verify_release_signature(data: &[u8], signature_text: &str, tag: &str) -> Res
 /// any earlier release the attacker prefers, one with a known hole, say, and
 /// because the version then looks old, `auto = true` re-does it on every check.
 ///
-/// That is a signed downgrade, and it makes SECURITY.md's "a mirror cannot hold
-/// you on an old release" false. The release workflow has always written the
-/// tag into the trusted comment, and `verify_signature` has always verified the
-/// global signature that covers it. Nothing read it.
+/// That is a signed downgrade, and it would make SECURITY.md's "a mirror cannot
+/// hold you on an old release" false. The release workflow writes the tag into
+/// the trusted comment, and `verify_signature` verifies the global signature
+/// that covers it, so the tag is checked against it here.
 ///
 /// Matched loosely on purpose: the requirement is that the tag appears as a
 /// whole word, so the comment's wording can change without breaking
@@ -1205,12 +1257,11 @@ fn install_companion(staged: &Path, dest: &Path, writable: bool) -> Result<()> {
 /// Split out because the sudo path is the one this program cannot exercise in
 /// a test, and it is the path most people take: `/usr/local/bin` is the
 /// installer's default on every FHS distro, so `dir_is_writable` says no and
-/// the escalation below is what actually runs an update. It used to run
-/// `sudo install` alone — no backup — while [`install_over`]'s own doc
-/// promised `<name>.bak` and [`rollback_binary`] had a matching sudo branch
-/// waiting for it. The result was that `wizard update` succeeded and
-/// `wizard update --rollback` then said "no backup … nothing to roll back
-/// to", for everyone who was not installed somewhere writable.
+/// the escalation below is what actually runs an update. It must take the
+/// backup too, not run `sudo install` alone: [`install_over`]'s doc promises
+/// `<name>.bak` and [`rollback_binary`] has a matching sudo branch, and without
+/// the backup `wizard update --rollback` would say "no backup … nothing to roll
+/// back to" for everyone who was not installed somewhere writable.
 ///
 /// The backup is skipped when there is nothing at `dest_exe` yet, because
 /// `install` would fail on the missing source and take the update with it.
@@ -1730,7 +1781,7 @@ struct UpdateCache {
 }
 
 fn cache_path() -> Result<PathBuf> {
-    Ok(Config::wizard_dir()?.join("update-check.json"))
+    Ok(crate::platform::paths::state_dir()?.join("update-check.json"))
 }
 
 fn read_cache() -> Option<UpdateCache> {
@@ -1813,14 +1864,14 @@ async fn check_and_maybe_apply(cfg: UpdateConfig) -> Result<()> {
             // Silent on screen, this task runs while the TUI owns it, but
             // not silent altogether.
             //
-            // The result used to be dropped outright, which threw away the one
-            // signal this whole path exists to produce. `SourceFailure::Fatal`
-            // means a host served bytes the release key did not sign, and it
-            // deliberately suppresses the GitHub fallback so a compromised
-            // mirror cannot be quietly routed around. Discarded, that becomes:
-            // auto-update stops working, permanently, and says nothing. The
-            // interactive path prints it; the automatic one owed at least a log
-            // line, because it is the path nobody is watching.
+            // The result is logged, not dropped: it is the one signal this
+            // whole path exists to produce. `SourceFailure::Fatal` means a host
+            // served bytes the release key did not sign, and it deliberately
+            // suppresses the GitHub fallback so a compromised mirror cannot be
+            // quietly routed around. Discarded, auto-update would stop
+            // working, permanently, and say nothing. The interactive path
+            // prints it; the automatic one owes at least a log line, because
+            // it is the path nobody is watching.
             if let Err(err) = apply_update(&cfg.repo, &latest, &exe, &|_| {}, false).await {
                 tracing::warn!("automatic update to {latest} did not install: {err:#}");
             }
@@ -2627,7 +2678,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         // never drift back to the shared temp dir: on the escalation path the
         // staged file is the argument to `sudo install`.
         let dir = staging_dir().expect("staging dir");
-        let wizard_dir = Config::wizard_dir().expect("wizard dir");
+        let wizard_dir = crate::platform::paths::state_dir().expect("wizard dir");
         // Under the state tree wherever that tree is, rather than "not
         // `/tmp`": the suite redirects `~/.wizard` into a temp dir of its own,
         // so the shape is what can be asserted here, and it is the shape that
@@ -2667,17 +2718,15 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
     /// The escalated install path makes the backup `--rollback` needs.
     ///
     /// `/usr/local/bin` is the installer's default on every FHS distro, so
-    /// `dir_is_writable` says no and this is the path most updates take. It
-    /// ran `sudo install <staged> <dest>` and nothing else, while
-    /// `install_over`'s doc promised `<name>.bak` and `rollback_binary` had a
-    /// sudo branch built to restore one, so `wizard update` worked and
-    /// `wizard update --rollback` answered "no backup … nothing to roll back
-    /// to" for exactly the majority of installs.
+    /// `dir_is_writable` says no and this is the path most updates take. A
+    /// plan of just `sudo install <staged> <dest>` would leave no `<name>.bak`
+    /// although `install_over`'s doc promises one and `rollback_binary` has a
+    /// sudo branch built to restore it, so `wizard update --rollback` would
+    /// answer "no backup … nothing to roll back to" for most installs.
     ///
     /// Asserted on the plan rather than by running it: a test cannot call
-    /// `sudo`, and the defect was a *missing command*, which no observation of
-    /// the process afterwards distinguishes from a machine where the backup
-    /// was never wanted.
+    /// `sudo`, and a *missing command* is not distinguishable by observing the
+    /// process afterwards from a machine where the backup was never wanted.
     #[test]
     fn the_escalated_install_backs_the_binary_up_before_replacing_it() {
         let tmp = TempDir::new();
@@ -2875,10 +2924,9 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         // The downgrade: every asset name in a release is version-free, so a
         // host answering `<mirror>/v2.0.0/…` can hand back v1.0.0's real,
         // key-signed files. Everything cryptographic passes, same key, valid
-        // global signature, digests matching their own checksums.txt, and
-        // before this the client had no way to notice, because it read nothing
-        // out of the trusted comment. With `auto = true` the version then looks
-        // old again and it repeats on every check.
+        // global signature, digests matching their own checksums.txt, so only
+        // the tag in the trusted comment gives it away. With `auto = true` the
+        // version then looks old again and it repeats on every check.
         let (signing, id, _public) = test_key(11);
         let old_checksums = b"deadbeef  wizard-x86_64-unknown-linux-gnu.tar.gz\n";
         let armored = sign_release(
@@ -3764,10 +3812,10 @@ printf 'STATUS=%s\n' "$?"
     #[test]
     fn install_sh_verifies_a_release_with_python_and_nothing_else() {
         // The macOS case, and the reason this path exists: a host with no
-        // minisign and no openssl that can do ed25519 and blake2b used to have
-        // no way to install at all, install.sh refused, correctly, and left
-        // the user with a Homebrew detour before they could run one command.
-        // Nothing about the check is relaxed here: the same two signatures over
+        // minisign and no openssl that can do ed25519 and blake2b has no way to
+        // install otherwise: install.sh refuses, correctly, and leaves the user
+        // with a Homebrew detour before they can run one command. Nothing
+        // about the check is relaxed here: the same two signatures over
         // the same bytes, and every doctored release below is still refused.
         let Some(_) = which("python3") else {
             eprintln!("no python3 on PATH; skipping the python-only verifier test");

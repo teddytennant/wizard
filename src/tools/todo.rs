@@ -93,8 +93,8 @@ pub fn summary_line(items: &[TodoItem]) -> String {
 
 /// The list as the last `todo` write in `history` left it.
 ///
-/// The list lives in memory, so a resumed session used to start with an empty
-/// one while its transcript still showed the plan. Empty when the history
+/// The list lives in memory, so a resumed session rebuilds it from its
+/// transcript. Empty when the history
 /// holds no write, which includes one that a compaction has since summarized.
 pub fn last_written(history: &[crate::llm::ChatMessage]) -> TodoList {
     history

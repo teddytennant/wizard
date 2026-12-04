@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{ApiError, Triggers, local, summary};
-use crate::services::minihttp::{Request, read_request, respond};
+use crate::platform::minihttp::{Request, read_request, respond};
 
 /// Port `wizard trigger serve` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8787;

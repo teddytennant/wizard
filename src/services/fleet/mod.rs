@@ -479,8 +479,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
 /// `max_minutes` rides along as `--max-hours` so the worker knows the cap it
 /// is working against and winds itself down inside it. The watchdog below is
 /// then the backstop it was always meant to be, not the only thing that knows
-/// the clock: before this a worker was killed mid-sentence at 30 minutes with
-/// no idea any limit existed.
+/// the clock: a worker killed mid-sentence at 30 minutes with
+/// no idea any limit existed is what this avoids.
 pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<String> {
     let mut args = vec![
         "--mode".to_string(),
@@ -1127,6 +1127,7 @@ async fn setup_slot(
 ) -> Result<Slot> {
     let dest = dirs.worktrees().join(index.to_string());
     if dest.exists() {
+        crate::ext::hooks::worktree_removing(&dest);
         git::worktree_remove(root, &dest).await;
         let _ = std::fs::remove_dir_all(&dest);
     }
@@ -1135,6 +1136,7 @@ async fn setup_slot(
     git::worktree_add_cow(root, &dest, "HEAD")
         .await
         .with_context(|| format!("creating worktree for worker {index}"))?;
+    crate::ext::hooks::worktree_created(&dest);
     let base = format!("fleet/{index}-{mission_slug}");
     let branch = match create_branch(&dest, &base).await {
         Ok(()) => base,
@@ -1459,6 +1461,7 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
 
     // 5. Teardown: worktrees go, branches stay.
     for slot in &slots {
+        crate::ext::hooks::worktree_removing(&slot.worktree);
         git::worktree_remove(&root, &slot.worktree).await;
     }
     let _ = std::fs::remove_file(dirs.stop_path());

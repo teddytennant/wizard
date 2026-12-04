@@ -16,11 +16,11 @@
 //!
 //! Two things the agent does are not reports at all: `exit_plan` asks for a
 //! verdict and `interview` asks for answers, and the turn is parked inside the
-//! tool until it gets one. Those used to carry a
-//! [`oneshot::Sender`](tokio::sync::oneshot::Sender) inside the event, which is
-//! what made the whole enum unclonable and unserializable: a reply channel
-//! cannot be duplicated (which of the two copies owns the answer?) and cannot
-//! be written to disk (what would a recorded sender even mean?).
+//! tool until it gets one. A [`oneshot::Sender`](tokio::sync::oneshot::Sender)
+//! inside the event would make the whole enum unclonable and unserializable: a
+//! reply channel cannot be duplicated (which of the two copies owns the
+//! answer?) and cannot be written to disk (what would a recorded sender even
+//! mean?).
 //!
 //! So the request stays on the stream, in order, as data, and the reply channel
 //! waits at a desk. [`AgentEvent::PlanReady`] carries a [`PlanGate`] and

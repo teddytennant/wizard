@@ -29,7 +29,6 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, StaticToken};
@@ -273,52 +272,6 @@ pub fn descriptor() -> ProviderDescriptor {
             )))
         },
     )
-}
-
-/// Cloudflare Workers AI as a kernel plugin.
-///
-/// Chat rides on the OpenAI-compatible shim ([`crate::llm::wire`]); what is
-/// Cloudflare's own is the account-scoped native API this file wraps for
-/// health and model discovery, plus the base URL template onboarding
-/// substitutes an account id into.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct CloudflarePlugin {
-    manifest: PluginManifest,
-}
-
-impl CloudflarePlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "cloudflare".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Cloudflare Workers AI".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for CloudflarePlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for CloudflarePlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

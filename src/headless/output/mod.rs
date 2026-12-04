@@ -26,17 +26,7 @@ use crate::agent::images::ImageRef;
 use crate::agent::{AgentEvent, DoneReason, ImageSource, PlanVerdict};
 use crate::platform::progress::TurnSpinner;
 
-/// `--output-format` values for headless (`-p`) runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable streaming output (the default).
-    #[default]
-    Text,
-    /// One final JSON object summarizing the whole run.
-    Json,
-    /// One JSON object per line as events arrive (JSONL).
-    StreamJson,
-}
+pub use crate::cli::OutputFormat;
 
 pub use crate::platform::stdio::{eprint_line, eprint_str, print_str};
 

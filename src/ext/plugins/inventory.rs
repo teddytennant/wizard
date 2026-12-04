@@ -12,9 +12,39 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::cli::PluginCmd;
 use crate::ext::kernel::PluginReport;
 use crate::ext::kernel::manifest::PluginSource;
+
+/// `wizard builtins` subcommands.
+///
+/// Four verbs over one question, "what is in this binary", split by who is
+/// asking. `list` and `show` are for somebody holding a build they did not
+/// make; `missing` and `profiles` are for somebody about to make one.
+///
+/// `--json` is per-verb rather than a top-level flag because clap puts a
+/// top-level flag *before* the subcommand (`wizard builtins --json list`), which
+/// is the wrong way round for something people will type from memory.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum PluginCmd {
+    /// One row per plugin the kernel loaded: backend, source, and what it
+    /// registered. The default when no verb is given.
+    List {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// One plugin in full: version, backend, the capabilities it declared and
+    /// what each one grants, and every tool, command, provider and entrypoint
+    /// it registered. Exits 1 if this build does not have it.
+    Show {
+        /// The plugin's name, as `wizard builtins list` prints it.
+        name: String,
+        /// Emit JSON instead of a report.
+        #[arg(long)]
+        json: bool,
+    },
+}
 
 /// Run `wizard builtins <verb>`. Always exits 0 except when a name was not found.
 ///

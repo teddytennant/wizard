@@ -269,7 +269,7 @@ pub struct TextBlock {
 pub struct ToolResultBlock {
     /// Id of the [`ToolCall`] this answers, verbatim as the provider issued
     /// it. This is the *only* correlation there is: nothing keys off the tool
-    /// name or off dispatch order any more.
+    /// name or off dispatch order.
     pub tool_use_id: String,
     /// Name of the tool that produced the result. No provider's `tool_result`
     /// shape carries one, so it never reaches the wire; it is kept because
@@ -608,8 +608,7 @@ impl ChatMessage {
 }
 
 /// `content` as it appears on the wire, in **either** format a session file
-/// can hold: the block list Wizard writes now, or the bare string it wrote
-/// before content blocks existed.
+/// can hold: the block list, or the bare string of older session files.
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(super) enum WireContent {
@@ -623,7 +622,7 @@ pub(super) enum WireContent {
 /// `images` as sibling fields until v2. Those files are on users' disks and
 /// must keep loading, so the legacy fields are read here and folded into the
 /// block list in the order a v2 message would have carried them. Nothing
-/// writes this shape any more.
+/// writes this shape.
 ///
 /// A legacy tool call has no id (none was ever recorded) and neither has the
 /// result answering it; both come out with an empty one, and

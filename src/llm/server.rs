@@ -9,24 +9,21 @@
 //! that starts and stops a local model server", and the lookup that finds one
 //! without naming the plugin that registered it.
 //!
-//! # Why the lifecycle went into the provider's plugin rather than beside it
+//! # Why the lifecycle lives in the provider's plugin rather than beside it
 //!
-//! This was the design question of the split, and the answer is that
-//! `src/llm/server.rs` was never a general local-server manager. Every line of it
-//! was llama.cpp's: `probe` reads `llama-server`'s native `GET /health`, whose
+//! The lifecycle is not a general local-server manager. Every line of it is
+//! llama.cpp's: `probe` reads `llama-server`'s native `GET /health`, whose
 //! 503 means "still loading the GGUF"; `spawn` passes `--ctx-size`,
 //! `--n-gpu-layers` and a `.gguf` path; the installer downloads from
 //! `ggml-org/llama.cpp`'s release assets; `stop` refuses to signal a PID whose
-//! process name is not `llama-server`; and `/server` has always answered "the
-//! active provider is X, /server only manages a local llama.cpp server" to
-//! everything else.
+//! process name is not `llama-server`; and `/server` answers "the active
+//! provider is X, /server only manages a local llama.cpp server" to everything
+//! else.
 //!
-//! So the edge `docs/plugins.md` predicted here, a provider plugin reaching
-//! into core for `ensure_running`, which becomes plugin-to-plugin the moment
-//! core stops holding it, is not cut. It is **deleted**, because the two
-//! things it ran between were one thing. A separate `local-server` feature was
-//! the alternative and is worse in a specific way rather than merely less tidy:
-//! a `provider-llamacpp` built without it would still register
+//! So there is no edge from the provider plugin into core for
+//! `ensure_running`: the provider and the server are one thing. A separate
+//! `local-server` feature would be worse in a specific way rather than merely
+//! less tidy: a `provider-llamacpp` built without it would still register
 //! `kind = "llamacpp"` and would simply stop starting the server, so the user's
 //! symptom would be a connection refused rather than the named "that kind is
 //! not in this build" every other absent plugin produces. Degrading in
@@ -38,7 +35,7 @@
 //! Three questions and a name. The `/server` command is a built-in in
 //! `COMMANDS` and stays one, its row is core's, its verbs are core's, and it
 //! keeps parsing on every build, and its *body* on all three surfaces that
-//! have one (the TUI, the window, the gateway) is now: ask the registry whether
+//! have one (the TUI, the window, the gateway) is: ask the registry whether
 //! the active provider owns a server, then ask this lookup for the thing that
 //! runs it, then print what that thing said.
 //!
@@ -67,8 +64,8 @@ pub const LOCAL_SERVER: &str = "local-server";
 /// Three questions, because three is what `/server` asks, and the three that
 /// a user asks return a *sentence* rather than a status enum. That is
 /// deliberate and it is most of why this is a trait rather than four free
-/// functions behind a `#[cfg]`. `Health::Loading`, the state the old enum had
-/// that a boolean does not, means "the GGUF is still being read off disk":
+/// functions behind a `#[cfg]`. `Health::Loading`, a state a boolean cannot
+/// carry, means "the GGUF is still being read off disk":
 /// a fact about llama.cpp's startup, not about local servers in general. A core
 /// enum carrying it would be core describing one backend's internals, and the
 /// next backend to register here would have to either misreport itself or make

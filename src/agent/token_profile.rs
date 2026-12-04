@@ -65,6 +65,7 @@ impl TokenProfile {
     }
 }
 
+// One profile per process: `--token-profile` is a run-wide choice and the first reader settles it.
 static CURRENT: OnceLock<TokenProfile> = OnceLock::new();
 
 /// Resolve the profile from the environment (where `--token-profile` has

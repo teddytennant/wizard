@@ -97,7 +97,7 @@ impl Request {
 /// to run: `--list` printed the listing, or the picker was cancelled.
 ///
 /// The caller is expected to have cleared [`Cli::command`] already, so that the
-/// invocation this returns runs as the plain `--resume` it now is instead of
+/// invocation this returns runs as the plain `--resume` it is instead of
 /// arriving back at this function.
 pub fn prepare(mut cli: Cli, request: Request) -> Result<Option<Cli>> {
     // `--cwd` is applied here rather than left to the caller. Claude Code
@@ -213,7 +213,7 @@ fn choose<'a>(
 
 /// What an import produced.
 ///
-/// Returned rather than printed, because the CLI is no longer the only caller:
+/// Returned rather than printed, because the CLI is not the only caller:
 /// the session pickers in both GUIs run the same import when a Claude Code row
 /// is opened, and a surface with no stdout still has to be able to say what
 /// came across and what it stopped on. See [`import`].

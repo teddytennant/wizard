@@ -622,11 +622,11 @@ fn entry_name<R: std::io::Read>(entry: &tar::Entry<'_, R>) -> Result<Option<Stri
 /// manifest bytes, and return the manifest, **before** a single payload byte
 /// is unpacked.
 ///
-/// The order is the point. This used to unpack the whole archive into memory
-/// and verify afterwards, so a bundle from any source at all, the pull URL is
-/// TOFU, and the first pull from a new key pins whatever answers, got its
+/// The order is the point. Unpacking the whole archive into memory before
+/// verifying would let a bundle from any source at all, the pull URL is
+/// TOFU, and the first pull from a new key pins whatever answers, get its
 /// gzip stream fully expanded on the strength of nothing. A signature that
-/// does not check out now costs the attacker a few kilobytes of manifest
+/// does not check out costs the attacker a few kilobytes of manifest
 /// instead of the entire archive, and the two caps bound even that.
 fn verify_signed_manifest(bytes: &[u8]) -> Result<Manifest> {
     let mut archive = bundle_archive(bytes, MAX_MANIFEST_SCAN_BYTES);
@@ -1138,7 +1138,7 @@ mod tests {
         })
     }
 
-    /// The old whole-bundle verification, as the two halves production now
+    /// Whole-bundle verification, as the two halves production
     /// runs in order.
     fn verify_bundle(raw: &RawBundle) -> Result<Manifest> {
         let manifest = verify_manifest(&raw.manifest_bytes, &raw.signature)?;
@@ -1653,10 +1653,10 @@ mod tests {
 
     /// A gzip bomb is refused instead of expanded.
     ///
-    /// The pull path used to `read_to_end` every entry of an unverified
-    /// archive, with no bound anywhere: not on the download, not on what the
-    /// decompressor produced. Compression reaches a thousand to one, so a
-    /// bundle small enough to send in a chat message was gigabytes of `Vec`
+    /// The pull path bounds every entry of an unverified
+    /// archive, on the download and on what the
+    /// decompressor produces. Compression reaches a thousand to one, so a
+    /// bundle small enough to send in a chat message could be gigabytes of `Vec`
     /// in a process that had not yet checked a single signature.
     #[test]
     fn a_gzip_bomb_is_refused_rather_than_expanded() {

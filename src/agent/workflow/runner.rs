@@ -193,6 +193,7 @@ impl SubagentRunner {
         crate::platform::git::worktree_add(&repo, &dest, &base)
             .await
             .map_err(|e| format!("{e:#}"))?;
+        crate::ext::hooks::worktree_created(&dest);
         Ok((dest, base))
     }
 }
@@ -213,6 +214,7 @@ impl AgentRunner for SubagentRunner {
             Some((head, false)) if head == base
         );
         if unchanged {
+            crate::ext::hooks::worktree_removing(&path);
             crate::platform::git::worktree_remove(&self.ctx.cwd, &path).await;
             return outcome;
         }

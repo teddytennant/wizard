@@ -1236,7 +1236,7 @@ pub fn list_sessions_for_cwd(cwd: &str) -> Vec<SessionPreview> {
 /// What a read-only guard needs, shared with the guards over this module's
 /// *callers*.
 ///
-/// `~/.claude` is read from more than one place now — [`list_sessions`] here,
+/// `~/.claude` is read from more than one place: [`list_sessions`] here,
 /// [`crate::agent::session_registry::claude_chats_in`] above it, and
 /// [`crate::claude::resume::import`] beside it, and every one of them owes the
 /// same proof: the tree it read is byte-for-byte the tree it found. One
@@ -1299,7 +1299,7 @@ mod tests {
     fn parses_every_line_of_a_real_session() {
         let session = branched();
         // The fixture is a verbatim structural copy of a 65-line session, so
-        // any parse regression shows up as a changed count here.
+        // any parse change shows up as a changed count here.
         assert_eq!(session.nodes.len(), 44);
         assert_eq!(session.malformed_lines, 0);
         assert!(

@@ -30,7 +30,7 @@ const MAX_LIST_ENTRIES: usize = 500;
 /// scratch file in the same directory and a rename, keeping its mode and
 /// following a symlink to the file it points at. Read-only files, new files
 /// and directories that will not take a scratch file go through plain
-/// `fs::write`, so what used to fail or succeed still does.
+/// `fs::write`, so their behavior is unchanged.
 pub(crate) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Ok(target) = tokio::fs::canonicalize(path).await
         && let Ok(meta) = tokio::fs::metadata(&target).await
@@ -78,7 +78,7 @@ const MAX_DOWNSCALE_STEPS: u32 = 4;
 
 /// Timeout for the external search process (`rg`/`grep`).
 ///
-/// Twenty seconds, not the minute it used to be. `rg` walks a large
+/// Twenty seconds. `rg` walks a large
 /// repository in well under a second and the fallback `grep` in a few, so a
 /// search still going after twenty is not a slow search, it is a pattern
 /// with catastrophic backtracking, or a path that wandered into a network

@@ -98,7 +98,7 @@ pub async fn run_tui(
     // after it. So a blocking `read_line` is safe *here* and catastrophic
     // three hundred lines further down, which is why `trust` takes the
     // capability as a declaration from the caller rather than probing for a
-    // tty (see `crate::platform::trust::Console`).
+    // tty (see `crate::claude::trust::Console`).
     //
     // Everything downstream keeps declaring nothing: `build_agent` below and
     // every mid-session rebuild (`/model`, a provider switch, `/fusion`, crash
@@ -113,7 +113,7 @@ pub async fn run_tui(
     // back through the event loop, and a rebuild is not a turn: nothing owns
     // its answer, `/model` would hang behind a modal, and it would re-ask on
     // every branch switch. One question, before the TUI, is the smaller design.
-    let trust_refusal = crate::platform::trust::preflight(&project_root);
+    let trust_refusal = crate::claude::trust::preflight(&project_root);
     crate::ext::pi::found::preflight(&project_root);
 
     let skills = load_skill_roots();
@@ -244,7 +244,7 @@ pub async fn run_tui(
     if let Some(prompt) = cli.prompt.clone() {
         app.set_input(prompt);
     }
-    // The one line the old summary screen became. On the card only: the
+    // The one-line first-run summary. On the card only: the
     // model is already two lines up, and a notice would repeat it. With it,
     // whatever the credential check could not settle.
     if let Some(first_run) = first_run {
@@ -550,8 +550,8 @@ pub async fn run_tui(
         s.app.stale |= !matches!(event, Event::Tick);
         match event {
             // Resize before anything else, and paint the new size in the same
-            // update that clears the old one. Waiting for the next tick left a
-            // torn frame in tmux for as long as nothing else arrived.
+            // update that clears the old one. Waiting for the next tick would
+            // leave a torn frame in tmux for as long as nothing else arrived.
             Event::Resize(cols, rows) => {
                 if let Some(area) = resize_rect(cols, rows) {
                     let _ = present_resized(&mut terminal, area, |frame| {
@@ -1062,7 +1062,7 @@ impl Session {
         self.app.mcp_connecting = false;
         // Some configured servers came up but not all: surface the shortfall
         // as an `error:`-prefixed notice (bold/white, counts as conversation)
-        // the actionable counterpart to the now-silent success path.
+        // the actionable counterpart to the silent success path.
         if connected < configured {
             self.app.notice(format!(
                 "error: {} of {configured} MCP servers failed to connect (see logs)",

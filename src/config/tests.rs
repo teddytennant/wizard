@@ -9,6 +9,7 @@
 use clap::Parser;
 
 use super::*;
+use crate::cli::Cli;
 
 fn cli(args: &[&str]) -> Cli {
     Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied())).expect("valid args")
@@ -16,11 +17,10 @@ fn cli(args: &[&str]) -> Cli {
 
 #[test]
 fn tests_never_write_to_the_real_wizard_dir() {
-    // Regression guard, and not a hypothetical one: the suite exercises
-    // code that persists config (the TUI's `/vim` toggle, `/mode`,
-    // provider setup, onboarding). When this pointed at $HOME, running
-    // `cargo test` silently overwrote the developer's own config.toml,
-    // providers and all. It did, once.
+    // The suite exercises code that persists config (the TUI's `/vim`
+    // toggle, `/mode`, provider setup, onboarding). If this pointed at $HOME,
+    // running `cargo test` would silently overwrite the developer's own
+    // config.toml, providers and all.
     let dir = Config::wizard_dir().expect("a wizard dir");
     let home = dirs::home_dir().expect("a home dir");
     assert_ne!(dir, home.join(".wizard"));
@@ -560,7 +560,7 @@ fn gateway_defaults_to_none_and_round_trips() {
     assert_eq!(parsed.gateway.allowed_chat_ids, vec![7]);
 }
 
-/// Adversarial: onboarding now pastes the key instead of naming an env
+/// Adversarial: onboarding pastes the key instead of naming an env
 /// var, so the stored key must be what the provider actually reads back,
 /// and must still lose to an exported variable (the documented override).
 ///
@@ -599,8 +599,8 @@ fn the_env_var_wins_over_a_stored_provider_key() {
     }
     let nothing = |_: &str| None;
 
-    // Neither stored nor exported: no key at all. This is the state
-    // onboarding used to leave behind, and it 401s on the first turn.
+    // Neither stored nor exported: no key at all, which 401s on the first
+    // turn.
     assert_eq!(provider.resolved_key_from(None, nothing, nothing), "");
 
     // Paste-and-store, exactly as onboarding does: with no variable
@@ -669,7 +669,7 @@ fn the_env_var_wins_over_a_stored_provider_key() {
 /// [`crate::platform::secrets`] and are asserted there (exactly 0700, plus
 /// the exFAT/CIFS case where the chmod cannot work at all). What config
 /// owns, and what this covers, is the *set* of directories: a new one
-/// added to `ensure_dirs` and not created privately is the regression.
+/// added to `ensure_dirs` and not created privately would fail this.
 #[test]
 fn state_dirs_are_created_private() {
     Config::ensure_dirs().expect("ensure_dirs");
@@ -776,7 +776,7 @@ fn an_unpinned_xai_provider_follows_the_flagship_and_a_choice_does_not() {
         active_provider: Some("xai-oauth".to_string()),
         ..Config::default()
     };
-    // The old stamp, with no pin, is the case this change exists for.
+    // The legacy stamp, with no pin, is the case to follow.
     assert!(config.active().follows_newest_grok());
     assert!(config.adopt_unpinned_flagship("grok-4.7"));
     assert_eq!(config.active().model, "grok-4.7");
@@ -949,13 +949,11 @@ usd_per_mtok_out = 15.0
 /// The whole back-compat claim, against a literal file rather than
 /// against a round trip of something this code built.
 ///
-/// The nine kinds were enum variants with `#[serde(rename_all =
-/// "lowercase")]`; they are now registry ids. Nothing but this test can
-/// tell you the two spellings still match, because every other test in
-/// this file writes the config before it reads it and would pass just as
-/// happily if both halves had moved together. `chatgptoauth` is included
-/// here and was missing from the old `/provider add` parser's list, which
-/// is how that drift was found.
+/// Kinds are registry ids spelled the way older builds wrote them. Nothing
+/// but this test can tell you the spellings still match, because every other
+/// test in this file writes the config before it reads it and would pass just
+/// as happily if both halves had moved together. `chatgptoauth` is included
+/// because `/provider add` once missed it.
 #[test]
 fn a_config_written_by_an_older_build_loads_unchanged() {
     let raw = r#"
@@ -1064,7 +1062,7 @@ model = "auto"
     // Counted rather than asserted straight through the loop, because a kind
     // whose provider is a plugin the build left out resolves to nothing *on
     // purpose*, see `plugins::anthropic_is_present_exactly_when_its_feature_is`.
-    // The count is what stops the skip from swallowing a real regression: a
+    // The count is what stops the skip from swallowing a real failure: a
     // kind that stops resolving for any other reason takes it below the floor.
     let mut resolved = 0;
     for provider in &config.providers {
@@ -1120,8 +1118,8 @@ model = "auto"
 /// profile once providers are plugins, loads rather than making the whole
 /// file unparseable, and complains when something tries to use it.
 ///
-/// This is the one deliberate behavior change in the move off the enum,
-/// which is why it is pinned rather than left to be discovered.
+/// This is deliberate, which is why it is pinned rather than left to be
+/// discovered.
 #[test]
 fn an_unknown_kind_loads_and_fails_at_build() {
     let raw = r#"
@@ -1153,9 +1151,8 @@ model = "gpt-4o"
     };
     assert!(message.contains("some-provider-plugin"), "{message}");
     // The valid list is generated from what is installed rather than typed
-    // out, which is the whole improvement over the old enum's error, and
-    // which means on a build with no provider plugins there is nothing in it
-    // to check.
+    // out, which means on a build with no provider plugins there is nothing
+    // in it to check.
     assert!(message.contains("openai"), "{message}");
 }
 
@@ -1180,9 +1177,8 @@ async fn preparing_an_unknown_kind_is_not_an_error() {
     assert!(provider.build().is_err());
 }
 
-/// Each of the nine descriptors resolves its key from the same place the
-/// old `match` arm did. The three that carried a default env var are the
-/// ones worth asserting: those literals used to live in two files.
+/// Each descriptor resolves its key from its declared default env var. The
+/// three that carry one are the ones worth asserting.
 #[test]
 fn a_kinds_default_key_env_is_what_its_build_arm_used_to_pass() {
     // `None` for a kind this build does not ship, so each assertion below is
@@ -1626,9 +1622,9 @@ fn unknown_keys_are_ignored_and_not_written_back() {
 
 #[test]
 fn a_legacy_gui_step_budget_still_loads() {
-    // The GUI used to keep a budget of its own (`[gui] max_steps`). It now
-    // runs on the shared one like every other surface, and a config still
-    // carrying the old section must load, not fail, and not gain it back.
+    // The GUI runs on the shared step budget like every other surface, and a
+    // config carrying the legacy `[gui] max_steps` section must load, not
+    // fail, and not gain it back.
     let config: Config =
         toml::from_str("max_steps = 12\n[gui]\nmax_steps = 250\n").expect("old section parses");
     assert_eq!(config.max_steps, StepBudget::new(12));
@@ -1708,8 +1704,7 @@ fn a_real_config_file_still_deserializes_after_the_provider_registry() {
         .iter()
         .find(|provider| provider.name == "xai")
         .expect("the configured provider survives the round trip");
-    // The point of the whole change: `kind` is now an open id rather than an
-    // enum variant, and the spelling on disk has to keep resolving.
+    // `kind` is an open id, and the spelling on disk has to keep resolving.
     assert_eq!(provider.kind.as_str(), "xaioauth");
     assert_eq!(provider.model, "grok-4.6");
 

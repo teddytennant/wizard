@@ -3,10 +3,10 @@
 //!
 //! The wire protocol is handled by [`crate::llm::wire::OpenAiProvider`]; this
 //! module only supplies `kind = "openrouter"` and the attribution headers
-//! OpenRouter recommends on every request. The defaults it used to own, base
-//! URL, model, key env var, are in `llm::registry::defaults`, because
-//! onboarding and the settings sheet prefill a form with them and have to keep
-//! doing so on a build compiled without this plugin.
+//! OpenRouter recommends on every request. The defaults, base URL, model, key
+//! env var, are in `llm::registry::defaults`, because onboarding and the
+//! settings sheet prefill a form with them and have to do so on a build
+//! compiled without this plugin.
 //!
 //! It ships inside `provider-openai` rather than under a feature of its own:
 //! this is the `openai` kind with a fixed base URL and two headers, and a
@@ -50,9 +50,8 @@ pub fn provider(
 
 /// How `kind = "openrouter"` is registered.
 ///
-/// No missing-key warning, matching the old `match` arm exactly. OpenRouter
-/// answers a keyless request with a usable error of its own, and the arm never
-/// warned; the two arms that do warn are preserved just as precisely.
+/// No missing-key warning: OpenRouter answers a keyless request with a usable
+/// error of its own.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::OPENROUTER,

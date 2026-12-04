@@ -178,8 +178,8 @@ fn the_result_has_claudes_keys_and_wizards() {
 
 /// `claude -p` reports the uncached prompt as `input_tokens` and each cache
 /// count beside it. Wizard's prompt count includes the cache, and stream-json
-/// used to put all of it in `input_tokens` with both cache counts at 0, so
-/// anything pricing the output billed every cache read at the full rate.
+/// must not put all of it in `input_tokens` with both cache counts at 0, or
+/// anything pricing the output would bill every cache read at the full rate.
 #[test]
 fn cache_tokens_are_reported_beside_input_like_claude() {
     let mut run = ClaudeRun::new(info(false));

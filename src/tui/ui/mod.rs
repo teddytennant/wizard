@@ -44,13 +44,10 @@ use crate::tui::app::{App, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
 use crate::tui::skin::{self, BlockKind, ToolLabel};
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
-// `src/lib.rs`. This line used to be `pub use crate::tui::theme;` as well, a
-// re-export that kept the historical `crate::tui::ui::theme` path resolving while
-// the module moved out of here; every one of those use sites now spells
-// `crate::tui::theme`, so the alias is gone. Declaring the module a second time
+// `src/lib.rs`. Declaring the module a second time
 // (`#[path = "theme.rs"] pub mod theme;`) would compile and build two unrelated
 // copies of every type in it, including two of the process-wide active-theme
-// slot, so it must never come back that way.
+// slot, so it must never be re-declared or re-exported here.
 use crate::tui::theme::{self, Token};
 
 mod diff;
@@ -459,7 +456,7 @@ pub fn selection_text(buf: &Buffer, selection: &Selection, origins: &[(u16, u16,
 /// starts the first row at the click and the rows below at the left edge (or
 /// their text origin), so indent is compared by the column the text lands
 /// in, not by how many spaces each line happens to begin with. Comparing
-/// space counts is how a copy used to grow a left margin after line one.
+/// space counts would make a copy grow a left margin after line one.
 fn shared_indent_skips(lines: &[&str], starts: &[u16]) -> Vec<usize> {
     // A one-line drag of indented code has nothing to compare against, so the
     // indent is content. The gutter only becomes obvious across several rows.
@@ -610,8 +607,8 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
 /// Lay a conversation out item by item, tagging each row with what it
 /// belongs to and reserving the rows an image block will be painted into.
 ///
-/// The rows come straight off [`crate::agent::transcript::TranscriptItem`]s, there
-/// is no intermediate per-surface entry type any more, so a live turn and its
+/// The rows come straight off [`crate::agent::transcript::TranscriptItem`]s, with
+/// no intermediate per-surface entry type, so a live turn and its
 /// replay cannot be drawn from two different readings of the same events.
 /// What the *view* contributes is which tool rows are folded
 /// ([`TranscriptView::folded`]) and which items changed since the last frame

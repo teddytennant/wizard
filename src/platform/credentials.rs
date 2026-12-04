@@ -6,8 +6,7 @@
 //!
 //! "Tight permissions" is the platform's business, not this module's: the
 //! write goes through [`crate::platform::secrets`], which owns the 0600/0700
-//! mode bits today and the Windows ACL later. This file used to carry its own
-//! copy of that sequence, one of three in the tree.
+//! mode bits today and the Windows ACL later.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
 use crate::platform::secrets;
 
 /// On-disk shape of `credentials.toml`: a `[keys]` table mapping provider name
@@ -42,7 +40,7 @@ pub const GATEWAY_TOKEN: &str = "telegram";
 
 /// `~/.wizard/credentials.toml`.
 pub fn path() -> Result<PathBuf> {
-    Ok(Config::wizard_dir()?.join("credentials.toml"))
+    Ok(crate::platform::paths::state_dir()?.join("credentials.toml"))
 }
 
 /// Read and parse the store at `path`. A missing file is an empty store.

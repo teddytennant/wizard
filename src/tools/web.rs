@@ -422,9 +422,9 @@ impl Tool for WebFetchTool {
 
 /// Byte cap on a search endpoint's response body.
 ///
-/// The fetch path has honoured `[web] fetch_max_bytes` since it was written;
-/// this path had no cap at all, because `.text()` and `.json()` read to EOF
-/// and a search backend's reply "is JSON we asked for" was treated as a reason
+/// The fetch path honours `[web] fetch_max_bytes`; the search path needs a
+/// cap too, because `.text()` and `.json()` read to EOF
+/// and a search backend's reply "is JSON we asked for" is no reason
 /// to trust its length. Three of the five backends are reached over a URL the
 /// operator can point anywhere (`base_url`), the DuckDuckGo one parses
 /// arbitrary HTML, and none of them needs a megabyte: ten results with a
@@ -982,9 +982,9 @@ pub struct XaiSearch {
     tool_options: Value,
 }
 
-/// Whole-request timeout for an xAI search. Still generous, the server-side
-/// search loop is slower than a single scrape, but not the multi-minute wait
-/// it used to be: with a non-reasoning search model a normal query lands in a
+/// Whole-request timeout for an xAI search. Generous, the server-side
+/// search loop is slower than a single scrape, but with a non-reasoning
+/// search model a normal query lands in a
 /// few seconds, so anything past this is hung, not thinking.
 const XAI_SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -1955,7 +1955,7 @@ mod tests {
 
     #[test]
     fn style_and_script_content_never_reach_the_markdown() {
-        // Regression for the user-reported bug: htmd 0.5 emits the text of
+        // htmd 0.5 emits the text of
         // <style>/<script>/<noscript>/<svg> unless the tags are skipped.
         let html = "<html><head><style>body{color:red;font-family:Arial}</style></head><body>\
                     <script>var tracker = 1;</script><p>Real content.</p>\
@@ -2923,13 +2923,12 @@ mod tests {
     }
 
     /// A search response past the cap is an error, not a short read.
-    ///
-    /// The fetch path has honoured `[web] fetch_max_bytes` since it was
-    /// written; this path read to EOF, because `.text()` and `.json()` do and
-    /// nobody asked how long a search reply could be. Three of the five
+    /// The fetch path honours `[web] fetch_max_bytes`, and the search path
+    /// must too, rather than reading to EOF the way `.text()` and `.json()`
+    /// do. Three of the five
     /// backends point at an operator-supplied `base_url` and the DuckDuckGo one
     /// parses whatever HTML comes back, so "it is a reply to a request we made"
-    /// was never a bound.
+    /// is not a bound.
     ///
     /// Erroring rather than truncating for the reason
     /// [`send_following_redirects`] gives about silence: a truncated search

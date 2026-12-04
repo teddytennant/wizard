@@ -383,8 +383,8 @@ pub enum PriceSource {
     /// Unknown model on a metered backend: priced at [`FALLBACK_PRICE`].
     /// Deliberately visible, because the number is an over-estimate.
     Fallback,
-    /// Record written before cost accounting existed. Only ever produced by
-    /// deserializing an old line, never by [`estimate_cost`].
+    /// Record written before cost accounting existed. Only produced by
+    /// deserializing a legacy line, never by [`estimate_cost`].
     #[default]
     Unpriced,
 }
@@ -415,27 +415,19 @@ pub fn append(path: &Path, record: &UsageRecord) -> Result<()> {
         .with_context(|| format!("appending to {}", path.display()))
 }
 
-/// Current time as unix seconds.
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
+pub use crate::platform::clock::unix_now;
 
 /// Estimated cost in USD for the given token totals, when at least one rate
 /// (`usd_per_mtok_in` / `usd_per_mtok_out`, dollars per million tokens) is
 /// configured for the provider. `None` means "no rates configured".
 ///
-/// Cache-aware, and it has to be: this used to take a flat prompt count and
-/// bill every token of it at the full input rate, while the per-turn writer
-/// two functions down priced the same session's cache reads at a tenth of
-/// that. `/cost` and `wizard usage` then reported different numbers for
-/// identical work, and the gap was not small, a long session resends the
-/// whole conversation every step, so cache reads dominate the prompt side and
-/// `/cost` could overstate it by close to tenfold.
+/// Cache-aware: cache reads and writes bill at their own rates, not the full
+/// input rate. A long session resends the whole conversation every step, so
+/// cache reads dominate the prompt side, and billing them at the input rate
+/// would overstate `/cost` by close to tenfold.
 ///
-/// The two agree now because they share [`price_tokens`] and the same
-/// [`ModelPrice::per_mtok`] multipliers. `estimate_cost`'s configured-rate arm
+/// `/cost` and `wizard usage` agree because both go through [`price_tokens`]
+/// and the same [`ModelPrice::per_mtok`] multipliers. `estimate_cost`'s configured-rate arm
 /// derives its cache rates exactly this way, for the reason stated there:
 /// config has no cache fields, so configured rates get the default
 /// multipliers.
@@ -498,7 +490,7 @@ fn price_tokens(tokens: TurnTokens, price: ModelPrice) -> f64 {
 // cannot wait set `usd_per_mtok_in` / `usd_per_mtok_out` on their provider in
 // ~/.wizard/config.toml, which overrides everything here.
 //
-// Still deliberately absent, as of 2026-08-07: Cloudflare Workers AI (prices
+// Deliberately absent (checked 2026-08-07): Cloudflare Workers AI (prices
 // in neurons, no published per-token table), Z.AI, MiniMax, Together,
 // Fireworks and Cerebras (no per-token rate found on a first-party page,
 // aggregator blogs quote numbers, and a number sourced from a blog would be
@@ -624,7 +616,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     // The `-pro` variants ($30/$180 and $21/$168) are absent on purpose: no
     // Wizard picker offers one, and tabling them would force FALLBACK_PRICE
     // up to $30/$180 and make every unknown model read three times worse than
-    // it does now. Their *base* ids are absent for hazard 2 above.
+    // it does. Their *base* ids are absent for hazard 2 above.
     ("gpt-5.6-sol", ModelPrice::per_mtok_cached(4.0, 20.0, 0.4)),
     ("gpt-5.6-terra", ModelPrice::per_mtok_cached(2.0, 12.0, 0.2)),
     ("gpt-5.6-luna", ModelPrice::per_mtok_cached(0.2, 1.2, 0.02)),
@@ -902,10 +894,10 @@ pub struct PricedTurn {
 /// Whether a backend runs on the user's own hardware, where tokens cost
 /// electricity rather than dollars.
 ///
-/// The backend still declares which side of the bill it is on rather than
-/// inheriting "free" from a wildcard, it is just that it now declares it once,
-/// on its own descriptor, instead of in an exhaustive match here that a new
-/// backend had to remember to edit. A kind nothing has registered is billed:
+/// Each backend declares which side of the bill it is on, once, on its own
+/// descriptor, rather than inheriting "free" from a wildcard or from an
+/// exhaustive match here that a new backend would have to remember to edit.
+/// A kind nothing has registered is billed:
 /// "unknown" must never read as "free", because the number this feeds is a
 /// dollar figure a user acts on.
 pub fn self_hosted(kind: &ProviderKind) -> bool {
@@ -1054,6 +1046,7 @@ impl Contract {
     }
 }
 
+// Contracted rates are installed once from settings and read by every cost estimate.
 fn contract() -> &'static std::sync::RwLock<Contract> {
     static CONTRACT: std::sync::OnceLock<std::sync::RwLock<Contract>> = std::sync::OnceLock::new();
     CONTRACT.get_or_init(Default::default)
@@ -1119,7 +1112,7 @@ fn estimate_list_cost(tokens: TurnTokens, inputs: &PriceInputs<'_>) -> PricedTur
 // ---------------------------------------------------------------------------
 
 /// Read-side view of one usage.jsonl line. Liberal on purpose (missing
-/// fields default, unknown fields are ignored) so old and future records
+/// fields default, unknown fields are ignored) so older and future records
 /// both roll up; `cost_usd` is summed when a writer recorded one.
 #[derive(Debug, Clone, Deserialize)]
 struct LoggedTurn {
@@ -1225,10 +1218,10 @@ fn format_usd(usd: f64) -> String {
 /// Append one aligned rollup table.
 /// Widest the first column may get.
 ///
-/// The keys are project paths, and one deep path used to set the width of
-/// every row: a 110-character `/tmp/...` directory made all five other columns
-/// start at column 112, so every row wrapped, including the short ones, which
-/// were the readable ones.
+/// The keys are project paths, and one deep path would otherwise set the width
+/// of every row: a 110-character `/tmp/...` directory pushes all five other
+/// columns to start at column 112, so every row wraps, including the short
+/// ones.
 ///
 /// 40 rather than something that fits 80 columns. The five numeric columns and
 /// their gaps are a fixed 57 characters, so an 80-column table would leave the
@@ -1563,7 +1556,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Flat tokens: no cache split, so this is the arithmetic it always was.
+    /// Flat tokens: no cache split.
     fn flat(prompt: u64, completion: u64) -> TurnTokens {
         TurnTokens {
             prompt,
@@ -1961,8 +1954,8 @@ mod tests {
     }
 
     /// The unknown-model figure every assertion below has to differ from: if
-    /// a provider's rate silently regressed to the fallback the test would
-    /// still be asserting *a* number, and this is the number it would be.
+    /// a provider's rate silently fell back to this, the test would still be
+    /// asserting *a* number, and this is the number it would be.
     const FALLBACK_HEADLINE: f64 = 60.0; // $10 in + $50 out per million.
 
     #[track_caller]
@@ -2560,7 +2553,7 @@ mod tests {
     }
 
     /// The reasoning column is there when a row has one and gone when no row
-    /// does, so a local model's report is exactly as wide as it was.
+    /// does, so a local model's report stays narrow.
     #[test]
     fn the_reasoning_column_appears_only_when_there_is_reasoning() {
         let quiet = format!(

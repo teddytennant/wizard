@@ -15,6 +15,7 @@ pub mod decisions;
 pub mod dispatch;
 pub mod drafts;
 mod event;
+pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
@@ -724,21 +725,7 @@ pub(crate) async fn absorb_images(
     kept
 }
 
-/// Whether an LLM error is worth retrying after backoff. Typed provider
-/// errors classify themselves; unknown errors (mid-stream drops surface as
-/// plain `anyhow` context chains) stay transient for robustness.
-pub(crate) fn error_is_transient(err: &anyhow::Error) -> bool {
-    // One downcast, not one per backend. Every provider puts a
-    // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
-    // wraps its own error type under one deliberately, and the two
-    // classifications are the same predicate over the same statuses, so the
-    // second arm this used to carry could never be reached, and adding one per
-    // plugin is exactly the thing a plugin boundary exists to stop.
-    if let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() {
-        return provider.is_transient();
-    }
-    true
-}
+pub(crate) use crate::llm::error_is_transient;
 
 /// Cooperative cancellation handle for a running turn. Cloneable and
 /// thread-safe: the surface keeps a clone (see [`Agent::cancel_handle`]) and
@@ -1517,8 +1504,8 @@ impl Agent {
     /// schedule entry's `max_hours`).
     ///
     /// One setter rather than two: the deadline the loop enforces and the
-    /// number the model is shown are the same fact, and a run that had been
-    /// given one without the other is exactly the bug this replaced.
+    /// number the model is shown are the same fact, and a run given one
+    /// without the other would enforce a limit the model cannot see.
     pub fn set_time_budget(&mut self, budget: Option<budget::TimeBudget>) {
         self.deadline = budget.as_ref().map(budget::TimeBudget::deadline);
         self.time_budget = budget;
@@ -1546,7 +1533,7 @@ impl Agent {
     /// wait, briefly, until the commands are gone.
     ///
     /// Dropping the agent only asks for the kill. A headless run exits right
-    /// after, and the exit used to win: the commands carried on with nothing
+    /// after, so without this wait the commands would carry on with nothing
     /// left to read them.
     pub async fn stop_background(&self) {
         self.ctx.subagents.kill_all();
@@ -1754,10 +1741,9 @@ impl Agent {
         // Poison is recovered, not propagated, for the same reason
         // `GateDesk::lock` recovers it: the list is owned data that nothing
         // reads while the lock is held, so a panic elsewhere cannot have left
-        // it half-written. `map(...).unwrap_or_default()` used to swallow a
-        // poisoned lock as an *empty* todo list, which reads on the status bar
-        // as "the agent has no work left", a wrong answer where the honest
-        // one was available all along.
+        // it half-written. Swallowing a poisoned lock as an *empty* todo list
+        // would read on the status bar as "the agent has no work left", a
+        // wrong answer where the honest one is available.
         self.ctx
             .todos
             .lock()
@@ -1922,8 +1908,8 @@ impl Agent {
         }
         self.client = client;
         self.native_tools = native_tools;
-        // A new endpoint starts with a clean breaker, don't inherit the old
-        // provider's failure history.
+        // A new endpoint starts with a clean breaker, not the previous
+        // provider's failure count.
         self.llm_breaker = breaker::LlmBreaker::new();
         self.refresh_system_prompt();
         self.sync_code_mode();
@@ -2784,7 +2770,7 @@ pub fn load_skills() -> Vec<Skill> {
         Vec::new()
     });
     match std::env::current_dir() {
-        Ok(root) => crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+        Ok(root) => crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
             .apply_skill_overrides(skills),
         Err(_) => skills,
     }
@@ -2950,7 +2936,8 @@ pub async fn assemble_agent(
 /// a tool away.
 fn workflows_disabled_in_settings() -> bool {
     std::env::current_dir().is_ok_and(|root| {
-        let settings = crate::config::claude::load(&root, crate::config::claude::Trust::Refused);
+        let settings =
+            crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused);
         settings.disable_workflows == Some(true) || settings.enable_workflows == Some(false)
     })
 }
@@ -2961,7 +2948,7 @@ fn workflows_disabled_in_settings() -> bool {
 /// anything.
 fn workflow_size_guideline() -> Option<String> {
     let setting = std::env::current_dir().ok().and_then(|root| {
-        crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+        crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
             .workflow_size_guideline
     });
     crate::tools::workflow::size_guideline(setting.as_deref())
@@ -3013,11 +3000,11 @@ mod teardown_tests {
 
     /// A background subagent must not outlive the agent that spawned it.
     ///
-    /// It used to. `Drop` killed the shell-task registry and not the subagent
-    /// one, so every rebuild of the agent (`/model`, a provider switch, a
-    /// `/fusion` toggle, `/reload`) left the previous agent's detached runs
-    /// calling the provider on a key nobody was watching, writing into a
-    /// registry nothing would ever drain.
+    /// `Drop` must kill the subagent registry as well as the shell-task one.
+    /// Otherwise every rebuild of the agent (`/model`, a provider switch, a
+    /// `/fusion` toggle, `/reload`) leaves the previous agent's detached runs
+    /// calling the provider on a key nobody is watching, writing into a
+    /// registry nothing will ever drain.
     #[tokio::test]
     async fn dropping_the_agent_kills_its_background_subagents() {
         let dir = std::env::temp_dir().join(format!("wizard-teardown-{}", uuid::Uuid::new_v4()));

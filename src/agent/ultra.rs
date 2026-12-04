@@ -34,7 +34,7 @@
 //! `/ultra` is [`UltraEngine`] here: N lenses, judged, seated on the parent's
 //! own client unless `/fusion` is also on, in which case the roster is dealt
 //! across the panel's providers instead. `/fusion` is
-//! [`FusionProvider`](crate::llm::fusion::FusionProvider): N providers,
+//! [`FusionProvider`](crate::agent::fusion::FusionProvider): N providers,
 //! debating, wrapped as an [`LlmProvider`] so the agent loop never learns about
 //! it. Both names still work, and both mean what they always did.
 //!
@@ -71,11 +71,7 @@ use crate::tools::{ToolAccess, ToolContext, registry::ToolRegistry};
 use super::subagent::{self, SpawnOptions, SubagentConfig, SubagentResult, SubagentStop};
 use super::{AgentEvent, CancelHandle, breaker, cancelled, emit};
 
-/// Lenses a fresh `[ultra]` runs. Deliberately three, not five: the pre-phase
-/// is `lenses × candidate_max_steps` model calls before the main agent emits
-/// its first token, and `edge-cases`/`architect` earn their keep only on gnarly
-/// work, add them with `/ultra config`.
-pub const DEFAULT_LENSES: &[&str] = &["implementer", "skeptic", "minimalist"];
+pub use crate::config::DEFAULT_LENSES;
 
 /// Ceiling on candidates. Past this the pre-phase dominates the turn's cost and
 /// latency, and the drafts start repeating each other.
@@ -256,9 +252,8 @@ fn resolve_judge(user_dir: &Path) -> SubagentConfig {
 /// Where one candidate's answer comes from.
 ///
 /// The council does not care which of these it is fanning out to, and that is
-/// the point: a lens and a provider used to be two features that could not be
-/// combined because each owned its own fan-out. Here they are two values of one
-/// enum, so a roster mixing them is a roster.
+/// the point: a lens and a provider are two values of one enum, so a roster
+/// mixing them is a roster.
 #[derive(Debug, Clone)]
 pub enum CandidateKind {
     /// A subagent under a lens prompt, running the read-only tools of the agent
@@ -760,9 +755,9 @@ impl Council {
             model: Some(model.to_string()),
             scope: subagent::RunScope::ReadOnly,
             // The interrupt and the deadline are spawn's to enforce, and its
-            // pane is spawn's to close. This used to be a biased `select!`
-            // wrapped around the call, which is how a caller ends up guessing
-            // whether the pane it opened was already closed.
+            // pane is spawn's to close. A biased `select!` wrapped around the
+            // call would leave this caller guessing whether the pane it opened
+            // was already closed.
             cancel: bench.cancel.cloned(),
             deadline: Some(self.timeout),
             breaker: bench.breaker.cloned().unwrap_or_default(),
@@ -1197,10 +1192,10 @@ pub struct UltraEngine {
     ///
     /// Non-empty is what `/ultra` and `/fusion` being on together *is*: the
     /// surface fills this from the fusion panel (see
-    /// [`crate::llm::fusion::panel_seats`]), so three lenses over a two-provider
+    /// [`crate::agent::fusion::panel_seats`]), so three lenses over a two-provider
     /// panel is three runs on two providers. Left empty while the active client
     /// is a fused one, every candidate would re-run the whole panel debate,
-    /// which is the cost the two modes used to refuse each other over.
+    /// which is the cost that keeps the two modes from stacking without seats.
     pub seats: Vec<Seat>,
 }
 
@@ -1409,9 +1404,8 @@ pub enum UltraOutcome {
 /// Each candidate streams into its own rail pane. This function opens no panes
 /// and closes none: [`Council::confer`] emits `SubagentRunStarted` and
 /// [`subagent::spawn`] emits everything after it, terminal event included, on
-/// every path. That used to be split across three places, and the seam was
-/// where a duplicate `SubagentRunDone` came from (which flips a pane from
-/// `Done` to `Failed`).
+/// every path. Splitting that across places would risk a duplicate
+/// `SubagentRunDone`, which flips a pane from `Done` to `Failed`.
 ///
 /// `ctx` is the agent's own context and carries no event channel (an `Agent` is
 /// built with `events: None`; the dispatcher injects the turn's channel per
@@ -1738,7 +1732,7 @@ fn ceil_boundary(text: &str, index: usize) -> usize {
 
 /// The system message injected into the turn. The council's two front ends
 /// render their guidance differently, which is why this is not shared with
-/// [`crate::llm::fusion`]'s: the actor there is a model that was told nothing
+/// [`crate::agent::fusion`]'s: the actor there is a model that was told nothing
 /// about tools, while the actor here has them, so this one names the *agents*,
 /// says they had real tools and could not write, marks the drafts that ran out
 /// of budget, and puts the verdict last so it reads as the standing
@@ -1814,6 +1808,20 @@ fn build_ultra_guidance(
         }
     }
     out
+}
+
+impl crate::config::Config {
+    /// Build the `/ultra` engine from the effective config.
+    pub fn build_ultra(&self) -> Result<UltraEngine> {
+        self.build_ultra_from(&self.effective_ultra())
+    }
+
+    /// Build the engine from a specific config, used by `/ultra config` to
+    /// validate a selection *before* persisting it, and by `restore_ultra` to
+    /// re-arm a rebuilt agent.
+    pub fn build_ultra_from(&self, ultra: &UltraConfig) -> Result<UltraEngine> {
+        UltraEngine::build(ultra, &crate::config::Config::subagents_dir()?)
+    }
 }
 
 #[cfg(test)]
@@ -2642,7 +2650,7 @@ mod tests {
             summary.clone(),
         ];
         // A tail long enough to push the summary out of the window entirely,
-        // which is the case the drop was silently losing.
+        // which is the case a silent drop would lose.
         for i in 0..CONTEXT_MESSAGES {
             context.push(ChatMessage::user(format!("turn {i}")));
             context.push(ChatMessage::assistant(format!("answer {i}")));
@@ -2864,12 +2872,10 @@ mod tests {
         }
     }
 
-    /// The configuration the old code had no way to express: several lenses,
-    /// dealt across several providers.
+    /// Several lenses, dealt across several providers.
     ///
-    /// `/ultra` and `/fusion` each refused to turn on over the other, because
-    /// each owned its own fan-out and stacking them meant every candidate
-    /// re-running the whole panel. Seated, a candidate talks to one provider
+    /// Without seats, stacking `/ultra` and `/fusion` means every candidate
+    /// re-runs the whole panel. Seated, a candidate talks to one provider
     /// directly and the two modes compose: three lenses over two providers is
     /// three runs, not six debates.
     #[tokio::test]
@@ -2938,10 +2944,10 @@ mod tests {
     /// An interrupt ends the sitting promptly, even when every candidate is
     /// parked inside a provider that will never answer.
     ///
-    /// The interrupt now lives inside [`subagent::spawn`] rather than in a
-    /// `select!` this module wrapped around it. That moved the honouring of a
-    /// Ctrl-C from "whichever callers remembered to wrap" to "every run", and
-    /// this pins that it did not cost the promptness the wrapper had.
+    /// The interrupt lives inside [`subagent::spawn`] rather than in a
+    /// `select!` this module wraps around it, so every run honours a Ctrl-C,
+    /// not just the callers that remembered to wrap. This pins that it is
+    /// still prompt.
     #[tokio::test]
     async fn a_cancelled_council_stops_without_waiting_for_its_candidates() {
         let cancel = CancelHandle::default();

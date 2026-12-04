@@ -5,14 +5,13 @@
 //! same choices the installer already made. Pure filesystem/env checks; no I/O
 //! beyond reading a few well-known paths and env vars.
 //!
-//! [`on_path`] and [`local_port`] joined them when the llama.cpp runtime became
-//! a plugin. Both were in `src/llm/server.rs`, and neither was ever about
+//! [`on_path`] and [`local_port`] live here too. Neither is about
 //! llama-server: what they answer is "does this host have that program" and "is
 //! that address this host", which is what every other function in this file
-//! answers too. Leaving them behind would have meant a build without the local
-//! backend losing onboarding's "is Ollama installed" check and the Ollama
-//! plugin's "is this my machine to pull a model onto" check, neither of which
-//! has anything to do with which local runtime is compiled in.
+//! answers too. Keeping them out of the llama.cpp plugin means a build without
+//! the local backend still has onboarding's "is Ollama installed" check and the
+//! Ollama plugin's "is this my machine to pull a model onto" check, neither of
+//! which has anything to do with which local runtime is compiled in.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

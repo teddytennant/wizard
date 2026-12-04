@@ -6,14 +6,13 @@
 //!
 //! # What ends a run
 //!
-//! Three things, and until recently there were none of them. A sub-loop used
-//! to default to *no* step ceiling, carry no deadline, and observe no
-//! cancellation, which meant nothing in the process could end one: a subagent
-//! that talked itself into re-reading the same file forever spent the API
-//! budget until the operator killed Wizard, and a foreground one could not be
-//! interrupted at all: Esc reached the parent's turn and stopped nothing.
+//! A sub-loop with *no* step ceiling, no deadline and no cancellation could
+//! not be ended by anything in the process: a subagent that talked itself into
+//! re-reading the same file forever would spend the API budget until the
+//! operator killed Wizard, and a foreground one could not be interrupted at
+//! all: Esc would reach the parent's turn and stop nothing.
 //!
-//! So a run now ends on whichever of these comes first:
+//! So a run ends on whichever of these comes first:
 //!
 //! - the model stops calling tools (the ordinary end),
 //! - [`SubagentConfig::max_steps`], which defaults to [`DEFAULT_MAX_STEPS`]
@@ -25,11 +24,10 @@
 //!   provider is down.
 //!
 //! The last three are enforced by [`spawn`] itself and not by its callers.
-//! That is deliberate: `/ultra` used to wrap every candidate in its own biased
-//! `select!` because `spawn` had neither of the first two, which put the
-//! knowledge of how to abort a run and how to close out its pane in the one
-//! caller that happened to need it. A caller that forgot is a run nothing can
-//! stop.
+//! That is deliberate: if callers wrapped each run in their own biased
+//! `select!`, the knowledge of how to abort a run and how to close out its
+//! pane would live in whichever caller happened to need it. A caller that
+//! forgot would leave a run nothing can stop.
 //!
 //! # What it shares with the parent turn
 //!
@@ -38,9 +36,9 @@
 //! parent's breaker ([`crate::agent::retry`]) and steers by the same context
 //! reading and the same compactor ([`crate::agent::context`]); what differs is
 //! passed *in*, a scoped registry, a step budget, no user to interview, no
-//! slash commands, no session file, rather than reimplemented here. Each
-//! capability this loop lacked used to be one bug; `/ultra` and `/fusion` fan
-//! N of these out per turn, which made each one N.
+//! slash commands, no session file, rather than reimplemented here. A
+//! capability this loop lacked would be one bug; `/ultra` and `/fusion` fan
+//! N of these out per turn, which makes each one N.
 //!
 //! Shell tasks and nested subagent runs are not shared. The parent drains
 //! those registries itself, so a child that registered a background command
@@ -76,7 +74,7 @@ pub const SPAWN_SUBAGENT_TOOL_NAME: &str = "spawn_subagent";
 
 /// Step ceiling a definition gets when it does not set one.
 ///
-/// Deliberately finite, where this used to be [`StepBudget::UNLIMITED`]. The
+/// Deliberately finite, not [`StepBudget::UNLIMITED`]. The
 /// parent turn is unlimited for a reason (a human is at the prompt and can
 /// interrupt it), and a subagent inherited that reason without inheriting the
 /// human: nobody is watching a background run, and a foreground one reports
@@ -623,10 +621,10 @@ impl Drop for OwnedWork {
 /// history and nothing else.
 ///
 /// A caller cannot do this for itself correctly. Wrapping the whole thing in
-/// its own `select!` was what `/ultra` did, and it left that caller unable to
-/// know whether this function had already closed the pane out before its
-/// future was dropped, so it guessed, and a second `SubagentRunDone` flips a
-/// pane from `Done` to `Failed`. Inside, the question does not arise: the same
+/// its own `select!` leaves that caller unable to know whether this function
+/// had already closed the pane out before its future was dropped, so it would
+/// guess, and a second `SubagentRunDone` flips a pane from `Done` to
+/// `Failed`. Inside, the question does not arise: the same
 /// function that emits the terminal event decides the run is over.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn(
@@ -971,7 +969,7 @@ impl Host for SubRun<'_> {
 /// the interrupt and the deadline that can end it early.
 ///
 /// Which is to say: the setup, [`turn::run`], and the report. The loop itself
-/// is the parent's, and has been since criterion 6, see [`super::turn`].
+/// is the parent's, see [`super::turn`].
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     run: u64,
@@ -2436,10 +2434,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_subagent_waits_the_server_stated_retry_after() {
         // `/ultra` fans N candidates at one endpoint; on a shared 429 they
-        // used to sleep an identical `retry_base * 2^attempt` and re-storm it
-        // in lockstep, ignoring the deadline the endpoint had just named. The
-        // shipped ladder's first rung is 5s, so a wait past 30s can only have
-        // come from the header.
+        // must not all sleep an identical `retry_base * 2^attempt` and
+        // re-storm it in lockstep, ignoring the deadline the endpoint just
+        // named. The shipped ladder's first rung is 5s, so a wait past 30s can
+        // only have come from the header.
         let tmp = TempDir::new();
         let provider = ScriptedProvider::rate_limited(
             1,
@@ -3107,8 +3105,8 @@ mod tests {
         }
     }
 
-    /// A run stopped at its deadline used to hand back "timed out" and
-    /// nothing else, however much it had found by then.
+    /// A run stopped at its deadline hands back more than "timed out",
+    /// however much it had found by then.
     #[tokio::test]
     async fn a_stopped_run_hands_back_the_last_thing_it_reported() {
         let tmp = TempDir::new();
@@ -3234,8 +3232,8 @@ mod tests {
         ctx.events = Some(tx);
 
         // Hangs on the first call, after the loop has entered step 1 and
-        // published the count. The old path reported 0, which is also what
-        // a run that never started reports, so the two were indistinguishable.
+        // published the count. Reporting 0 here would be indistinguishable
+        // from a run that never started.
         let provider = ScriptedProvider::stalling(1, Vec::new());
         let client: Arc<dyn LlmProvider> = provider;
         let started = std::time::Instant::now();
@@ -3329,7 +3327,7 @@ mod tests {
 
     /// A backgrounded `execute` belongs to the child. The parent drains its
     /// own registry straight into the transcript, so sharing that registry
-    /// is how a child's shell task used to show up there.
+    /// would make a child's shell task show up there.
     #[tokio::test]
     async fn a_child_shell_task_does_not_land_in_the_parent_registry() {
         let tmp = TempDir::new();
@@ -3389,9 +3387,8 @@ mod tests {
     /// does, rather than climbing until the provider refuses the prompt.
     ///
     /// This is the case a fifty-step budget makes *likelier*, not rarer:
-    /// fifty round trips of tool output is precisely what fills a window, and
-    /// before the sub-loop shared the parent's compactor there was nothing in
-    /// it that could give any of that back.
+    /// fifty round trips of tool output is precisely what fills a window, so
+    /// the sub-loop shares the parent's compactor to give some of it back.
     #[tokio::test]
     async fn a_sub_run_that_outgrows_its_window_compacts_instead_of_failing() {
         let tmp = TempDir::new();
@@ -3495,7 +3492,7 @@ mod tests {
 
     /// A sub-run whose prompt the provider refuses as too long compacts and
     /// asks again, as a turn does: the recovery is in the loop they share.
-    /// The error used to come back to the parent as a failed `spawn_subagent`.
+    /// The error must not come back to the parent as a failed `spawn_subagent`.
     #[tokio::test]
     async fn a_sub_run_whose_prompt_is_refused_compacts_and_asks_again() {
         let tmp = TempDir::new();
@@ -3728,7 +3725,7 @@ mod tests {
     }
 
     /// The default is a run that *can* be ended: unlimited steps plus no
-    /// deadline was a run nothing in the process could stop.
+    /// deadline would be a run nothing in the process could stop.
     #[test]
     fn the_default_run_is_bounded_in_steps_and_in_time() {
         assert_eq!(
