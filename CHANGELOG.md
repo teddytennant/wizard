@@ -10,6 +10,12 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Changed
 
+- A destructive command asks before it runs: `rm -r` or `rm -f`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `dd`, `shred`, `wipefs`, `mkfs`. Before, a bare `wizard` ran `rm -rf` without a word. Only a person at the screen is asked. Sovereign and headless runs, subagents, fleet runs and the gateway run the command as before, and so does a session with `--dangerously-skip-permissions`, `bypassPermissions` or an allow rule for it ([docs/permissions.md](docs/permissions.md#destructive-commands)).
+- The transcript shows what the agent did. Each command stays on screen with the first lines of its output, and each edit with a line diff of the whole lines it changed. Reads and searches still fold into one line, and so do a turn's older commands once it has more than five. Before, the default view said `ran 1 command` and `edited main.rs` and showed neither.
+- Saying no at a permission prompt without typing anything ends the turn. Before, the model was called again at once. Type what to do instead and it reads that and carries on.
+- "Don't ask again" for a destructive command allows that command, for the session, and not every `rm`.
+- Shift+Tab has an ask stop before plan mode: edits and commands ask first, as with `--permission-mode default`. The status line says `ASK`.
+- Code blocks are colored from the theme. They were all gray.
 - `wizard plugin` holds Pi packages (`plugin pi`) and the report on what this binary was built with (`plugin builtins`). `wizard plugins` and `wizard builtins` still work, and are no longer listed.
 - `wizard schedule` holds the daemon (`schedule daemon`), its background service (`schedule service`) and webhook triggers (`schedule trigger`). `wizard scheduler` and `wizard trigger` still work, and are no longer listed.
 - `wizard --help` wraps to the terminal's width, and each command gets one line.
@@ -19,6 +25,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- An edit that cannot apply is no longer put to you for approval. The model gets the tool's error and the transcript does not call it an edit.
 - The codex look drew the rows after a table a second time when the answer ended.
 
 ## [2026.12.2] - 2026-12-02
