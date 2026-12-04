@@ -13,8 +13,8 @@
 //!   table, two renderers.
 //!
 //! There is nothing to *choose* here. The palette is whichever one the active
-//! UI skin came with ([`crate::tui::skin::Skin::companion_theme`]) — `wizard`
-//! under the house skin, `minimal` when a name does not load, because a skin
+//! UI skin came with ([`crate::tui::skin::Skin::companion_theme`]), and
+//! `minimal` when a name does not load, because a skin
 //! owns its colors the same way it owns its frame. What this module still owns
 //! is the token vocabulary the renderers ask in, and the degradation to what
 //! the terminal can actually render.
@@ -50,7 +50,6 @@ pub const DEFAULT_THEME: &str = "minimal";
 pub const ENV_COLOR: &str = "WIZARD_COLOR";
 
 const MINIMAL_TOML: &str = include_str!("../../assets/themes/minimal.toml");
-const WIZARD_TOML: &str = include_str!("../../assets/themes/wizard.toml");
 const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
 const GROK_TOML: &str = include_str!("../../assets/themes/grok.toml");
 
@@ -60,9 +59,8 @@ const GROK_TOML: &str = include_str!("../../assets/themes/grok.toml");
 /// longer anything that picks. A skin owns its colors the same way it owns its
 /// frame ([`crate::tui::skin::Skin::companion_theme`]), so these are reachable by
 /// name only so that a skin can name the one it came with.
-const BUILTINS: [(&str, &str); 4] = [
+const BUILTINS: [(&str, &str); 3] = [
     ("minimal", MINIMAL_TOML),
-    ("wizard", WIZARD_TOML),
     ("codex", CODEX_TOML),
     ("grok", GROK_TOML),
 ];
@@ -1268,12 +1266,14 @@ mod tests {
     #[test]
     fn every_shipped_palette_belongs_to_a_skin() {
         // The catalog is not a menu any more: each entry exists because some
-        // skin names it, so an orphan is dead weight nothing can reach.
+        // skin names it, or it is the fallback, so an orphan is dead weight
+        // nothing can reach.
         for (name, _) in BUILTINS {
             assert!(
-                crate::tui::skin::Skin::ALL
-                    .iter()
-                    .any(|skin| skin.companion_theme() == name),
+                name == DEFAULT_THEME
+                    || crate::tui::skin::Skin::ALL
+                        .iter()
+                        .any(|skin| skin.companion_theme() == name),
                 "{name} is not any skin's companion palette"
             );
         }

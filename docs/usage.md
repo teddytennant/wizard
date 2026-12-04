@@ -6,25 +6,28 @@ instructions. Every `/command` is in [commands.md](commands.md).
 
 ## The interface
 
-The TUI can wear another coding agent's chrome. `/ui` lists the looks and `/ui <name>` switches:
+Wizard opens in its own look, rune, and can wear another coding agent's chrome. `/ui` lists the
+looks and `/ui <name>` switches:
 
 | Look | What it is |
 |------|------------|
-| `wizard` (default) | The house look: one rule over the composer, `❯` for you and `·` for the agent, and a status line of `model · branch · context · cost` |
+| `rune` (default) | Wizard's own look (`wizard-ui-rune`); see [rune](#rune) |
 | `codex` | OpenAI Codex's: a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
 | `grok` | Grok Build's: a `┃` bar down the left of every block, colored by whose block it is, a boxed composer, and `Thinking… step 3 · 12s` |
 | `opencode` | OpenCode's layout, as its own program (`wizard-ui-opencode`) |
 | `pi` | Pi's layout (`wizard-ui-pi`) |
 | `jcode` | jcode's layout (`wizard-ui-jcode`): numbered prompts, a header that scrolls away with the transcript, the composer right under the last line until the screen fills |
 | `claude` | Claude Code's layout (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and colored diffs |
-| `rune` | Wizard's own full-screen UI (`wizard-ui-rune`); see [rune](#rune) |
 
-`wizard`, `codex` and `grok` are drawn by the TUI itself. The other five are full looks: separate
-programs next to `wizard` that talk to `wizard acp`, and `codex` and `grok` are full looks too
-when `wizard-ui-codex` or `wizard-ui-grok` is installed. The installer puts all seven next to
-`wizard` from the release tarball. Switching to a full look quits the TUI and starts it; inside
-the look, `/ui wizard` saves that choice and quitting the look brings the TUI back.
-`wizard agents`, `-p`, `--resume`, `--plan` and `--mode` always open the TUI.
+Every look is its own program next to `wizard` that talks to `wizard acp`; the installer puts all
+seven there from the release tarball. `codex` and `grok` are also drawn by `wizard` itself when
+their program is missing, and any look whose program is missing falls back to `codex` with a line
+saying how to install it. Inside a look, `/ui <name>` saves the choice and quitting the look starts
+the new one.
+
+`wizard --prompt "task"` opens rune with that first message, and `--resume`, `-c`, `--plan` and
+`--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the
+in-process TUI.
 
 The `codex` full look runs full screen, as current Codex does: the chat takes the alternate screen
 and scrolls its own transcript (wheel, PgUp/PgDn, Esc back to the bottom). For the inline mode,
@@ -38,9 +41,10 @@ The full looks add a few display commands of their own
 ([ui-skins.md](ui-skins.md#slash-commands-in-the-full-looks)).
 
 `/ui` writes `[ui] skin` to `~/.wizard/config.toml`, so the choice survives a restart. The first
-run starts in Wizard's own look without asking, and the Interface row in `/settings` cycles the three the TUI
-draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `wizard`; a blank
-value counts as unset. Each look brings its own palette ([Color](#color)).
+run starts in rune without asking, and the Interface row in `/settings` cycles the two the TUI
+draws. At startup the look comes from `[ui] skin`, then `WIZARD_SKIN`, then `rune`; a blank
+value counts as unset, and `wizard`, the name of the house look rune replaced, means `rune`. Each
+look brings its own palette ([Color](#color)).
 
 Every look keeps two rules: no background colors (everything paints on the terminal's own
 background) and no meaning carried by hue alone (glyphs and brightness say it first, so the looks
@@ -78,9 +82,10 @@ word, triple-click a line, and a click in the composer moves the cursor. Esc wit
 only drops the selection. Shift-drag is the terminal's own selection.
 
 **Tool calls.** A running command is shown whole, and says so when it is taller than the screen.
-Once they have worked, reads, searches, plain commands and other calls share one dim row
-(`read 3 files, ran git status`). Edits, checks, subagents and anything that failed keep rows of
-their own. A call you stopped or refused says `stopped` or `denied` on its row.
+Once they have worked, reads, searches and other calls that only look around share one dim row
+(`read 3 files, searched for main`). Commands, edits, subagents and anything that failed keep rows
+of their own: a command with the first lines of what it printed, a failure with its last. A call
+you stopped or refused says `stopped` or `denied` on its row.
 
 **Diffs.** Wizard sends what an edit asked for, not the file, so rune works out the diff and shows
 it only when it can check it. What a file held comes from the copy Wizard makes before an edit, or
@@ -132,9 +137,9 @@ does not come back for dozens of turns (`~/.local/state/rune/feel.json` keeps th
 | Enter | Send, or queue while a turn runs. On an empty composer, send the next queued message now |
 | `↑` on an empty composer | Take the queued message back to edit |
 | Esc | Stop the turn; the queue goes next |
-| Ctrl-C | Stop the turn and send nothing after; what was queued comes back to the composer |
+| Ctrl-C | Stop the turn and send nothing after; what was queued comes back to the composer. With no turn, clear the draft (`↑` brings it back), then quit |
 | Esc Esc | Pick an earlier message and go back to before it ([below](#going-back-in-rune)) |
-| `!cmd` | Run a command and hand its output to the model with your next message |
+| `!cmd` | Run a command as your own, under Wizard's permission rules; it and its output stay in the conversation for the model |
 | `@` | Find files and folders |
 | Ctrl-V | Attach the image on the clipboard |
 | Ctrl-R | Search what you have sent |
@@ -142,13 +147,14 @@ does not come back for dozens of turns (`~/.local/state/rune/feel.json` keeps th
 | Shift-Tab | Toggle plan mode |
 | Ctrl-G | Write the draft in `$EDITOR` |
 | Ctrl-O | The transcript view |
-| Ctrl-Y | Copy the last reply |
+| Ctrl-F | Search the session, in the transcript view |
+| Ctrl-W, Ctrl-K, Ctrl-U | Cut a word, to the end of the line, to its start |
+| Ctrl-Y | Put back what was cut from this draft; with nothing cut, copy the last reply |
+| Shift-Enter, Ctrl-J, `\` Enter | New line |
 
 A long paste stands in the composer as one marker (`[pasted #1 · 60 lines]`), sent as the text and
-deleted as one; pasting the same again right after puts the text in its place. `!cmd` shows its
-output as it comes (the first megabyte is kept, the rest counted); Esc or Ctrl-C stops whatever
-started last, that command or the turn, a stopped command comes back to the composer, and one
-still running ends when rune does.
+deleted as one; pasting the same again right after puts the text in its place. `!cmd` waits for
+a running turn like a message, and Esc or Ctrl-C stops it like a turn.
 
 `@` searches everything git tracks or would (in any other directory, up to half a million files)
 by any part of the path. A folder opens when picked, and `../`, `~/` and `/` browse outside the
@@ -239,7 +245,6 @@ setting:
 
 | Palette | Looks | What it is |
 |---------|-------|------------|
-| `wizard` | `wizard` | One indigo accent and status hues; text and backgrounds are the terminal's own |
 | `minimal` | `opencode`, `pi`, `jcode`, `claude`, `rune` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
 | `codex` | `codex` | Near-monochrome with one cyan |
 | `grok` | `grok` | Violet and steel on neutral gray |

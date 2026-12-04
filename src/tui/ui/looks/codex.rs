@@ -501,6 +501,7 @@ pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
     if let Some(prompt) = app.permission_prompts.first() {
         crate::tui::ui::permission_prompt::draw(frame, prompt);
     }
+    crate::tui::ui::draw_panels(frame, app, body);
     if app.show_dashboard {
         crate::tui::ui::draw_dashboard(frame, app);
     }
@@ -3188,7 +3189,7 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
-        assert_eq!(body, "› hello");
+        assert_eq!(body.trim_end(), "› hello");
     }
 
     #[test]

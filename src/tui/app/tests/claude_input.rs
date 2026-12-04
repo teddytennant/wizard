@@ -110,37 +110,3 @@ fn vim_visual_mode_deletes_a_selection() {
     type_str(&mut app, "0vex");
     assert_eq!(app.input, " world");
 }
-
-#[test]
-fn the_statusline_command_writes_and_removes_the_setting() {
-    let dir = std::env::temp_dir().join(format!("wz-slc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let mut app = app();
-    app.statusline_command_in(&dir, "echo hi");
-    let text = std::fs::read_to_string(dir.join(".claude/settings.json")).expect("settings");
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(doc["statusLine"]["command"], "echo hi");
-    assert_eq!(doc["statusLine"]["type"], "command");
-    assert_eq!(
-        app.status_line.cfg.as_ref().map(|c| c.command.as_str()),
-        Some("echo hi")
-    );
-    app.statusline_command_in(&dir, "off");
-    let text = std::fs::read_to_string(dir.join(".claude/settings.json")).expect("settings");
-    assert!(!text.contains("statusLine"), "{text}");
-    assert!(app.status_line.cfg.is_none());
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn the_statusline_command_leaves_a_broken_settings_file_alone() {
-    let dir = tempfile::tempdir().expect("dir");
-    let settings = dir.path().join(".claude/settings.json");
-    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
-    let broken = "{\"model\": \"opus\", \"permissions\": {\n";
-    std::fs::write(&settings, broken).expect("write");
-    let mut app = app();
-    app.statusline_command_in(dir.path(), "echo hi");
-    assert_eq!(std::fs::read_to_string(&settings).expect("read"), broken);
-    assert!(app.status_line.cfg.is_none());
-}

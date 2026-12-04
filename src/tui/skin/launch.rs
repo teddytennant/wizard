@@ -1,9 +1,8 @@
-//! Start a full-UI skin. Those looks are separate binaries installed next to
-//! `wizard`. The look runs as a child and this process waits for it, so the
-//! update check it already started can finish and `/ui wizard` inside the look
-//! can bring the house UI back when it quits. The conversation, model and mode
-//! go along as a [`Handoff`]; the session store is the same one `wizard acp`
-//! already uses.
+//! Start a look. The looks are separate binaries installed next to `wizard`.
+//! The look runs as a child and this process waits for it, so the update check
+//! it already started can finish and `/ui` inside the look can start another
+//! when it quits. The conversation, model and mode go along as a [`Handoff`];
+//! the session store is the same one `wizard acp` already uses.
 
 use std::path::{Path, PathBuf};
 
@@ -24,18 +23,21 @@ const WIZARD_BIN_ENVS: [&str; 7] = [
     "RUNEW_WIZARD_BIN",
 ];
 
-/// Run the `wizard-ui-*` binary for `skin` and wait for it, carrying
-/// `handoff` into it. Returns its exit code. `skin` must have a companion;
-/// [`Skin::Wizard`] is an error.
+/// Run the `wizard-ui-*` binary for `skin` with `args` and wait for it,
+/// carrying `handoff` into it. Returns its exit code.
 ///
 /// The terminal must already be restored: the look sets it up for itself.
-pub async fn run(skin: Skin, handoff: Option<&Handoff>, provider: Option<&str>) -> Result<i32> {
-    let Some(name) = skin.companion_bin() else {
-        bail!("{} has no separate UI to start", skin.label());
-    };
+pub async fn run(
+    skin: Skin,
+    args: &[String],
+    handoff: Option<&Handoff>,
+    provider: Option<&str>,
+) -> Result<i32> {
+    let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
     let mut cmd = tokio::process::Command::new(&program);
+    cmd.args(args);
     for var in WIZARD_BIN_ENVS {
         cmd.env(var, &wizard);
     }
@@ -53,11 +55,44 @@ pub async fn run(skin: Skin, handoff: Option<&Handoff>, provider: Option<&str>) 
     };
     #[cfg(unix)]
     let _interrupts = IgnoreInterrupts::during(&mut cmd);
-    let status = cmd
-        .status()
-        .await
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("starting {name} ({})", program.display()))?;
-    Ok(exit_code(status))
+    wait(&mut child).await
+}
+
+/// Wait for the look. SIGTERM or SIGHUP sent to this process goes on to the
+/// look, which puts the terminal back before it exits; this process then
+/// exits like the signal. Left to their default, they killed `wizard` and
+/// left the look drawing on a terminal the shell had taken back.
+#[cfg(unix)]
+async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
+    let mut hup = signal(SignalKind::hangup()).context("listening for SIGHUP")?;
+    let mut forwarded = None;
+    loop {
+        let signo = tokio::select! {
+            status = child.wait() => {
+                let status = status.context("waiting for the look")?;
+                return Ok(forwarded.map_or_else(|| exit_code(status), |signo| 128 + signo));
+            }
+            _ = term.recv() => libc::SIGTERM,
+            _ = hup.recv() => libc::SIGHUP,
+        };
+        if let Some(pid) = child.id() {
+            // SAFETY: a signal to the child this process started and still waits on.
+            unsafe { libc::kill(pid as libc::pid_t, signo) };
+        }
+        forwarded = Some(signo);
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait(child: &mut tokio::process::Child) -> Result<i32> {
+    Ok(exit_code(
+        child.wait().await.context("waiting for the look")?,
+    ))
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -192,14 +227,24 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_look_runs_as_a_child_and_its_exit_code_comes_back() {
+    async fn a_look_gets_its_arguments_and_its_exit_code_comes_back() {
         let dir = tempfile::tempdir().expect("tempdir");
         let look = dir.path().join("wizard-ui-pi");
-        std::fs::write(&look, "#!/bin/sh\nexit 7\n").expect("write the look");
+        std::fs::write(
+            &look,
+            "#!/bin/sh\n[ \"$*\" = \"--prompt hi there\" ] && exit 7\n",
+        )
+        .expect("write the look");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _search = pin_search(dir.path());
-        assert_eq!(run(Skin::Pi, None, None).await.expect("the look runs"), 7);
+        let args = ["--prompt".to_string(), "hi there".to_string()];
+        assert_eq!(
+            run(Skin::Pi, &args, None, None)
+                .await
+                .expect("the look runs"),
+            7
+        );
     }
 
     #[tokio::test]
@@ -218,11 +263,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _search = pin_search(dir.path());
-        run(Skin::Claude, None, Some("claude"))
+        run(Skin::Claude, &[], None, Some("claude"))
             .await
             .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "claude");
-        run(Skin::Claude, None, None).await.expect("the look runs");
+        run(Skin::Claude, &[], None, None)
+            .await
+            .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
     }
 
@@ -251,7 +298,7 @@ mod tests {
             plan: false,
             omakase: false,
         };
-        run(Skin::Jcode, Some(&handoff), None)
+        run(Skin::Jcode, &[], Some(&handoff), None)
             .await
             .expect("the look runs");
         let seen = std::fs::read_to_string(&seen).expect("the look wrote it");
@@ -262,7 +309,7 @@ mod tests {
     async fn a_missing_look_names_where_it_should_be() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
-        let err = run(Skin::Opencode, None, None)
+        let err = run(Skin::Opencode, &[], None, None)
             .await
             .expect_err("nothing is installed");
         assert!(format!("{err:#}").contains("wizard-ui-opencode"), "{err:#}");
@@ -271,6 +318,5 @@ mod tests {
             !format!("{err:#}").contains("wizard-ui-wizard-ui"),
             "{err:#}"
         );
-        assert!(run(Skin::Wizard, None, None).await.is_err());
     }
 }

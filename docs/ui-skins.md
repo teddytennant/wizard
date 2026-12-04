@@ -1,14 +1,14 @@
 # UI skins
 
-`/ui` switches the TUI between eight looks: `wizard` (the house look), `codex`, `grok`,
-`opencode`, `pi`, `jcode`, `claude` and `rune`. [usage.md](usage.md#the-interface) has what each
+`/ui` switches between seven looks: `rune` (Wizard's own, the default), `codex`, `grok`,
+`opencode`, `pi`, `jcode` and `claude`. [usage.md](usage.md#the-interface) has what each
 looks like, how to switch, and where the choice is saved. This page covers what a look controls,
 the commands the full looks add, and where the borrowed looks come from.
 
-`wizard`, `codex` and `grok` are drawn by the TUI itself. A full look is its own program,
-`wizard-ui-<name>`, built from the cargo workspace in `looks/`, which `/ui` starts in place of the
-TUI and which talks to `wizard acp`. `codex` and `grok` have full looks too; the other five exist
-only as one.
+Each look is its own program, `wizard-ui-<name>`, built from the cargo workspace in `looks/`,
+which `wizard` starts and which talks to `wizard acp`. `codex` and `grok` are also drawn by the
+TUI inside `wizard` itself, for when their program is missing; a missing program of any other look
+falls back to that `codex` frame.
 
 ## What a skin controls
 
@@ -18,9 +18,7 @@ An in-process skin is a static table (`Chrome` in `src/tui/skin/mod.rs`) that se
 |------|--------------|
 | Blocks | For each kind of transcript entry (`user`, `assistant`, `thinking`, `tool`, `notice`): the accent column, the left and right pads, vertical padding, background tint, and the marker in front of the content (`src/tui/skin/layout.rs`) |
 | Tool cards | The status glyphs, the label grammar (`bash …` or `Ran …`), and the arm the output hangs off (`└`) |
-| Composer | Framed with rules, a box, or nothing; the prompt glyph |
-| Welcome | Which of three home screens |
-| Status line | The separator, the busy wording, the idle hint |
+| Composer | The prompt glyph |
 | Spinner | The frames |
 
 Content is wrapped to the content width first, then every row is decorated, so a block's accent
@@ -35,7 +33,6 @@ Colors come from the skin's own palette ([usage.md](usage.md#color)).
 `codex` and `grok` sit blocks on slabs, computed as a blend over the terminal's own background so
 they lift off a dark terminal and settle onto a light one. Wizard takes the background from
 `WIZARD_BG` (an `#rrggbb` you set), then from `COLORFGBG`. When neither says, nothing is tinted.
-The `wizard` look never tints.
 
 ## Slash commands in the full looks
 

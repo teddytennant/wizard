@@ -83,7 +83,6 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | Page | What it covers |
 | --- | --- |
 | [Architecture](architecture.md) | How the crate fits together, and what lives where on disk |
-| [TUI design brief](design.md) | The rules the house TUI is drawn by |
 | [Harness engineering](harness-engineering.md) | How the default prompts and token profile were chosen |
 | [Startup benchmark](../bench/startup/README.md) | Start time, memory and install size next to six other agents |
 | [Terminal-Bench](../tbench/README.md) | The Terminal-Bench adapter and how to run it |

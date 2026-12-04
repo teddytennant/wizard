@@ -14,7 +14,6 @@ mod prompts;
 mod recover;
 mod runtime;
 mod session;
-pub mod statusline;
 pub mod tee;
 mod term;
 #[cfg(test)]
@@ -237,7 +236,6 @@ pub struct App {
     /// The bindings from `keybindings.json` (empty until `load_claude_input`).
     pub keymap: Keymap,
     /// Claude's `statusLine`: a user command whose output is drawn under the composer.
-    pub status_line: statusline::State,
     /// The conversation, its uncommitted streaming tail, this screen's fold
     /// flags and its scroll position. One [`crate::agent::transcript::TranscriptModel`]
     /// and no copy of it: see [`transcript`].
@@ -316,9 +314,6 @@ pub struct App {
     /// the anchor is also the first tool's index, and a click on the card
     /// must not be read as a click on the summary.
     pub group_hits: std::cell::RefCell<Vec<(u16, usize)>>,
-    /// The cells of the jump-to-bottom pill in the last-drawn frame, or `None`
-    /// when the transcript is at its tail. A click inside returns there.
-    pub jump_hit: std::cell::Cell<Option<ratatui::layout::Rect>>,
     /// Where the text sits on each transcript row of the last-drawn frame, as
     /// `(row, first column, end column exclusive)`. Everything left of the
     /// first is gutter (margin, marker, rail) and everything from the end on is
@@ -471,13 +466,6 @@ pub struct App {
     /// Verb shown next to the busy spinner ("Conjuring…"); re-rolled at the
     /// start of each busy period by [`App::roll_spinner_verb`].
     pub spinner_verb: String,
-    /// Which thinking cycle the wizard busy row is on. Rolled with the verb.
-    pub spinner_ix: usize,
-    /// Frame offset for that cycle, so two turns on it do not open on the
-    /// same glyph.
-    pub spinner_phase: u64,
-    /// Shuffled deck of cycle indexes. Empty means reshuffle on the next roll.
-    spinner_bag: Vec<usize>,
     /// Number of verb rolls so far, mixed into the roll seed so back-to-back
     /// turns starting on the same tick still draw fresh verbs.
     verb_rolls: u64,
@@ -623,13 +611,6 @@ pub struct App {
     pub mesh: Option<Box<dyn SessionTee>>,
 }
 
-fn mix_seed(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E3779B97F4A7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
-    x ^ (x >> 31)
-}
-
 impl App {
     pub fn new(config: Config) -> Self {
         // Install the active skin and theme before anything can draw. Both
@@ -671,7 +652,6 @@ impl App {
             input_mode: InputMode::default(),
             vim,
             keymap: Keymap::new(),
-            status_line: statusline::State::default(),
             transcript: TranscriptView::new(),
             status,
             welcome_dismissed: false,
@@ -698,7 +678,6 @@ impl App {
             last_click: None,
             card_hits: std::cell::RefCell::new(Vec::new()),
             group_hits: std::cell::RefCell::new(Vec::new()),
-            jump_hit: std::cell::Cell::new(None),
             text_origins: std::cell::RefCell::new(Vec::new()),
             images: std::cell::RefCell::new(ImageCache::fallback()),
             rows: std::cell::RefCell::default(),
@@ -740,9 +719,6 @@ impl App {
             turn_took: Duration::ZERO,
             rebuilding: None,
             spinner_verb,
-            spinner_ix: 0,
-            spinner_phase: 0,
-            spinner_bag: Vec::new(),
             verb_rolls: 0,
             pending_edit_config: false,
             pending_setup: None,
@@ -827,35 +803,12 @@ impl App {
             && !self.status.busy
     }
 
-    /// Pick a fresh spinner verb and thinking cycle for a new busy period.
-    /// Both stay fixed until the next roll, so one turn reads as one activity.
+    /// Pick a fresh spinner verb for a new busy period. It stays until the
+    /// next roll, so one turn reads as one activity.
     pub fn roll_spinner_verb(&mut self) {
         self.verb_rolls = self.verb_rolls.wrapping_add(1);
         let seed = self.tick.wrapping_add(self.verb_rolls);
         self.spinner_verb = self.config.ui.spinner_verb(seed).to_string();
-        self.roll_thinking_cycle(seed);
-    }
-
-    fn roll_thinking_cycle(&mut self, seed: u64) {
-        let n = crate::tui::ui::motion::thinking_count();
-        if n == 0 {
-            return;
-        }
-        if self.spinner_bag.is_empty() {
-            self.spinner_bag = (0..n).collect();
-            let mut state = seed;
-            for i in (1..n).rev() {
-                state = mix_seed(state);
-                let j = (state as usize) % (i + 1);
-                self.spinner_bag.swap(i, j);
-            }
-            // A fresh deck should not open on the cycle this turn is leaving.
-            if n > 1 && self.spinner_bag[0] == self.spinner_ix {
-                self.spinner_bag.swap(0, 1);
-            }
-        }
-        self.spinner_ix = self.spinner_bag.remove(0);
-        self.spinner_phase = mix_seed(seed.wrapping_add(self.spinner_ix as u64));
     }
 
     /// Append a system notice to the transcript.
@@ -2365,7 +2318,6 @@ impl App {
     /// startup; a `[ui] vim` already on in wizard's config stays on.
     pub fn load_claude_input(&mut self, home: &std::path::Path, project: &std::path::Path) {
         self.keymap = Keymap::load(home, project);
-        self.load_status_line(home, project);
         if !self.vim.enabled {
             let vim = [
                 home.join(".claude/settings.json"),
@@ -2478,11 +2430,7 @@ impl App {
         }
         let pending = self.vim.is_pending();
         let was_visual = self.vim.is_visual();
-        let mode = self.vim.mode;
         let out = self.vim.key(&mut self.input, &mut self.cursor, vk);
-        if self.vim.mode != mode {
-            self.statusline_trigger();
-        }
         match out {
             VimOut::HistoryUp => self.history_prev(),
             VimOut::HistoryDown => {
@@ -2645,15 +2593,6 @@ impl App {
                         self.scroll_transcript(-3);
                         self.selection = None;
                     }
-                    MouseEventKind::Down(MouseButton::Left)
-                        if self
-                            .jump_hit
-                            .get()
-                            .is_some_and(|pill| pill.contains(cell.into())) =>
-                    {
-                        self.scroll_to_bottom();
-                        self.selection = None;
-                    }
                     MouseEventKind::Down(MouseButton::Left) => {
                         const DOUBLE_CLICK: Duration = Duration::from_millis(400);
                         let now = Instant::now();
@@ -2751,7 +2690,7 @@ impl App {
             }
             Event::Tick => {
                 self.tick = self.tick.wrapping_add(1);
-                let mut changed = self.statusline_tick();
+                let mut changed = false;
                 if let Some(panel) = self.workflow_panel.as_mut() {
                     panel.refresh();
                 }
@@ -4083,22 +4022,7 @@ impl App {
         }
         // A submitted prompt leaves the composer in INSERT, as `reset_to_insert`
         // documents; Enter in NORMAL reaches here without changing the mode.
-        let mode = self.vim.mode;
         self.vim.reset_to_insert();
-        if self.vim.mode != mode {
-            self.statusline_trigger();
-        }
-        if let Some(arg) = input
-            .strip_prefix("/statusline")
-            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            let arg = arg.to_string();
-            self.welcome_dismissed = true;
-            self.push_history(&input);
-            self.clear_input();
-            self.statusline_command(&arg);
-            return None;
-        }
         match SlashCommand::parse(&input) {
             Some(Ok(command)) => {
                 // A dispatched command counts as activity even though it adds
@@ -4909,7 +4833,6 @@ impl App {
                 }
             }
             AgentEvent::Done { reason } => {
-                self.statusline_trigger();
                 self.status.busy = false;
                 self.turn_took = self
                     .turn_started

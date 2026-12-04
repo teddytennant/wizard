@@ -26,7 +26,7 @@ impl Home {
                 "model = \"fake-model\"\nactive_provider = \"fake\"\n\n\
                  [[providers]]\nname = \"fake\"\nkind = \"openai\"\n\
                  base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"fake-model\"\n\n\
-                 [update]\nnotify = false\nauto = false\n",
+                 [update]\nnotify = false\nauto = false\n\n[ui]\nskin = \"codex\"\n",
                 mock.port
             ),
         )
@@ -34,12 +34,16 @@ impl Home {
         Self(dir)
     }
 
+    /// `wizard` with `args`, drawing codex in process: no `wizard-ui-*` on
+    /// `PATH`, so an installed look cannot answer for it.
     fn command(&self, args: &[&str]) -> Command {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::env::split_paths(&path).filter(|dir| !dir.join("wizard-ui-codex").exists());
         let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
         command
             .args(args)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", std::env::join_paths(dirs).expect("PATH"))
             .env("TERM", "xterm-256color")
             .env("HOME", &self.0)
             .env("WIZARD_HOME", self.0.join(".wizard"))
@@ -175,6 +179,41 @@ const RESTORED: [&str; 3] = [
     "\x1b[?1000l", // mouse reporting
     "\x1b[?2004l", // bracketed paste
 ];
+
+/// Killing `wizard` while a look runs reaches the look, so it can put the
+/// terminal back, and `wizard` exits like the signal once it has.
+#[test]
+fn a_signal_to_wizard_reaches_the_look_it_started() {
+    for (signo, code, name) in [(libc::SIGTERM, 143, "TERM"), (libc::SIGHUP, 129, "HUP")] {
+        let mock = Mock::start(Vec::new());
+        let home = Home::new(&mock);
+        let looks = home.0.join("looks");
+        std::fs::create_dir_all(&looks).expect("looks dir");
+        let look = looks.join("wizard-ui-rune");
+        std::fs::write(
+            &look,
+            "#!/bin/sh\ntrap 'echo restored; exit 0' TERM HUP\necho look up\n\
+             while :; do sleep 0.05; done\n",
+        )
+        .expect("write the look");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let config = home.0.join(".wizard/config.toml");
+        let text = std::fs::read_to_string(&config).expect("config");
+        std::fs::write(&config, text.replace("skin = \"codex\"", "skin = \"rune\""))
+            .expect("config");
+        let mut command = home.command(&[]);
+        let path = std::env::var_os("PATH").expect("PATH");
+        let mut dirs = vec![looks];
+        dirs.extend(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).expect("PATH"));
+        let mut tty = Tty::spawn(command);
+        tty.wait_for("look up");
+        tty.signal(signo);
+        assert_eq!(tty.exit_code(), Some(code), "signal {name}");
+        tty.wait_for("restored");
+    }
+}
 
 #[test]
 fn term_and_hup_give_the_terminal_back_and_exit_like_the_signal() {

@@ -46,7 +46,7 @@ tool ([below](#what-the-agent-may-run)).
 | `/server [status\|start\|stop]` | Manage a model server running on this machine | no |
 
 A provider, model or effort you pick becomes your default: it is written to
-`~/.wizard/config.toml`, and every later session starts on it, in the house TUI, the full looks
+`~/.wizard/config.toml`, and every later session starts on it, in every look
 and `wizard -p`. Sessions already open keep theirs. A model you pick is pinned
 (`model_pinned = true`), so an xAI provider stops following the newest Grok. A full look's
 `--model` and `--effort` flags are for one run and are not saved. Over ACP and the gateway a pick
@@ -56,7 +56,7 @@ is for that session only ([acp.md](acp.md)).
 
 | Command | What it does | Agent |
 |---------|--------------|-------|
-| `/ui [name]` | List the looks, or switch to one: `wizard`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, `rune` ([usage.md](usage.md#the-interface)) | no |
+| `/ui [name]` | List the looks, or switch to one: `rune`, `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude` ([usage.md](usage.md#the-interface)) | no |
 | `/view [compact\|full]` | Keep a turn's latest commands and edits and fold its other tool calls into one line, or show them all; no argument flips it ([usage.md](usage.md#compact-view)) | no |
 | `/diff` | Toggle the git diff sidebar | yes |
 | `/todos` | Toggle the todo list above the composer | yes |
