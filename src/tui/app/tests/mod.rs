@@ -2814,6 +2814,84 @@ fn a_message_typed_during_a_turn_goes_to_the_turn_and_is_marked_read() {
     );
 }
 
+/// A turn waiting on a foreground command: Ctrl-B moves it to the background, and Ctrl-Enter
+/// (or Ctrl-X Ctrl-S) sends the draft to the turn and moves it too. With nothing running Ctrl-B
+/// still opens the task list, and Ctrl-Enter only steers.
+#[test]
+fn ctrl_b_and_ctrl_enter_move_a_waiting_command_to_the_background() {
+    let ctrl = KeyModifiers::CONTROL;
+    let mut app = app();
+    app.status.busy = true;
+    let inbox = Arc::new(crate::tools::subagent_tasks::Inbox::default());
+    app.steer = Some(Arc::clone(&inbox));
+
+    assert!(press_ctrl(&mut app, 'b').is_none());
+    assert!(app.overlay_active(), "nothing to background: the task list");
+    press(&mut app, KeyCode::Esc);
+
+    type_str(&mut app, "use the cache");
+    assert!(press_mod(&mut app, KeyCode::Enter, ctrl).is_none());
+    assert_eq!(
+        inbox.take_user(),
+        ["use the cache"],
+        "sent without a command too"
+    );
+
+    let (gate, _host) = crate::agent::ConsoleGate::open();
+    app.handle_agent_event(AgentEvent::ConsoleOpened {
+        command: "make".to_string(),
+        gate,
+    });
+    assert!(matches!(
+        press_ctrl(&mut app, 'b'),
+        Some(AppAction::Background)
+    ));
+    type_str(&mut app, "stop waiting");
+    assert!(matches!(
+        press_mod(&mut app, KeyCode::Enter, ctrl),
+        Some(AppAction::Background)
+    ));
+    assert_eq!(inbox.take_user(), ["stop waiting"]);
+
+    // the chord for terminals that cannot send Ctrl-Enter
+    type_str(&mut app, "again");
+    assert!(press_ctrl(&mut app, 'x').is_none());
+    assert!(matches!(
+        press_ctrl(&mut app, 's'),
+        Some(AppAction::Background)
+    ));
+    assert_eq!(inbox.take_user(), ["again"]);
+    press_ctrl(&mut app, 'x');
+    assert!(matches!(
+        press_ctrl(&mut app, 'b'),
+        Some(AppAction::Background)
+    ));
+    // a key between them breaks the chord
+    press_ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Char('a'));
+    assert!(press_ctrl(&mut app, 's').is_none());
+}
+
+/// A command that rebuilds the agent waits for the turn to end and says so; a view runs at once.
+#[test]
+fn a_model_command_mid_turn_waits_for_the_end_and_a_view_runs_now() {
+    let mut app = app();
+    app.status.busy = true;
+    type_str(&mut app, "/effort high");
+    assert!(press(&mut app, KeyCode::Enter).is_none());
+    assert_eq!(app.pending_agent_commands, ["/effort high"]);
+    assert!(matches!(
+        app.transcript.last(),
+        Some(TranscriptItem::Notice(n)) if n == "/effort runs when this turn ends"
+    ));
+    type_str(&mut app, "/usage");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Some(AppAction::Command(_))
+    ));
+    assert_eq!(app.pending_agent_commands.len(), 1);
+}
+
 #[test]
 fn busy_submit_queues_the_message() {
     let mut app = app();

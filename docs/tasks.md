@@ -25,6 +25,14 @@ Two overrides, and the agent picks by what it knows:
 
 Everything else that shells out (the git tools, `search_files`, scripted tools) still gets killed at its budget. Those run short commands whose result is the entire point of the call, and there is nobody to hand a task id to.
 
+## Ctrl+B
+
+The user can hand over sooner. While a turn waits on a foreground `execute`, **Ctrl+B** moves it to the background at once, the same handover: the call returns what the command had printed so far, says the user moved it, and the turn goes on. A line under a command that has run for two seconds shows the key, `(ctrl+b to run in background)`.
+
+Inside tmux the first Ctrl+B is tmux's own prefix, so there the line reads `ctrl+b ctrl+b` and the key is pressed twice. **Ctrl+X Ctrl+B** does the same where that is awkward. Ctrl+B with no command running does nothing in the looks, and opens the task list in Wizard's own screen. Subagents the turn waits on are not moved yet.
+
+**Ctrl+Enter** sends what is typed to the running turn now. The agent reads it at the top of its next step, and a foreground command it is waiting on moves to the background so that step comes at once. A terminal that cannot tell Ctrl+Enter from Enter is served by **Ctrl+X Ctrl+S**, which is also the key the hint under a queued message names. Both are Claude Code's keys. In `piw` Ctrl+X copies the last message, as in Pi, so only Ctrl+Enter is there.
+
 ## Asking for it up front
 
 The `execute` tool takes an optional `run_in_background` flag:

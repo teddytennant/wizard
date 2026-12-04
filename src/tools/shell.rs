@@ -130,6 +130,8 @@ pub(crate) struct Detached {
     pub id: u32,
     /// Seconds of foreground time it had before the handover.
     pub after: u64,
+    /// The user asked for it (Ctrl+B), rather than the budget running out.
+    pub by_user: bool,
 }
 
 /// Bytes of one output stream kept while the command runs: the first
@@ -439,6 +441,9 @@ async fn run_capturing(
     let stderr = Pipe::new(child.stderr.take());
 
     let started = Instant::now();
+    // Only a command that may become a task hears the user's Ctrl+B.
+    let backgroundable = cancel.filter(|_| matches!(on_timeout, OnTimeout::Detach { .. }));
+    let mut by_user = false;
     // `biased` so a handle that is already raised wins against a child that
     // has already exited: an interrupted caller wants the interruption
     // reported, not a race decided by scheduling order.
@@ -455,6 +460,10 @@ async fn run_capturing(
                 tool: tool.to_string(),
                 source: anyhow::anyhow!("interrupted before it finished; it may have run partly"),
             });
+        }
+        () = crate::agent::background_requested(backgroundable) => {
+            by_user = true;
+            None
         }
         waited = tokio::time::timeout(timeout, child.wait()) => match waited {
             Ok(Ok(status)) => Some(status.code()),
@@ -498,6 +507,7 @@ async fn run_capturing(
                 detached: Some(Detached {
                     id,
                     after: started.elapsed().as_secs(),
+                    by_user,
                 }),
             })
         }
@@ -560,6 +570,8 @@ enum Wake {
     Exit(std::process::ExitStatus),
     /// The turn was cancelled (Ctrl-C).
     Cancelled,
+    /// The user asked to move the command to the background (Ctrl+B).
+    Background,
     /// The surface sent something, or went away (`None`).
     Input(Option<ConsoleInput>),
     /// The child wrote something, or both its streams closed (`None`).
@@ -688,6 +700,8 @@ pub(crate) async fn run_command_interactive(
     // is a decision the code after the loop makes.
     let mut over_budget = false;
     let started = Instant::now();
+    let backgroundable = cancel.filter(|_| matches!(on_timeout, OnTimeout::Detach { .. }));
+    let mut by_user = false;
 
     loop {
         let wake_in = running_since.map(|since| {
@@ -702,6 +716,7 @@ pub(crate) async fn run_command_interactive(
         let wake = tokio::select! {
             biased;
             () = crate::agent::cancelled(cancel) => Wake::Cancelled,
+            () = crate::agent::background_requested(backgroundable) => Wake::Background,
             status = child.wait() => match status {
                 Ok(status) => Wake::Exit(status),
                 Err(err) => {
@@ -723,6 +738,10 @@ pub(crate) async fn run_command_interactive(
                 break;
             }
             Wake::Cancelled => break,
+            Wake::Background => {
+                (over_budget, by_user) = (true, true);
+                break;
+            }
             // The surface dropped its writer (Esc, or the TUI went away):
             // nobody is attending this command any more, so it goes back on the
             // wall clock, including right now, if the clock was stopped
@@ -861,6 +880,7 @@ pub(crate) async fn run_command_interactive(
             detached: Some(Detached {
                 id,
                 after: started.elapsed().as_secs(),
+                by_user,
             }),
         });
     }
@@ -933,8 +953,13 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
         if !content.is_empty() {
             content.push('\n');
         }
+        let why = if detached.by_user {
+            "the user moved it to the background (ctrl+b)"
+        } else {
+            "still running"
+        };
         content.push_str(&format!(
-            "[still running after {}s; moved to background task #{}. Output above is \
+            "[{why} after {}s; moved to background task #{}. Output above is \
              what it had produced by then, and you will be notified when it exits. \
              task_output({}, wait=true) blocks until it lands; task_output({}) \
              reads the tail now; task_kill({}) stops it.]",
@@ -2361,6 +2386,80 @@ mod tests {
         assert!(gone(child).await, "the forked sleep outlived the interrupt");
     }
 
+    /// Ctrl+B: the running command becomes a task, the call returns at once, and the command
+    /// keeps running. A request made while nothing waits does not reach the next command.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ctrl_b_moves_a_running_command_to_a_task_and_a_stray_one_is_dropped() {
+        let tmp = TempDir::new();
+        let cancel = crate::agent::CancelHandle::default();
+        let ctx = ToolContext {
+            cancel: Some(cancel.clone()),
+            ..tmp.ctx()
+        };
+        cancel.background();
+        let quick = ExecuteTool
+            .execute(json!({ "command": "echo quick" }), &ctx)
+            .await
+            .unwrap();
+        assert!(quick.content.contains("quick"), "{}", quick.content);
+        assert!(!quick.content.contains("background task"));
+
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.background();
+        };
+        let started = Instant::now();
+        let (out, ()) = tokio::join!(
+            ExecuteTool.execute(
+                json!({ "command": "echo started; sleep 30", "timeout_secs": 300 }),
+                &ctx
+            ),
+            press
+        );
+        let out = out.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(out.content.contains("started"), "{}", out.content);
+        assert!(
+            out.content.contains("moved it to the background (ctrl+b)")
+                && out.content.contains("background task #1"),
+            "{}",
+            out.content
+        );
+        assert!(
+            ctx.tasks.status(1).is_some_and(|s| !s.is_finished()),
+            "the command keeps running"
+        );
+        ctx.tasks.kill(1);
+    }
+
+    /// A command whose budget is a kill (the git tools, scripted tools) is not the user's to move.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ctrl_b_leaves_a_kill_on_timeout_command_alone() {
+        let cancel = crate::agent::CancelHandle::default();
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.background();
+        };
+        let mut command = Command::new("sleep");
+        command.arg("1");
+        let (result, ()) = tokio::join!(
+            run_command_with(
+                "t",
+                command,
+                Duration::from_millis(600),
+                OnTimeout::Kill,
+                Some(&cancel)
+            ),
+            press
+        );
+        let result = result.unwrap();
+        assert!(result.detached.is_none(), "{result:?}");
+        assert!(result.timed_out.is_some(), "{result:?}");
+    }
+
     /// **The case that has to be allowed.** A service started the way the
     /// tool description says, `nohup <cmd> > log 2>&1 &`, belongs to nobody
     /// once its command has returned: not to the guard, not to a later
@@ -2429,7 +2528,11 @@ mod tests {
             stderr: String::new(),
             code: None,
             timed_out: None,
-            detached: Some(Detached { id: 1, after: 30 }),
+            detached: Some(Detached {
+                id: 1,
+                after: 30,
+                by_user: false,
+            }),
         });
         for text in [ExecuteTool.description(), moved.content.as_str()] {
             assert!(!text.contains("killed after"), "{text}");

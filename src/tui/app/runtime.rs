@@ -1157,6 +1157,11 @@ impl Session {
                     }
                 }
             }
+            AppAction::Background => {
+                if let Some(cancel) = &self.agent_cancel {
+                    cancel.background();
+                }
+            }
             AppAction::CopySelection => copy_app_selection(terminal, &mut self.app),
             AppAction::SelectWord { x, y } => pick_then_copy(terminal, &mut self.app, |buf, _| {
                 crate::tui::ui::word_selection(buf, x, y)

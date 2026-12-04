@@ -199,6 +199,10 @@ same `session/prompt`. A steer sent while no turn runs, or after a cancel, is
 dropped, so a client that got no `user_message_chunk` for it sends it again as
 a prompt.
 
+A `_wizard/background` notification, `{"sessionId": "…"}`, is the user's Ctrl+B: every
+foreground `execute` the turn is waiting on becomes a background task (see
+[tasks](tasks.md#ctrlb)) and the turn goes on. With no command running it is ignored.
+
 A `session/prompt` no longer waits for background subagents: it is answered
 when the main agent's turn ends.
 

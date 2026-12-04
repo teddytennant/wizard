@@ -741,6 +741,8 @@ impl std::fmt::Debug for CancelHandle {
 struct CancelState {
     flag: std::sync::atomic::AtomicBool,
     notify: tokio::sync::Notify,
+    /// Raised by [`CancelHandle::background`]; only commands waiting right now hear it.
+    background: tokio::sync::Notify,
 }
 
 impl CancelHandle {
@@ -771,6 +773,12 @@ impl CancelHandle {
         }
     }
 
+    /// Ask every foreground command the turn is waiting on to move to the background and let the
+    /// turn go on. A request with nothing waiting is dropped, so it cannot background the next one.
+    pub fn background(&self) {
+        self.0.background.notify_waiters();
+    }
+
     /// Arm for a new turn (a stale request must not cancel it).
     fn clear(&self) {
         self.0
@@ -788,6 +796,14 @@ impl CancelHandle {
 pub(crate) async fn cancelled(handle: Option<&CancelHandle>) {
     match handle {
         Some(handle) => handle.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Resolves when the user asks to background what is running, and never when there is no handle.
+pub(crate) async fn background_requested(handle: Option<&CancelHandle>) {
+    match handle {
+        Some(handle) => handle.0.background.notified().await,
         None => std::future::pending::<()>().await,
     }
 }

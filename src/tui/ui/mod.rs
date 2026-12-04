@@ -928,6 +928,28 @@ fn tool_card_lines(
     tick: u64,
     width: usize,
 ) -> Vec<Line<'static>> {
+    let mut lines = card_lines(tool, collapsed, tick, width);
+    // Claude Code's hint, once a foreground command has run long enough to want it.
+    let waiting = matches!(tool.name.as_str(), "execute" | "bash" | "shell")
+        && tool.output.is_none()
+        && tool.args.get("run_in_background").and_then(|v| v.as_bool()) != Some(true)
+        && tool
+            .timing
+            .elapsed()
+            .is_some_and(|took| took >= std::time::Duration::from_secs(2));
+    if waiting {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  ({} to run in background)",
+                crate::tui::mux::rewrite("ctrl+b")
+            ),
+            dim(),
+        )));
+    }
+    lines
+}
+
+fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<Line<'static>> {
     const MAX_OUTPUT_LINES: usize = 200;
     // What a folded command or edit still shows: where its output starts, the
     // top of its diff. Any other folded card is its header alone.

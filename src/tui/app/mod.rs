@@ -293,6 +293,9 @@ pub struct App {
     pub sessions: Vec<SessionRecord>,
     /// Armed by a first Ctrl-C; a second one exits. Disarmed by any other key.
     pub ctrl_c_armed: bool,
+    /// Ctrl-X was pressed and its second key (Ctrl-S, Ctrl-B) has not come: the chords for
+    /// terminals that cannot send Ctrl-Enter, and for tmux where Ctrl-B is the prefix.
+    ctrl_x_armed: bool,
     /// Selected row in the dashboard list.
     pub dashboard_selected: usize,
     /// Dispatch input at the bottom of the dashboard (the prompt for a new
@@ -694,6 +697,7 @@ impl App {
             session_started_unix: 0,
             sessions: Vec::new(),
             ctrl_c_armed: false,
+            ctrl_x_armed: false,
             dashboard_selected: 0,
             dashboard_input: String::new(),
             peek_lines: Vec::new(),
@@ -2938,10 +2942,28 @@ impl App {
     /// The Ctrl chords that work whatever has focus. [`None`] when `key` is not
     /// one of them.
     fn chord_key(&mut self, key: KeyEvent) -> Option<Option<AppAction>> {
+        let after_ctrl_x = std::mem::take(&mut self.ctrl_x_armed);
         if !key.modifiers.contains(KeyModifiers::CONTROL) {
             return None;
         }
+        if after_ctrl_x {
+            match key.code {
+                KeyCode::Char('s') => return Some(self.send_now()),
+                KeyCode::Char('b') if self.foreground_command() => return Some(self.background()),
+                _ => {}
+            }
+        }
         match key.code {
+            // Ctrl-Enter sends now; Ctrl-X Ctrl-S is the same where the terminal cannot tell it
+            // from Enter.
+            KeyCode::Enter if self.status.busy => return Some(self.send_now()),
+            KeyCode::Char('x')
+                if self.status.busy && !self.show_dashboard && !self.overlay_active() =>
+            {
+                self.ctrl_x_armed = true;
+                return Some(None);
+            }
+            KeyCode::Char('b') if self.foreground_command() => return Some(self.background()),
             KeyCode::Char('c') => {
                 // Once interrupts a running turn; pressed again (while
                 // armed) it exits. Idle: first press arms, second exits.
@@ -3041,6 +3063,28 @@ impl App {
         }
 
         None
+    }
+
+    /// Whether the running turn is waiting on a foreground shell command.
+    fn foreground_command(&self) -> bool {
+        self.status.busy && (self.console.is_some() || self.console_pending.is_some())
+    }
+
+    /// Ctrl-B: the command the turn is waiting on becomes a background task.
+    fn background(&mut self) -> Option<AppAction> {
+        self.notice("moving the running command to the background");
+        Some(AppAction::Background)
+    }
+
+    /// Ctrl-Enter: what is typed goes to the running turn now, and a command it waits on moves to
+    /// the background so the next step comes at once.
+    fn send_now(&mut self) -> Option<AppAction> {
+        let sent = if self.input.is_empty() {
+            None
+        } else {
+            self.submit()
+        };
+        sent.or_else(|| self.foreground_command().then(|| AppAction::Background))
     }
 
     /// The dashboard is modal: ↑/↓ move the selection, typing fills the
@@ -4011,6 +4055,16 @@ impl App {
                 self.welcome_dismissed = true;
                 self.push_history(&input);
                 self.clear_input();
+                // What rebuilds the agent cannot happen under a running turn: it runs when the
+                // turn ends, and the screen says so.
+                if self.status.busy
+                    && crate::commands::during_turn(command.name())
+                        == crate::commands::DuringTurn::AtEnd
+                {
+                    self.notice(format!("/{} runs when this turn ends", command.name()));
+                    self.pending_agent_commands.push(input);
+                    return None;
+                }
                 Some(AppAction::Command(command))
             }
             Some(Err(message)) => {
@@ -4157,7 +4211,11 @@ impl App {
             self.push_history(&input);
             self.clear_input();
             self.record_prompt(input);
-            self.notice("queued: the agent reads it at its next step");
+            self.notice(if self.foreground_command() {
+                "queued: the agent reads it at its next step; ctrl+enter moves the running command to the background now"
+            } else {
+                "queued: the agent reads it at its next step"
+            });
             return None;
         }
         if self.status.busy {
@@ -5016,6 +5074,8 @@ pub enum AppAction {
     /// Interrupt the running turn (Ctrl-C): ask it to stop cooperatively, and
     /// abort its task if it does not (see [`INTERRUPT_GRACE`]).
     Interrupt,
+    /// Ctrl-B: move the foreground command the turn waits on to a background task.
+    Background,
     /// Shift+Tab: genie → ask → plan → omakase → genie. Applied by the main loop,
     /// which owns the agent the flags have to be mirrored onto.
     CycleMode,

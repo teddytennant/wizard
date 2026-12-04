@@ -1024,6 +1024,146 @@ macro_rules! compat_row {
     };
 }
 
+/// What typing a command while a turn runs does, for every surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuringTurn {
+    /// Touches neither the conversation nor the running model call: a view, a panel, a setting
+    /// of the screen. Runs at once.
+    Now,
+    /// Changes what the agent is built from (model, effort, mode, provider, plugins). It takes
+    /// effect at the next request, and is run when the turn ends, with a notice saying so.
+    AtEnd,
+    /// Changes the conversation or the turn itself, or is a prompt to the model: waits like a
+    /// message, or says why it cannot.
+    Wait,
+}
+
+/// [`DuringTurn`] of every command in [`COMMANDS`], and nothing else. One place for every surface.
+#[rustfmt::skip]
+const DURING_TURN: &[(&str, DuringTurn)] = &{
+    use DuringTurn::{AtEnd, Now, Wait};
+    [
+        ("model", AtEnd),
+        ("mode", AtEnd),
+        ("genie", AtEnd),
+        ("sovereign", AtEnd),
+        ("chat", AtEnd),
+        ("effort", AtEnd),
+        ("plan", AtEnd),
+        ("omakase", AtEnd),
+        ("rewind", Wait),
+        ("resume", Wait),
+        ("resume-claude", Wait),
+        ("compact", Wait),
+        ("btw", Now),
+        ("fork", Wait),
+        ("agents", Now),
+        ("evolve", Wait),
+        ("publish", Wait),
+        ("provider", AtEnd),
+        ("fusion", AtEnd),
+        ("ultra", AtEnd),
+        ("server", Now),
+        ("login", AtEnd),
+        ("diff", Now),
+        ("todos", Now),
+        ("dashboard", Now),
+        ("cost", Now),
+        ("usage", Now),
+        ("computer", Wait),
+        ("memory", Now),
+        ("turing", Wait),
+        ("status", Now),
+        ("bashes", Now),
+        ("goal", Wait),
+        ("plugins", AtEnd),
+        ("permissions", AtEnd),
+        ("hooks", Now),
+        ("context", Now),
+        ("mcp", AtEnd),
+        ("output-style", AtEnd),
+        ("release-notes", Now),
+        ("skills", Now),
+        ("feedback", Now),
+        ("schedule", Now),
+        ("terminal-setup", Now),
+        ("ide", Now),
+        ("loop", Wait),
+        ("branch", Wait),
+        ("rename", Now),
+        ("cd", Wait),
+        ("background", Now),
+        ("stop", Now),
+        ("statusline", Now),
+        ("autocompact", AtEnd),
+        ("fast", AtEnd),
+        ("advisor", AtEnd),
+        ("color", Now),
+        ("voice", Now),
+        ("usage-credits", Now),
+        ("passes", Now),
+        ("upgrade", Now),
+        ("rate-limit-options", Now),
+        ("privacy-settings", Now),
+        ("heapdump", Now),
+        ("insights", Wait),
+        ("restart", Wait),
+        ("setup-bedrock", AtEnd),
+        ("setup-vertex", AtEnd),
+        ("autofix-pr", Wait),
+        ("chrome", Now),
+        ("design", Wait),
+        ("design-sync", Wait),
+        ("design-login", Now),
+        ("design-consent", Now),
+        ("design-revoke", Now),
+        ("install-github-app", Now),
+        ("install-slack-app", Now),
+        ("mobile", Now),
+        ("powerup", Now),
+        ("radio", Now),
+        ("remote-env", Now),
+        ("sandbox", AtEnd),
+        ("stickers", Now),
+        ("teleport", Wait),
+        ("artifacts", Now),
+        ("remote-control", Now),
+        ("desktop", Now),
+        ("tui", Now),
+        ("web-setup", Now),
+        ("workflows", Now),
+        ("claude-api", Wait),
+        ("dataviz", Wait),
+        ("plugin-authoring", Wait),
+        ("auto-mode-setup", AtEnd),
+        ("keybindings", Now),
+        ("logout", AtEnd),
+        ("import", Wait),
+        ("export", Now),
+        ("copy", Now),
+        ("plugin", AtEnd),
+        ("settings", Now),
+        ("vim", Now),
+        ("ui", Now),
+        ("view", Now),
+        ("doctor", Now),
+        ("reload", Wait),
+        ("clear", Wait),
+        ("help", Now),
+        ("quit", Now),
+        ("exit", Now),
+    ]
+};
+
+/// What `/name` does while a turn runs. A command not in the table (a plugin's, a user's) is a
+/// prompt to the model, so it waits.
+pub fn during_turn(name: &str) -> DuringTurn {
+    DURING_TURN
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map_or(DuringTurn::Wait, |(_, when)| *when)
+}
+
 /// All slash commands, in display order.
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -2490,6 +2630,30 @@ pub fn preprocess(input: &str, commands: &[CustomCommand], project_root: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command added to [`COMMANDS`] has to be classified: which of the three it is decides
+    /// whether typing it mid-turn is refused, run now or run at the end.
+    #[test]
+    fn every_command_is_classified_once_and_nothing_else_is() {
+        for spec in COMMANDS {
+            let rows = DURING_TURN.iter().filter(|(n, _)| *n == spec.name).count();
+            assert_eq!(
+                rows, 1,
+                "/{} is in the during-turn table {rows} times",
+                spec.name
+            );
+        }
+        for (name, _) in DURING_TURN {
+            assert!(
+                COMMANDS.iter().any(|c| c.name == *name),
+                "/{name} is not a command"
+            );
+        }
+        assert_eq!(during_turn("usage"), DuringTurn::Now);
+        assert_eq!(during_turn("model"), DuringTurn::AtEnd);
+        assert_eq!(during_turn("clear"), DuringTurn::Wait);
+        assert_eq!(during_turn("a-user-command"), DuringTurn::Wait);
+    }
 
     fn write(dir: &Path, name: &str, content: &str) {
         std::fs::create_dir_all(dir).unwrap();
