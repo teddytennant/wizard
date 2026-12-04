@@ -61,6 +61,13 @@ async fn pre(engine: &HookEngine, tool: &str, args: Value) -> Before {
         .await
 }
 
+fn stopped(before: &Before) -> &str {
+    match before {
+        Before::Stopped(message) => message,
+        other => panic!("expected the turn to stop, got {other:?}"),
+    }
+}
+
 fn blocked(before: &Before) -> &str {
     match before {
         Before::Blocked(message) => message,
@@ -964,11 +971,26 @@ async fn the_claude_alias_is_asked_about_too() {
     .await;
     assert!(request.is_some(), "Bash must reach the surface");
     assert!(
-        blocked(&before).starts_with("The user doesn't want to proceed"),
+        stopped(&before).starts_with("The user doesn't want to proceed"),
         "{before:?} {request:?}"
     );
 }
 
+/// A no with nothing typed ends the turn: the refusal tells the model to
+/// stop and wait, and calling it again would not be waiting.
+#[tokio::test]
+async fn a_bare_no_stops_the_turn() {
+    let engine = engine(vec![]);
+    engine.set_policy(named_default(&std::env::temp_dir()));
+    let (before, _) = asked(
+        &engine,
+        "execute",
+        json!({"command": "touch x"}),
+        PermissionAnswer::Deny { feedback: None },
+    )
+    .await;
+    assert!(stopped(&before).ends_with("wait for the user to tell you how to proceed."));
+}
 #[tokio::test]
 async fn a_no_with_words_hands_the_words_to_the_model() {
     let engine = engine(vec![]);
@@ -1150,7 +1172,7 @@ async fn cancelling_the_turn_lets_go_of_an_open_prompt() {
         )
         .await;
     assert!(
-        blocked(&before).starts_with("The user doesn't want to proceed"),
+        stopped(&before).starts_with("The user doesn't want to proceed"),
         "{before:?}"
     );
 }

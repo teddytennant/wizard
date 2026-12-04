@@ -4,7 +4,9 @@
 //! ([`AgentEvent::PermissionRequest`](crate::agent::AgentEvent)); this holds
 //! the question, takes the keys, and draws the box at the bottom of the screen
 //! with three answers: yes, yes and don't ask again, no (and say what to do
-//! differently). An edit shows the change as a numbered diff against the file.
+//! differently). A no with nothing typed ends the turn; with a note, the model
+//! reads it and carries on. An edit shows the change as a numbered diff
+//! against the file.
 //!
 //! The prompt guards file and command access, so a key that was on its way to
 //! the composer must not answer it. Keys are ignored until the prompt has been
@@ -346,7 +348,7 @@ pub fn draw(frame: &mut Frame, prompt: &PermissionPrompt) {
         )));
         if at == deny && picked {
             let note = if prompt.feedback.is_empty() {
-                Span::styled("type why, or just press enter", dim().italic())
+                Span::styled("type what to do instead, or enter to stop", dim().italic())
             } else {
                 Span::raw(prompt.feedback.clone())
             };
@@ -399,10 +401,10 @@ pub fn draw(frame: &mut Frame, prompt: &PermissionPrompt) {
         return;
     }
     frame.render_widget(Clear, rect);
-    let hint = if prompt.selected == deny {
-        " enter send · esc no "
-    } else {
-        " enter confirm · esc no "
+    let hint = match (prompt.selected == deny, prompt.feedback.trim().is_empty()) {
+        (true, true) => " enter stop the turn · esc no ",
+        (true, false) => " enter send · esc no ",
+        (false, _) => " enter confirm · esc no ",
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

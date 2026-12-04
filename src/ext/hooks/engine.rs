@@ -167,6 +167,9 @@ pub enum Before {
     },
     /// Refuse the call; the string is the tool error the model reads.
     Blocked(String),
+    /// Refuse the call and end the turn: the person said no and nothing
+    /// else, so the next word is theirs.
+    Stopped(String),
 }
 
 /// Runs the configured hooks for lifecycle events. Built once per agent and
@@ -578,7 +581,10 @@ impl HookEngine {
                                 let text =
                                     crate::agent::permissions::rejection(feedback.as_deref());
                                 self.denied(tool, &args, &text, mode, events).await;
-                                Before::Blocked(text)
+                                match feedback {
+                                    Some(_) => Before::Blocked(text),
+                                    None => Before::Stopped(text),
+                                }
                             }
                             PermissionAnswer::Unavailable => {
                                 let text = if policy.claude_defaults {
