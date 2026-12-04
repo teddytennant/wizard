@@ -31,3 +31,10 @@ pub fn close_idle_children() {
     #[cfg(feature = "provider-cursor")]
     cursor::close_idle();
 }
+
+/// A run with no person between its turns: subprocess providers may cache
+/// for minutes instead of hours (see `claude_code::prefer_short_cache`).
+pub fn unattended() {
+    #[cfg(feature = "provider-claude-code")]
+    claude_code::prefer_short_cache();
+}

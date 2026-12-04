@@ -1460,6 +1460,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     {
         return stream_input::run(config, cli).await;
     }
+    crate::llm::providers::unattended();
 
     // Goal resolution: an explicit `-p` wins; otherwise resume the standing
     // mission (this is the path taken after a self-evolve re-exec, which

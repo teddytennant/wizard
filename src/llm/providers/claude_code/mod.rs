@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -491,8 +492,63 @@ fn offered(models: &Value) -> Option<Vec<String>> {
 /// The Bedrock, Vertex and Foundry variables the shell exported pass through
 /// untouched, and the ones `/setup-bedrock` and `/setup-vertex` saved to
 /// `~/.wizard/settings.json` are added (see [`crate::claude::cloudroute`]).
+/// Message caching for runs with no person between turns (`wizard -p`).
+///
+/// On a subscription Claude Code writes every cache entry for an hour, which
+/// costs twice the base input price, so the cache outlives a person's pause
+/// between turns. A headless run has no such pause: its requests are seconds
+/// apart. Claude Code's `CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL=5m` keeps the
+/// system prompt and tools on the hour and writes the conversation at the
+/// 5-minute price, 1.25 times the base, which took about a fifth off a
+/// coding run. The one way it loses is a step that waits past five minutes
+/// for a tool, so [`crate::llm::warm`] caps tool waits while it is on.
+static SHORT_CACHE: AtomicBool = AtomicBool::new(false);
+
+/// Every tool wait stays under this while the conversation is on the
+/// 5-minute cache: five minutes, less the longest a reply takes to write.
+const KEEP_WARM: std::time::Duration = std::time::Duration::from_secs(200);
+
+/// Put children started from now on on the 5-minute message cache, unless
+/// the user chose a cache lifetime for Claude Code themselves.
+pub fn prefer_short_cache() {
+    SHORT_CACHE.store(true, Ordering::Relaxed);
+}
+
+/// What the child's message cache should be told, if anything, and whether
+/// it ends up on five minutes either way.
+fn message_cache(
+    preferred: bool,
+    get: impl Fn(&str) -> Option<String>,
+) -> (Option<&'static str>, bool) {
+    let set = |name: &str| get(name).is_some_and(|value| !value.trim().is_empty());
+    let five = |name: &str| get(name).is_some_and(|value| value.trim() == "5m");
+    let chosen = [
+        "CLAUDE_CODE_PROMPT_CACHE_TTL",
+        "CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL",
+    ]
+    .into_iter()
+    .any(set)
+        || set("FORCE_PROMPT_CACHING_5M");
+    if chosen {
+        let short = set("FORCE_PROMPT_CACHING_5M")
+            || five("CLAUDE_CODE_PROMPT_CACHE_TTL")
+            || five("CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL");
+        return (None, short);
+    }
+    (preferred.then_some("5m"), preferred)
+}
+
 fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio::process::Command {
     crate::claude::cloudroute::apply(command);
+    let (ttl, short) = message_cache(SHORT_CACHE.load(Ordering::Relaxed), |name| {
+        std::env::var(name).ok()
+    });
+    if let Some(ttl) = ttl {
+        command.env("CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL", ttl);
+    }
+    if short {
+        crate::llm::warm::hold(KEEP_WARM);
+    }
     if keyless {
         for var in KEY_VARS {
             command.env_remove(var);
@@ -912,6 +968,35 @@ mod tests {
         assert_eq!(
             sent["message"]["content"],
             json!([{"type": "text", "text": "hi"}])
+        );
+    }
+
+    /// An unattended run asks for the 5-minute message cache; a lifetime the
+    /// user picked for Claude Code is left alone, and caps tool waits only
+    /// when it is five minutes.
+    #[test]
+    fn the_short_message_cache_is_asked_for_only_when_nobody_chose() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        assert_eq!(message_cache(true, env(&[])), (Some("5m"), true));
+        assert_eq!(message_cache(false, env(&[])), (None, false));
+        assert_eq!(
+            message_cache(true, env(&[("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h")])),
+            (None, false)
+        );
+        assert_eq!(
+            message_cache(false, env(&[("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")])),
+            (None, true)
+        );
+        assert_eq!(
+            message_cache(false, env(&[("FORCE_PROMPT_CACHING_5M", "1")])),
+            (None, true)
         );
     }
 
