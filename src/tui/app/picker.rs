@@ -3,8 +3,8 @@
 use crate::commands::{CustomCommand, Listing};
 use crate::config::{Mode, StepBudget};
 
-/// One row in the suggestion popup: a [`Listing`] — built-in or plugin, the
-/// popup does not care which — or a custom command loaded from
+/// One row in the suggestion popup: a [`Listing`], built-in or plugin, the
+/// popup does not care which, or a custom command loaded from
 /// `~/.wizard/commands/` / `<project>/.wizard/commands/`.
 #[derive(Debug, Clone)]
 pub struct Suggestion {
@@ -105,8 +105,8 @@ pub enum PickerKind {
     FusionPanel,
     /// `/ultra config`: a multi-select over the lens catalog, with a final
     /// [`ULTRA_JUDGE_ROW`](super::prompts::ULTRA_JUDGE_ROW) row for the compare phase. Space toggles, Enter
-    /// saves `[ultra]`. The toggled lens rows *are* the candidate count — one
-    /// lens, one candidate — so this one picker sets both knobs the user cares
+    /// saves `[ultra]`. The toggled lens rows *are* the candidate count, one
+    /// lens, one candidate, so this one picker sets both knobs the user cares
     /// about.
     UltraLenses,
     /// `/plugins [terms]`: Pi gallery hits (item values are specs). Enter
@@ -283,12 +283,12 @@ pub struct StatusLine {
     pub mode: Mode,
     /// Current step within the running turn (0 when idle).
     pub step: u32,
-    /// The turn's step budget — unlimited unless `max_steps` is configured.
+    /// The turn's step budget, unlimited unless `max_steps` is configured.
     pub max_steps: StepBudget,
     /// True while a turn is streaming.
     pub busy: bool,
     /// Session prompt-token total (from [`AgentEvent::Usage`](crate::agent::AgentEvent::Usage)). Used by
-    /// `/cost` for lifetime session usage / estimated spend — *not* the
+    /// `/cost` for lifetime session usage / estimated spend, *not* the
     /// status-bar context meter.
     pub prompt_tokens: u64,
     /// Session completion-token total.
@@ -306,7 +306,7 @@ pub struct StatusLine {
 
 /// A mouse text selection over the rendered screen. Coordinates are absolute
 /// terminal cells. Because wizard captures the mouse (so the wheel scrolls the
-/// transcript), the terminal's own click-drag-to-select is pre-empted — so the
+/// transcript), the terminal's own click-drag-to-select is pre-empted, so the
 /// app draws the highlight itself ([`crate::tui::ui`]) and copies the covered cells
 /// to the clipboard on release, down every route that applies at once
 /// ([`crate::tui::app::term::copy_to_clipboard`]) rather than stopping at the first

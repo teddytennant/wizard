@@ -3,14 +3,14 @@
 //! Most of this file is `src/tools/git.rs`'s test module, moved and pointed at
 //! the Lua implementation. That is the point: the port is only worth anything
 //! if the tests that held the Rust tool to its behaviour still pass against
-//! the Lua one, so the assertions are the same assertions — the same porcelain
+//! the Lua one, so the assertions are the same assertions, the same porcelain
 //! flags, the same "(clean working tree)", the same "No changes.", the same
-//! diff budget — and only the thing under them changed.
+//! diff budget, and only the thing under them changed.
 //!
 //! Two shapes of test, because the tool has two halves. The behavioural half
 //! runs real git in a temp directory through the real host; the rendering half
-//! — a git that exits non-zero and says nothing, a git that outlives its
-//! budget — cannot be arranged that way and goes through [`ScriptedHost`].
+//! a git that exits non-zero and says nothing, a git that outlives its
+//! budget, cannot be arranged that way and goes through [`ScriptedHost`].
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -86,7 +86,7 @@ async fn the_git_plugin_ships_in_the_binary_and_needs_nothing_on_disk() {
 /// Written out as literals rather than compared against the deleted structs,
 /// because the deleted structs are deleted: this is the contract with the
 /// model, and it is a string in a request body. The empty-object schema is
-/// checked as an object specifically — Lua has one table type, so a
+/// checked as an object specifically, Lua has one table type, so a
 /// `properties = {}` written the obvious way serialises as `[]` and would tell
 /// the provider something else entirely.
 #[tokio::test]
@@ -231,7 +231,7 @@ async fn diff_distinguishes_unstaged_staged_and_paths() {
 
 /// A diff of a generated file used to be able to spend 30 KB of the window and
 /// then be re-sent on every following step. It gets a diff's budget, not the
-/// one an arbitrary command's stdout gets — which is the assertion that needed
+/// one an arbitrary command's stdout gets, which is the assertion that needed
 /// `wizard.limits` and `wizard.truncate`, since the only cap a Lua tool had
 /// was the blanket 30 KB the host applies on the way out.
 #[tokio::test]

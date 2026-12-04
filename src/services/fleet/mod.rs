@@ -1,4 +1,4 @@
-//! `wizard fleet` — parallel sovereign workers over git worktrees.
+//! `wizard fleet`, parallel sovereign workers over git worktrees.
 //!
 //! `fleet run -n <N> -p "<mission>"` runs one in-process planning turn that
 //! decomposes the mission into independent tasks, then spawns up to N
@@ -10,13 +10,13 @@
 //! the fleet branches back into the current branch.
 //!
 //! Project-local layout (rooted at the current directory):
-//! - `.wizard/fleet/fleet.toml` — mission, worker count, status, child pids
-//! - `.wizard/fleet/queue/<id>.json` — tasks not yet claimed
-//! - `.wizard/fleet/claimed/<id>.json` — tasks claimed by a worker slot
-//! - `.wizard/fleet/results/<id>.json` — one result per finished task
-//! - `.wizard/fleet/worktrees/<i>` — per-slot git worktree (removed at end)
-//! - `.wizard/fleet/logs/<id>.stdout|stderr` — raw child output
-//! - `.wizard/fleet/heartbeat` — unix timestamp, touched every tick
+//! - `.wizard/fleet/fleet.toml`, mission, worker count, status, child pids
+//! - `.wizard/fleet/queue/<id>.json`, tasks not yet claimed
+//! - `.wizard/fleet/claimed/<id>.json`, tasks claimed by a worker slot
+//! - `.wizard/fleet/results/<id>.json`, one result per finished task
+//! - `.wizard/fleet/worktrees/<i>`, per-slot git worktree (removed at end)
+//! - `.wizard/fleet/logs/<id>.stdout|stderr`, raw child output
+//! - `.wizard/fleet/heartbeat`, unix timestamp, touched every tick
 //! - `.wizard/fleet/stop` — sentinel written by `fleet stop`
 //!
 //! # As a plugin
@@ -155,7 +155,7 @@ pub struct FleetTask {
     pub files_hint: Vec<String>,
 }
 
-/// Contents of `fleet.toml` — the coordinator's persisted state.
+/// Contents of `fleet.toml`, the coordinator's persisted state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetState {
     /// The mission text handed to `fleet run -p`.
@@ -530,7 +530,7 @@ pub fn claim_next(queue: &Path, claimed: &Path) -> Result<Option<FleetTask>> {
                     .with_context(|| format!("parsing {}", to.display()))?;
                 return Ok(Some(task));
             }
-            // Another claimant renamed it first — try the next one.
+            // Another claimant renamed it first, try the next one.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 return Err(err).context(format!("claiming {}", from.display()));
@@ -564,7 +564,7 @@ pub enum SlotStatus {
     Running,
     /// Child has exited and awaits reaping.
     Exited,
-    /// Child running past `[fleet] max_minutes` — kill it.
+    /// Child running past `[fleet] max_minutes`, kill it.
     Overdue,
 }
 
@@ -758,7 +758,7 @@ impl FleetReporter {
         }
     }
 
-    /// Refresh each slot's spinner from its current worker — claimed task id
+    /// Refresh each slot's spinner from its current worker, claimed task id
     /// and elapsed seconds, or "idle".
     fn sync(&self, slots: &[Slot]) {
         let Some((_, bars)) = &self.bars else {
@@ -857,7 +857,7 @@ async fn supervise_loop(
                 None => SlotStatus::Idle,
                 Some(worker) => match worker.child.try_wait() {
                     Ok(Some(exit)) => {
-                        // `code()` is None on signal death — recorded as a
+                        // `code()` is None on signal death, recorded as a
                         // failure, exactly like the headless exit-code map.
                         worker.exit = exit.code();
                         SlotStatus::Exited
@@ -1122,7 +1122,7 @@ async fn create_branch(worktree: &Path, branch: &str) -> Result<()> {
 
 /// Create worker slot `index`: a worktree at `.wizard/fleet/worktrees/<i>`
 /// on branch `fleet/<i>-<slug>` (with a timestamp suffix when a previous
-/// run already took that name — old branches are never touched).
+/// run already took that name, old branches are never touched).
 async fn setup_slot(
     root: &Path,
     dirs: &FleetDirs,

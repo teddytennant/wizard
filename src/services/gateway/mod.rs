@@ -24,7 +24,7 @@
 //! to install itself as a background service: [`service`] turns
 //! `wizard gateway install` into a systemd user unit or a launchd agent via
 //! [`crate::platform::service`], and owns the one gateway-specific part of
-//! that — getting the bot token to a process that inherits no environment,
+//! that, getting the bot token to a process that inherits no environment,
 //! without writing it into a world-readable unit file.
 
 pub mod command;
@@ -147,7 +147,7 @@ pub trait Gateway: Send + Sync {
     /// Default is [`Gateway::send`], so a transport with no markup support
     /// needs nothing. The agent answers in markdown everywhere, and a chat that
     /// shows literal `**bold**` and unindented code fences makes the part of a
-    /// reply most worth reading — a command, a patch — the part that reads
+    /// reply most worth reading, a command, a patch, the part that reads
     /// worst.
     async fn send_rich(&self, chat_id: i64, text: &str) -> Result<()> {
         self.send(chat_id, text).await
@@ -166,7 +166,7 @@ pub trait Gateway: Send + Sync {
 /// One command offered to the platform's own command menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvertisedCommand {
-    /// Bare name, no leading slash — the platforms all add their own.
+    /// Bare name, no leading slash, the platforms all add their own.
     pub name: String,
     /// One line, shown beside the name in the client's menu.
     pub description: String,
@@ -183,8 +183,8 @@ const PING: &str = "ping";
 /// Controls the gateway runs itself, which are deliberately *not* rows of
 /// [`crate::commands::COMMANDS`].
 ///
-/// `/stop` interrupts the turn that is running. Everywhere else that is a key —
-/// Ctrl-C at the terminal, Esc in the window — and a chat has no keyboard, so
+/// `/stop` interrupts the turn that is running. Everywhere else that is a key,
+/// Ctrl-C at the terminal, Esc in the window, and a chat has no keyboard, so
 /// it has to be a message. It is not a table row because there is nothing for
 /// the other surfaces' columns to say: the shared dispatcher runs against an
 /// agent that is, by construction, not in a turn, so a `/stop` routed through
@@ -194,7 +194,7 @@ const PING: &str = "ping";
 /// gateway is doing. It is the only thing in this file that answers the
 /// question the whole module is written around: *is it still there?* A chat
 /// cannot tell a bot that is thinking hard from a bot whose process died, whose
-/// poll loop wedged, or whose allow-list refuses it — all four look like
+/// poll loop wedged, or whose allow-list refuses it, all four look like
 /// silence. So the probe deliberately jumps the backlog and is answered inside
 /// [`Pump::absorb`] rather than through the dispatcher: an answer that queued
 /// behind a running turn would prove nothing, because queueing behind a running
@@ -235,7 +235,7 @@ pub(crate) fn native_help() -> String {
 ///
 /// Derived from [`crate::commands::available`] rather than listed here, so the
 /// menu a chat sees cannot advertise something the gateway would refuse, and a
-/// command added to the table — or registered by a plugin — arrives in Telegram
+/// command added to the table, or registered by a plugin, arrives in Telegram
 /// without anybody remembering to add it twice. `Unavailable` rows are filtered out for the same reason: an
 /// autocomplete entry that answers "not available in this chat" is worse than
 /// no entry at all.
@@ -250,9 +250,9 @@ pub(crate) fn native_help() -> String {
 /// plugin.** The name check has been here since the menu was written; the
 /// description was only truncated at the top end, on the assumption that every
 /// row came from `COMMANDS`, where a table with a blank description would not
-/// have survived review. A plugin's row does not come from that table — it
+/// have survived review. A plugin's row does not come from that table, it
 /// comes from whatever a `ctx:command` handed the registry, including from a
-/// Lua file the operator installed — so an empty `description` is now a thing
+/// Lua file the operator installed, so an empty `description` is now a thing
 /// this list can contain, and one of them costs the *entire* menu rather than
 /// its own row. Dropping the row is the only degrade that keeps the other
 /// thirty working, and it matches what the name filter already did.
@@ -327,7 +327,7 @@ const QUEUED_REPLY: &str = "queued — still working on the previous message. \
 
 /// What the chat is told when a turn panicked. It says the gateway survived,
 /// because the only thing the reader can otherwise conclude from an answer that
-/// never comes is that the bot is dead — and acting on that (restarting the
+/// never comes is that the bot is dead, and acting on that (restarting the
 /// service, losing the conversation) would be the wrong move.
 const TURN_PANICKED: &str = "that turn hit a bug and stopped. The gateway is still \
      listening and the conversation is intact — send another message to carry on. The \
@@ -384,8 +384,8 @@ async fn authorize_inbound(gateway: &dyn Gateway, message: &Inbound, allowed: &[
 /// the loop into a spin.
 const MIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Split `text` into chunks of at most `max` UTF-16 code units — the unit
-/// Telegram counts — preferring to break on line boundaries. A single line
+/// Split `text` into chunks of at most `max` UTF-16 code units, the unit
+/// Telegram counts, preferring to break on line boundaries. A single line
 /// longer than `max` is hard-split. The concatenation of the chunks equals
 /// `text`; an empty input yields one empty chunk.
 pub fn split_message(text: &str, max: usize) -> Vec<String> {
@@ -398,7 +398,7 @@ pub fn split_message(text: &str, max: usize) -> Vec<String> {
     // plane: every emoji, and every other astral-plane character, is two units.
     // A 4,000-character chunk with more than 96 of them exceeds the 4,096-unit
     // cap the constant's own comment names, `sendMessage` rejects it, and the
-    // loop that sends the chunks used to `break` — so an ordinary
+    // loop that sends the chunks used to `break`, so an ordinary
     // emoji-decorated long answer arrived truncated with nothing in the chat to
     // say so. The existing test used `é`, which is one unit, and could not see
     // it.
@@ -472,7 +472,7 @@ fn gateway_project_root() -> Result<std::path::PathBuf> {
 /// `setup` deliberately does *not* go through [`service`]. It writes no unit
 /// and asks the supervisor nothing, so it has to keep working on the hosts
 /// where `service::dispatch` refuses outright (Termux, a Linux with no
-/// systemd). Getting a bot configured is exactly as useful there — you just
+/// systemd). Getting a bot configured is exactly as useful there, you just
 /// supervise it yourself.
 pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
     match cmd {
@@ -493,7 +493,7 @@ pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
 /// # The turn runs *beside* the poll, not instead of it
 ///
 /// The loop used to await a turn inline, so for as long as the agent was
-/// working nothing polled — and a message sent during a turn could not even be
+/// working nothing polled, and a message sent during a turn could not even be
 /// received, let alone acted on. That made `/stop` impossible to implement as a
 /// command, because the one moment it is worth typing is the one moment the
 /// gateway was deaf.
@@ -502,8 +502,8 @@ pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
 /// keeps polling: `poll` borrows the transport and the turn borrows the agent,
 /// which are disjoint, so neither has to be spawned onto a task and the agent
 /// never leaves this function. What arrives during a turn is queued
-/// ([`Pump::queue`]) rather than dropped or run beside it — there is one agent,
-/// so there is one turn at a time — except for `/stop`, which is the only thing
+/// ([`Pump::queue`]) rather than dropped or run beside it, there is one agent,
+/// so there is one turn at a time, except for `/stop`, which is the only thing
 /// with anything to say to a turn already in flight.
 async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Path) -> Result<()> {
     // The gateway is fully autonomous: there is no terminal, so run in
@@ -527,12 +527,12 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
     // The MCP servers are connected *here*, once, and kept: `/reload` has to
     // re-register against the manager this process already runs. Letting the
     // agent builder connect its own would leave the gateway with no handle on
-    // it, and a reload would start a second copy of every configured server —
+    // it, and a reload would start a second copy of every configured server,
     // each a real OS process that nothing later shuts down.
     let mut mcp = crate::agent::connect_mcp().await;
     let session = Session::create(&Config::sessions_dir()?).context("creating gateway session")?;
     // The session file has to exist before the agent is built, and the build
-    // can fail — an unreachable provider is the ordinary case. Without this the
+    // can fail, an unreachable provider is the ordinary case. Without this the
     // failed start left an empty session behind, and empty sessions are not
     // free: they are listed by `/resume` and by the window's sidebar forever,
     // so a bot that could not reach its provider three times leaves three rows
@@ -633,7 +633,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
             Disposition::Command(line) => {
                 println!("← [{chat_id}] {line}");
                 // A `/stop` only reaches here when it came round with nothing
-                // running — a stop aimed at a live turn is taken inside
+                // running, a stop aimed at a live turn is taken inside
                 // `Pump::run_turn` and never queued. It has no table row, so
                 // the shared dispatcher would call it an unknown command, which
                 // is worse than an answer and worse than silence.
@@ -692,13 +692,13 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
 /// Run `work`, turning a panic inside it into a value instead of into a dead
 /// gateway.
 ///
-/// The serve loop awaits a turn inline — it has to, because the agent is
-/// borrowed mutably and deliberately never leaves [`serve`] — so a panic
+/// The serve loop awaits a turn inline, it has to, because the agent is
+/// borrowed mutably and deliberately never leaves [`serve`], so a panic
 /// anywhere underneath it unwinds straight out of `serve`, out of `main`, and
 /// the process is gone. That is the worst possible shape of "it randomly
 /// stops": a bot that was answering a minute ago, no reply, nothing in the chat
 /// to say why, and under a supervisor a restart that starts a fresh session and
-/// loses the conversation. And it is not exotic — an index into a model-supplied
+/// loses the conversation. And it is not exotic, an index into a model-supplied
 /// list, an `expect` on a tool's output, a slice on a byte offset in text
 /// somebody pasted, any of them will do it.
 ///
@@ -748,7 +748,7 @@ where
 /// no future is registered for it is missed, and now that a turn runs *inside*
 /// the select the gap between two iterations is a whole turn's worth of message
 /// handling. Registering once, up front, in a task whose only job is this,
-/// means every select can simply watch a flag that stays raised — so Ctrl-C is
+/// means every select can simply watch a flag that stays raised, so Ctrl-C is
 /// observed during a turn rather than after it.
 ///
 /// [`CancelHandle`] is exactly that flag (raise once, wait on it from anywhere,
@@ -762,7 +762,7 @@ fn watch_for_interrupt() -> CancelHandle {
             Ok(()) => raise.cancel(),
             // Nothing to do but say so. Raising the flag here would quit a
             // gateway that was asked to do the opposite, and leaving it down
-            // costs only the polite shutdown — SIGTERM still ends the process.
+            // costs only the polite shutdown, SIGTERM still ends the process.
             Err(err) => eprintln!("could not listen for Ctrl-C ({err:#}); use SIGTERM to stop"),
         }
     });
@@ -785,8 +785,8 @@ struct Queued {
 /// to be heard *while* a turn is running.
 ///
 /// A struct and not another stretch of [`serve`] because `serve` cannot be
-/// driven by a test — it needs a provider, a session, a network and a Ctrl-C to
-/// stop — and everything interesting about `/stop` happens in here. Its methods
+/// driven by a test, it needs a provider, a session, a network and a Ctrl-C to
+/// stop, and everything interesting about `/stop` happens in here. Its methods
 /// take a turn as a plain future, so a test can hand them one that ends when
 /// the flag is raised and watch what the chat is told.
 struct Pump<'a> {
@@ -812,7 +812,7 @@ struct Pump<'a> {
 ///
 /// The gateway's normal log is *empty*: no messages means no lines, for days.
 /// That is indistinguishable from a wedged poll loop, a revoked token being
-/// retried forever, or a process that exited and left the unit inactive — and
+/// retried forever, or a process that exited and left the unit inactive, and
 /// the operator only finds out which when they eventually message the bot and
 /// get nothing back. Ten minutes is often enough that a gap in the journal is
 /// obvious, and rare enough that a month of it is a few thousand lines.
@@ -943,7 +943,7 @@ impl Pump<'_> {
     ///
     /// This is the whole point of the restructure: for as long as `turn` is in
     /// flight the loop is still listening, so a `/stop` can arrive and be acted
-    /// on. Every other message joins the queue — one agent, one turn — and is
+    /// on. Every other message joins the queue, one agent, one turn, and is
     /// told so, since the alternative is a chat that looks like it swallowed
     /// what was typed into it.
     ///
@@ -953,7 +953,7 @@ impl Pump<'_> {
     /// ordinary path with whatever it had produced, and
     /// [`Agent::run_turn_with_images`] re-arms the flag at the start of the next
     /// one. Nothing is aborted, nothing is rebuilt, and the conversation keeps
-    /// its history — exactly what the terminal's Ctrl-C does.
+    /// its history, exactly what the terminal's Ctrl-C does.
     async fn run_turn<F>(
         &mut self,
         gateway: &mut dyn Gateway,
@@ -1072,8 +1072,8 @@ impl Pump<'_> {
                 // `Retry-After`; a *successful* poll just looped straight back
                 // round. `getUpdates` is asked to hang for `LONG_POLL_SECS`, so
                 // an answer that arrives immediately and empty means something
-                // upstream is not honouring that — a captive portal, an
-                // intercepting proxy, Telegram during an incident — and the
+                // upstream is not honouring that, a captive portal, an
+                // intercepting proxy, Telegram during an incident, and the
                 // gateway becomes a hot loop hammering the API at full rate on
                 // a pinned core. That is how a bot earns a 429 and stops
                 // answering the person it is for.
@@ -1101,7 +1101,7 @@ impl Pump<'_> {
     ///
     /// `running` is the in-flight turn's cancel handle, or `None` when the agent
     /// is idle, and it decides the two things that differ. A `/stop` is only a
-    /// stop when there is something to stop — idle, it is queued like anything
+    /// stop when there is something to stop, idle, it is queued like anything
     /// else, so the answer comes in the order the messages did rather than
     /// jumping the backlog. And only a message that actually has to wait is
     /// told that it is waiting.
@@ -1114,7 +1114,7 @@ impl Pump<'_> {
         let mut stopper = None;
         for message in batch {
             let chat_id = message.chat_id;
-            // The allow-list first, before anything a message can ask for —
+            // The allow-list first, before anything a message can ask for,
             // including the stop. A stranger's `/stop` costs exactly what a
             // stranger's anything costs: one vague refusal, and no reach into
             // this process at all.
@@ -1168,8 +1168,8 @@ impl Pump<'_> {
     /// Only `/stop` normally gets here, and only when it came round with
     /// nothing running: a stop aimed at a live turn is taken inside
     /// [`Pump::absorb`] and never queued, and a `/ping` is answered there in
-    /// every case. Silence would be the wrong answer to either — the chat
-    /// cannot see whether a turn is running — and so would the shared
+    /// every case. Silence would be the wrong answer to either, the chat
+    /// cannot see whether a turn is running, and so would the shared
     /// dispatcher's, which has no row for a control this surface invented and
     /// would call it an unknown command.
     async fn answer_native_control(&self, gateway: &dyn Gateway, chat_id: i64, line: &str) -> bool {
@@ -1198,7 +1198,7 @@ impl Pump<'_> {
 ///
 /// The wait lives inside the future the loop selects on, and that is the point:
 /// a sleep in the select's *handler* would hold up the turn running in the arm
-/// beside it for its whole duration — a second of empty-poll floor, or a minute
+/// beside it for its whole duration, a second of empty-poll floor, or a minute
 /// of backoff ladder, of a turn not being polled. Returns the instant the poll
 /// itself began, which is what the floor is measured from.
 async fn poll_at(
@@ -1323,17 +1323,17 @@ async fn disposition(gateway: &dyn Gateway, message: Inbound, allowed: &[i64]) -
 ///   the same one [`advertised_commands`] publishes to Telegram, so the menu
 ///   and the router can never disagree about what exists.
 /// * A control the gateway runs itself ([`GATEWAY_NATIVE`]) is a command too.
-///   `/stop` is advertised, so it has to route as one — including the
-///   `/stop@botname` a group chat's menu sends — or the one message that means
+///   `/stop` is advertised, so it has to route as one, including the
+///   `/stop@botname` a group chat's menu sends, or the one message that means
 ///   "interrupt" would become one more turn for the busy agent to run.
 /// * A name the table does *not* know is a command only when it is the whole
-///   message and it is shaped like one — one word of `[A-Za-z0-9_-]`, no path
+///   message and it is shaped like one, one word of `[A-Za-z0-9_-]`, no path
 ///   separator, no dot. `/notacommand` is a typo worth answering ("unknown
-///   command — try /help") rather than a sovereign agent turn spent on a
+///   command, try /help") rather than a sovereign agent turn spent on a
 ///   misspelling; `/etc/hosts` and `/deploy the release to prod` are not.
 ///
 /// Telegram appends `@botname` to a command picked from the menu in a group
-/// chat, so that suffix is stripped before the name is looked up — otherwise
+/// chat, so that suffix is stripped before the name is looked up, otherwise
 /// every command in a group would be an unknown one.
 fn command_line(text: &str) -> Option<String> {
     let text = text.trim();
@@ -1346,7 +1346,7 @@ fn command_line(text: &str) -> Option<String> {
 
     // A row of the table, a control this surface runs itself (`/stop`, which
     // has no row anywhere), or a lone word shaped like one (a typo worth
-    // answering). Anything else — a path, a word with prose after it — is the
+    // answering). Anything else, a path, a word with prose after it, is the
     // model's.
     let known = crate::commands::spec(name).is_some() || is_gateway_native(name);
     let typo = args.is_empty() && is_command_shaped(name);
@@ -1395,7 +1395,7 @@ async fn send_reply(gateway: &dyn Gateway, chat_id: i64, reply: &str) {
     // something odd; an answer that never arrives reads as a dead bot. Either
     // way the reader's next move depends on knowing it was the transport, and
     // this short line is far likelier to get through than the chunk that just
-    // did not — it is small, it is plain, and it is one message rather than
+    // did not, it is small, it is plain, and it is one message rather than
     // six. If it fails too there is nothing further to try, and it must not
     // recurse into another round of failure reporting.
     let notice = format!(
@@ -1418,7 +1418,7 @@ fn cap_reply(reply: String) -> String {
 }
 
 /// Fire the `session_start` (`start = true`) or `session_end` hooks and
-/// print their activity — the gateway has no long-lived event channel.
+/// print their activity, the gateway has no long-lived event channel.
 async fn fire_session_hooks(agent: &mut Agent, start: bool) {
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     if start {
@@ -1558,7 +1558,7 @@ async fn run_one_turn(agent: &mut Agent, text: &str, images: &[std::path::PathBu
 
     // Drain events concurrently with the turn: the turn borrows the agent
     // mutably and owns the sender (dropped on completion, which ends the
-    // collector); the collector owns the receiver — disjoint borrows.
+    // collector); the collector owns the receiver, disjoint borrows.
     let collector = async move {
         let mut reply = ReplyCollector::default();
         while let Some(event) = rx.recv().await {
@@ -1585,7 +1585,7 @@ async fn run_one_turn(agent: &mut Agent, text: &str, images: &[std::path::PathBu
     } else {
         // The turn's own `Err` is consulted as well as the error *event*, and
         // it is the last word before the bland fallbacks. The two normally
-        // agree — `run_turn_with_images` emits the event on its way out — but
+        // agree, `run_turn_with_images` emits the event on its way out, but
         // "normally" is doing real work there: the event channel is bounded and
         // an emit that failed, or a failure raised before the channel exists,
         // would leave the chat reading "(done, no reply)" for a turn that
@@ -1640,15 +1640,15 @@ mod tests {
     /// plus the controls this surface runs itself.
     ///
     /// Derived rather than listed, so a command added to the table reaches
-    /// Telegram without anybody remembering to add it twice, and — more
-    /// importantly — the menu can never offer something the gateway would
+    /// Telegram without anybody remembering to add it twice, and, more
+    /// importantly, the menu can never offer something the gateway would
     /// answer "not available in this chat". An autocomplete entry that refuses
     /// is worse than no entry.
     ///
     /// The one thing the table cannot supply is `/stop`: the terminal's
     /// equivalent is Ctrl-C and a chat has no keyboard, so it is declared in
     /// [`GATEWAY_NATIVE`] instead. Every advertised entry must therefore be one
-    /// or the other — a row the gateway runs, or a declared native control —
+    /// or the other, a row the gateway runs, or a declared native control,
     /// and never both, since a control that shadowed a row would quietly take
     /// that command away from the chat.
     #[test]
@@ -1684,7 +1684,7 @@ mod tests {
         // And nothing is offered that is none of the three sources. A plugin's
         // registration is the third: it is neither a table row nor a control
         // this file declares, and it is still something the gateway will run.
-        // Told apart by the *word*, not by a registry read — the registry is
+        // Told apart by the *word*, not by a registry read, the registry is
         // process-wide and another test in this binary may withdraw its own
         // probe between the two lines.
         for command in &advertised {
@@ -1742,7 +1742,7 @@ mod tests {
     ///
     /// The name half of this filter has always been here. The description half
     /// was not, and the case that needs it arrived with plugin commands: a
-    /// `ctx:command` — including one from a Lua file somebody installed — can
+    /// `ctx:command`, including one from a Lua file somebody installed, can
     /// register a blank description, `setMyCommands` refuses the whole batch
     /// over one bad entry, and the operator's symptom is that the chat's
     /// autocomplete is simply empty. Asserted over a registration rather than
@@ -1787,7 +1787,7 @@ mod tests {
     /// them exceeded the 4,096-unit cap named in `MAX_MESSAGE_CHARS`'s own
     /// comment; `sendMessage` rejected it and the send loop used to `break`, so
     /// an ordinary emoji-heavy answer arrived truncated with nothing to say so.
-    /// The pre-existing test used `é` — one unit — and could not see it.
+    /// The pre-existing test used `é`, one unit, and could not see it.
     #[test]
     fn chunks_are_measured_the_way_telegram_measures_them() {
         let emoji = "🙂".repeat(4000);
@@ -1836,7 +1836,7 @@ mod tests {
         /// What `poll` answers, in order. Empty batches once it runs out.
         batches: Mutex<VecDeque<Vec<Inbound>>>,
         /// Fired the first time a poll finds the script spent, so a fake turn
-        /// can end exactly when the messages under test have been delivered —
+        /// can end exactly when the messages under test have been delivered,
         /// no sleeps, no timing, and the same order every run.
         drained: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     }
@@ -2017,7 +2017,7 @@ mod tests {
     /// Every command the menu offers is one the router will actually recognise
     /// as a command. The old router matched exactly `/plan` and `/omakase`, so
     /// the other twenty-four advertised commands asked the *model* about their
-    /// own text — a menu entry that costs a sovereign turn and answers with a
+    /// own text, a menu entry that costs a sovereign turn and answers with a
     /// guess.
     #[test]
     fn every_advertised_command_is_routed_as_a_command() {
@@ -2127,7 +2127,7 @@ mod tests {
     /// *during* it, and the chat is told.
     ///
     /// This is what the old loop made impossible. It awaited the turn inline,
-    /// so nothing polled until the turn was over — a `/stop` could not even be
+    /// so nothing polled until the turn was over, a `/stop` could not even be
     /// received, and by the time it was there was nothing left to stop.
     #[tokio::test]
     async fn a_stop_during_a_turn_cancels_it_and_says_so() {
@@ -2148,7 +2148,7 @@ mod tests {
             cancel.is_cancelled(),
             "the /stop must reach the turn while it is still running"
         );
-        // What it managed to say, then the confirmation — in that order, so the
+        // What it managed to say, then the confirmation, in that order, so the
         // chat reads as an answer that was cut short rather than as a refusal.
         assert_eq!(
             gateway.sends_to(42),
@@ -2245,7 +2245,7 @@ mod tests {
     }
 
     /// Adversarial: `/stop` is a control over a sovereign agent, so it is
-    /// allow-listed like everything else — and costs a stranger exactly what
+    /// allow-listed like everything else, and costs a stranger exactly what
     /// any other message costs them, which is one vague refusal.
     #[tokio::test]
     async fn a_strangers_stop_is_refused_and_stops_nothing() {
@@ -2284,7 +2284,7 @@ mod tests {
     }
 
     /// Ctrl-C still stops the *process*, and is observed during a turn rather
-    /// than after it — which is the thing the restructure could most easily
+    /// than after it, which is the thing the restructure could most easily
     /// have broken, since the turn now runs inside the select that used to
     /// race the signal alone.
     #[tokio::test]
@@ -2477,7 +2477,7 @@ mod tests {
 
     /// The heartbeat exists so an operator can tell a quiet gateway from a dead
     /// one, and it is scheduled from the moment it fires rather than from when
-    /// it was due — a gateway that spent an hour inside one turn should print
+    /// it was due, a gateway that spent an hour inside one turn should print
     /// one line when it surfaces, not six.
     #[test]
     fn the_heartbeat_is_periodic_and_does_not_burst_after_a_long_turn() {
@@ -2513,7 +2513,7 @@ mod tests {
     /// Adversarial: `/ping` reads out the gateway's internals, so it is
     /// allow-listed exactly like everything else. A stranger who finds the bot
     /// must not be able to learn that it is up, how long it has been up, or how
-    /// busy it is — that is a reconnaissance answer, and the whole point of
+    /// busy it is, that is a reconnaissance answer, and the whole point of
     /// [`UNAUTHORIZED_REPLY`] is that a stranger learns nothing.
     #[tokio::test]
     async fn a_strangers_ping_learns_nothing() {
@@ -2569,7 +2569,7 @@ mod tests {
     }
 
     /// `/stop` is advertised, and routes as a command in both the forms a
-    /// client sends it — otherwise the one message that means "interrupt"
+    /// client sends it, otherwise the one message that means "interrupt"
     /// would become one more turn for the busy agent to run.
     #[test]
     fn stop_is_offered_and_routed_as_a_command() {

@@ -3,8 +3,8 @@
 //! is built on.
 //!
 //! This is protocol machinery, not a vendor. Six providers put this exact
-//! shape on the wire — OpenAI itself, OpenRouter, xAI by key and by OAuth,
-//! Cloudflare Workers AI, llama.cpp — and Groq, together.ai, vLLM, LM Studio
+//! shape on the wire, OpenAI itself, OpenRouter, xAI by key and by OAuth,
+//! Cloudflare Workers AI, llama.cpp, and Groq, together.ai, vLLM, LM Studio
 //! and Gemini's compatibility endpoint reach it through the `compat.rs`
 //! presets. The protocol is therefore core and the vendor is not: keeping the
 //! two in one file is what made `openai.rs` a module five other adapters
@@ -130,7 +130,7 @@ impl OpenAiProvider {
     /// Build a client for `base_url` (which must already include `/v1`).
     /// `api_key` may be empty for keyless local servers (vLLM, LM Studio).
     ///
-    /// The client this returns speaks the protocol and nothing more — no
+    /// The client this returns speaks the protocol and nothing more, no
     /// `prompt_cache_key`, whatever `base_url` points at. A caller that owns
     /// an endpoint with one adds it with [`Self::with_prompt_cache_key`];
     /// `crate::llm::providers::openai::provider` is the only place that does.
@@ -289,8 +289,8 @@ impl OpenAiProvider {
     /// request body. Always sets `stream: true`.
     ///
     /// Crate-visible because the body is half of this adapter family's
-    /// contract, and the module that configures the client — `openai`, with
-    /// its `prompt_cache_key` — asserts on what comes out without standing up
+    /// contract, and the module that configures the client, `openai`, with
+    /// its `prompt_cache_key`, asserts on what comes out without standing up
     /// a socket for it.
     pub(crate) fn build_request_body(&self, request: &ChatRequest) -> Value {
         let messages = build_messages(&request.messages);
@@ -359,7 +359,7 @@ impl OpenAiProvider {
 ///
 /// `xhigh` is the one level that is not universal. It is xAI's, documented for
 /// grok-4.6 and later, and xAI states that a Grok model without it treats the
-/// request as `high` rather than failing — so a Grok tag gets it through
+/// request as `high` rather than failing, so a Grok tag gets it through
 /// whatever its version, which is what keeps this table from having to know
 /// the next model's name. OpenAI has it from gpt-5.2 on, gpt-6 included; the
 /// o-series, gpt-5 and gpt-5.1 reject the request outright, so for them it is
@@ -785,8 +785,8 @@ struct StreamChunk {
     /// that matter most are the transient ones: OpenRouter forwards an
     /// upstream 429 or 502 this way, and xAI reports a mid-generation capacity
     /// failure the same. With no field to decode them into they parsed as a
-    /// chunk with no choices and no usage — perfectly valid, silently ignored
-    /// — and the stream then ended as a *successful, empty* completion. An
+    /// chunk with no choices and no usage, perfectly valid, silently ignored
+    /// and the stream then ended as a *successful, empty* completion. An
     /// empty completion is strictly worse than an error: the error retries,
     /// while the empty completion looks exactly like the model choosing to say
     /// nothing and ends the turn.
@@ -878,7 +878,7 @@ struct Delta {
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Vec<ToolCallDelta>,
-    /// Generated images streamed beside the text — OpenRouter's shape for
+    /// Generated images streamed beside the text, OpenRouter's shape for
     /// image-output models, and the one an OpenAI-compatible image endpoint
     /// most naturally emits.
     #[serde(default)]
@@ -901,7 +901,7 @@ enum ContentPart {
     Text {
         text: String,
     },
-    /// Anything with an image payload — an `image_url` part, or a raw
+    /// Anything with an image payload, an `image_url` part, or a raw
     /// `b64_json` one (see [`ImagePart`]).
     Image(ImagePart),
     /// A part shape we do not understand (a future modality). Matches last, so
@@ -935,7 +935,7 @@ struct ImageUrl {
 
 impl ImagePart {
     /// Decode the part into an [`Image`]. `None` (with a warning) when the
-    /// payload is not a usable image — a broken or absurdly large image is
+    /// payload is not a usable image, a broken or absurdly large image is
     /// dropped, never allowed to kill the stream it arrived on.
     fn decode(self) -> Option<Image> {
         let decoded = match self {
@@ -1161,11 +1161,11 @@ struct SseState<S> {
     billed_ticks: Option<u64>,
     /// Last `finish_reason` seen ("stop", "length", "tool_calls", ...).
     done_reason: Option<String>,
-    /// Saw `data: [DONE]` or EOF — drain the buffer, then emit the final chunk.
+    /// Saw `data: [DONE]` or EOF, drain the buffer, then emit the final chunk.
     saw_done: bool,
     /// The endpoint *said* the reply was over: a `data: [DONE]` sentinel, or a
     /// `finish_reason` on a choice. Distinct from [`SseState::saw_done`],
-    /// which EOF also sets, and that distinction is the whole point — a
+    /// which EOF also sets, and that distinction is the whole point, a
     /// connection that dies mid-generation reaches the same EOF a completed
     /// stream does, and without this flag the decoder cannot tell the two
     /// apart and hands the agent a successful, truncated completion.
@@ -1411,7 +1411,7 @@ where
                 Some(Err(e)) => return Err(e),
                 None => {
                     // EOF: flush a trailing line without a newline, then emit
-                    // the final chunk on the next pass — unless nothing in the
+                    // the final chunk on the next pass, unless nothing in the
                     // stream ever said the reply was over, in which case this
                     // EOF *is* the failure and the pass above raises it.
                     if !state.buf.is_empty() && state.buf.last() != Some(&b'\n') {
@@ -1529,7 +1529,7 @@ mod tests {
         assert_eq!(content[0]["text"], "what is on screen?");
         assert_eq!(content[1]["type"], "image_url");
         assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,QUJD");
-        // The media type rides with the bytes — not hard-coded to PNG.
+        // The media type rides with the bytes, not hard-coded to PNG.
         assert_eq!(
             content[2]["image_url"]["url"],
             "data:image/webp;base64,REVG"
@@ -1964,7 +1964,7 @@ mod tests {
     /// OpenRouter proxying an Anthropic model is the one place on this wire
     /// shape where a cache *write* exists. Anthropic bills it at 1.25x input,
     /// so dropping it prices the write as ordinary input and under-states the
-    /// turn — the one direction the cost column must never fail in.
+    /// turn, the one direction the cost column must never fail in.
     #[tokio::test]
     async fn openrouters_cache_write_count_reaches_the_chunk() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -2166,7 +2166,7 @@ mod tests {
                 "{model} must receive reasoning_effort"
             );
         }
-        // Omitted for models that would 400 on it — including non-reasoning
+        // Omitted for models that would 400 on it, including non-reasoning
         // tags inside an otherwise supporting family.
         for model in [
             "gpt-4o",
@@ -2538,7 +2538,7 @@ mod tests {
     /// produce a clean `done: true` carrying whatever text had arrived. That
     /// is the worst available reading of a dropped connection: the agent gets
     /// a well-formed completion, ends the turn, and nothing anywhere reports a
-    /// problem — which is what "it randomly stops" looks like from the user's
+    /// problem, which is what "it randomly stops" looks like from the user's
     /// side. It has to be typed and transient so the retry ladder climbs.
     #[tokio::test]
     async fn a_stream_cut_before_it_finished_is_a_transient_failure() {
@@ -2602,7 +2602,7 @@ mod tests {
     /// loses its upstream two seconds in has nowhere to put the failure but
     /// the stream body. There was no field to decode it into, so it parsed as
     /// a chunk with no choices, was ignored, and the stream ended as a
-    /// successful *empty* completion — which the agent reads as the model
+    /// successful *empty* completion, which the agent reads as the model
     /// choosing to say nothing, and does not retry.
     #[tokio::test]
     async fn an_error_object_inside_a_200_stream_fails_the_stream() {

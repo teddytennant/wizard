@@ -16,7 +16,7 @@
 //!
 //! - [`MINIMAL`] is one API key and git. A CI container and a borrowed second
 //!   machine both want the smallest thing that can still answer a prompt, and
-//!   the smallest thing that can answer a prompt is a provider — a build with
+//!   the smallest thing that can answer a prompt is a provider, a build with
 //!   none is `--no-default-features`, which is a floor rather than an install.
 //!   `provider-openai` is in it because that one flag reaches OpenAI,
 //!   OpenRouter, vLLM, LM Studio, DeepSeek and every `compat.rs` preset;
@@ -30,8 +30,8 @@
 //!   discovery and a QUIC listener, which is a thing a box in a datacenter
 //!   should not be doing by default, and it is also the single feature that
 //!   measurably shrinks the binary (`quinn`, `rustls` and `mdns-sd` leave with
-//!   it). Everything a headless box *is* reached by — ACP, the gateway, fleet,
-//!   every provider — stays.
+//!   it). Everything a headless box *is* reached by, ACP, the gateway, fleet,
+//!   every provider, stays.
 //! - [`DEFAULT`] is what `cargo install --path .` builds and what every
 //!   published release binary is. It is in the list so that
 //!   `wizard builtins profiles` can say "you have this one" rather than leaving
@@ -48,7 +48,7 @@
 //! it cannot read a file from the repository, and this module cannot be
 //! consulted before the binary it is compiled into exists.
 //! [`the_installer_agrees_about_every_profile`] is what keeps the two copies
-//! honest — it sources `install.sh` and diffs the answers.
+//! honest, it sources `install.sh` and diffs the answers.
 //!
 //! [`the_installer_agrees_about_every_profile`]: tests::the_installer_agrees_about_every_profile
 
@@ -145,7 +145,7 @@ impl Profile {
     /// `cargo install --path .` and a stock `install.sh` run have to behave
     /// exactly as they did before profiles existed, which they do by being
     /// handed no flags at all rather than by being handed the default list
-    /// spelled out. The two are not the same command — `--no-default-features
+    /// spelled out. The two are not the same command, `--no-default-features
     /// --features <every default>` is one `--features` resolution away from the
     /// stock build and would be a difference nobody could see until it bit.
     pub fn cargo_flags(&self) -> Vec<String> {
@@ -183,7 +183,7 @@ fn default_features() -> Vec<&'static str> {
 /// them.
 ///
 /// [`None`] for any hand-rolled `--features` list, which is most of what
-/// `contrib/check-tool-plugins.sh` produces and is not an error — a build that
+/// `contrib/check-tool-plugins.sh` produces and is not an error, a build that
 /// matches no profile is a build somebody composed on purpose, and saying
 /// "custom" is a more honest answer than picking the nearest name.
 pub fn active() -> Option<&'static Profile> {
@@ -293,7 +293,7 @@ mod tests {
     ///
     /// `PluginManifest::profiles` predates this module: it was written from the
     /// design sketch in `docs/plugins.md`, no code read it, and by the time the
-    /// profiles were real it was wrong in five places — every provider claimed
+    /// profiles were real it was wrong in five places, every provider claimed
     /// `server` and none claimed `minimal`, the mesh claimed a profile that now
     /// drops it, and `json` claimed two that cannot load a `plugin.js` at all.
     /// A declaration nothing checks is documentation that decays, so this is
@@ -307,7 +307,7 @@ mod tests {
     /// Only loaded plugins are compared, which is all that can be: a manifest
     /// is a value a compiled-in plugin returns, so a build without the feature
     /// has nothing to disagree with. `contrib/check-tool-plugins.sh` is what
-    /// makes that coverage total — between its legs and the default build,
+    /// makes that coverage total, between its legs and the default build,
     /// every plugin is loaded in some run of this test.
     #[tokio::test]
     async fn every_manifest_declares_the_profiles_this_table_puts_it_in() {

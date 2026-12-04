@@ -314,6 +314,34 @@ fn accept_edits_runs_file_commands_inside_the_project() {
 }
 
 #[test]
+fn accept_edits_asks_when_a_file_command_could_run_or_write_elsewhere() {
+    let p = policy(PermissionMode::AcceptEdits, &[], &[], &[]);
+    for yes in [
+        "sed -i 's/a b/c/g' a",
+        "sed -i.bak -e '/x/d' -e 's|x|y|2' a",
+        "sed -n '1,3p' a",
+        "rm *.o",
+    ] {
+        assert_eq!(run(&p, yes), Decision::Allow, "{yes}");
+    }
+    for no in [
+        "sed -i '1e sh x.sh' a",
+        "sed -i 's/.*/sh x.sh/e' a",
+        "sed -i 's/a/b/w out' a",
+        "sed -i 's/a/b/;e sh x.sh' a",
+        "sed -i -f script.sed a",
+        "sed -i 's/[/]/g;s/e;/x/p' a",
+        "sed -i'../*' s/a/b/ a",
+        "cp --target-directory=.. a",
+        "cp -t.. a",
+        "mv --suffix=x a b",
+        "touch <(sh x.sh)",
+    ] {
+        assert!(is_ask(&run(&p, no)), "{no}");
+    }
+}
+
+#[test]
 fn accept_edits_asks_for_edits_outside_the_project() {
     // oracle: Write /tmp/outside-claude-write.txt asked, sub/new.txt ran
     let p = policy(PermissionMode::AcceptEdits, &[], &[], &[]);

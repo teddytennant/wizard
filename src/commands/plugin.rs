@@ -12,8 +12,8 @@
 //!
 //! # Why the enum stayed anyway
 //!
-//! The obvious move — turn `SlashCommand` into a string plus a lookup, the way
-//! the provider kind went — costs 260 call sites and buys nothing the built-ins
+//! The obvious move, turn `SlashCommand` into a string plus a lookup, the way
+//! the provider kind went, costs 260 call sites and buys nothing the built-ins
 //! need. Every one of those variants carries *parsed arguments* (`Mode`,
 //! `ReasoningEffort`, `UltraConfig`, `ImportSelection`) that the one dispatcher
 //! matches on exhaustively; a string id would push all of that back into
@@ -23,9 +23,9 @@
 //! So the enum is now the *built-in spelling* and gains one open variant,
 //! [`SlashCommand::Plugin`](super::SlashCommand::Plugin), that carries a name
 //! and the raw rest of the line. A plugin command is a value in this registry
-//! rather than a variant, and everything a surface asks about a command —
+//! rather than a variant, and everything a surface asks about a command,
 //! completion, the argument hint, help, the per-surface [`Execution`], the
-//! handler — it asks of a [`PluginCommand`] instead of a
+//! handler, it asks of a [`PluginCommand`] instead of a
 //! [`CommandSpec`](super::CommandSpec). The two are merged by
 //! [`listing`](super::listing), and neither knows about the other.
 //!
@@ -34,7 +34,7 @@
 //! This is the same call `Slots::insert_provider` had to make, and for the same
 //! reason: the consumer is not the kernel. `SlashCommand::parse` is called from
 //! `App::submit`, from the window's `route`, from the gateway's
-//! `apply_command`, and from `run_command`'s executor — none of which hold a
+//! `apply_command`, and from `run_command`'s executor, none of which hold a
 //! kernel handle, and several of which have no business holding one. A
 //! per-kernel registry would mean threading one into all of them, or a second
 //! resolution path for plugin commands, which is exactly the second-tier bolt-on
@@ -50,8 +50,8 @@
 //! [`install`] refuses a name a built-in already owns, and refuses a name
 //! another plugin already holds. It never shadows.
 //!
-//! Shadowing was the tempting alternative — let the plugin win, since a user
-//! who installed it presumably wanted it — and it is wrong here for a reason
+//! Shadowing was the tempting alternative, let the plugin win, since a user
+//! who installed it presumably wanted it, and it is wrong here for a reason
 //! specific to slash commands: a slash command is muscle memory. `/clear` is
 //! typed without reading, and a plugin that quietly took it would be discovered
 //! by losing a conversation. The opposite failure (a plugin's `/todo` not
@@ -59,13 +59,13 @@
 //! actually diagnose.
 //!
 //! Refusing also matches what the kernel already does for tool and provider
-//! names — "Names are owned", `crate::ext::kernel`'s `claim` — so a plugin author
+//! names, "Names are owned", `crate::ext::kernel`'s `claim`, so a plugin author
 //! learns one rule rather than three.
 //!
 //! The refusal is not fatal by construction: `Ctx::command` returns a `Result`,
 //! so a plugin that would rather register under a fallback name can catch it.
 //! Because a plugin that discards the error would otherwise fail silently,
-//! [`install`] also logs a warning naming both sides — which keeps the "plugin
+//! [`install`] also logs a warning naming both sides, which keeps the "plugin
 //! load logs a warning" half of the recommendation without giving up the
 //! refusal.
 
@@ -139,7 +139,7 @@ impl PluginCommand {
     /// `args -> text` function: there is no picker to open, no panel to draw and
     /// no keystroke to bind, so there is nothing a surface could fail to
     /// provide. A plugin narrows it with [`PluginCommand::only`] when its answer
-    /// genuinely does not travel — output that is only meaningful in a terminal,
+    /// genuinely does not travel, output that is only meaningful in a terminal,
     /// say.
     pub fn new(
         name: impl Into<String>,
@@ -172,7 +172,7 @@ impl PluginCommand {
     /// same sentence a built-in gets.
     ///
     /// `only(&[])` is a command available nowhere, which is a plugin bug rather
-    /// than a thing to defend against — it is registered, it shows up in
+    /// than a thing to defend against, it is registered, it shows up in
     /// [`names`], and it is refused wherever it is typed.
     pub fn only(mut self, surfaces: &[Surface]) -> Self {
         self.tui = surfaces.contains(&Surface::Tui);
@@ -188,7 +188,7 @@ impl PluginCommand {
     /// is one rule rather than a table's worth of judgement calls. The
     /// `Agent`/`Ui` split answers "which half of a two-halved surface owns this
     /// command's semantics", and a plugin command's semantics live in neither
-    /// half — they are in the plugin. What the split actually *decides* is where
+    /// half, they are in the plugin. What the split actually *decides* is where
     /// the dispatch runs, and the agent-holding half is the honest answer: it is
     /// the half with a runtime, it is the only half the gateway has at all
     /// (nothing there may be [`Execution::Ui`]), and it puts the command's
@@ -206,7 +206,7 @@ impl PluginCommand {
         }
     }
 
-    /// Run it. `args` is the rest of the typed line, untouched — the same
+    /// Run it. `args` is the rest of the typed line, untouched, the same
     /// whole-rest-of-line rule `/btw` and `/fork` follow, because a plugin's
     /// argument grammar is the plugin's business and re-joining
     /// whitespace-split tokens would quietly rewrite it.
@@ -338,7 +338,7 @@ pub fn all() -> Vec<PluginCommand> {
 /// Every registered name, in order.
 ///
 /// The counterpart of `Kernel::command_names` for code that has no kernel
-/// handle — which, per the module docs, is most of the tree.
+/// handle, which, per the module docs, is most of the tree.
 #[cfg(test)]
 pub fn names() -> Vec<String> {
     read().keys().cloned().collect()
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(SlashCommand::parse("/clear"), Some(Ok(SlashCommand::Clear)));
     }
 
-    /// `/q` has no row of its own — it is an arm of the parser — so the table
+    /// `/q` has no row of its own, it is an arm of the parser, so the table
     /// alone would not have refused it.
     #[test]
     fn a_plugin_cannot_take_a_word_the_parser_already_answers_to() {

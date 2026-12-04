@@ -68,9 +68,9 @@ pub enum SlashCommand {
     Clear,
     /// `/model [tag]` — show current model, or switch to `tag`.
     Model(Option<String>),
-    /// `/mode [genie|sovereign]` — show or switch mode.
+    /// `/mode [genie|sovereign]`, show or switch mode.
     Mode(Option<Mode>),
-    /// `/effort [low|medium|high|xhigh|default]` — set the reasoning effort sent to
+    /// `/effort [low|medium|high|xhigh|default]`, set the reasoning effort sent to
     /// models that support it. `None` opens the picker; `Some(None)` clears
     /// back to the provider default; `Some(Some(e))` sets the level.
     Effort(Option<Option<ReasoningEffort>>),
@@ -85,16 +85,16 @@ pub enum SlashCommand {
     /// plan is approved via `exit_plan`.
     Plan,
     /// Toggle omakase (chef's-choice) mode: plan mode where the agent decides
-    /// the approach itself and auto-approves its own plan — no interview, no
+    /// the approach itself and auto-approves its own plan, no interview, no
     /// review gate.
     Omakase,
-    /// `/rewind [turn]` — restore file checkpoints and truncate history.
+    /// `/rewind [turn]`, restore file checkpoints and truncate history.
     /// `None` opens the turn picker; `Some` rewinds to before that turn.
     Rewind(Option<u64>),
     /// `/resume [id]` — reopen a past session and continue it. `None` opens
     /// the session picker; `Some` resumes that session id directly.
     Resume(Option<String>),
-    /// `/resume-claude [id]` — take a conversation out of Claude Code's own
+    /// `/resume-claude [id]`, take a conversation out of Claude Code's own
     /// history and continue it here. `None` opens the picker; `Some` is a
     /// Claude Code session id, or a unique prefix of one.
     ///
@@ -104,10 +104,10 @@ pub enum SlashCommand {
     /// state and writes a **new** Wizard session from it. Two gestures, two
     /// commands. `~/.claude` is only ever read — see [`crate::claude::session`].
     ResumeClaude(Option<String>),
-    /// `/compact` — summarize older history into a progress note now, instead
+    /// `/compact`, summarize older history into a progress note now, instead
     /// of waiting for the automatic threshold.
     Compact,
-    /// `/agents` — open the subagent roster picker (browse the available
+    /// `/agents`, open the subagent roster picker (browse the available
     /// subagents and what each does; Enter pre-fills a delegation request).
     Agents,
     /// Toggle the git diff sidebar.
@@ -124,10 +124,10 @@ pub enum SlashCommand {
     /// `/computer`: whether computer use is set up, what this system is, and
     /// how to set it up.
     Computer,
-    /// `/memory [read|forget <name>]` — inspect and manage the saved project
+    /// `/memory [read|forget <name>]`, inspect and manage the saved project
     /// memories the agent writes with the `memory` tool.
     Memory(MemoryAction),
-    /// `/turing` — preference log of the user's judgments.
+    /// `/turing`, preference log of the user's judgments.
     Turing(TuringAction),
     /// Run the environment diagnostics (same checks as `wizard doctor`).
     Doctor,
@@ -137,11 +137,11 @@ pub enum SlashCommand {
     /// `/bashes` — list background tasks (`execute` with
     /// `run_in_background`), running and finished, with id/status/command.
     Bashes,
-    /// `/btw <question>` — one-shot side question against the current
+    /// `/btw <question>`, one-shot side question against the current
     /// conversation context. The exchange is *not* appended to history or
     /// the session file (token-cheap asides mid-task).
     Btw(String),
-    /// `/fork <task>` — spawn a background side quest that inherits the full
+    /// `/fork <task>`, spawn a background side quest that inherits the full
     /// conversation context (history, tools, system prompt). Runs in parallel
     /// with the main session; its report is injected into history when done.
     Fork(String),
@@ -149,12 +149,12 @@ pub enum SlashCommand {
     /// shows the current goal; `Some` sets it (drives sovereign/continuous
     /// mode), persisting to `<project_root>/.wizard/mission.toml`.
     Goal(Option<String>),
-    /// `/goal clear` — stop any goal loop and drop the standing goal.
+    /// `/goal clear`, stop any goal loop and drop the standing goal.
     GoalClear,
-    /// `/goal resume` — pick the standing goal's loop back up, keeping its
+    /// `/goal resume`, pick the standing goal's loop back up, keeping its
     /// clock and its round count.
     GoalResume,
-    /// `/publish [branch]` — fork Wizard and get a one-line installer.
+    /// `/publish [branch]`, fork Wizard and get a one-line installer.
     Publish {
         branch: Option<String>,
     },
@@ -170,11 +170,11 @@ pub enum SlashCommand {
     /// dealt across the fusion panel's providers rather than each candidate
     /// re-running the whole panel.
     Ultra(UltraAction),
-    /// `/provider ...` — add, remove, or switch LLM providers.
+    /// `/provider ...`, add, remove, or switch LLM providers.
     Provider(ProviderAction),
     /// Finalize an interactive provider setup: add the provider (storing the
     /// API key in `~/.wizard/credentials.toml` when present) and switch to it.
-    /// Emitted internally by the inline prompt flow, never parsed from text —
+    /// Emitted internally by the inline prompt flow, never parsed from text,
     /// hence the primitive fields (so `SlashCommand` can stay `Eq`).
     ProviderSetup {
         name: String,
@@ -183,7 +183,7 @@ pub enum SlashCommand {
         model: String,
         api_key: Option<String>,
     },
-    /// `/server ...` — status / start / stop the local llama-server.
+    /// `/server ...`, status / start / stop the local llama-server.
     Server(ServerAction),
     /// `/login <provider> [force]`: OAuth sign-in for providers that support it
     /// (currently `xai`). `force` replaces a session already on disk.
@@ -191,9 +191,9 @@ pub enum SlashCommand {
         provider: String,
         force: bool,
     },
-    /// `/settings` — open the in-app settings menu (a reusable picker).
+    /// `/settings`, open the in-app settings menu (a reusable picker).
     Settings,
-    /// `/vim` — toggle modal (vim-style) editing of the input composer.
+    /// `/vim`, toggle modal (vim-style) editing of the input composer.
     Vim,
     /// `/ui [name]`: list the available interfaces (`wizard`, `codex`, `grok`,
     /// `opencode`, `pi`, `jcode`, `claude`, `rune`), or wear one. `None` lists; `Some` switches. A full
@@ -214,7 +214,7 @@ pub enum SlashCommand {
     /// typed command; dispatched from the `/settings` import picker, which is
     /// why it carries the [`ImportSelection`].
     ImportClaude(ImportSelection),
-    /// `/plugins [terms|list|install <spec>|remove <name>]` — install Pi
+    /// `/plugins [terms|list|install <spec>|remove <name>]`, install Pi
     /// packages as Wizard plugins (beta), for Pi, or for both.
     Plugins(PluginsAction),
     Quit,
@@ -231,7 +231,7 @@ pub enum SlashCommand {
     /// closed. A built-in variant carries *parsed* arguments because the one
     /// dispatcher owns what they mean; a plugin's arguments mean whatever the
     /// plugin says, so the raw tail is the only honest thing to carry. The
-    /// [`PluginCommand`] itself is deliberately not in here — it holds an
+    /// [`PluginCommand`] itself is deliberately not in here, it holds an
     /// `Arc<dyn CommandHandler>`, which is neither `PartialEq` nor `Debug`, and
     /// `SlashCommand` being both is what a dozen tests are written against. It
     /// is looked up at dispatch instead, which also means a command whose
@@ -248,7 +248,7 @@ pub enum SlashCommand {
 pub enum FusionAction {
     /// `/fusion` (no args): toggle the provider council on/off.
     Toggle,
-    /// `/fusion config` — open the panel/synthesizer configurator.
+    /// `/fusion config`, open the panel/synthesizer configurator.
     Config,
 }
 
@@ -257,7 +257,7 @@ pub enum FusionAction {
 pub enum UltraAction {
     /// `/ultra` (no args): toggle the lens council on/off.
     Toggle,
-    /// `/ultra config` — open the lens/judge roster editor.
+    /// `/ultra config`, open the lens/judge roster editor.
     Config,
     /// Save the roster chosen at that editor. Not a typed command: the picker
     /// emits it on Enter, which is why it carries the whole [`UltraConfig`]
@@ -269,12 +269,12 @@ pub enum UltraAction {
 /// What a `/provider` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderAction {
-    /// `/provider` (no args) — open the interactive two-level picker (switch
+    /// `/provider` (no args), open the interactive two-level picker (switch
     /// providers, or add a new one).
     Menu,
-    /// `/provider list` — show configured providers.
+    /// `/provider list`, show configured providers.
     List,
-    /// `/provider use <name>` — switch the active provider.
+    /// `/provider use <name>`, switch the active provider.
     Use(String),
     /// `/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]`.
     Add {
@@ -292,9 +292,9 @@ pub enum ProviderAction {
 /// `wizard plugins` verb, and runs the same code ([`crate::ext::pi`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginsAction {
-    /// `/plugins [terms]` — search the Pi gallery and pick one to install.
+    /// `/plugins [terms]`, search the Pi gallery and pick one to install.
     Browse(String),
-    /// `/plugins list` — what is installed for Wizard; pick one to remove.
+    /// `/plugins list`, what is installed for Wizard; pick one to remove.
     List,
     /// `/plugins install <spec> [--for wizard|pi|both]`.
     Install {
@@ -398,24 +398,24 @@ fn parse_provider(args: &[&str]) -> Result<SlashCommand, String> {
 /// What a `/memory` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryAction {
-    /// `/memory` (no args) — list the saved memories: name, type, description.
+    /// `/memory` (no args), list the saved memories: name, type, description.
     List,
-    /// `/memory read <name>` — show one memory's content.
+    /// `/memory read <name>`, show one memory's content.
     Read(String),
-    /// `/memory forget <name>` — delete one memory.
+    /// `/memory forget <name>`, delete one memory.
     Forget(String),
 }
 
 /// What a `/turing` subcommand does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuringAction {
-    /// `/turing` (no args) — counts and open questions.
+    /// `/turing` (no args), counts and open questions.
     Status,
-    /// `/turing compile [task]` — short slice ranked for the task.
+    /// `/turing compile [task]`, short slice ranked for the task.
     Compile(String),
-    /// `/turing question` — existing open question, if any.
+    /// `/turing question`, existing open question, if any.
     Question,
-    /// `/turing answer <id> <text>` — record the user's answer.
+    /// `/turing answer <id> <text>`, record the user's answer.
     Answer { id: String, text: String },
     /// `/turing veto <target> --why <reason>`.
     Veto {
@@ -512,11 +512,11 @@ fn parse_memory(args: &[&str]) -> Result<SlashCommand, String> {
 /// What a `/server` subcommand does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerAction {
-    /// `/server` / `/server status` — health of the local llama-server.
+    /// `/server` / `/server status`, health of the local llama-server.
     Status,
-    /// `/server start` — start llama-server for the active provider.
+    /// `/server start`, start llama-server for the active provider.
     Start,
-    /// `/server stop` — stop the llama-server Wizard started.
+    /// `/server stop`, stop the llama-server Wizard started.
     Stop,
 }
 
@@ -614,7 +614,7 @@ impl SlashCommand {
             "bashes" => Ok(Self::Bashes),
             "btw" => {
                 // Keep the question intact (spaces, punctuation) rather than
-                // rejoining whitespace-split tokens — the whole rest of the
+                // rejoining whitespace-split tokens, the whole rest of the
                 // line is the question.
                 let rest = input.trim().strip_prefix('/').unwrap_or(input).trim_start();
                 let question = rest
@@ -834,8 +834,8 @@ impl SlashCommand {
 
             // Plugin commands are not on the agent's allowlist, and this is a
             // deliberate stop rather than an oversight. Every `Ok` above is an
-            // argument about *that command's* semantics — is it read-only, does
-            // it need a human at a picker, does it reach outside the session —
+            // argument about *that command's* semantics, is it read-only, does
+            // it need a human at a picker, does it reach outside the session,
             // and a plugin cannot make that argument on its own behalf: an
             // `agent_runnable = true` field would be a plugin grading its own
             // homework, and the tool that dispatches it would be handing the
@@ -915,7 +915,7 @@ impl SlashCommand {
     }
 
     /// The [`CommandSpec`] for this command, or `None` for a
-    /// [`SlashCommand::Plugin`] — the one variant with no table row, because
+    /// [`SlashCommand::Plugin`], the one variant with no table row, because
     /// its row is a [`PluginCommand`] in the runtime registry instead.
     ///
     /// Still total over the built-ins: every other variant's
@@ -957,7 +957,7 @@ impl SlashCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Execution {
     /// Applied to the live [`Agent`](crate::agent::Agent), answering as the
-    /// same [`AgentEvent`](crate::agent::AgentEvent)s a turn carries — a
+    /// same [`AgentEvent`](crate::agent::AgentEvent)s a turn carries, a
     /// notice, a context reading, an error.
     Agent,
     /// The surface's own: a picker, a panel, an overlay, a list. There is
@@ -984,7 +984,7 @@ impl Execution {
 
 /// One built-in slash command. Drives the TUI's suggestion popup and ghost-text
 /// prediction, the GUI's command menu, and the allowlist the agent's
-/// `run_command` tool dispatches through — one table, so no two surfaces can
+/// `run_command` tool dispatches through, one table, so no two surfaces can
 /// drift into offering different commands.
 ///
 /// The per-surface [`Execution`] columns are named fields rather than a list,
@@ -1001,7 +1001,7 @@ pub struct CommandSpec {
     pub takes_args: bool,
     /// How the terminal UI runs it.
     pub tui: Execution,
-    /// How the GUI — the iced window — runs it. Still named `gui` because the
+    /// How the GUI, the iced window, runs it. Still named `gui` because the
     /// column was the browser GUI's and the window inherited it rather than
     /// growing a duplicate; see [`Surface::Gui`](crate::commands::Surface::Gui).
     pub gui: Execution,
@@ -1199,7 +1199,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Agent,
-        // No picker, so `dispatch` answers with the roster itself — which is
+        // No picker, so `dispatch` answers with the roster itself, which is
         // the same text the picker is drawn over.
         gateway: Execution::Agent,
         acp: Execution::Agent,
@@ -1307,7 +1307,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
-        // Same — a band above a composer. `/status` carries the counts instead.
+        // Same, a band above a composer. `/status` carries the counts instead.
         gateway: Execution::Unavailable,
         // No band: the list comes back as the command's answer.
         acp: Execution::Agent,
@@ -1903,7 +1903,7 @@ pub fn commands_for(
 /// The merged view of [`COMMANDS`] and the [`plugin`] registry, and the only
 /// thing a surface should build its completion, its help or its advertised menu
 /// out of. Owned `String`s rather than borrows because half the rows come from
-/// behind an `RwLock` and the other half are `&'static` — a type that could
+/// behind an `RwLock` and the other half are `&'static`, a type that could
 /// express both would be a lifetime puzzle for no gain, and this is built once
 /// per keystroke at most.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1914,11 +1914,11 @@ pub struct Listing {
     pub description: String,
     /// Completion appends a trailing space and waits for arguments.
     pub takes_args: bool,
-    /// How this surface runs it — [`Execution::Unavailable`] included, because
+    /// How this surface runs it, [`Execution::Unavailable`] included, because
     /// the window lists those dimmed rather than hiding them.
     pub execution: Execution,
     /// A plugin registered it rather than [`COMMANDS`]. Nothing branches on
-    /// this today — the whole point is that a surface does not have to — but it
+    /// this today, the whole point is that a surface does not have to, but it
     /// is what a `/help` that ever groups by origin would read, and it is what
     /// the tests assert a plugin row actually is.
     pub from_plugin: bool,
@@ -1963,7 +1963,7 @@ pub fn available(surface: Surface) -> Vec<Listing> {
         .collect()
 }
 
-/// Whether `name` is a command word this build knows — a built-in, one of the
+/// Whether `name` is a command word this build knows, a built-in, one of the
 /// parser's aliases, or a plugin registration.
 ///
 /// The question the TUI asks to decide whether `/word` with bad arguments earns
@@ -2039,7 +2039,7 @@ pub struct CustomCommand {
 }
 
 impl CustomCommand {
-    /// Whether the template references any argument placeholder — drives the
+    /// Whether the template references any argument placeholder, drives the
     /// `[args]` hint and Enter-to-complete behavior in the TUI.
     pub fn expects_args(&self) -> bool {
         let bytes = self.template.as_bytes();
@@ -2370,7 +2370,7 @@ pub fn is_image_path(path: &Path) -> bool {
 /// A token expands only when `@` starts a whitespace-delimited token and the
 /// rest resolves to an existing file (relative to `project_root`, absolute,
 /// or `~/`-prefixed). Everything else — `@@escaped` tokens, email-like
-/// `user@host`, `@missing-paths` — passes through unchanged. Image files
+/// `user@host`, `@missing-paths`, passes through unchanged. Image files
 /// expand to a short `[image: name]` placeholder and their absolute paths are
 /// collected in [`Preprocessed::images`] for vision-capable providers.
 pub fn expand_file_refs(input: &str, project_root: &Path) -> Preprocessed {
@@ -2619,7 +2619,7 @@ mod tests {
     }
 
     /// A picker command's bare form is refused for want of the choice a human
-    /// would have made at the picker — which is a *usage* refusal, not a policy
+    /// would have made at the picker, which is a *usage* refusal, not a policy
     /// one. The allowlist has to tell them apart, or `/model` looks like `/quit`.
     #[test]
     fn a_picker_command_is_not_mistaken_for_one_the_agent_may_never_run() {
@@ -2900,7 +2900,7 @@ mod tests {
         );
         assert_eq!(parse("/btw"), Err("usage: /btw <question>".to_string()));
         assert_eq!(parse("/btw   "), Err("usage: /btw <question>".to_string()));
-        // A side question is the user's call — the agent may not queue one.
+        // A side question is the user's call, the agent may not queue one.
         assert!(SlashCommand::Btw("hi".into()).agent_runnable().is_err());
     }
 

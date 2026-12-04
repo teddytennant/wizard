@@ -36,7 +36,7 @@ use crate::tui::skin::handoff::Setting;
 use crate::tui::theme;
 
 use super::session::{
-    SessionTarget, build_agent, build_registry, load_skill_roots, restore_ultra, switch_model_task,
+    SessionTarget, build_agent, load_skill_roots, restore_ultra, switch_model_task,
 };
 use crate::agent::{subagent, ultra};
 
@@ -63,7 +63,7 @@ async fn git_output(root: &Path, args: &[&str]) -> Result<String> {
 /// Compose the `/diff` sidebar contents: unstaged, then staged, then
 /// untracked changes. Untracked (new) files are invisible to plain `git
 /// diff`, so without the third section a tree whose only changes are new
-/// files reads as "clean" — the diff sidebar looks broken.
+/// files reads as "clean", the diff sidebar looks broken.
 ///
 /// `wizard acp` answers `/diff` with the same text, since its client has no
 /// sidebar to open.
@@ -91,14 +91,14 @@ pub(crate) async fn git_diff_text(root: &Path) -> Result<String> {
     // one after another: a tree with a hundred new files in it was a hundred
     // sequential process spawns before the pane could paint. They are
     // independent, so they go out together and the results are concatenated in
-    // the order git listed them — which is the order the old loop produced, so
+    // the order git listed them, which is the order the old loop produced, so
     // the pane reads the same.
     let new_files: Vec<&str> = untracked
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         // Skip Wizard's own session state (.wizard/checkpoints, snapshots,
-        // etc.) — it's an implementation detail, not the user's work, and
+        // etc.), it's an implementation detail, not the user's work, and
         // dumping it here makes the diff sidebar look broken.
         .filter(|file| !is_wizard_state_path(file))
         .collect();
@@ -160,7 +160,7 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 /// Unlike [`theme_command`] this one *persists*: `[ui] skin` exists, so a
 /// switch that only lasted until the next launch would be a worse answer than
 /// writing the file. A failed write is reported and the switch still stands
-/// for this session — the user asked to see it, and they can see it.
+/// for this session, the user asked to see it, and they can see it.
 ///
 /// A full look (`codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`) is a different
 /// process.
@@ -260,7 +260,7 @@ impl CommandContext<'_> {
         dispatch(command, &mut self).await;
     }
 
-    /// True (with a notice) when the agent cannot be touched right now —
+    /// True (with a notice) when the agent cannot be touched right now,
     /// a turn is running or a background rebuild is in flight.
     fn agent_unavailable(&mut self, action: &str) -> bool {
         if self.app.status.busy {
@@ -322,7 +322,7 @@ impl CommandContext<'_> {
             return;
         }
         self.app.transcript.clear();
-        // Drop any prompts queued behind a previous turn — a cleared
+        // Drop any prompts queued behind a previous turn, a cleared
         // conversation shouldn't auto-fire messages the user typed mid-turn.
         self.app.message_queue.clear();
         // That queue may have held the goal's next turn, and the conversation
@@ -726,7 +726,7 @@ impl CommandContext<'_> {
     /// that came from Claude Code behaves from here on exactly like one that
     /// did not.
     ///
-    /// `~/.claude` is read and never written — the guard that keeps that true
+    /// `~/.claude` is read and never written, the guard that keeps that true
     /// is a source-level one in [`crate::claude::session`].
     pub(crate) async fn resume_claude(&mut self, id: String) {
         // Refused before the import rather than after, because importing
@@ -793,7 +793,7 @@ impl CommandContext<'_> {
     }
 
     /// `/btw <question>`: one-shot side question. Unlike most commands this is
-    /// allowed *while a turn is running* — that is the point — so it does not
+    /// allowed *while a turn is running*, that is the point, so it does not
     /// go through [`Self::agent_unavailable`]. The main loop owns the client
     /// and either the live agent or a mid-turn snapshot of its history.
     fn ask_aside(&mut self, question: String) {
@@ -954,7 +954,9 @@ impl CommandContext<'_> {
         if let Some(computer) = crate::config::Config::computer_on_disk() {
             self.app.config.computer = computer;
         }
-        match build_registry(&self.app.config, &manager, self.client, &hooks).await {
+        match crate::agent::build_tool_registry(&self.app.config, self.client, &hooks, &manager)
+            .await
+        {
             Ok((registry, subagent_model)) => {
                 let tool_count = registry.len();
                 if let Some(agent) = self.agent_slot.as_mut() {
@@ -972,7 +974,7 @@ impl CommandContext<'_> {
     }
 
     /// Merge the already-connected MCP servers' tools into the live agent's
-    /// registry. Called after the startup background connect finishes — the
+    /// registry. Called after the startup background connect finishes, the
     /// slow part (spawning servers, `initialize`) is already done, so this just
     /// re-enumerates tools and swaps the registry. No-op if the agent is not in
     /// its slot (a turn is running); the main loop defers via `mcp_merge_pending`.
@@ -985,7 +987,9 @@ impl CommandContext<'_> {
             return;
         };
         let manager = self.manager.lock().await;
-        match build_registry(&self.app.config, &manager, self.client, &hooks).await {
+        match crate::agent::build_tool_registry(&self.app.config, self.client, &hooks, &manager)
+            .await
+        {
             Ok((registry, subagent_model)) => {
                 // Success is silent: tools simply start working and the
                 // "connecting tools…" indicator disappears. A success notice
@@ -1043,7 +1047,8 @@ impl CommandContext<'_> {
             .as_ref()
             .map(|agent| Arc::clone(agent.hooks()))
             && let Ok((registry, subagent_model)) =
-                build_registry(&self.app.config, &manager, self.client, &hooks).await
+                crate::agent::build_tool_registry(&self.app.config, self.client, &hooks, &manager)
+                    .await
             && let Some(agent) = self.agent_slot.as_mut()
         {
             agent.set_registry(registry);
@@ -1084,7 +1089,7 @@ impl CommandContext<'_> {
     /// command. Runs in a background task so the TUI stays responsive.
     ///
     /// The body is a plugin (`--features tool-publish`), so this is a lookup
-    /// and a notice: both arms of the `Result` are already worded — the plugin
+    /// and a notice: both arms of the `Result` are already worded, the plugin
     /// writes its own failures, and a build without it answers with the
     /// sentence naming the feature.
     fn start_publish(&mut self, branch: Option<String>) {
@@ -1126,7 +1131,7 @@ impl CommandContext<'_> {
         // A switch to a backend that brings its own process may target one
         // that is not up yet: kick off the auto-start in the background (the
         // rebuild below proceeds regardless; probes fall back until the model
-        // loads). Silent here rather than announced — the plugin's own
+        // loads). Silent here rather than announced, the plugin's own
         // "starting…" line arrives a moment later through the progress sink,
         // and saying it twice in two wordings is worse than saying it once in
         // the words of whatever is actually starting.
@@ -1309,7 +1314,7 @@ impl CommandContext<'_> {
     /// already active, or over the fusion panel's providers when that is also
     /// on. So this is a plain flag on the live agent: no rebuild, no session
     /// reset, and the conversation in front of the user survives the toggle,
-    /// which is what makes it usable mid-task ("that answer was thin — /ultra,
+    /// which is what makes it usable mid-task ("that answer was thin, /ultra,
     /// try again").
     fn switch_ultra(&mut self) {
         if self.agent_unavailable("toggle ultra") {
@@ -1352,7 +1357,7 @@ impl CommandContext<'_> {
     /// thing that rejects an unknown lens or an out-of-range count, so a roster
     /// that would not run is reported and never written. When ultra is already
     /// on, the live agent moves to the new roster in the same breath as the
-    /// badge — the two must not disagree about how many candidates the next turn
+    /// badge, the two must not disagree about how many candidates the next turn
     /// is about to spend.
     fn save_ultra_roster(&mut self, ultra: UltraConfig) {
         let engine = match self.build_seated_ultra(&ultra) {
@@ -1604,8 +1609,8 @@ impl CommandContext<'_> {
 
     /// `/server start`: hand it to the background and get out of the way.
     ///
-    /// The whole of what used to be here — the already-running check, the
-    /// "starting…" line, the readiness wording — is the plugin's now, including
+    /// The whole of what used to be here, the already-running check, the
+    /// "starting…" line, the readiness wording, is the plugin's now, including
     /// the short-circuit: an already-running server answers `Ok` with a line
     /// saying so, which is the same shape as having started one. The composer
     /// stays live throughout, which matters because the slow path here can be
@@ -1899,7 +1904,7 @@ impl CommandSurface for CommandContext<'_> {
 
     fn background_tasks(&self) -> Result<Vec<Task>, String> {
         // The registry, not the agent. Mid-turn the agent is out of its slot,
-        // and this used to answer "unavailable while a turn is running" — the
+        // and this used to answer "unavailable while a turn is running", the
         // one moment anybody types `/bashes`, since a background task is
         // something a *running* turn put there. `App::tasks` is a clone of the
         // same `Arc` the agent holds, so it stays reachable either way.

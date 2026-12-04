@@ -10,7 +10,7 @@
 //! # How core reaches this without naming it
 //!
 //! It does not name it. [`MeshTee`] implements
-//! [`SessionTee`](crate::tui::app::SessionTee) — a core trait with three methods —
+//! [`SessionTee`](crate::tui::app::SessionTee), a core trait with three methods,
 //! and [`MeshPlugin`](super::MeshPlugin) `provide`s a
 //! [`TeeFactory`](crate::tui::app::TeeFactory) under
 //! [`SESSION_TEE`](crate::tui::app::tee::SESSION_TEE) at kernel boot. `App::mesh` is
@@ -39,7 +39,7 @@
 //! identically over the loopback. Over a socket they do not: `Mesh::new` builds
 //! a private [`TrustLedger`] that nothing else holds, so the transport's copy
 //! stays empty, and an empty ledger refuses everybody. The failure is silent
-//! and it looks exactly like having no peers — the handshake is refused, the
+//! and it looks exactly like having no peers, the handshake is refused, the
 //! subscriber count stays zero, and every publish returns 0.
 //!
 //! So [`MeshTee::assemble`] builds **one** ledger and hands it to both halves,
@@ -60,7 +60,7 @@
 //! design question (how often, and what a mid-stream reload does to a
 //! subscription) rather than a line of code. Until then the way to stop a
 //! running session reaching a peer is to end the session, or to revoke from the
-//! peer's own machine — which works, because it closes the connection.
+//! peer's own machine, which works, because it closes the connection.
 //!
 //! # What crosses
 //!
@@ -68,8 +68,8 @@
 //! is [`AgentEvent::is_request`], an exhaustive match next to the variants;
 //! what a crossing event looks like is
 //! [`PeerTurn::sanitize`](super::PeerTurn::sanitize). A second policy
-//! here — a list of variants worth forwarding, a size check, a "skip the noisy
-//! ones" filter — would be a second thing to keep in step with the enum, and
+//! here, a list of variants worth forwarding, a size check, a "skip the noisy
+//! ones" filter, would be a second thing to keep in step with the enum, and
 //! the one that was already tried (a negative match on the serde tag) is why
 //! `is_request` exists.
 
@@ -127,8 +127,8 @@ impl MeshTee {
     /// Join the mesh for this session, or answer `None` because `[mesh] listen`
     /// is off and nobody could watch anyway.
     ///
-    /// Everything with a cost — minting `~/.wizard/node.key`, reading the peer
-    /// store, binding a socket, advertising on the LAN — happens after that
+    /// Everything with a cost, minting `~/.wizard/node.key`, reading the peer
+    /// store, binding a socket, advertising on the LAN, happens after that
     /// check and not before, so the default install pays none of it.
     pub async fn join(config: &Config, session: &str) -> Result<Option<Self>> {
         if !config.mesh.listen {
@@ -160,8 +160,8 @@ impl MeshTee {
     /// [`MeshTee::join`] with the identity, the store and the advertisement
     /// already decided.
     ///
-    /// Split out so a test can build the real thing — a real listener on a real
-    /// socket, the real ledger wiring — without a `~/.wizard` to read. The
+    /// Split out so a test can build the real thing, a real listener on a real
+    /// socket, the real ledger wiring, without a `~/.wizard` to read. The
     /// wiring is the point of the split: this function is what the shared-ledger
     /// test breaks to prove itself.
     async fn assemble(
@@ -177,7 +177,7 @@ impl MeshTee {
         // rewrites it from the peer store inside every call that records a
         // decision. Give the transport its own and it answers `None` to
         // everything, which is deny-by-default applied to peers this operator
-        // trusted — silently, and indistinguishably from having no peers.
+        // trusted, silently, and indistinguishably from having no peers.
         let consent = TrustLedger::new();
         let transport = QuicTransport::from_config(&identity, consent.shared(), config)?;
         let mut mesh = Mesh::with_consent(
@@ -271,8 +271,8 @@ impl MeshTee {
 /// The core-facing half: three methods over the inherent ones above.
 ///
 /// Thin on purpose. The trait is core's vocabulary for "something takes this
-/// session's events", and everything mesh-shaped — where it is bound, how many
-/// peers are watching, this node's pasteable address — stays inherent, because
+/// session's events", and everything mesh-shaped, where it is bound, how many
+/// peers are watching, this node's pasteable address, stays inherent, because
 /// a trait that grew a `listening_at` would be core describing a socket.
 impl SessionTee for MeshTee {
     fn publish(&self, event: &AgentEvent) -> usize {
@@ -391,7 +391,7 @@ mod tests {
     async fn the_default_install_joins_nothing_and_binds_nothing() {
         // `[mesh] listen` is false by default, and with it false a peer has no
         // way to subscribe, so there is nothing for a tee to feed. Answering
-        // `None` before any of the cost — the key file, the store, the socket —
+        // `None` before any of the cost, the key file, the store, the socket,
         // is what makes the default posture free rather than merely quiet.
         let config = Config::default();
         assert!(!config.mesh.listen, "the shipped default");
@@ -408,7 +408,7 @@ mod tests {
     /// loopback, behave the same. Over QUIC the first one leaves the transport
     /// holding an empty ledger, and an empty ledger refuses everybody: the
     /// handshake is refused, the subscriber count stays zero, and every publish
-    /// returns 0 — a mesh that silently serves nobody, which looks exactly like
+    /// returns 0, a mesh that silently serves nobody, which looks exactly like
     /// a mesh with no peers.
     ///
     /// Both halves are asserted. The first is that `MeshTee::assemble` serves a
@@ -586,7 +586,7 @@ mod tests {
     }
 
     /// Which events cross is `AgentEvent::is_request`'s decision and this
-    /// module does not re-make it — including for the three console variants,
+    /// module does not re-make it, including for the three console variants,
     /// which landed after the boundary did.
     #[test]
     fn the_console_variants_cross_as_reports_and_carry_no_writable_ticket() {
@@ -595,7 +595,7 @@ mod tests {
         // interesting thing on the peer's stream.
         //
         // A console *open* is the sharper call, because something is waiting on
-        // it — and it is a report by the same rule that makes `PlanReady` one.
+        // it, and it is a report by the same rule that makes `PlanReady` one.
         // The question ("a command on that machine is asking somebody
         // something") is a fact about the peer's turn and a watcher should see
         // it. What a watcher must not have is the ability to *answer*, and that
@@ -643,8 +643,8 @@ mod tests {
     /// The tee is hung off the surface, not off the turn.
     ///
     /// [`super::App::handle_agent_event`] is the one place every agent event on
-    /// this surface passes through — a turn's stream, a session-start hook, a
-    /// background task reporting in, a subagent run — so a watcher sees exactly
+    /// this surface passes through, a turn's stream, a session-start hook, a
+    /// background task reporting in, a subagent run, so a watcher sees exactly
     /// what the local transcript shows. A tee attached to the turn task instead
     /// would show a watcher a session that went silent between turns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

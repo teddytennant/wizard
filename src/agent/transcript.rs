@@ -48,7 +48,7 @@
 //!
 //! # Telling a renderer what moved
 //!
-//! Two surfaces now keep per-item view state next to these items — the TUI's
+//! Two surfaces now keep per-item view state next to these items, the TUI's
 //! fold flags ([`crate::tui::app::TranscriptView`]), and whatever the native GUI
 //! caches per row. Both need to know what the last mutation did without
 //! diffing the whole list, so every mutating entry point bumps
@@ -84,8 +84,8 @@ use crate::llm::{ChatMessage, Image, Role};
 const TOOL_IMAGE_NOTE: &str = "Image(s) returned by `";
 
 /// How much of a running command's live output ([`ToolItem::progress`]) is
-/// kept. Only the most recent bytes matter — a prompt is the last line, and the
-/// full output arrives in the tool result when the call ends — so this is a
+/// kept. Only the most recent bytes matter, a prompt is the last line, and the
+/// full output arrives in the tool result when the call ends, so this is a
 /// screenful of scrollback rather than a transcript.
 const PROGRESS_TAIL_BYTES: usize = 64 * 1024;
 
@@ -151,7 +151,7 @@ pub struct ToolItem {
     /// the call is answered, because the answer is the same bytes read back
     /// through [`render_command_result`](crate::tools::shell::render_command_result)
     /// with the exit status folded in. Keeping both would render a command's
-    /// output twice, and would make a live turn and its replay disagree — see
+    /// output twice, and would make a live turn and its replay disagree, see
     /// the module docs on why that equality is worth protecting.
     pub progress: String,
     /// When the call started and how long it took, on the live path only.
@@ -214,7 +214,7 @@ impl ToolItemOutput {
 /// [`Change::Streaming`] is the one variant that names no item. The
 /// uncommitted tail ([`TranscriptModel::streaming`]) is drawn below the items
 /// by both surfaces, so a delta into it is a real change a renderer has to
-/// repaint — but it is not an item, and reporting it as `Mutated(items.len())`
+/// repaint, but it is not an item, and reporting it as `Mutated(items.len())`
 /// would hand every consumer an out-of-bounds index to special-case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Change {
@@ -240,7 +240,7 @@ pub enum Change {
 /// Two appends collapse to the earlier index, which is the case that actually
 /// happens: committing a streamed reply and then opening a tool row is three
 /// pushes in one [`TranscriptModel::apply`]. Anything else mixed inside a
-/// single call is deliberately answered with [`Change::Reset`] — a full
+/// single call is deliberately answered with [`Change::Reset`], a full
 /// rebuild is always correct, and a wrong incremental index is not.
 fn merge(previous: Change, next: Change) -> Change {
     match (previous, next) {
@@ -356,7 +356,7 @@ impl TranscriptModel {
     /// Fold one stored entry into the conversation.
     ///
     /// The incremental replay door, for a surface that wants a [`Change`] per
-    /// record rather than one [`Change::Reset`] for a whole file — which is
+    /// record rather than one [`Change::Reset`] for a whole file, which is
     /// what a renderer building per-row state as it reads needs, and the only
     /// way a [`Change::Inserted`] is ever observable from outside this module.
     pub fn fold_entry(&mut self, entry: &SessionEntry) {
@@ -412,7 +412,7 @@ impl TranscriptModel {
         self.push(TranscriptItem::TurnMarker { turn, prompt });
     }
 
-    /// Record an informational line the surface raised itself — a mode switch,
+    /// Record an informational line the surface raised itself, a mode switch,
     /// a command's result, an error it recovered from.
     ///
     /// Deliberately does **not** commit the streaming tail, which is what tells
@@ -929,7 +929,7 @@ impl TranscriptModel {
     ///
     /// Nothing else will. A terminal echoes what you type because the tty
     /// driver does it; a pipe does not, so the answer a person gave to a prompt
-    /// would otherwise leave no trace in the conversation at all — neither on
+    /// would otherwise leave no trace in the conversation at all, neither on
     /// screen nor, since `progress` is cleared when the call is answered, in
     /// the result the model reads. Marked with `❯ ` so a reader can tell the
     /// human's line from the program's output around it.
@@ -945,7 +945,7 @@ impl TranscriptModel {
     /// output belongs to the call that is running, and dispatch is sequential,
     /// so the row that opened last is the one producing bytes. A chunk with no
     /// open row (a console that outlived its call, or a replayed stream that
-    /// never had one) is dropped rather than inventing a row for it — there is
+    /// never had one) is dropped rather than inventing a row for it, there is
     /// no honest place to put output from a call nobody recorded.
     fn append_progress(&mut self, chunk: &str) {
         let items = &self.items;
@@ -1122,8 +1122,8 @@ mod tests {
         assert_eq!(only_tool(&model).args["path"], "a.go +1");
     }
 
-    /// A prompt has to be readable *while* the call is still open — that is
-    /// the whole point — and it has to land on the call that is running rather
+    /// A prompt has to be readable *while* the call is still open, that is
+    /// the whole point, and it has to land on the call that is running rather
     /// than filling the slot its result is going to want.
     #[test]
     fn console_output_shows_on_the_running_call_without_answering_it() {
@@ -1673,7 +1673,7 @@ mod tests {
     /// A tool's images are spliced in behind the row that produced them, not
     /// appended, so every item below moves down one. A consumer caching a
     /// widget per index would keep the stale mapping if this were reported as
-    /// an append — the notice below the splice would redraw as the image.
+    /// an append, the notice below the splice would redraw as the image.
     ///
     /// Deliberately built one message at a time rather than through `seed`,
     /// which reports `Reset` for the whole conversation: what is under test is
@@ -1710,7 +1710,7 @@ mod tests {
     }
 
     /// Every mutating door bumps the revision and names what it did, including
-    /// the ones that touch only the uncommitted tail — a renderer that
+    /// the ones that touch only the uncommitted tail, a renderer that
     /// repainted on item changes alone would freeze mid-reply.
     #[test]
     fn every_mutation_is_announced() {

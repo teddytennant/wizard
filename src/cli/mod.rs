@@ -66,7 +66,7 @@ pub struct Cli {
 
     /// Start in omakase (chef's-choice) mode: plan mode where the agent
     /// explores read-only, decides the approach itself, and auto-approves its
-    /// own plan — no interview, no review gate. Implies `--plan`.
+    /// own plan, no interview, no review gate. Implies `--plan`.
     #[arg(long)]
     pub omakase: bool,
 
@@ -158,7 +158,7 @@ pub struct Cli {
     pub yes: bool,
 
     /// Harness bundle directory (sets `$WIZARD_HARNESS_DIR`): per-component
-    /// overrides for the compiled harness defaults — system_prompt.md,
+    /// overrides for the compiled harness defaults, system_prompt.md,
     /// tool_descriptions/, skills/, subagents/. Missing files fall back to
     /// the baked defaults. Produce a bundle with `wizard harness export`.
     #[arg(long, value_name = "DIR")]
@@ -417,7 +417,7 @@ pub enum Command {
 
     /// Run Wizard as an Agent Client Protocol (ACP) agent over stdio, so ACP
     /// editors (Zed, Neovim, Emacs) can embed it. Loads config but never
-    /// onboards or opens a TUI — stdin/stdout carry the JSON-RPC protocol
+    /// onboards or opens a TUI, stdin/stdout carry the JSON-RPC protocol
     Acp,
 
     /// Open Wizard GUI, the desktop app (built into release binaries)
@@ -429,7 +429,7 @@ pub enum Command {
         /// Accepted and ignored. `wizard gui --native` was how you asked for
         /// the window back when a plain `wizard gui` served a browser page
         /// instead; the page is gone, so the flag now names the only thing
-        /// there is. Kept — rather than removed — because it is written into
+        /// there is. Kept, rather than removed, because it is written into
         /// every existing alias, script and README that mentions the window,
         /// and a hard clap error is a worse answer than doing what was meant.
         #[arg(long, hide = true)]
@@ -799,7 +799,7 @@ pub enum ComputerDriverArg {
 
 /// `wizard builtins` subcommands.
 ///
-/// Four verbs over one question — "what is in this binary" — split by who is
+/// Four verbs over one question, "what is in this binary", split by who is
 /// asking. `list` and `show` are for somebody holding a build they did not
 /// make; `missing` and `profiles` are for somebody about to make one.
 ///
@@ -997,7 +997,7 @@ pub enum SyncCmd {
         out: Option<PathBuf>,
 
         /// Also pack credentials.toml and xai_oauth.json. The bundle then
-        /// contains API keys — transfer it privately. The bundle file is
+        /// contains API keys, transfer it privately. The bundle file is
         /// written with 0600 permissions.
         #[arg(long)]
         include_credentials: bool,
@@ -1024,7 +1024,7 @@ pub enum SyncCmd {
 }
 
 /// `wizard evolve` subcommands. Self-contained: they read
-/// `~/.wizard/evolution.jsonl` and touch the recorded artifacts directly —
+/// `~/.wizard/evolution.jsonl` and touch the recorded artifacts directly,
 /// no config load, no LLM.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum EvolveCmd {
@@ -1045,7 +1045,7 @@ pub enum EvolveCmd {
 ///
 /// The service verbs are *flattened* rather than nested under a `service`
 /// word, so `wizard gateway install` keeps meaning exactly what it always
-/// meant — the spelling in every existing doc, unit and shell history — while
+/// meant, the spelling in every existing doc, unit and shell history, while
 /// `setup` sits beside it. Flattening is also what keeps `setup` off
 /// [`crate::platform::service::ServiceCmd`], which is defined once and
 /// answered by `wizard scheduler` too: a scheduler has no bot to talk to and
@@ -1054,8 +1054,8 @@ pub enum EvolveCmd {
 #[derive(Debug, Clone, Copy, clap::Subcommand)]
 pub enum GatewayCmd {
     /// Guided first run: find or ask for a bot token, check it against
-    /// Telegram, discover your chat id by having you message the bot, and —
-    /// with your say-so — write that id into gateway.allowed_chat_ids.
+    /// Telegram, discover your chat id by having you message the bot, and,
+    /// with your say-so, write that id into gateway.allowed_chat_ids.
     /// Interactive: it needs a terminal and refuses without one.
     Setup,
     /// The shared service verbs (`install`, `start`, `stop`, `restart`,
@@ -2022,7 +2022,7 @@ mod tests {
 
     /// `setup` is the gateway's own verb: it parses under `gateway` and
     /// nowhere else. The scheduler answering it would be a promise nothing
-    /// keeps — there is no scheduler token to check and no chat to discover —
+    /// keeps, there is no scheduler token to check and no chat to discover,
     /// which is why it lives on `GatewayCmd` rather than on the shared
     /// `ServiceCmd`.
     #[test]

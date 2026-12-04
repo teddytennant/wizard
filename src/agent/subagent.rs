@@ -37,8 +37,8 @@
 //! by resemblance. A sub-run climbs the parent's retry ladder over the
 //! parent's breaker ([`crate::agent::retry`]) and steers by the same context
 //! reading and the same compactor ([`crate::agent::context`]); what differs is
-//! passed *in* — a scoped registry, a step budget, no user to interview, no
-//! slash commands, no session file — rather than reimplemented here. Each
+//! passed *in*, a scoped registry, a step budget, no user to interview, no
+//! slash commands, no session file, rather than reimplemented here. Each
 //! capability this loop lacked used to be one bug; `/ultra` and `/fusion` fan
 //! N of these out per turn, which made each one N.
 //!
@@ -97,15 +97,15 @@ pub const DEFAULT_MAX_STEPS: u32 = 50;
 /// which the run has produced nothing and will keep producing nothing.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
-/// What a subagent reports when its loop ended without any final text — it
+/// What a subagent reports when its loop ended without any final text, it
 /// only ever called tools, or the model returned nothing. Not an error, but
 /// not an answer either, which is why a caller that *judges* subagent output
 /// ([`crate::agent::ultra`]) has to be able to tell the two apart.
 pub const NO_FINAL_TEXT: &str = "(subagent produced no final text)";
 
 /// Session-unique id for one subagent run. Every `AgentEvent::SubagentRun*`
-/// event carries it, so a surface can demux concurrent runs — including two
-/// runs of the same subagent — into separate panes.
+/// event carries it, so a surface can demux concurrent runs, including two
+/// runs of the same subagent, into separate panes.
 pub fn next_run_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -549,7 +549,7 @@ pub fn fork_config() -> SubagentConfig {
         description: "User-spawned side quest that inherits the full conversation \
                       context and reports back when finished."
             .to_string(),
-        // Unused when `inherited_history` is set — the parent's system prompt
+        // Unused when `inherited_history` is set, the parent's system prompt
         // already sits at history[0]. Kept as a safe fallback if a caller
         // ever spawns a fork without history.
         system_prompt: "You are a focused fork of Wizard. Complete the given side \
@@ -586,6 +586,21 @@ pub async fn spawn_fork(
 /// The run's event channel: where a subagent's progress (and its spend) is
 /// streamed for the surface to render as its pane.
 type Progress = tokio::sync::mpsc::Sender<crate::agent::AgentEvent>;
+
+/// A run's own background commands and subagents, stopped when the run ends
+/// however it ends: finished, failed, interrupted or past its deadline, when
+/// its future is dropped. Nothing reads them after the run has reported.
+struct OwnedWork(
+    Arc<crate::tools::tasks::TaskRegistry>,
+    Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>,
+);
+
+impl Drop for OwnedWork {
+    fn drop(&mut self) {
+        self.0.kill_all();
+        self.1.kill_all();
+    }
+}
 
 /// Run `task` in an isolated context defined by `config`: fresh history,
 /// scoped registry, step budget, deadline, and the caller's cancellation.
@@ -687,9 +702,9 @@ const PARTIAL_REPORT_BYTES: usize = 2_000;
 
 /// Emit the terminal `SubagentRunDone` for a run that ended badly.
 ///
-/// One function because there are five ways for a run to end early — the
+/// One function because there are five ways for a run to end early, the
 /// interrupt, the deadline, a permanent provider error, an exhausted retry
-/// ladder, an open breaker — and a pane left at "running" is indistinguishable
+/// ladder, an open breaker, and a pane left at "running" is indistinguishable
 /// from a run still working, so the failure mode of forgetting one is a rail
 /// that never empties.
 async fn close_pane(events: &Option<Progress>, run: u64, steps_used: u32, error: &str) {
@@ -722,8 +737,8 @@ async fn elapsed(deadline: Option<Duration>) {
 /// Everything here that differs from a turn's [`TurnHost`](super::turn) is a
 /// thing that genuinely needs the owner of the history: there is no session to
 /// persist to, the compactor cuts under a different anchor, and the tokens are
-/// billed as delegated. What the run merely *chooses* — what bounds it, which
-/// of the turn's gates it keeps — is [`Policy::sub_run`], not code in here.
+/// billed as delegated. What the run merely *chooses*, what bounds it, which
+/// of the turn's gates it keeps, is [`Policy::sub_run`], not code in here.
 struct SubRun<'a> {
     client: &'a Arc<dyn LlmProvider>,
     /// The context nested tools run in. Todos, the checkpoint store and the
@@ -833,7 +848,7 @@ impl Host for SubRun<'_> {
 
     /// In memory and nowhere else: a sub-run has no session file, and its
     /// record is the one report it hands back. That is the whole economy of
-    /// delegation — a multi-step sub-task costs the parent one turn of context.
+    /// delegation, a multi-step sub-task costs the parent one turn of context.
     fn push(&mut self, message: ChatMessage) {
         self.history.push(message);
     }
@@ -842,8 +857,8 @@ impl Host for SubRun<'_> {
         *self.reading()
     }
 
-    /// A sub-run's tokens are the parent's — one bill, one status bar, and a
-    /// council makes N candidate runs the price of every turn — but they are
+    /// A sub-run's tokens are the parent's, one bill, one status bar, and a
+    /// council makes N candidate runs the price of every turn, but they are
     /// recorded as *delegated*: they belong on the totals and must never
     /// become the parent's `last_prompt`, which is what decides when the
     /// parent compacts. This run's own reading is kept here instead.
@@ -864,10 +879,10 @@ impl Host for SubRun<'_> {
         if usage.prompt.is_some() {
             *self.reading() = usage.prompt;
         }
-        sink.usage(prompt, completion).await;
+        sink.usage(usage.tokens()).await;
     }
 
-    /// The same cut a turn makes, under [`context::Anchor::SubLoop`] — a
+    /// The same cut a turn makes, under [`context::Anchor::SubLoop`], a
     /// sub-loop's history has exactly one user message, so the conversation
     /// anchor would walk the boundary all the way back onto it and find
     /// nothing it was allowed to cut, and a run that outgrew its window simply
@@ -876,7 +891,7 @@ impl Host for SubRun<'_> {
     /// The pass is logged rather than announced. There is no run-scoped event
     /// for "the context was managed", and borrowing one that renders as the
     /// subagent's own words would put a sentence it never said into the
-    /// transcript the council reads back — which is exactly what [`Sink`] does
+    /// transcript the council reads back, which is exactly what [`Sink`] does
     /// with a notice on this arm.
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>) {
         let budget = context::Budget {
@@ -921,8 +936,14 @@ impl Host for SubRun<'_> {
                     tracker.record_billed(ticks);
                 }
             }
-            sink.usage(compacted.usage.prompt, compacted.usage.completion)
-                .await;
+            sink.usage(crate::llm::usage::TurnTokens {
+                prompt: compacted.usage.prompt,
+                completion: compacted.usage.completion,
+                cache_read: compacted.usage.cache_read,
+                cache_write: compacted.usage.cache_write,
+                reasoning: compacted.usage.reasoning,
+            })
+            .await;
         }
         if compacted.outcome == context::CompactOutcome::Nothing {
             return;
@@ -950,7 +971,7 @@ impl Host for SubRun<'_> {
 /// the interrupt and the deadline that can end it early.
 ///
 /// Which is to say: the setup, [`turn::run`], and the report. The loop itself
-/// is the parent's, and has been since criterion 6 — see [`super::turn`].
+/// is the parent's, and has been since criterion 6, see [`super::turn`].
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     run: u64,
@@ -982,7 +1003,7 @@ async fn run_loop(
         // its own model and `probe_native_tools` answers `false` on any error,
         // so a `/fork` of a code-mode session could hit a transient probe
         // failure and then have `run_code` written into its system prompt by
-        // `render_tool_protocol` below — a multi-line Lua program as a
+        // `render_tool_protocol` below, a multi-line Lua program as a
         // hand-emitted JSON string field, which is the exact outcome
         // `build_tool_registry` exists to prevent.
         scoped.remove(crate::tools::code::RUN_CODE_TOOL_NAME);
@@ -1076,6 +1097,7 @@ async fn run_loop(
         ..ctx.clone()
     };
     let handback = Arc::clone(&ctx.handback);
+    let _owned = OwnedWork(Arc::clone(&ctx.tasks), Arc::clone(&ctx.subagents));
 
     let sink = Sink::Run {
         run,
@@ -1138,7 +1160,7 @@ async fn run_loop(
             return Err(err);
         }
     };
-    // Unreachable in practice — this run's policy carries no interrupt, because
+    // Unreachable in practice, this run's policy carries no interrupt, because
     // `spawn` races the whole loop against one — but a `spawn` that grows a
     // per-step interrupt later must not silently turn it into a completed run.
     if ran.reason == crate::agent::DoneReason::Stopped {
@@ -1191,7 +1213,7 @@ async fn run_loop(
     })
 }
 
-/// `spawn_subagent` — the tool the parent model calls to fan out work.
+/// `spawn_subagent`, the tool the parent model calls to fan out work.
 pub struct SpawnSubagentTool {
     /// Available subagent definitions, by name.
     pub configs: Vec<SubagentConfig>,
@@ -1564,8 +1586,8 @@ mod tests {
         fail_retry_after: Option<std::time::Duration>,
         /// What `supports_native_tools` reports.
         native_tools: bool,
-        /// What `context_window` reports, which is what the pressure bands —
-        /// and therefore compaction — are measured against.
+        /// What `context_window` reports, which is what the pressure bands,
+        /// and therefore compaction, are measured against.
         window: Option<u32>,
         /// Leading calls that hang forever before the scripted responses
         /// start, so a test can interrupt a run mid-call and still have the
@@ -1850,7 +1872,7 @@ mod tests {
     /// The spawn tool reads the parent's live model out of the slot handed to
     /// `Agent::bind_subagent_model`. A surface that builds the tool and drops
     /// the handle strands its subagents on the *configured* model, silently
-    /// ignoring `/model` — which is what the TUI did until its registry was
+    /// ignoring `/model`, which is what the TUI did until its registry was
     /// made to hand the handle back.
     #[tokio::test]
     async fn a_bound_model_handle_is_what_subagents_run_on() {
@@ -1929,7 +1951,7 @@ mod tests {
     async fn images_inside_a_subagent_run_are_persisted_and_announced_on_the_run() {
         // A tool inside a run returns an image: it must reach the subagent's
         // model (following user message), land in the session's image store,
-        // and be announced on the run's own events — not lost between panes.
+        // and be announced on the run's own events, not lost between panes.
         struct ShotTool;
         #[async_trait]
         impl Tool for ShotTool {
@@ -2031,7 +2053,7 @@ mod tests {
     async fn a_subagents_tokens_bill_the_parent_and_reach_the_surface() {
         let tmp = TempDir::new();
         // Two model calls: one that asks for a tool, then the report. Both
-        // report counts, and both have to be accounted for — an ultra turn is
+        // report counts, and both have to be accounted for, an ultra turn is
         // N of these runs, and the status bar shows one number.
         //
         // Both also report a cache split, which is the shape that actually
@@ -2155,6 +2177,7 @@ mod tests {
             if let crate::agent::AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } = event
             {
                 reported.push((prompt_tokens, completion_tokens));
@@ -3253,6 +3276,57 @@ mod tests {
         assert!(saw, "the pane has to close");
     }
 
+    /// A child's background command is the child's, and nothing reads it
+    /// once the child has reported. With no time limit on background tasks,
+    /// a reviewer's queued build would otherwise run on for the rest of the
+    /// session.
+    #[tokio::test]
+    async fn a_child_stops_its_background_commands_when_it_ends() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(crate::tools::shell::ExecuteTool));
+        let call = tool_call_with(
+            "execute",
+            json!({ "command": "echo $$ > child.pid; exec sleep 30", "run_in_background": true }),
+        );
+        let started = tool_call_with(
+            "execute",
+            json!({ "command": "until [ -s child.pid ]; do sleep 0.05; done" }),
+        );
+        let provider = ScriptedProvider::new(vec![
+            vec![call],
+            vec![started],
+            vec![chunk("done", false, true)],
+        ]);
+        let client: Arc<dyn LlmProvider> = provider.clone();
+        spawn(
+            next_run_id(),
+            &worker(),
+            "background a command",
+            &SpawnOptions::default(),
+            &client,
+            &registry,
+            &test_hooks(&tmp),
+            &ctx,
+        )
+        .await
+        .expect("the child finishes");
+
+        let pid = std::fs::read_to_string(tmp.0.join("child.pid")).expect("the command ran");
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").starts_with(" Z"))
+        };
+        for _ in 0..300 {
+            if !alive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the child's background command outlived it");
+    }
+
     /// A backgrounded `execute` belongs to the child. The parent drains its
     /// own registry straight into the transcript, so sharing that registry
     /// is how a child's shell task used to show up there.
@@ -3322,7 +3396,7 @@ mod tests {
     async fn a_sub_run_that_outgrows_its_window_compacts_instead_of_failing() {
         let tmp = TempDir::new();
         // Twenty messages of inherited conversation (`/fork`'s shape), which
-        // is a history whose only user message is at index 1 — the shape the
+        // is a history whose only user message is at index 1, the shape the
         // conversation anchor could never find a cut in.
         let mut inherited = vec![
             ChatMessage::system("you are the parent"),
@@ -3488,7 +3562,7 @@ mod tests {
     }
 
     /// The breaker a parent shares is the breaker its delegated runs answer
-    /// to, so an outage is proved once rather than N times — which is the
+    /// to, so an outage is proved once rather than N times, which is the
     /// difference between a council noticing a dead endpoint and a council
     /// spending N × 7 requests on it.
     #[tokio::test(start_paused = true)]

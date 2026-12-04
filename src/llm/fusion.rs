@@ -21,7 +21,7 @@
 //! structured history, the guidance the synthesizer gets, and the run log.
 //!
 //! **Tool semantics:** panel members are advisors (text only, no tools); the
-//! synthesizer is the sole actor — it receives the request's `tools` and is the
+//! synthesizer is the sole actor, it receives the request's `tools` and is the
 //! only model that may emit `tool_calls`. So fusion works on agentic turns, not
 //! just Q&A, with no conflicting tool calls.
 //!
@@ -85,7 +85,7 @@ const PANEL_TIMEOUT: Duration = Duration::from_secs(300);
 /// One member of the debate panel: a Wizard provider bound to its model, plus a
 /// unique routing key (its provider name).
 pub struct PanelMember {
-    /// Unique routing key — the provider's configured name.
+    /// Unique routing key, the provider's configured name.
     pub name: String,
     /// The built Wizard provider for this member.
     pub provider: Arc<dyn LlmProvider>,
@@ -334,8 +334,8 @@ impl FusionProvider {
 ///
 /// The panel debates in text: the fusion engine's messages carry no images, so
 /// an image in the history is named here rather than dropped in silence. The
-/// synthesizer — the model that actually answers, and the only one that runs
-/// tools — receives the real [`ChatRequest`] with its images intact.
+/// synthesizer, the model that actually answers, and the only one that runs
+/// tools, receives the real [`ChatRequest`] with its images intact.
 fn render_query(messages: &[ChatMessage]) -> String {
     let mut parts = Vec::new();
     for m in messages {
@@ -909,7 +909,7 @@ mod tests {
     /// The seats a panel offers are what lets an `/ultra` roster be dealt
     /// across it instead of running the whole debate once per candidate.
     /// Gated because a seat carries a *live client*, and the fixture's
-    /// providers are `kind = "ollama"` — the one client that needs neither a
+    /// providers are `kind = "ollama"`, the one client that needs neither a
     /// key nor a reachable endpoint to construct. Without that plugin there is
     /// no such kind and `build()` correctly refuses.
     #[cfg(feature = "provider-ollama")]

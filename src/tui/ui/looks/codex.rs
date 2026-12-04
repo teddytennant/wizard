@@ -7,7 +7,7 @@
 //! - There is **no bottom status bar**. A turn in flight narrates itself on its
 //!   own row *above* the composer (`bottom_pane/mod.rs:1774-1809`), a bare blank
 //!   line separates that from the composer, and the only thing under the
-//!   composer is one row of key hints — `FOOTER_SPACING_HEIGHT == 0`
+//!   composer is one row of key hints, `FOOTER_SPACING_HEIGHT == 0`
 //!   (`bottom_pane/chat_composer.rs:539`), so there is not even a gap.
 //! - The composer has **no frame at all**: no border, no rules. A `›` hangs in
 //!   the margin at column 0, the draft starts at column 2, one column is held
@@ -28,7 +28,7 @@
 //! (`/model`, `/ui`, `/theme`, `/fusion`, `/ultra`, `/publish`, `/help`), and
 //! every piece of Wizard's own state stays on screen. Nothing is dropped to
 //! look more like Codex; each one is drawn as the Codex cell that means the
-//! same thing — and, just as strictly, nothing is *added* to a cell that was
+//! same thing, and, just as strictly, nothing is *added* to a cell that was
 //! ported whole. A count appended to a header or a hint tacked onto a row is
 //! how a port stops reading as the thing and starts reading as a copy of it,
 //! so state that has no home in a borrowed cell goes to the surface that
@@ -53,7 +53,7 @@
 //!
 //! Two things keep a shared renderer, and only because Codex has nothing of
 //! the kind: the `/diff` sidebar (Codex renders a diff as a patch *cell*, which
-//! this module does draw — the sidebar is a second, scrollable view Wizard adds
+//! this module does draw, the sidebar is a second, scrollable view Wizard adds
 //! on top) and `/dashboard`, a machine-wide session manager.
 //!
 //! ## Where the house rules beat fidelity
@@ -124,7 +124,7 @@ const COMMAND_CONTINUATION_MAX_LINES: usize = 2;
 /// The output block's gutter: the arm on its first row, blanks under it.
 /// `exec_cell/render.rs:679`. Both are four columns, which is what
 /// `PrefixedBlock::wrap_width` (`render.rs:664-668`) subtracts *before*
-/// prefixing — see [`prefixed_block`].
+/// prefixing, see [`prefixed_block`].
 const OUTPUT_ARM: (&str, &str) = ("  └ ", "    ");
 
 /// The wrapped-command gutter. `exec_cell/render.rs:676`.
@@ -142,7 +142,7 @@ const DETAILS_ARM: (&str, &str) = ("  └ ", "    ");
 const SESSION_HEADER_MAX_INNER_WIDTH: usize = 56;
 
 /// The mode-cycle hint, spelled without spaces around the `+` exactly as
-/// upstream does (`bottom_pane/footer.rs:105`) — key *labels* elsewhere are
+/// upstream does (`bottom_pane/footer.rs:105`), key *labels* elsewhere are
 /// `ctrl + c`, this one is not.
 const MODE_CYCLE_HINT: &str = "shift+tab to cycle";
 
@@ -180,7 +180,7 @@ fn text_style() -> Style {
 /// ask the terminal for its background and Wizard deliberately does not (an
 /// escape query that blocks on a reply hangs the TUI at startup), so when the
 /// environment does not report one the theme's `bg.raised` stands in. Only a
-/// theme that declares `reset` — which is what the two house palettes do —
+/// theme that declares `reset`, which is what the two house palettes do,
 /// paints nothing.
 fn slab_bg() -> Option<Color> {
     Tint::Raised.resolve()
@@ -190,8 +190,8 @@ fn slab_bg() -> Option<Color> {
 /// in.
 ///
 /// `bottom_pane/selection_popup_common.rs:91-119`: every selection-style
-/// overlay Codex has — `/model`, approvals, request-user-input, the slash
-/// popup — is a *menu surface*, which is the same slab a user message sits on
+/// overlay Codex has, `/model`, approvals, request-user-input, the slash
+/// popup, is a *menu surface*, which is the same slab a user message sits on
 /// inset by one row and two columns. There is no border anywhere in it. That
 /// is the whole reason this skin has no box-drawing characters outside the
 /// session-header card.
@@ -263,8 +263,8 @@ fn on_slab(style: Style, bg: Option<Color>) -> Style {
 /// Wrap `rows` (already the right width) in a gutter: `arm.0` on the first row,
 /// `arm.1` on every row below it.
 ///
-/// This is the wrap-then-prefix order — `render::line_utils::prefix_lines`
-/// (`codex-rs/tui/src/render/line_utils.rs:57-76`) — and the caller must have
+/// This is the wrap-then-prefix order, `render::line_utils::prefix_lines`
+/// (`codex-rs/tui/src/render/line_utils.rs:57-76`), and the caller must have
 /// pre-shrunk the wrap width itself. [`prefixed_block`] is the pair of helpers
 /// that keeps the two numbers together.
 fn arm(rows: Vec<Line<'static>>, arm: (&'static str, &'static str)) -> Vec<Line<'static>> {
@@ -319,7 +319,7 @@ struct Regions {
     /// The turn's status row, plus its details lines. Zero rows when idle.
     ///
     /// A bare blank line always follows it (`bottom_pane/mod.rs:1782`); it is
-    /// laid out but never drawn into, so it has no field of its own — the
+    /// laid out but never drawn into, so it has no field of its own, the
     /// composer simply starts one row below the status group.
     status: Rect,
     /// The composer: three rows minimum, no frame.
@@ -379,7 +379,7 @@ fn composer_budget(width: u16) -> usize {
 }
 
 /// Rows the composer occupies: one blank inset above, the draft, one blank
-/// inset below — never fewer than three (`Constraint::Min(3)`,
+/// inset below, never fewer than three (`Constraint::Min(3)`,
 /// `chat_composer.rs:936`).
 fn composer_height(app: &App, width: u16) -> u16 {
     let budget = composer_budget(width);
@@ -422,7 +422,7 @@ fn plan_height(app: &App, total: u16, bottom_rows: u16, rail_rows: u16) -> u16 {
 }
 
 /// Rows the footer occupies: one, except while the shortcut overlay is up.
-/// There is never any spacing above it — `FOOTER_SPACING_HEIGHT == 0`
+/// There is never any spacing above it, `FOOTER_SPACING_HEIGHT == 0`
 /// (`chat_composer.rs:539`).
 fn footer_height(app: &App) -> u16 {
     match FooterMode::of(app) {
@@ -784,8 +784,8 @@ fn user_cell(text: &str, width: usize) -> Vec<Line<'static>> {
 /// the first row and two spaces under it.
 ///
 /// `history_cell/messages.rs:425-475` for the finalized form. The streaming
-/// form (`messages.rs:314-352`) reaches the same columns by the other route —
-/// `initial_indent("• ")` at the full width — so one code path serves both;
+/// form (`messages.rs:314-352`) reaches the same columns by the other route,
+/// `initial_indent("• ")` at the full width, so one code path serves both;
 /// what differs is only that in-flight code blocks stay unhighlighted, which is
 /// what keeps a per-frame re-render cheap.
 fn agent_cell(message: &str, width: usize, streaming: bool) -> Vec<Line<'static>> {
@@ -805,7 +805,7 @@ fn agent_cell(message: &str, width: usize, streaming: bool) -> Vec<Line<'static>
         }
     }
     let rows = crate::tui::ui::wrap_lines(text, content_width);
-    // The bullet is dim only — never bold. `messages.rs:120`.
+    // The bullet is dim only, never bold. `messages.rs:120`.
     crate::tui::ui::prefix_rows(rows, "• ", "  ", dim())
 }
 
@@ -871,7 +871,7 @@ fn notice_cell(message: &str, width: usize) -> Vec<Line<'static>> {
 ///
 /// Codex's transcript has a handful of purpose-built cells rather than one
 /// generic tool card, and Wizard's built-in tools land on them cleanly. What is
-/// left — MCP servers, `web_search`, `memory`, anything a loadout adds — takes
+/// left, MCP servers, `web_search`, `memory`, anything a loadout adds, takes
 /// the MCP cell, which is exactly the cell Codex uses for tools it does not
 /// know the shape of (`history_cell/mcp.rs:121-211`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -956,13 +956,13 @@ fn tool_bullet(running: bool, failed: bool, tick: u64) -> Span<'static> {
 
 /// One tool call, as the Codex cell its shape calls for.
 ///
-/// `folded` is Wizard's own idea — a card the user has collapsed with a click
+/// `folded` is Wizard's own idea, a card the user has collapsed with a click
 /// or Ctrl-T. Codex has no equivalent (its cells are fixed-size by
 /// construction), so a folded card keeps its header and says how much it is
 /// hiding, in the same `… +N lines` grammar the elision uses.
 fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line<'static>> {
     let result = tool.output.as_ref();
-    // A call with no result is still running — which is not the same as having
+    // A call with no result is still running, which is not the same as having
     // no body, because a foreground command streams its output into the card
     // while it works.
     let running = result.is_none();
@@ -1058,7 +1058,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
         }
         Shape::Call => {
             // `tool(args)`, appended inline when it fits on the header line and
-            // hung off the arm when it does not — `mcp.rs:149-162`.
+            // hung off the arm when it does not, `mcp.rs:149-162`.
             let (label, summary) =
                 crate::tui::ui::tool_label(&tool.name, &tool.args, skin::ToolLabel::Plain);
             let invocation = if summary.is_empty() {
@@ -1091,7 +1091,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
     if !matches!(shape, Shape::Explore) {
         match (folded, output) {
             // A folded card keeps its arm and says what is under it, in the
-            // same grammar the elision uses — which is what a fold *is*. Hung
+            // same grammar the elision uses, which is what a fold *is*. Hung
             // off the arm rather than appended to the header: a header with a
             // count trailing it reads as part of the command, and the arm is
             // where "there is more here" already lives.
@@ -1131,7 +1131,7 @@ fn arg_str(tool: &ToolItem, key: &str) -> Option<String> {
 /// left after the header prefix (`"• Ran "`), and only its first segment goes
 /// on the header. Everything after that wraps at `width - 4` and hangs under a
 /// dim `  │ ` gutter, capped at two rows by `limit_lines_from_start`
-/// (`render.rs:499-510`) with a bare `… +N lines` — that elision carries **no**
+/// (`render.rs:499-510`) with a bare `… +N lines`, that elision carries **no**
 /// transcript hint, unlike the output block's (`ellipsis_line`, `render.rs:621-623`).
 fn command_display_lines(
     command: &str,
@@ -1260,7 +1260,7 @@ fn output_rows(text: &str, width: usize, running: bool) -> Vec<Line<'static>> {
 /// `Paragraph::line_count`, because it truncates lines that may still wrap.
 /// Here every row has already been wrapped to `width - 4` and prefixed with a
 /// four-column gutter, so each costs exactly one row and the measurement
-/// collapses to a count — the split, the budget halves and the reported count
+/// collapses to a count, the split, the budget halves and the reported count
 /// (logical lines, so it stays stable across a resize) are upstream's.
 fn truncate_rows_middle(rows: Vec<Line<'static>>, max_rows: usize) -> Vec<Line<'static>> {
     if max_rows == 0 {
@@ -1312,7 +1312,7 @@ fn fmt_elapsed_compact(secs: u64) -> String {
 ///
 /// Ported from `codex-rs/utils/elapsed/src/lib.rs:9-24`. Used for the rail's
 /// per-run clock: Wizard's `ToolItem` carries no duration, so the exec cell has
-/// nothing to print here — which costs nothing, since upstream does not show a
+/// nothing to print here, which costs nothing, since upstream does not show a
 /// duration in the main viewport either (it appears only under Ctrl+T,
 /// `exec_cell/render.rs:195-239`).
 fn format_duration(secs: u64, millis: u128) -> String {
@@ -1352,7 +1352,7 @@ fn activity_marker(tick: u64) -> Span<'static> {
 ///
 /// Two Wizard facts ride along, because a skin restyles the UI and does not
 /// withhold from it: the step counter (nothing else here has a step budget, so
-/// there is no upstream slot for it — it goes inside the parentheses, ahead of
+/// there is no upstream slot for it, it goes inside the parentheses, ahead of
 /// the elapsed time) and the queued-message count, which takes the inline
 /// message slot Codex uses for `· 2 background terminals`.
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
@@ -1407,7 +1407,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
 ///
 /// What goes in it is whatever Wizard is doing that the one-line header cannot
 /// say: the themed spinner verb, a model rebuild, MCP still connecting, and
-/// compaction — which brings its own animated bar, because compaction is one
+/// compaction, which brings its own animated bar, because compaction is one
 /// opaque call with no progress to report.
 fn status_details(app: &App, width: u16) -> Vec<Line<'static>> {
     let content_width = prefixed_block(width as usize, DETAILS_ARM);
@@ -1449,10 +1449,10 @@ fn status_details(app: &App, width: u16) -> Vec<Line<'static>> {
 /// The composer: no border, no rules, a `›` in the margin and a full-rect
 /// background.
 ///
-/// `bottom_pane/chat_composer.rs:936-990` for the geometry —
+/// `bottom_pane/chat_composer.rs:936-990` for the geometry,
 /// `Insets::tlbr(1, LIVE_PREFIX_COLS, 1, 1)`, so one blank row above the draft,
 /// one below, two columns of prompt gutter and one column held back at the
-/// right — and `:4751-4752` for the background, which is painted over the
+/// right, and `:4751-4752` for the background, which is painted over the
 /// *whole* rect including both blank rows. That block is what turns three rows
 /// into a panel; without it the prompt glyph floats in space.
 fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
@@ -1614,7 +1614,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
 /// The inline completion shown after the draft, when there is one to show.
 ///
 /// Only on a single-row draft with the cursor at the very end, where `→`
-/// accepts it — anywhere else it would be a suggestion the user cannot act on.
+/// accepts it, anywhere else it would be a suggestion the user cannot act on.
 fn ghost_text(
     app: &App,
     normal: bool,
@@ -1661,7 +1661,7 @@ enum HintKind {
 ///
 /// Four of Codex's six variants have a Wizard trigger and are listed here.
 /// `HistorySearch` needs a reverse-i-search Wizard does not have, and `EscHint`
-/// needs Esc-Esc to edit the previous message, which Esc does not do here — a
+/// needs Esc-Esc to edit the previous message, which Esc does not do here, a
 /// footer that offered either would be naming a key that does nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FooterMode {
@@ -1793,7 +1793,7 @@ fn left_side_line(mode: Option<&str>, state: LeftState) -> Line<'static> {
         };
         // Upstream paints this magenta; the palette here is the theme's, and
         // `accent` is the token `assets/themes/codex.toml` reserves for the
-        // things that are live or actionable — which a sticky mode is.
+        // things that are live or actionable, which a sticky mode is.
         spans.push(Span::styled(label, accent()));
     }
     Line::from(spans)
@@ -1845,7 +1845,7 @@ fn can_show_left_with_context(area: Rect, left_width: u16, context_width: u16) -
 /// The order is the load-bearing part and is documented at `footer.rs:21-43`:
 ///
 /// 1. the fullest left line with the context, if it fits;
-/// 2. in queue mode, prefer keeping the queue hint over keeping the context —
+/// 2. in queue mode, prefer keeping the queue hint over keeping the context,
 ///    try every queue variant with the context first, then every variant
 ///    without it;
 /// 3. otherwise, drop the hint *before* dropping `(shift+tab to cycle)`; and if
@@ -1853,7 +1853,7 @@ fn can_show_left_with_context(area: Rect, left_width: u16, context_width: u16) -
 ///    (`context_requires_cycle_hint`, `footer.rs:390`) so the right side never
 ///    outlives the cycle hint;
 /// 4. mode label alone, with then without the context;
-/// 5. nothing — and the context is still allowed (`footer.rs:521`).
+/// 5. nothing, and the context is still allowed (`footer.rs:521`).
 fn single_line_footer_layout(
     area: Rect,
     context_width: u16,
@@ -2132,8 +2132,8 @@ fn mode_label(app: &App) -> Option<String> {
 /// The right-hand side: Wizard's ambient state, in the slot Codex reserves for
 /// its context window.
 ///
-/// `full` adds the two things that are context rather than state — the model
-/// and the context meter — and is the tier the collapse drops first. What stays
+/// `full` adds the two things that are context rather than state, the model
+/// and the context meter, and is the tier the collapse drops first. What stays
 /// is what is sticky and expensive: fusion, the ultra multiplier, sovereign
 /// mode, detached work, and a provider that did not answer.
 ///
@@ -2215,7 +2215,7 @@ fn draw_plan_band(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     use crate::tools::todo::TodoStatus;
-    // `lines.push(vec!["• ".dim(), "Updated Plan".bold()].into())` —
+    // `lines.push(vec!["• ".dim(), "Updated Plan".bold()].into())`,
     // `plans.rs:204`, and that is the whole header. No count, no dismiss hint:
     // the steps below already say how far along the plan is, and `esc` is in
     // the footer's key list where every other key of Wizard's lives.
@@ -2336,8 +2336,8 @@ fn agent_label_spans(name: &str, role: &str, selected: bool) -> Vec<Span<'static
 /// bullet, a bold verb, the agent label, and then one detail line per agent
 /// hanging off `  └ ` / `    ` in the form `label: Status - preview`.
 ///
-/// Wizard's rail is *navigable* where Codex's cell is a readout — ↑/↓ move and
-/// Enter opens a run — so the focused row is reversed rather than being given a
+/// Wizard's rail is *navigable* where Codex's cell is a readout, ↑/↓ move and
+/// Enter opens a run, so the focused row is reversed rather than being given a
 /// marker column, which is how Codex's own selection lists mark a choice
 /// (`selection_popup_common.rs:334-350`, restyle rather than prefix).
 fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
@@ -2359,8 +2359,8 @@ fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
         .count();
 
     // `waiting_begin`, `multi_agents.rs:385-393`, has three forms and picks by
-    // *count*: one agent gets `title_with_agent("Waiting for", label)` — the
-    // verb bold, then that agent's own label in cyan — and only two or more
+    // *count*: one agent gets `title_with_agent("Waiting for", label)`, the
+    // verb bold, then that agent's own label in cyan, and only two or more
     // fall back to the counted `Waiting for N agents`. Rendering the counted
     // form at N == 1 is both the wrong cell and the reason this used to read
     // "1 agents".
@@ -2439,7 +2439,7 @@ fn centred(within: Rect, width: u16, height: u16) -> Rect {
 /// `bottom_pane/command_popup.rs` feeds `render_rows`
 /// (`selection_popup_common.rs:455-530`): a menu surface, one row per command,
 /// the name in a left column and its description dim in a right one, and the
-/// selected row recognized by being entirely in the accent — no marker column,
+/// selected row recognized by being entirely in the accent, no marker column,
 /// no border.
 fn draw_command_popup(frame: &mut Frame, app: &App, composer: Rect) {
     if app.suggestions.is_empty() {
@@ -2499,7 +2499,7 @@ fn draw_command_popup(frame: &mut Frame, app: &App, composer: Rect) {
 /// The model / mode / rewind / subagent picker.
 ///
 /// `bottom_pane/list_selection_view.rs:352-390`: a bold title, a dim subtitle,
-/// the rows, and a dim footer hint — all on a menu surface. The `●` marking
+/// the rows, and a dim footer hint, all on a menu surface. The `●` marking
 /// the current value is Wizard's, kept because "which one am I on" is the
 /// question a picker exists to answer.
 fn draw_picker(frame: &mut Frame, app: &App, body: Rect) {
@@ -2509,7 +2509,7 @@ fn draw_picker(frame: &mut Frame, app: &App, body: Rect) {
     let width = body.width.saturating_sub(8).clamp(24, 72);
     let visible: Vec<&crate::tui::app::PickerItem> =
         picker.visible_items().map(|(_, item)| item).collect();
-    // Title, blank, rows, blank, hint — plus the surface's own two rows.
+    // Title, blank, rows, blank, hint, plus the surface's own two rows.
     let max_rows = body.height.saturating_sub(7).max(1) as usize;
     let rows = visible.len().min(max_rows).max(1);
     let height = rows as u16 + 4 + MENU_SURFACE_INSET_V * 2;
@@ -2595,8 +2595,8 @@ fn draw_plan_review(frame: &mut Frame, app: &App, body: Rect) {
         dim(),
     ));
 
-    // Body rows left after the header, its blank line, the hint, and — while
-    // rejecting — the feedback line.
+    // Body rows left after the header, its blank line, the hint, and, while
+    // rejecting, the feedback line.
     let reserved = 3 + u16::from(review.feedback.is_some());
     let rows = inner.height.saturating_sub(reserved).max(1) as usize;
     let plan = crate::tui::ui::wrap_lines(
@@ -2752,7 +2752,7 @@ fn draw_interview(frame: &mut Frame, app: &App, body: Rect) {
 /// ╰ + "─".repeat(content + 2) + ╯
 /// ```
 ///
-/// Every border glyph is dim, and so is the right-hand padding span — the card
+/// Every border glyph is dim, and so is the right-hand padding span, the card
 /// is a frame around the content, never a thing to look at itself.
 ///
 /// The card is sized to its *widest row*, not to the width it was allowed.
@@ -2794,7 +2794,7 @@ fn with_border(rows: Vec<Line<'static>>) -> Vec<Line<'static>> {
 /// and `/permissions` because Codex's does would be advertising commands this
 /// agent does not have. The card's *rows* are Codex's exactly, though: upstream
 /// carries `model:` and `directory:` and nothing else unless permissions are
-/// wide open (`session.rs:369-376`), so nothing of Wizard's is added to it —
+/// wide open (`session.rs:369-376`), so nothing of Wizard's is added to it,
 /// mode lives in the footer's status line, which is where Codex keeps that
 /// class of fact too.
 fn draw_session_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -2828,7 +2828,7 @@ fn draw_session_header(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(
                 // Saturating: the card is drawn from eight columns up, and the
                 // key alone is ten wide, so a narrow terminal made this
-                // subtraction underflow — a panic in a debug build, and a
+                // subtraction underflow, a panic in a debug build, and a
                 // nonsense budget in a release one.
                 crate::tui::ui::format_cwd(
                     &app.project_root,
@@ -2943,8 +2943,8 @@ mod tests {
             ("write_file", serde_json::Value::Null, Shape::Patch),
             ("edit_file", serde_json::Value::Null, Shape::Patch),
             ("spawn_subagent", serde_json::Value::Null, Shape::Agent),
-            // Everything else — MCP servers, `web_search`, a loadout's own
-            // tools — takes the cell Codex uses for a tool it does not know
+            // Everything else, MCP servers, `web_search`, a loadout's own
+            // tools, takes the cell Codex uses for a tool it does not know
             // the shape of.
             ("web_search", serde_json::Value::Null, Shape::Call),
             ("some_mcp_tool", serde_json::Value::Null, Shape::Call),
@@ -3127,7 +3127,7 @@ mod tests {
         assert_eq!(FooterMode::of(&app), FooterMode::QuitShortcutReminder);
 
         // `?` is the gesture Codex binds the overlay to, and here it is a draft
-        // no key handler consumes — so the hint that names it is true.
+        // no key handler consumes, so the hint that names it is true.
         app.ctrl_c_armed = false;
         app.input = "?".to_string();
         assert_eq!(FooterMode::of(&app), FooterMode::ShortcutOverlay);
@@ -3159,7 +3159,7 @@ mod tests {
 
     #[test]
     fn a_duration_has_no_hour_unit_and_two_decimals_under_a_minute() {
-        // `codex-rs/utils/elapsed/src/lib.rs:9-24` — deliberately a *different*
+        // `codex-rs/utils/elapsed/src/lib.rs:9-24`, deliberately a *different*
         // formatter from the status row's, which is why both exist.
         assert_eq!(format_duration(0, 250), "250ms");
         assert_eq!(format_duration(1, 1500), "1.50s");
@@ -3209,7 +3209,7 @@ mod tests {
             .iter()
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        // Five rows: two head, the elision, two tail — `available / 2` head and
+        // Five rows: two head, the elision, two tail, `available / 2` head and
         // the remainder to the tail (`render.rs:575-577`).
         assert_eq!(out.len(), TOOL_CALL_MAX_LINES);
         assert_eq!(text[0], "1");
@@ -3226,7 +3226,7 @@ mod tests {
 
     #[test]
     fn a_wrapped_command_is_capped_at_two_rows_with_a_bare_elision() {
-        // The command elision carries no transcript hint — that is the whole
+        // The command elision carries no transcript hint, that is the whole
         // difference between `ellipsis_line` and `output_ellipsis_text`.
         let command = (1..=8)
             .map(|n| format!("echo line-{n}"))
@@ -3317,7 +3317,7 @@ mod tests {
     #[test]
     fn the_right_side_is_padded_two_columns_off_the_edge() {
         // `right_aligned_x`, `footer.rs:601-622`: 80 columns, a 17-column
-        // context, two columns of right padding — the first character lands at
+        // context, two columns of right padding, the first character lands at
         // column 61.
         assert_eq!(right_aligned_x(rect(80, 1), 17), Some(61));
         // Content wider than the room available is pinned to the indent

@@ -145,7 +145,7 @@ async fn what_the_lua_bridge_costs_per_call() {
     kernel
         .load(Arc::new(NullPlugin(PluginManifest::new("nullrust"))))
         .expect("rust plugin loads");
-    crate::ext::kernel::lua::load_source(
+    crate::ext::kernel::vm::load_source::<crate::ext::kernel::lua::LuaEngine>(
         &kernel,
         PluginManifest::new("nulllua"),
         PluginSource::FirstParty,
@@ -158,7 +158,7 @@ async fn what_the_lua_bridge_costs_per_call() {
     .expect("lua tool loads");
 
     #[cfg(feature = "plugin-js")]
-    crate::ext::kernel::js::load_source(
+    crate::ext::kernel::vm::load_source::<crate::ext::kernel::js::JsEngine>(
         &kernel,
         PluginManifest::new("nulljs"),
         PluginSource::FirstParty,

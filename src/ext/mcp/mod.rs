@@ -6,7 +6,7 @@
 //! environment scrub, the streamable-HTTP transport, the `tools/list`
 //! pagination, the image decoding, the reserved-name table, and the
 //! `wizard mcp-serve` surface that points all of it the other way. What is
-//! left in this file is a name, two small traits and a holder —
+//! left in this file is a name, two small traits and a holder,
 //! the [`crate::llm::server`] shape, for the same reason: the *shape* is core's
 //! because half a dozen core call sites are written against it, and the
 //! *bytes on the wire* are one subsystem's.
@@ -28,15 +28,15 @@
 //! build with no MCP client still writes a file the *next* build can use.
 //! Pushing the format down into the plugin would have made two of those three
 //! modules unbuildable without it, which is a plugin-to-plugin edge in
-//! everything but name — and `evolve` would additionally have had to construct
+//! everything but name, and `evolve` would additionally have had to construct
 //! a plugin's type to name a channel, which is the objection
 //! `docs/plugins.md` records against `schedule`'s `ServiceSpec`.
 //!
 //! # Why [`McpManager`] stayed, and is now a holder rather than a manager
 //!
-//! Four surfaces hold this type across a whole process — the TUI in an
+//! Four surfaces hold this type across a whole process, the TUI in an
 //! `Arc<Mutex<_>>`, the window and the ACP server in an `Arc<RwLock<_>>`, the
-//! gateway by `&mut` — and three of those four are themselves plugins. Had
+//! gateway by `&mut`, and three of those four are themselves plugins. Had
 //! they held the plugin's own type, `mcp` would not be removable without
 //! removing them too: four plugin-to-plugin edges to buy nothing. So the
 //! holder is core's and what it holds is a `dyn` trait object, exactly as
@@ -47,7 +47,7 @@
 //! # What an absent plugin looks like
 //!
 //! Zero connections and zero tools, which is also what an empty `mcp.toml`
-//! looks like — so a build with no MCP client and no configured servers says
+//! looks like, so a build with no MCP client and no configured servers says
 //! nothing, because there is nothing to say. Configure a server on such a
 //! build and [`McpManager::reload`] fails with the sentence naming the
 //! feature, which the TUI shows as a notice and `wizard doctor` as a failed
@@ -88,9 +88,9 @@ const FEATURE: &str = "mcp";
 /// A live set of connections to the servers in `mcp.toml`.
 ///
 /// Two methods and no more, because two is what core asks: *what can the
-/// model call* and *how many answered*. Everything else an MCP client does —
+/// model call* and *how many answered*. Everything else an MCP client does,
 /// the handshake, pagination, respawning a crashed stdio child, decoding an
-/// image block — happens on the other side of this trait and core never has
+/// image block, happens on the other side of this trait and core never has
 /// an opinion about it.
 ///
 /// `disconnect` is the third and it is not a question: a stdio server is a
@@ -239,7 +239,7 @@ pub async fn probe(server: &McpServerConfig) -> Result<String> {
 /// under it is the protocol. `docs/plugins.md` calls this shape "the shape
 /// stays, the thing moves", after `src/tui/app/tee.rs`.
 ///
-/// One per process by convention rather than by construction — the TUI, the
+/// One per process by convention rather than by construction, the TUI, the
 /// window and the ACP server each build exactly one and share it, because
 /// connecting per agent would run one copy of every configured stdio server
 /// per agent, each a real OS process.

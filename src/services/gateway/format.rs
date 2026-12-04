@@ -5,8 +5,8 @@
 //! The agent answers in markdown, because that is what it answers in
 //! everywhere. Sent verbatim, a Telegram client shows the punctuation: literal
 //! `**bold**`, and code blocks as a wall of unindented prose with their fences
-//! still in them. The one thing a chat reply most needs to get right — a
-//! command or a patch the reader is going to copy — is the thing that reads
+//! still in them. The one thing a chat reply most needs to get right, a
+//! command or a patch the reader is going to copy, is the thing that reads
 //! worst.
 //!
 //! Telegram offers MarkdownV2 and HTML. HTML is the safer target by some
@@ -50,7 +50,7 @@ fn language_of(info: &str) -> Option<String> {
 /// Convert one chunk of agent markdown to Telegram HTML.
 ///
 /// Chunk, not document: the caller splits first (see [`super::split_message`]),
-/// and that split is *not* fence-aware — it budgets UTF-16 code units and
+/// and that split is *not* fence-aware, it budgets UTF-16 code units and
 /// breaks on line boundaries, knowing nothing about markdown. So a fenced block
 /// can straddle two chunks and this function will see a fence that opens and
 /// never closes.
@@ -59,8 +59,8 @@ fn language_of(info: &str) -> Option<String> {
 /// it survivable is one line down in the fence branch: the closing `</pre>` is
 /// emitted whether or not a closing fence was found, so the output is balanced
 /// markup either way. A chunk that opened a `<pre>` it never closed would be a
-/// 400 from `sendMessage` — a *lost reply*, which is the failure this whole
-/// module is arranged around — whereas the worst that a split fence costs today
+/// 400 from `sendMessage`, a *lost reply*, which is the failure this whole
+/// module is arranged around, whereas the worst that a split fence costs today
 /// is that the second chunk's code renders as prose until its stray fence
 /// reopens the block. Formatting, not delivery.
 pub fn to_telegram_html(markdown: &str) -> String {
@@ -138,7 +138,7 @@ fn inline(line: &str) -> String {
             i = end + 1;
             continue;
         }
-        // **bold** — checked before `*italic*` so the longer marker wins.
+        // **bold**, checked before `*italic*` so the longer marker wins.
         if let Some((body, next)) = paired(&chars, i, "**") {
             out.push_str("<b>");
             out.push_str(&inline(&body));
@@ -213,7 +213,7 @@ fn find_from(chars: &[char], from: usize, needle: char) -> Option<usize> {
 /// A span delimited by `marker` starting at `i`, and the index just past it.
 ///
 /// `None` when the marker does not open here, when it never closes on this
-/// line, or when the span is empty — an unmatched `*` is far more often
+/// line, or when the span is empty, an unmatched `*` is far more often
 /// multiplication or a bullet than it is emphasis, and turning it into a tag
 /// would be the conversion inventing formatting nobody wrote.
 fn paired(chars: &[char], i: usize, marker: &str) -> Option<(String, usize)> {
@@ -318,7 +318,7 @@ mod tests {
     /// routinely hands this function a chunk whose fence opens and never
     /// closes, or one that begins with the closing half of somebody else's
     /// block. Unbalanced markup out of here is a 400 from `sendMessage`, and a
-    /// 400 is not a formatting slip — it is a reply that never arrives, which
+    /// 400 is not a formatting slip, it is a reply that never arrives, which
     /// from the chat is the agent having said nothing at all.
     #[test]
     fn a_chunk_cut_through_a_code_fence_still_produces_balanced_markup() {

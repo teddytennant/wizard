@@ -565,6 +565,14 @@ pub const REVIEW_MAX_ROUNDS: u32 = 1;
 /// by a PASS: the rework changed nothing, or the second look still failed.
 pub const EXIT_REVIEW_FAILED: i32 = 6;
 
+/// Longest a completion review may take, whatever the run's own deadline.
+///
+/// A review is a check, not a second build. Reviews that re-ran a build
+/// behind a shared queue waited 1 to 13 minutes and were cut off by the run's
+/// deadline with no verdict. One that runs out says nothing, and the claim
+/// stands unreviewed, which is what it was going to be anyway.
+pub const REVIEW_MAX_TIME: Duration = Duration::from_secs(5 * 60);
+
 /// Seconds of the run's own deadline that must be left for a review to start.
 ///
 /// The review runs a model call and then some commands, and a review that is
@@ -641,18 +649,21 @@ No praise, no summary of the agent's work, no advice beyond what is wrong. \
 Absence of evidence is FAIL: if you could not check a deliverable at all, that \
 is FAIL, and say what stopped you.";
 
-/// The review subagent's definition.
-///
-/// `tool_scope` is left open and the narrowing happens at spawn time
-/// ([`crate::agent::subagent::RunScope::Inspect`]), so the reviewer keeps every
-/// inspection tool this install has while having none that writes a file.
+/// What the reviewer needs to check a machine: look at files and run the
+/// request's own check. Every other inspection tool (web search, memory,
+/// manuals, task and subagent status) cost each review call their schemas,
+/// 42 tools and 10 to 12k tokens of prompt, for checks that never used them.
+const REVIEW_TOOLS: [&str; 4] = ["read_file", "list_files", "search_files", "execute"];
+
+/// The review subagent's definition. The spawn narrows it further to tools
+/// that write nothing ([`crate::agent::subagent::RunScope::Inspect`]).
 pub fn review_config() -> SubagentConfig {
     SubagentConfig {
         name: "completion-review".to_string(),
         description: "Independent review of a finished autonomous run: checks the request was \
                       actually satisfied and returns PASS or FAIL."
             .to_string(),
-        tool_scope: None,
+        tool_scope: Some(REVIEW_TOOLS.iter().map(|name| name.to_string()).collect()),
         system_prompt: REVIEW_SYSTEM_PROMPT.to_string(),
         max_steps: StepBudget::new(REVIEW_MAX_STEPS),
     }
@@ -858,6 +869,9 @@ pub enum ReviewSkip {
     RoundsSpent,
     /// Less than [`REVIEW_MIN_SECS`] of the run's deadline is left.
     NoTimeLeft,
+    /// The answer already says what it did not verify (see
+    /// [`admits_unverified`]), so it is not a claim of done to catch out.
+    Unverified,
 }
 
 impl ReviewSkip {
@@ -868,6 +882,7 @@ impl ReviewSkip {
             Self::NothingHappened => "nothing was written or run this turn",
             Self::RoundsSpent => "the completion review has already had its round",
             Self::NoTimeLeft => "the run's time limit is too close",
+            Self::Unverified => "the answer says what it did not verify",
         }
     }
 }
@@ -878,6 +893,7 @@ impl ReviewSkip {
 /// skip rules cannot drift between surfaces.
 pub fn plan_review(
     enabled: bool,
+    report: &str,
     effects: u64,
     rounds_used: u32,
     secs_left: Option<u64>,
@@ -891,10 +907,56 @@ pub fn plan_review(
     if effects == 0 {
         return Err(ReviewSkip::NothingHappened);
     }
+    if admits_unverified(report) {
+        return Err(ReviewSkip::Unverified);
+    }
     if secs_left.is_some_and(|left| left < REVIEW_MIN_SECS) {
         return Err(ReviewSkip::NoTimeLeft);
     }
     Ok(())
+}
+
+/// How an answer says it did not check its own work, lowercased.
+const UNVERIFIED: [&str; 22] = [
+    "unverified",
+    "unconfirmed",
+    "untested",
+    "uncompiled",
+    "never ran",
+    "never run",
+    "never got",
+    "never started",
+    "did not run",
+    "didn't run",
+    "has not run",
+    "hasn't run",
+    "have not run",
+    "haven't run",
+    "was not run",
+    "were not run",
+    "not been run",
+    "not been compiled",
+    "not been tested",
+    "could not run",
+    "couldn't run",
+    "still need to be run",
+];
+
+/// Whether the answer itself says what it did not verify: "clippy never ran",
+/// "the tests have not run", "the final state is unverified".
+///
+/// Such an answer is not the confident "done" the review exists to catch, and
+/// reviewing it re-runs the checks the run itself could not get through, which
+/// on a shared build queue cost 1 to 13 minutes a run for no verdict. "I never
+/// ran into" is not an admission.
+pub fn admits_unverified(report: &str) -> bool {
+    let text = report.to_lowercase().replace('\u{2019}', "'");
+    UNVERIFIED.iter().any(|phrase| {
+        text.match_indices(phrase).any(|(at, _)| {
+            let rest = text[at + phrase.len()..].trim_start();
+            !(rest.starts_with("into") || rest.starts_with("out of"))
+        })
+    })
 }
 
 /// Is the completion review on for this surface?
@@ -911,6 +973,39 @@ pub fn review_enabled(configured: Option<bool>, interactive: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answers Fable gave in Wizard and Claude Code runs whose checks
+    /// never got a build slot, and two that did get them.
+    #[test]
+    fn an_answer_that_says_what_it_did_not_verify_is_not_reviewed() {
+        for unverified in [
+            "The fix and the test are written, but I ran out of time before the final clippy \
+             and test runs got a build slot, so the final state of the code is unverified.",
+            "The fix and the test are in and the `runew` tests pass, but clippy never ran: it \
+             sat in the build queue for about 14 minutes.",
+            "The edits are done, but none of the four requested checks ran: the code has not \
+             been compiled or tested.",
+            "The fix and the test are in place, but clippy and the full runew test run never \
+             got a build slot before the 40 minutes ran out, so neither is confirmed.",
+            "The hooks tests, trust tests and clippy still need to be run.",
+            "That one didn\u{2019}t run.",
+        ] {
+            assert!(admits_unverified(unverified), "{unverified}");
+            assert_eq!(
+                plan_review(true, unverified, 3, 0, None),
+                Err(ReviewSkip::Unverified)
+            );
+        }
+        for verified in [
+            "The `nonminimal_bool` failure is fixed, and clippy and the tests for runew are clean.",
+            "All requested checks pass, except one test outside my diff.",
+            "Fixed. report.txt and required.txt are written and everything passes.",
+            "Done; I never ran into the race again in 50 runs.",
+        ] {
+            assert!(!admits_unverified(verified), "{verified}");
+            assert_eq!(plan_review(true, verified, 3, 0, None), Ok(()));
+        }
+    }
 
     #[test]
     fn parses_a_bare_verdict() {
@@ -1404,17 +1499,17 @@ mod tests {
     #[test]
     fn a_turn_that_wrote_nothing_and_ran_nothing_is_not_reviewed() {
         assert_eq!(
-            plan_review(true, 0, 0, None),
+            plan_review(true, "", 0, 0, None),
             Err(ReviewSkip::NothingHappened)
         );
-        assert_eq!(plan_review(true, 1, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 1, 0, None), Ok(()));
     }
 
     #[test]
     fn a_claim_is_reviewed_once() {
-        assert_eq!(plan_review(true, 5, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 5, 0, None), Ok(()));
         assert_eq!(
-            plan_review(true, 5, REVIEW_MAX_ROUNDS, None),
+            plan_review(true, "", 5, REVIEW_MAX_ROUNDS, None),
             Err(ReviewSkip::RoundsSpent)
         );
     }
@@ -1422,12 +1517,12 @@ mod tests {
     #[test]
     fn the_review_does_not_start_on_the_last_seconds_of_a_run() {
         assert_eq!(
-            plan_review(true, 5, 0, Some(REVIEW_MIN_SECS - 1)),
+            plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS - 1)),
             Err(ReviewSkip::NoTimeLeft)
         );
-        assert_eq!(plan_review(true, 5, 0, Some(REVIEW_MIN_SECS)), Ok(()));
+        assert_eq!(plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS)), Ok(()));
         // A run with no `--max-hours` has no last seconds.
-        assert_eq!(plan_review(true, 5, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 5, 0, None), Ok(()));
     }
 
     #[test]
@@ -1441,7 +1536,10 @@ mod tests {
 
     #[test]
     fn off_is_off_whatever_else_is_true() {
-        assert_eq!(plan_review(false, 99, 0, None), Err(ReviewSkip::Disabled));
+        assert_eq!(
+            plan_review(false, "", 99, 0, None),
+            Err(ReviewSkip::Disabled)
+        );
     }
 
     #[test]

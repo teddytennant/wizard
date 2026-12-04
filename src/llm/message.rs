@@ -55,7 +55,7 @@ pub enum ImageError {
 /// This diverges from `feat/computer-use`, where images are a bare
 /// `Vec<String>` of base64 PNGs: a *generated* image is not always a PNG, so
 /// the media type has to ride with the bytes. Reconciling the two branches
-/// when that one merges is mechanical — its `Vec<String>` becomes
+/// when that one merges is mechanical, its `Vec<String>` becomes
 /// `Image::new(b64, "image/png")` at each construction site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
@@ -64,14 +64,14 @@ pub struct Image {
     /// Media type of the encoded bytes, e.g. `image/png`.
     pub mime: String,
     /// Where the image was written, once the session's image store took it in
-    /// ([`crate::agent::absorb_images`]). `None` before then — a tool that has
+    /// ([`crate::agent::absorb_images`]). `None` before then, a tool that has
     /// just produced an image does not know, and does not need to.
     ///
     /// It is recorded in the session file alongside the base64 purely for
     /// *replay*: a surface rebuilding a transcript from disk (the GUI's, the
     /// TUI's on `--resume`) gets the same path the live
     /// [`AgentEvent::Images`](crate::agent::AgentEvent::Images) carried,
-    /// instead of re-deriving it. No provider ever sees this field — every
+    /// instead of re-deriving it. No provider ever sees this field, every
     /// provider translates `images` into its own shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<std::path::PathBuf>,
@@ -113,7 +113,7 @@ impl Image {
     /// pasted file path. The size cap is enforced against the file's metadata
     /// *before* any bytes are read, so an oversized file is refused without
     /// being pulled into memory, and the media type is sniffed from the bytes
-    /// rather than guessed from the extension — a `.png` that is really a
+    /// rather than guessed from the extension, a `.png` that is really a
     /// JPEG is tagged as what it is.
     ///
     /// The returned image is tagged with the path it came from, so a surface
@@ -174,7 +174,7 @@ impl Image {
         base64::engine::general_purpose::STANDARD.decode(self.b64.trim())
     }
 
-    /// Size of the decoded image, derived from the base64 length — no decode,
+    /// Size of the decoded image, derived from the base64 length, no decode,
     /// so the size cap can be checked without allocating the payload.
     pub fn decoded_len(&self) -> usize {
         let b64 = self.b64.trim();
@@ -182,7 +182,7 @@ impl Image {
         b64.len().saturating_sub(padding) * 3 / 4
     }
 
-    /// `data:<mime>;base64,<b64>` — how OpenAI-compatible endpoints (and the
+    /// `data:<mime>;base64,<b64>`, how OpenAI-compatible endpoints (and the
     /// GUI's `<img src>`) want an inline image.
     pub fn data_uri(&self) -> String {
         format!("data:{};base64,{}", self.mime, self.b64)
@@ -697,8 +697,8 @@ impl<'de> Deserialize<'de> for ChatMessage {
 /// The text of an assistant message as it goes back on the wire, with any
 /// images it produced named in it.
 ///
-/// No chat API accepts image content *inside* an assistant turn — images are
-/// user-role input everywhere — so a model's own generated images cannot be
+/// No chat API accepts image content *inside* an assistant turn, images are
+/// user-role input everywhere, so a model's own generated images cannot be
 /// replayed as they were produced. They are dropped from the request and named
 /// in the text instead: the model still knows what it made (and the user still
 /// sees the file, which the surfaces render from
@@ -804,7 +804,7 @@ pub fn synthetic_tool_call_id() -> String {
 }
 
 /// The function half of a [`ToolCall`]. `arguments` is a JSON object
-/// (already parsed — Ollama's native endpoint sends structured arguments,
+/// (already parsed, Ollama's native endpoint sends structured arguments,
 /// not a string).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FunctionCall {

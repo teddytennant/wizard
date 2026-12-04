@@ -10,7 +10,7 @@
 //!
 //! So the same seam the context-pressure note rides on
 //! ([`turn::attach_notes`](super::turn)) carries a second line: how much time
-//! is left, and — past [`Stage::WrapUp`] — which of the files the task named
+//! is left, and, past [`Stage::WrapUp`], which of the files the task named
 //! are still not there. Nothing here fires without a deadline, which is what
 //! keeps an interactive session byte-identical to what it was.
 

@@ -96,7 +96,12 @@ async fn exclude_worktree_dir(repo_root: &Path) {
     };
     let exclude = repo_root.join(rel);
     let line = format!("/{WORKTREE_DIR}/");
-    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
+    // A file that is there but unreadable is left alone, not replaced by one line.
+    let existing = match std::fs::read_to_string(&exclude) {
+        Ok(existing) => existing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
     if existing.lines().any(|l| l.trim() == line) {
         return;
     }
@@ -434,6 +439,20 @@ mod tests {
         run(&["add", "-A"]);
         run(&["commit", "-q", "-m", "init"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn an_exclude_file_that_is_not_text_is_left_alone() {
+        if !have_git() {
+            return;
+        }
+        let repo = repo();
+        let exclude = repo.path().join(".git/info/exclude");
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        let bytes = b"build-\xff/\n*.log\n".to_vec();
+        std::fs::write(&exclude, &bytes).unwrap();
+        exclude_worktree_dir(repo.path()).await;
+        assert_eq!(std::fs::read(&exclude).unwrap(), bytes);
     }
 
     #[test]

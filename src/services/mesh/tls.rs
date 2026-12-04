@@ -31,7 +31,7 @@
 //!
 //! - **Outbound** ([`PinnedPeer`]): this node dialled a specific id, and the
 //!   certificate that comes back must carry that id. This is the first
-//!   obligation on the transport — "a node's id is verified, not accepted" —
+//!   obligation on the transport, "a node's id is verified, not accepted",
 //!   and it is where a substituted endpoint is caught. The requested server
 //!   name is deliberately ignored; see [`PinnedPeer::verify_server_cert`].
 //! - **Inbound** ([`MeshPeers`]): the certificate must be a well-formed mesh
@@ -129,7 +129,7 @@ impl ServerCertVerifier for PinnedPeer {
     /// of the same key this method is about to compare, so checking it would be
     /// checking the same fact twice through a weaker representation. What the
     /// connection has to prove is possession of the private half, and rustls
-    /// proves that against this certificate's key in `CertificateVerify` — the
+    /// proves that against this certificate's key in `CertificateVerify`, the
     /// one thing a name check could never establish.
     ///
     /// Nor is the validity window consulted, for the reason [`super::x509`]
@@ -318,7 +318,7 @@ impl ClientCertVerifier for MeshPeers {
 /// TLS 1.3 only.
 ///
 /// QUIC requires it, so this is not a restriction the mesh is choosing on top
-/// of the transport — but it is written down rather than inherited, because the
+/// of the transport, but it is written down rather than inherited, because the
 /// verifiers above have a TLS 1.2 code path that the trait obliges them to
 /// implement and nothing else says out loud that it is unreachable.
 const VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];

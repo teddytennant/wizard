@@ -41,7 +41,7 @@ use crate::llm::ToolSpec;
 /// It governs agent behavior in both modes and is inherited by every fork.
 const WIZARD_CHARTER: &str = include_str!("../../WIZARD.md");
 
-/// Genie: interactive, bypass-permissions agent — acts directly without
+/// Genie: interactive, bypass-permissions agent, acts directly without
 /// asking permission for file writes, shell, or git operations.
 pub const GENIE_SYSTEM_PROMPT: &str = "\
 You are Wizard, an eager and creative local agent — your user's wish \
@@ -183,7 +183,7 @@ the plan using the feedback you receive and call `exit_plan` again.";
 
 /// Appended after [`PLAN_MODE_PROMPT`] when omakase mode is active: the agent
 /// has full authority over the approach. It still explores read-only first,
-/// but it does not interview the user and its plan is auto-approved — it
+/// but it does not interview the user and its plan is auto-approved, it
 /// decides and proceeds. Like plan mode, this block disappears once omakase
 /// is turned off (the prompt is recomposed on every flag flip).
 pub const OMAKASE_PROMPT: &str = "\
@@ -712,8 +712,8 @@ fn environment_section() -> String {
     )
 }
 
-/// Resolve the base personality prompt for `mode`. An external override —
-/// `$WIZARD_SYSTEM_PROMPT` if set, otherwise `~/.wizard/system_prompt.md` —
+/// Resolve the base personality prompt for `mode`. An external override,
+/// `$WIZARD_SYSTEM_PROMPT` if set, otherwise `~/.wizard/system_prompt.md`,
 /// replaces the compiled default when it exists and is non-empty. This is the
 /// single file external harness-evolution tools (e.g. AHE) mutate; with no
 /// override present, the result is byte-identical to the baked prompt. Only the
@@ -1091,7 +1091,7 @@ fn filter_charter_dupes(agents_md: &str, charter: &str) -> Option<String> {
     flush(&mut current_header, &mut current_body, &mut kept);
 
     // No section headers (raw agents_md string in tests): treat the whole
-    // block as one section — already handled by the flush above when there
+    // block as one section, already handled by the flush above when there
     // were no headers and current_body held everything.
     if kept.is_empty() {
         None
@@ -1584,7 +1584,7 @@ mod tests {
         assert!(text.contains("high") || text.contains("critical"));
     }
 
-    /// Models on the JSON protocol only know the tools this section names —
+    /// Models on the JSON protocol only know the tools this section names,
     /// it must carry the roster with each tool's argument schema, and stay
     /// bare when no tools are registered.
     #[test]

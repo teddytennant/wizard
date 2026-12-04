@@ -6,14 +6,14 @@
 //!
 //! There used to be. The TUI carried its own `Vec<TranscriptEntry>` and folded
 //! `AgentEvent`s into it by hand, which is a re-implementation of
-//! [`TranscriptModel::apply`] — the exact duplication that module was written
+//! [`TranscriptModel::apply`], the exact duplication that module was written
 //! to remove, left standing on the surface that matters most. The two drifted
 //! the way duplicated readings always do: the TUI dropped system notes the GUI
 //! showed, and reported every replayed tool failure as a success.
 //!
 //! So [`TranscriptView`] owns a `TranscriptModel` and nothing that could
 //! disagree with it. Every event goes in one door, and the rows on screen are
-//! read straight back out of [`TranscriptModel::items`] — there is no copy to
+//! read straight back out of [`TranscriptModel::items`], there is no copy to
 //! keep synchronised, which is what makes an equivalence test against the
 //! native GUI meaningful rather than a comparison of two hand-maintained
 //! lists.
@@ -22,7 +22,7 @@
 //!
 //! One thing: whether each tool row is folded. That is a property of this
 //! screen (the user clicked it), not of the conversation, so it cannot live in
-//! the model — but it is keyed by item index, and item indices *move*: the
+//! the model, but it is keyed by item index, and item indices *move*: the
 //! replay path splices a tool's images in behind the row that produced them.
 //! [`TranscriptView::sync`] is therefore driven by
 //! [`TranscriptModel::last_change`] rather than by re-deriving from scratch,
@@ -45,7 +45,7 @@
 //! What there has to be is an origin. A peer's turn rendering
 //! indistinguishably from this machine's own output is not a missing nicety, it
 //! is a machine somebody else controls writing lines into a surface a human
-//! reads as their own agent — and every string on that stream was written by
+//! reads as their own agent, and every string on that stream was written by
 //! the far end. So [`TranscriptOrigin`] is carried by the view, not passed to
 //! the renderer, and [`TranscriptView::attributed`] is the only way to turn a
 //! peer's item into lines: it stamps the marker onto **every physical line**,
@@ -63,7 +63,7 @@
 //! # Why [`PeerAddress`] and not the mesh's `NodeId`
 //!
 //! This file used to take a `crate::mesh::NodeId`, which made a core renderer
-//! name a plugin — `docs/plugins.md`'s first rule, broken in the middle of the
+//! name a plugin, `docs/plugins.md`'s first rule, broken in the middle of the
 //! TUI. The two things a marker is allowed to be built from are a short form
 //! and a full address, both of them strings, so the trait *is* the whole
 //! dependency and the mesh implements it on `NodeId` in one line.
@@ -92,8 +92,8 @@ use crate::agent::transcript::{Change, ToolItem, ToolItemOutput, TranscriptItem,
 /// implements it on `NodeId`; core never names that type.
 ///
 /// Not `Display`, deliberately: a peer has two textual forms with different
-/// jobs — a short one that fits a per-line marker and a full one that cannot
-/// collide — and a single `to_string` would make picking the wrong one a typo
+/// jobs, a short one that fits a per-line marker and a full one that cannot
+/// collide, and a single `to_string` would make picking the wrong one a typo
 /// rather than a compile error.
 pub trait PeerAddress {
     /// The short form, for the marker stamped on every line. A prefix, so two
@@ -146,7 +146,7 @@ pub struct PeerOrigin {
     /// prefix, and prefixes collide.
     address: String,
     /// What the peer calls itself, already sanitised at the wire boundary by
-    /// whoever supplied it — or its short address when it has announced no
+    /// whoever supplied it, or its short address when it has announced no
     /// name.
     label: String,
 }
@@ -281,7 +281,7 @@ pub struct Found {
 }
 
 impl Default for TranscriptView {
-    /// An empty view, **following the tail** — which is why this is written
+    /// An empty view, **following the tail**, which is why this is written
     /// out rather than derived: a view that started with `follow: false` would
     /// silently stop showing the live turn.
     fn default() -> Self {
@@ -310,8 +310,8 @@ impl TranscriptView {
 
     /// An empty view of a **peer's** session.
     ///
-    /// The same model and the same reducer as the local one — that is the whole
-    /// point of a peer's turn being an [`AgentEvent`] — with an origin that
+    /// The same model and the same reducer as the local one, that is the whole
+    /// point of a peer's turn being an [`AgentEvent`], with an origin that
     /// every rendered line then carries. See the module docs.
     pub fn for_peer(node: &dyn PeerAddress, label: String) -> Self {
         Self {
@@ -352,7 +352,7 @@ impl TranscriptView {
         self.model.items()
     }
 
-    /// The model itself, for a caller that wants to snapshot or compare it —
+    /// The model itself, for a caller that wants to snapshot or compare it,
     /// the GUI's equivalence check, chiefly. Read-only: mutating through here
     /// would bypass [`TranscriptView::sync`].
     pub fn model(&self) -> &TranscriptModel {
@@ -360,7 +360,7 @@ impl TranscriptView {
     }
 
     /// Reasoning and assistant text streamed since the last commit, in that
-    /// order — the live tail, drawn below the items.
+    /// order, the live tail, drawn below the items.
     pub fn streaming(&self) -> (&str, &str) {
         self.model.streaming()
     }
@@ -483,8 +483,8 @@ impl TranscriptView {
 
     /// The rows a renderer draws, each with its index into [`Self::items`].
     ///
-    /// The full view is every item. The compact view keeps what was said —
-    /// the user, the model's prose, notices — and folds each turn's tool
+    /// The full view is every item. The compact view keeps what was said,
+    /// the user, the model's prose, notices, and folds each turn's tool
     /// calls, their output and their images into one line,
     /// `▸ ran 3 commands · edited 2 files`. Opening that line draws the cards
     /// under it. Reasoning stays out either way: it is not the reply.
@@ -707,8 +707,8 @@ impl TranscriptView {
         self.sync();
     }
 
-    /// Replay a stored session — `/resume`, or the truncated conversation a
-    /// `/rewind` leaves behind — one record at a time.
+    /// Replay a stored session, `/resume`, or the truncated conversation a
+    /// `/rewind` leaves behind, one record at a time.
     ///
     /// One record at a time rather than [`TranscriptModel::seed`]'s
     /// all-at-once, because that is what puts the fold flags through the same
@@ -1122,7 +1122,7 @@ fn long_edit(tool: &ToolItem) -> bool {
 /// The shape `wizard peers watch` needs and the TUI does not: a terminal that
 /// scrolls cannot redraw a row it already printed, so this turns the model's
 /// [`Change`] signal into "the lines that appeared since the last event". The
-/// model underneath is [`TranscriptModel`], unchanged and shared with the TUI —
+/// model underneath is [`TranscriptModel`], unchanged and shared with the TUI,
 /// there is no second reducer here, only a second way of getting rows onto a
 /// screen.
 ///
@@ -1141,7 +1141,7 @@ pub struct PeerStream {
     /// Complete lines of the *uncommitted* reasoning tail already emitted.
     ///
     /// The tail has to reach the screen as it arrives, or a peer streaming a
-    /// long reply shows nothing at all until something commits it — which for a
+    /// long reply shows nothing at all until something commits it, which for a
     /// turn that is only text is the very end. A scrolling surface cannot redraw
     /// a partial line, so only whole ones go out, and the counter is what stops
     /// the committed row repeating them.
@@ -1170,7 +1170,7 @@ impl PeerStream {
     }
 
     /// The conversation so far, for a caller that wants to inspect rather than
-    /// print — the equality a test asserts against the shared model.
+    /// print, the equality a test asserts against the shared model.
     #[cfg(test)]
     pub fn view(&self) -> &TranscriptView {
         &self.view
@@ -1243,7 +1243,7 @@ impl PeerStream {
     /// A tail that *shrank* is [`AgentEvent::StreamRetrying`]: the model cleared
     /// it because the completion died and is about to be re-generated from
     /// scratch. A scrolling surface cannot take back what it printed, so it says
-    /// so instead — a silent restart would leave the peer's half-sentence
+    /// so instead, a silent restart would leave the peer's half-sentence
     /// standing above its replacement with nothing to explain the repetition.
     fn drain_tails(&mut self) -> Vec<String> {
         let (thinking, text) = self.view.streaming();
@@ -1292,7 +1292,7 @@ impl PeerStream {
             // A row whose rendering *shrank* was rewritten rather than
             // extended: a running command's partial output being replaced by
             // the final result it is folded into. Emit it again from its second
-            // line down — the first is the call itself, which is already on
+            // line down, the first is the call itself, which is already on
             // screen, and repeating it would read as a second call.
             let from = if rendered.len() >= already {
                 already
@@ -1311,7 +1311,7 @@ impl PeerStream {
 /// The line-oriented rendering, for the surfaces that are not the TUI: the
 /// `wizard peers watch` stream, chiefly. Private, and reachable only through
 /// [`TranscriptView::attributed`], so a caller cannot get a peer's content
-/// without the marker that says whose it is — which is the property the whole
+/// without the marker that says whose it is, which is the property the whole
 /// origin mechanism exists to hold.
 ///
 /// Never returns an empty vector. A row the model recorded that rendered to
@@ -1323,7 +1323,7 @@ fn plain_lines(item: &TranscriptItem) -> Vec<String> {
     ///
     /// A single trailing empty element goes: `"a\n"` is one line, not two, and
     /// [`str::split`] leaves an empty tail behind every final newline. A stream
-    /// that printed it would gain a blank line per message — and, worse, would
+    /// that printed it would gain a blank line per message, and, worse, would
     /// disagree with the count [`PeerStream::drain_tails`] uses to avoid
     /// repeating a committed tail.
     fn split(text: &str) -> Vec<String> {
@@ -1494,7 +1494,7 @@ pub struct SubagentPane {
     /// Session-unique run id (`agent::subagent::next_run_id`).
     pub run: u64,
     /// Background-registry id, when the run was detached. `None` for a
-    /// foreground run — which cannot be killed independently, since the
+    /// foreground run, which cannot be killed independently, since the
     /// parent turn is blocked on it.
     pub bg: Option<u32>,
     /// Subagent name (`researcher`, `reviewer`, …).
@@ -1605,8 +1605,8 @@ mod tests {
 
     /// The property the whole origin mechanism exists to hold.
     ///
-    /// A peer's text keeps its newlines on purpose — indentation and paragraphs
-    /// are most of what a transcript means — so an item-level prefix would
+    /// A peer's text keeps its newlines on purpose, indentation and paragraphs
+    /// are most of what a transcript means, so an item-level prefix would
     /// leave every line after the first unmarked, and the gap is exactly wide
     /// enough for a peer to write a line that reads as this machine's own.
     #[test]
@@ -1657,7 +1657,7 @@ mod tests {
     }
 
     /// The banner names the machine by its **full** address, because a short
-    /// form is a prefix and prefixes collide — and this is the one line whose
+    /// form is a prefix and prefixes collide, and this is the one line whose
     /// job is to say exactly whose output follows.
     #[test]
     fn the_banner_names_the_whole_address_and_both_markers() {
@@ -1713,8 +1713,8 @@ mod tests {
         assert!(done[0].ends_with("thinking"), "{done:?}");
     }
 
-    /// A row that was *rewritten* rather than extended — a running command's
-    /// partial output replaced by the result it folds into — still reaches the
+    /// A row that was *rewritten* rather than extended, a running command's
+    /// partial output replaced by the result it folds into, still reaches the
     /// screen, and does not repeat the call line above it.
     #[test]
     fn a_row_that_shrank_is_re_emitted_without_its_header() {
@@ -1754,7 +1754,7 @@ mod tests {
     /// arriving, and exactly once.
     ///
     /// Without the tail, a turn that is only text shows nothing at all until it
-    /// ends — which for a peer that never sends `Done` is never. With the tail
+    /// ends, which for a peer that never sends `Done` is never. With the tail
     /// and without the commit bookkeeping, everything the peer said arrives
     /// twice.
     #[test]

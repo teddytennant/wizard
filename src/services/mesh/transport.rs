@@ -54,7 +54,7 @@
 //! handshake proves the identity and the channel encryption and the signature
 //! check are one act rather than three steps with two places to forget one.
 //! That is a stronger answer to the same obligation, not a different
-//! obligation, and `NodeId::verify` is still the call that decides it —
+//! obligation, and `NodeId::verify` is still the call that decides it,
 //! [`super::x509::identity_of`] runs it over the certificate's own contents.
 //! A transport that cannot do that has to do what these bullets literally say.
 //!
@@ -80,8 +80,8 @@
 //!   transport has an inbound half as well, a peer asking to watch this node,
 //!   and that request must be checked against this machine's own peer store
 //!   before a single event is written to it, or trust means "whoever asked
-//!   first". The loopback has no inbound path at all — its subscribers are in
-//!   this process and were approved by their own [`super::Mesh`] — so the check
+//!   first". The loopback has no inbound path at all, its subscribers are in
+//!   this process and were approved by their own [`super::Mesh`], so the check
 //!   has nothing to attach to there and is absent rather than stubbed. It is
 //!   the first thing a network transport owes, and [`super::consent`] is the
 //!   seam it attaches to: one question, asked of whatever holds the answer,

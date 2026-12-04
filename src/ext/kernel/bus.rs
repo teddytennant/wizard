@@ -1,34 +1,15 @@
 //! The async event bus: ordered handlers that may observe, rewrite, or veto.
 //!
-//! This is the interception surface `src/ext/hooks/` has today, generalised. A
-//! `hooks.toml` entry can rewrite `pre_tool_use` arguments, append context, or
-//! exit 2 to block; every one of those is a [`Verdict`] here, and a shell hook
-//! becomes a plugin that subscribes rather than a second mechanism with its own
-//! payload format and its own failure semantics.
+//! The hook engine fires lifecycle events here after the shell hooks for the
+//! same moment ([`crate::ext::hooks::HookEngine::run_event`]), and plugins emit
+//! their own through `ctx.emit`.
 //!
-//! Three properties are load-bearing, and the tests at the bottom exist for
-//! them rather than for the happy path:
-//!
-//! - **Order is total and stable.** Handlers run by ascending priority, and
-//!   handlers that tie run in subscription order. A bus whose order depends on
-//!   `HashMap` iteration is a bus where a plugin's veto lands or does not land
-//!   depending on the allocator.
-//! - **A rewrite is visible to everything downstream.** A handler that returns
-//!   [`Verdict::Rewrite`] changes the payload the *next* handler sees, not just
-//!   the one the caller gets back. Otherwise "rewrite the arguments" means
-//!   "rewrite them unless somebody else also did", which is not a contract
-//!   anybody can write against.
-//! - **A broken handler cannot wedge a turn.** An error is logged and skipped;
-//!   so is a panic, which is why every handler future is driven inside
-//!   `catch_unwind`. `src/ext/hooks/` gives this guarantee today for shell hooks
-//!   (any exit code that is not 0 or 2 is a warning and the pipeline
-//!   continues), and a plugin bus that gave less would be a regression dressed
-//!   as a generalisation.
-//!
-//! A veto stops the chain. That is the one place where a handler's decision is
-//! allowed to cost another handler its run, and it has to be: a `pre_tool_use`
-//! subscriber that blocked a command would look ridiculous if a lower-priority
-//! subscriber then rewrote the arguments of a call that is not going to happen.
+//! - Handlers run by ascending priority, ties in subscription order, so whether
+//!   a veto lands never depends on hash order.
+//! - A rewrite changes the payload every later handler sees, and the caller's.
+//! - A handler that errors or panics is logged and skipped, so a broken plugin
+//!   cannot wedge a turn.
+//! - A veto stops the chain.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -41,13 +22,14 @@ use futures_util::FutureExt;
 use serde_json::Value;
 
 use super::lifecycle::PluginId;
+use crate::ext::hooks::HookEvent;
 
 /// A lifecycle point a plugin can subscribe to.
 ///
-/// The six that [`crate::ext::hooks::HookEvent`] already has keep their exact names,
-/// so a `hooks.toml` file and a plugin subscription name the same instant. The
-/// rest are the points Lua plugins need and `hooks.toml` never had: the model
-/// call itself, compaction, checkpoints, and the plugin graph changing under
+/// The hook engine fires every event [`Event::from_hook`] maps, plus
+/// `turn_start`. `pre_model_call`, `post_model_call`, `checkpoint`,
+/// `plugin_loaded`, `plugin_unloaded` and `config_reload` are reserved names: a
+/// plugin may subscribe to them and emit them itself, but Wizard does not fire
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Event {
@@ -68,8 +50,7 @@ pub enum Event {
 }
 
 impl Event {
-    /// Every event, in the order `docs/plugins.md` lists them. A test walks
-    /// this so a name added to the enum without a spelling fails loudly.
+    /// Every event, in the order `docs/plugins.md` lists them.
     pub const ALL: [Event; 14] = [
         Event::SessionStart,
         Event::SessionEnd,
@@ -108,28 +89,24 @@ impl Event {
         }
     }
 
-    /// Resolve a subscription written as a string. `None` for a name nothing
-    /// emits, which the caller turns into a load-time failure: a plugin that
-    /// subscribes to `"pre_tool"` and silently never fires is worse than one
-    /// that refuses to load.
+    /// The event spelled `raw`, or `None` for a name that is not one.
     pub fn parse(raw: &str) -> Option<Event> {
         Event::ALL.into_iter().find(|event| event.name() == raw)
     }
 
-    /// The `hooks.toml` event this one is the same instant as, where there is
-    /// one. Nothing in the kernel reads it yet; it is what a later phase's
-    /// shell-hook plugin uses to map one mechanism onto the other without a
-    /// second table of string literals.
-    pub fn hook_event(self) -> Option<crate::ext::hooks::HookEvent> {
-        match self {
-            Event::SessionStart => Some(crate::ext::hooks::HookEvent::SessionStart),
-            Event::SessionEnd => Some(crate::ext::hooks::HookEvent::SessionEnd),
-            Event::UserPrompt => Some(crate::ext::hooks::HookEvent::UserPromptSubmit),
-            Event::TurnEnd => Some(crate::ext::hooks::HookEvent::TurnEnd),
-            Event::PreToolUse => Some(crate::ext::hooks::HookEvent::PreToolUse),
-            Event::PostToolUse => Some(crate::ext::hooks::HookEvent::PostToolUse),
-            _ => None,
-        }
+    /// The plugin event a hook event is the same instant as. The hook engine
+    /// fires these on the bus after the shell hooks for the same event.
+    pub fn from_hook(event: HookEvent) -> Option<Event> {
+        Some(match event {
+            HookEvent::SessionStart => Event::SessionStart,
+            HookEvent::SessionEnd => Event::SessionEnd,
+            HookEvent::UserPromptSubmit => Event::UserPrompt,
+            HookEvent::TurnEnd => Event::TurnEnd,
+            HookEvent::PreToolUse => Event::PreToolUse,
+            HookEvent::PostToolUse => Event::PostToolUse,
+            HookEvent::PreCompact => Event::Compaction,
+            _ => return None,
+        })
     }
 }
 
@@ -152,11 +129,8 @@ pub enum Verdict {
     Veto(String),
 }
 
-/// Default priority. Plugins that do not care sit here; a plugin that must run
-/// before or after another picks a number on one side of it.
-///
-/// Zero rather than 50 because the number is signed and "before everything" is
-/// a thing a plugin legitimately wants without knowing how many plugins exist.
+/// Default priority. Signed, so a plugin can run before everything without
+/// knowing how many others exist.
 pub const DEFAULT_PRIORITY: i32 = 0;
 
 /// Handle to one subscription, and the only way to take it back.
@@ -169,10 +143,8 @@ impl std::fmt::Display for HandlerId {
     }
 }
 
-/// The future a handler returns. Boxed because handlers come from three
-/// different worlds — a Rust closure, an `async fn`, and a message round-trip
-/// into a Lua VM task — and only a trait object can hold all three in one
-/// ordered list.
+/// The future a handler returns: a Rust closure's or a round trip into a
+/// script VM, held in one ordered list.
 pub type HandlerFuture = Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'static>>;
 
 /// Something that can be subscribed to an event.
@@ -190,19 +162,14 @@ where
     }
 }
 
-/// A handler that misbehaved and was skipped.
-///
-/// Carries the plugin as well as the message because the point of recording it
-/// is to be able to say *which* plugin to disable, and a stack of anonymous
-/// "handler errored" lines cannot.
+/// A handler that errored or panicked and was skipped, with the plugin to
+/// blame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub plugin: String,
     pub handler: HandlerId,
     pub message: String,
-    /// True when the handler panicked rather than returning an error. Worth
-    /// telling apart: an `Err` is a plugin reporting a condition, a panic is a
-    /// plugin with a bug.
+    /// A panic is a plugin bug; an `Err` is a plugin reporting a condition.
     pub panicked: bool,
 }
 
@@ -254,9 +221,7 @@ struct BusState {
     subscriptions: HashMap<Event, Vec<Subscription>>,
 }
 
-/// The bus. Cheap to clone — every clone is the same bus — because a `Ctx`
-/// hands one to every plugin and a handler that wants to emit needs one of its
-/// own.
+/// The bus. Every clone is the same bus.
 #[derive(Clone, Default)]
 pub struct EventBus {
     state: Arc<Mutex<BusState>>,
@@ -269,10 +234,6 @@ impl EventBus {
     }
 
     /// Attach `handler` to `event` on behalf of `plugin`.
-    ///
-    /// The plugin is recorded here and not only in the plugin's ledger because
-    /// a failure has to be able to name the culprit without a second lookup
-    /// that could race with an unload.
     pub fn subscribe(
         &self,
         plugin: &PluginId,
@@ -289,10 +250,8 @@ impl EventBus {
             priority,
             handler,
         };
-        // Insertion sort by (priority, id) keeps the list ordered without
-        // sorting on every emit, and the id tiebreak is what makes equal
-        // priorities run in subscription order rather than in whatever order
-        // a comparison sort happens to leave them.
+        // Insert after every handler of equal or lower priority, so ties run
+        // in subscription order.
         let at = list
             .iter()
             .position(|existing| existing.priority > priority)
@@ -301,8 +260,7 @@ impl EventBus {
         id
     }
 
-    /// Detach one subscription. Returns whether it was there, so a double
-    /// unsubscribe is observable in a test rather than silently fine.
+    /// Detach one subscription. Returns whether it was there.
     pub fn unsubscribe(&self, id: HandlerId) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for list in state.subscriptions.values_mut() {
@@ -314,13 +272,9 @@ impl EventBus {
         false
     }
 
-    /// Detach everything `plugin` subscribed, and return how many went.
-    ///
-    /// The plugin's ledger already holds every [`HandlerId`] it took, so this
-    /// is belt and braces — but it is the belt: an unload that trusted the
-    /// ledger alone would leak any subscription made through a path that
-    /// forgot to record one, and a leaked handler is a dead plugin still
-    /// vetoing tool calls.
+    /// Detach everything `plugin` subscribed, and return how many went. The
+    /// ledger has the ids too; this sweep catches any path that forgot to
+    /// record one, which would leave a dead plugin vetoing tool calls.
     pub fn unsubscribe_plugin(&self, plugin: &PluginId) -> usize {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut removed = 0;
@@ -333,8 +287,7 @@ impl EventBus {
         removed
     }
 
-    /// Total live subscriptions across every event. The residue check an
-    /// unload test asserts on.
+    /// Total live subscriptions across every event.
     pub fn len(&self) -> usize {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.subscriptions.values().map(Vec::len).sum()
@@ -350,14 +303,8 @@ impl EventBus {
         state.subscriptions.get(&event).map_or(0, Vec::len)
     }
 
-    /// Run every handler for `event` in order.
-    ///
-    /// The subscription list is copied out under the lock and the lock is
-    /// dropped before the first handler runs. Holding it across the awaits
-    /// would deadlock the first time a handler emitted — which a Lua plugin
-    /// that reacts to `pre_tool_use` by emitting its own event does on its
-    /// first call — and would serialise every concurrent turn behind the
-    /// slowest subscriber besides.
+    /// Run every handler for `event` in order. The list is copied out and the
+    /// lock dropped first: a handler that emits would otherwise deadlock.
     pub async fn emit(&self, event: Event, payload: Value) -> Dispatch {
         let handlers: Vec<(HandlerId, PluginId, Arc<dyn EventHandler>)> = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -382,11 +329,8 @@ impl EventBus {
 
         for (id, plugin, handler) in handlers {
             let payload = dispatch.payload.clone();
-            // The handler is *called* inside the guarded future, not outside
-            // it. A handler that panics while building its future — an unwrap
-            // on the arguments, a slice index — is as broken as one that
-            // panics at an await point, and `catch_unwind` around the future
-            // alone would catch only the second.
+            // Called inside the guarded future, so a panic while building the
+            // future is caught as well as one at an await.
             let outcome = AssertUnwindSafe(async move { handler.handle(event, payload).await })
                 .catch_unwind()
                 .await;
@@ -482,20 +426,18 @@ mod tests {
     }
 
     #[test]
-    fn the_six_events_hooks_already_has_map_onto_it() {
-        // The mapping is the promise that a shell hook and a plugin name the
-        // same instant. If a HookEvent spelling ever drifts from an Event
-        // spelling this is what notices.
-        for event in Event::ALL {
-            if let Some(hook) = event.hook_event() {
+    fn hook_events_map_onto_plugin_events_of_the_same_name() {
+        for hook in HookEvent::ALL {
+            if let Some(event) = Event::from_hook(hook) {
                 let expected = match event {
                     Event::UserPrompt => "user_prompt_submit",
+                    Event::Compaction => "pre_compact",
                     other => other.name(),
                 };
                 assert_eq!(hook.name(), expected, "{event}");
             }
         }
-        assert_eq!(Event::Compaction.hook_event(), None);
+        assert_eq!(Event::from_hook(HookEvent::Stop), None);
     }
 
     #[tokio::test]

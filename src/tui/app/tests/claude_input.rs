@@ -131,3 +131,16 @@ fn the_statusline_command_writes_and_removes_the_setting() {
     assert!(app.status_line.cfg.is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_statusline_command_leaves_a_broken_settings_file_alone() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = dir.path().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+    let broken = "{\"model\": \"opus\", \"permissions\": {\n";
+    std::fs::write(&settings, broken).expect("write");
+    let mut app = app();
+    app.statusline_command_in(dir.path(), "echo hi");
+    assert_eq!(std::fs::read_to_string(&settings).expect("read"), broken);
+    assert!(app.status_line.cfg.is_none());
+}

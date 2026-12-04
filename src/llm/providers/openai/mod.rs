@@ -43,7 +43,7 @@ use crate::llm::{
 /// `base_url` is whatever the user configured, and it is often not OpenAI:
 /// the `openai` kind is also how vLLM, LM Studio, DeepSeek and the
 /// `compat.rs` presets (Groq, together.ai, Gemini) are reached. That is why
-/// the prompt cache key is attached from the URL rather than from the kind —
+/// the prompt cache key is attached from the URL rather than from the kind,
 /// the kind says "speaks this wire shape", not "is OpenAI". An xAI base URL
 /// configured this way gets the key too, which is right: it is the endpoint
 /// that implements the field.
@@ -147,12 +147,12 @@ impl LlmProvider for Routed {
 /// cargo feature whose whole content is a `with_headers` call, and would
 /// leave a build that had `openrouter` but not the `openai` kind that
 /// vLLM, LM Studio, DeepSeek and every `compat.rs` preset are configured
-/// as — a combination nobody wants and everybody would have to test.
+/// as, a combination nobody wants and everybody would have to test.
 ///
 /// The wire machinery itself is [`crate::llm::wire`] and stays in core:
 /// five backends build on it, so it is infrastructure rather than this
 /// plugin's property. What is left here is the one field that really is
-/// OpenAI's — `prompt_cache_key`, which no other endpoint on this wire
+/// OpenAI's, `prompt_cache_key`, which no other endpoint on this wire
 /// implements.
 ///
 /// `network` is declared because that is what this plugin does, even though

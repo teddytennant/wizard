@@ -59,7 +59,7 @@ pub fn install_executable(source: &Path, dest: &Path, backup_suffix: &str) -> Re
     //
     // Staged through a scratch file and renamed on, rather than copied
     // straight onto `backup`. Unlinking the old backup first and copying after
-    // meant a copy that failed part-way — a full disk is the ordinary way —
+    // meant a copy that failed part-way, a full disk is the ordinary way,
     // left the previous binary deleted and the new one not written, so an
     // update that then failed had nothing to roll back to. Both names are
     // therefore only ever replaced by a rename of a complete file.
@@ -245,8 +245,8 @@ mod tests {
     fn a_failed_backup_leaves_the_previous_backup_intact() {
         use std::os::unix::fs::PermissionsExt;
         // The regression: the old backup was unlinked *before* the copy that
-        // was meant to replace it, so a copy that failed — a full disk, an
-        // unreadable source — left neither the old rollback copy nor a new
+        // was meant to replace it, so a copy that failed, a full disk, an
+        // unreadable source, left neither the old rollback copy nor a new
         // one, and the update it was protecting had nothing to go back to.
         if running_as_root() {
             eprintln!("skipping: running as root, where a 0000 file is still readable");

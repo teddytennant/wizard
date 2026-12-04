@@ -34,7 +34,7 @@ pub struct MemoryArgs {
     pub content: Option<String>,
 }
 
-/// `memory` — save, read, or delete a persistent per-project memory.
+/// `memory`, save, read, or delete a persistent per-project memory.
 pub struct MemoryTool;
 
 impl MemoryTool {
@@ -280,7 +280,7 @@ mod tests {
     }
 
     /// A `read` reports the memories the body links to, so the model can
-    /// follow them — including the ones nobody has written yet.
+    /// follow them, including the ones nobody has written yet.
     #[tokio::test]
     async fn read_reports_the_links_a_memory_points_at() {
         let tmp = TempProject::new();

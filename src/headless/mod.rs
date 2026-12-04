@@ -38,7 +38,7 @@ mod support;
 /// `.wizard/loop-control` while that call was parked did nothing until it
 /// returned, and with a pause configured in minutes the kill switch looked
 /// broken. Waits are now built out of ticks this long so the two things that
-/// may cut a wait short — the operator and `--max-hours` — are checked at
+/// may cut a wait short, the operator and `--max-hours`, are checked at
 /// human timescale, and the cost is one `read_to_string` of a tiny file per
 /// tick.
 const WAIT_TICK: Duration = Duration::from_millis(500);
@@ -57,13 +57,13 @@ const PAUSE_TICK: Duration = Duration::from_secs(2);
 /// tight failure loop. This is deliberately a little longer than the breaker's
 /// own 30-second cooldown (`agent::breaker::OPEN_DURATION`) so the probe is
 /// admitted rather than raced. If that constant ever grows, this one must
-/// follow it — the cost of being wrong in this direction is a wasted cycle,
+/// follow it, the cost of being wrong in this direction is a wasted cycle,
 /// the cost of being wrong in the other is a slower recovery.
 const BREAKER_COOLDOWN_SECS: u64 = 35;
 
 /// Floor on the backoff between failed cycles, applied even when
 /// `retry_base_secs` is configured to zero. Without it a cycle that fails
-/// instantly — a malformed request the provider rejects before reading it —
+/// instantly, a malformed request the provider rejects before reading it,
 /// spins the outer loop as fast as the CPU allows.
 const MIN_FAILURE_BACKOFF_SECS: u64 = 1;
 
@@ -251,8 +251,8 @@ const CONTINUE_AFTER_MAX_STEPS: &str = "Continue the task from where you left of
 /// wait))` to roll into another cycle, `None` to give up.
 ///
 /// The bound is on *consecutive* failures. A perpetual run is expected to
-/// outlive individual mistakes — that is the entire premise of `--continuous`
-/// — but it must not outlive a setup that cannot work at all, because a run
+/// outlive individual mistakes, that is the entire premise of `--continuous`
+/// but it must not outlive a setup that cannot work at all, because a run
 /// that retries a structurally impossible task forever burns tokens and never
 /// reports. Any cycle that lands clears the streak, so reaching the limit
 /// means the run has failed `max_consecutive_failures` times without a single
@@ -356,7 +356,7 @@ fn cycle_wait_secs(
 /// The mission write is the operator-facing half: the note says what failed,
 /// the mirrored streak says how close the run is to the bound, and the phase
 /// stamp says the loop was alive at the moment it decided. All of it is
-/// best-effort — see [`persist`] for why a failure to write it is not allowed
+/// best-effort, see [`persist`] for why a failure to write it is not allowed
 /// to end the run that is already having a bad day.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_failed_cycle(
@@ -389,7 +389,7 @@ pub(crate) fn record_failed_cycle(
 /// This used to be a fixed `--mode sovereign --continuous --cwd <root>`, which
 /// quietly discarded the terms the run was started under. A `--max-hours 8`
 /// run that evolved itself at hour one came back immortal, because the new
-/// process had no deadline at all — an eight-hour job that never ends is the
+/// process had no deadline at all, an eight-hour job that never ends is the
 /// single worst way to lose a machine overnight. A `--output-format json`
 /// consumer got the same treatment in the other direction: the relaunched
 /// process printed human prose into the middle of what a script was parsing as
@@ -430,7 +430,7 @@ pub(crate) fn reexec_args(
 ///
 /// These saves used to be `mission.save(&project_root)?` inside the cycle
 /// loop, which meant a full disk, a read-only mount, or one `EACCES` from a
-/// sandbox ended a mission meant to run forever — over bookkeeping, after the
+/// sandbox ended a mission meant to run forever, over bookkeeping, after the
 /// work of the cycle had already succeeded. The mission file is a convenience
 /// for resuming and for watching; it is not worth the run.
 pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
@@ -446,7 +446,7 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// ends: `systemctl stop`, a terminal closing on a `nohup`'d mission (SIGHUP),
 /// a container shutting down, or an operator's Ctrl-C. The default disposition
 /// for all of them is to terminate the process outright, which drops everything
-/// the loop does on the way out — the final mission stamp, the `session_end`
+/// the loop does on the way out, the final mission stamp, the `session_end`
 /// hooks, the flush of a structured output stream. A perpetual mission killed
 /// that way leaves a `mission.toml` whose `phase` still claims a cycle is
 /// running, so the next operator to look cannot tell a stopped run from a
@@ -664,7 +664,7 @@ pub(crate) async fn await_release(
         }
         // An operator hold must not outrank a shutdown: a paused run is still
         // a live process, and `systemctl stop` on one would otherwise block
-        // until its timeout and then SIGKILL — losing exactly the bookkeeping
+        // until its timeout and then SIGKILL, losing exactly the bookkeeping
         // the graceful path exists to keep.
         if shutdown.load(Ordering::SeqCst) {
             return CycleGate::Stop;
@@ -683,7 +683,7 @@ pub(crate) async fn await_release(
 
 /// `rollback_failed_cycles`: restore every checkpoint from the failed
 /// cycle's first turn onward and note the rollback in the persisted mission.
-/// Best-effort — failures are logged and the run proceeds to its normal end.
+/// Best-effort, failures are logged and the run proceeds to its normal end.
 pub(crate) fn rollback_failed_cycle(
     config: &Config,
     agent: &Agent,
@@ -942,7 +942,7 @@ impl Run {
             return Flow::Stop;
         }
 
-        // Operator control at the cycle boundary — all three commands, not
+        // Operator control at the cycle boundary, all three commands, not
         // just `stop`. `pause` and `skip` are handled inside a turn, between
         // steps; written into the gap between cycles they used to be read by
         // nothing and cleared by the next turn's first step.
@@ -1110,6 +1110,7 @@ impl Run {
         turn_began: Instant,
     ) -> Option<String> {
         let iteration = self.iteration;
+        let report = critic::last_reply(self.agent.history()).unwrap_or_default();
         let failed_at = self.review_failed.as_ref().map(|(at, _)| *at);
         if let Some(failed_at) = failed_at {
             // The rework a failed review asked for is
@@ -1120,6 +1121,7 @@ impl Run {
             // has its answer already.
             if critic::plan_review(
                 self.review_on,
+                &report,
                 self.agent.effects().saturating_sub(failed_at),
                 0,
                 secs_left(self.deadline),
@@ -1146,17 +1148,19 @@ impl Run {
         } else {
             match critic::plan_review(
                 self.review_on,
+                &report,
                 self.agent.effects().saturating_sub(self.effects_mark),
                 self.review_rounds,
                 secs_left(self.deadline),
             ) {
-                Err(_)
-                    if critic::plan_self_check(
-                        self.self_check_on,
-                        self.agent.effects().saturating_sub(self.effects_mark),
-                        self.review_rounds,
-                        turn_began.elapsed().as_secs(),
-                    ) =>
+                Err(skip)
+                    if skip != critic::ReviewSkip::Unverified
+                        && critic::plan_self_check(
+                            self.self_check_on,
+                            self.agent.effects().saturating_sub(self.effects_mark),
+                            self.review_rounds,
+                            turn_began.elapsed().as_secs(),
+                        ) =>
                 {
                     self.review_rounds = self.review_rounds.saturating_add(1);
                     Some(critic::SELF_CHECK_PROMPT.to_string())
@@ -1207,7 +1211,7 @@ impl Run {
         // survive an INDEPENDENT critic before the
         // cycle is allowed to land. A goal loop that
         // trusts the builder's own verdict is
-        // grading its own homework — the critic is
+        // grading its own homework, the critic is
         // a fresh subagent that never saw this turn.
         stamp(
             self.mission_state.as_mut(),
@@ -1261,7 +1265,7 @@ impl Run {
                         // not land; the builder gets
                         // the one gap and tries
                         // again. Not a failure
-                        // either — the streak that
+                        // either, the streak that
                         // trips the breaker is for
                         // errors, not honest rework.
                         stamp(
@@ -1432,9 +1436,9 @@ impl Run {
 /// Sovereign-mode headless runner: builds an [`Agent`] and drives it in an
 /// outer loop. The goal comes from `cli.prompt`, or (on a self-evolve
 /// re-exec) from the persisted [`mission::Mission`]. With `--continuous` it
-/// runs perpetually — persisting a mission, self-directing the next action
+/// runs perpetually, persisting a mission, self-directing the next action
 /// after each completed cycle, sleeping-and-waking through transient LLM
-/// outages, compacting context, and re-exec'ing itself after a self-evolve —
+/// outages, compacting context, and re-exec'ing itself after a self-evolve,
 /// until stopped via `.wizard/loop-control`, `--max-hours`, or
 /// `max_consecutive_failures` cycles in a row that ended badly. A hard error
 /// or a tripped circuit breaker is a failed *cycle*, not the end of the run:
@@ -1508,7 +1512,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // Kept alongside the agent's copy: the agent checks it between steps
     // inside a turn, and the outer loop checks it at the cycle boundary and
     // inside every wait. Before that second copy existed, `cycle_pause_secs`
-    // and any backoff ran unbounded past `--max-hours` — a run told to stop
+    // and any backoff ran unbounded past `--max-hours`, a run told to stop
     // after two hours could sit in a five-minute sleep for as long as it kept
     // failing, because nothing outside a turn had ever heard of the deadline.
     //
@@ -1547,6 +1551,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     agent.set_unattended(
         config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some(),
     );
+    agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that
@@ -1555,7 +1560,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // `--plan` / `plan_first = true`: the first turn starts in plan mode.
     // The model investigates read-only, presents a plan via exit_plan, the
     // printer below auto-approves it, and the same turn proceeds to execute
-    // — a natural two-phase turn with no human in the loop.
+    // a natural two-phase turn with no human in the loop.
     if config.plan_first {
         agent.set_plan_mode(true);
     }
@@ -1782,7 +1787,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let idle_streak: u32 = 0;
     // Raised by SIGTERM/SIGHUP/SIGINT. The handler also cancels the turn in
     // flight, so this is read at the boundary to stop the *next* cycle from
-    // starting — a signal that lands between cycles has no turn to cancel, and
+    // starting, a signal that lands between cycles has no turn to cancel, and
     // the cancel flag resets itself at the start of the next turn.
     install_shutdown_signals(&agent);
 

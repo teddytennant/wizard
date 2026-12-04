@@ -6,9 +6,9 @@
 //! The tree grew eighteen cargo features, three plugin backends and a rule that
 //! any one plugin can be deleted, and none of it was reachable by a person.
 //! `wizard --help` lists the subcommands a build happens to have, which answers
-//! one corner of one question; everything else — which backend a tool is
+//! one corner of one question; everything else, which backend a tool is
 //! written in, what a script plugin was granted, why `kind = "ollama"` is not
-//! recognised on this machine — was readable only in the source of the binary
+//! recognised on this machine, was readable only in the source of the binary
 //! you are not holding. A feature flag nobody can see the effect of is
 //! indistinguishable from no feature flag.
 //!
@@ -17,7 +17,7 @@
 //! site. `wizard builtins list` asks the kernel what loaded, not what should have
 //! loaded, which is why a plugin that panicked in `apply` (see
 //! [`super::load_rust`], which survives one) is missing from the listing and
-//! present in [`super::catalogue`] — exactly the discrepancy somebody
+//! present in [`super::catalogue`], exactly the discrepancy somebody
 //! debugging that would need to see.
 //!
 //! # Why there is no `wizard builtins install`
@@ -146,8 +146,8 @@ fn header() -> String {
     let total = catalogue::CATALOGUE.len();
     let named = match profile::active() {
         Some(profile) => profile.name.to_string(),
-        // A hand-rolled `--features` list is not a mistake — it is most of what
-        // `contrib/check-tool-plugins.sh` builds — so it gets a word rather
+        // A hand-rolled `--features` list is not a mistake, it is most of what
+        // `contrib/check-tool-plugins.sh` builds, so it gets a word rather
         // than the nearest profile's name.
         None => "custom".to_string(),
     };
@@ -341,7 +341,7 @@ fn show(name: &str, as_json: bool) -> Result<i32> {
 ///
 /// Local and eight lines rather than a crate, because the whole requirement is
 /// that a surface's own `about` — `wizard peers` writes a paragraph, because
-/// that paragraph is also the first thing `wizard peers --help` prints — does
+/// that paragraph is also the first thing `wizard peers --help` prints, does
 /// not run off the side of a terminal here. Splits on spaces only; a single
 /// word longer than the budget is left long, which is what a URL or a path
 /// should do.

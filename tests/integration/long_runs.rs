@@ -524,8 +524,9 @@ fn a_failed_review_that_the_rework_fixes_exits_zero() {
 }
 
 /// A background command left running at the finish: the model is told, and
-/// when it finishes anyway the command is gone before the process is. The
-/// `nohup` service beside it is not the run's to kill.
+/// when it finishes anyway the run waits for the command, as `claude -p`
+/// does. Whatever ends the run then takes the command with it, before the
+/// process exits. The `nohup` service beside it is not the run's to kill.
 #[test]
 fn the_end_of_a_run_takes_its_background_tasks_and_spares_a_nohup_service() {
     let mock = Mock::start(|asked| match asked.results {
@@ -541,17 +542,24 @@ fn the_end_of_a_run_takes_its_background_tasks_and_spares_a_nohup_service() {
     });
     let home = Home::new(&mock);
     let mut child = home.spawn(&["--no-completion-review"]);
-    let (exit, _) = exit_within(&mut child, Duration::from_secs(30));
-    assert_eq!(exit, Some(0));
+    mock.asked(4);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        child.try_wait().expect("wait").is_none(),
+        "the run ended over a command it was waiting for"
+    );
+    kill(child.id() as i32, libc::SIGTERM);
+    let (exit, took) = exit_within(&mut child, FEW_SECONDS);
+    assert_eq!(exit, Some(143), "after {took:?}");
 
     let task = home.pid("task.pid");
     let server = home.pid("server.pid");
-    assert!(!running(task), "the background task outlived the run");
+    assert!(gone(task), "the background task outlived the run");
     assert!(running(server), "the nohup service was killed with the run");
     kill(server, libc::SIGKILL);
 
     let requests = mock.requests();
-    assert_eq!(requests.len(), 4, "told once, then allowed to finish");
+    assert_eq!(requests.len(), 4, "told once, then waiting");
     assert!(
         requests[3].contains("Still running in the background: task #1"),
         "the model was not told its command was still running"

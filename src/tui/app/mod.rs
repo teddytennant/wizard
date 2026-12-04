@@ -87,7 +87,7 @@ const PASTE_FOLD_BYTES: usize = 2_000;
 ///
 /// The cooperative stop is worth waiting for: it keeps the agent (an abort
 /// loses it and forces a rebuild off the session), it keeps the partial answer,
-/// and it lets every subagent in flight — every `/ultra` candidate — close its
+/// and it lets every subagent in flight, every `/ultra` candidate, close its
 /// own pane out instead of being dropped mid-poll. Where the flag *is* checked
 /// (each stream chunk, each tool boundary, each poll of the ultra fan-out) it
 /// lands in milliseconds; this budget only bounds the case where it cannot be
@@ -243,13 +243,13 @@ pub struct App {
     /// and no copy of it: see [`transcript`].
     pub transcript: TranscriptView,
     pub status: StatusLine,
-    /// Latched once the user submits anything — a slash command dispatches
+    /// Latched once the user submits anything, a slash command dispatches
     /// without adding transcript entries, so `has_conversation` alone would
     /// leave the welcome screen up after it.
     pub welcome_dismissed: bool,
     /// The git diff sidebar while it is open: its cached contents and the
     /// scroll offset (in lines, from the top) that lets PgUp/PgDn page a diff
-    /// taller than the pane. `None` is the sidebar being closed — there is no
+    /// taller than the pane. `None` is the sidebar being closed, there is no
     /// separate visibility flag to disagree with the contents.
     pub diff: Option<DiffPane>,
     /// Compact todo band above the composer (toggled by `/todos`;
@@ -264,7 +264,7 @@ pub struct App {
     todos_seen: bool,
     /// Full-screen agent dashboard visibility (toggled by `/dashboard`).
     pub show_dashboard: bool,
-    /// Every subagent run this session, oldest first — the rail below the
+    /// Every subagent run this session, oldest first, the rail below the
     /// composer. Fed by the `AgentEvent::SubagentRun*` events.
     pub panes: Vec<SubagentPane>,
     /// Background-subagent registry, so the rail can kill a detached run even
@@ -307,7 +307,7 @@ pub struct App {
     click_count: u8,
     last_click: Option<(u16, u16, Instant)>,
     /// Screen rows of tool-card header lines visible in the last-drawn frame,
-    /// as `(row, transcript index)` — the click-to-toggle hit map. Rebuilt by
+    /// as `(row, transcript index)`, the click-to-toggle hit map. Rebuilt by
     /// [`crate::tui::ui::draw`] every frame (hence the interior mutability: draw
     /// takes `&App`) and emptied while an overlay covers the transcript.
     pub card_hits: std::cell::RefCell<Vec<(u16, usize)>>,
@@ -349,8 +349,8 @@ pub struct App {
     /// Tick counter driving the busy spinner.
     pub tick: u64,
     /// Matching commands for the current `/input`, shown as the suggestion
-    /// popup: everything [`crate::commands::available`] offers this surface —
-    /// the built-in table and whatever plugins registered — plus the
+    /// popup: everything [`crate::commands::available`] offers this surface,
+    /// the built-in table and whatever plugins registered, plus the
     /// workspace's own custom commands.
     pub suggestions: Vec<Suggestion>,
     /// Highlighted row in `suggestions`.
@@ -362,7 +362,7 @@ pub struct App {
     ///
     /// Dismissal has to be state rather than an empty list, because
     /// [`Self::sync_input_mode`] runs after *every* key and rebuilds the
-    /// suggestions from the input — so clearing the list on Escape was undone
+    /// suggestions from the input, so clearing the list on Escape was undone
     /// before the next frame, and Escape appeared to do nothing at all.
     /// Holding the text it was dismissed at means the popup stays shut until
     /// the draft actually changes, which is what dismissing a completion menu
@@ -412,8 +412,8 @@ pub struct App {
     /// actually fan out over rather than a config that may no longer resolve,
     /// and [`restore_ultra`](session::restore_ultra) can re-arm a rebuilt agent by cloning the handle
     /// instead of rebuilding a roster that could fail at exactly the moment
-    /// there is no good way to report it. The engine binds no client — the agent
-    /// supplies the live one — so the same instance survives a `/model` switch
+    /// there is no good way to report it. The engine binds no client, the agent
+    /// supplies the live one, so the same instance survives a `/model` switch
     /// and the candidates follow the new model.
     pub ultra: Option<Arc<ultra::UltraEngine>>,
     /// Open plan-review modal (the turn is paused inside `exit_plan` until
@@ -430,15 +430,15 @@ pub struct App {
     ///
     /// Unlike `plan_review` and `interview` this is not a modal: the turn is
     /// not paused, the transcript keeps moving, and the user can walk away from
-    /// it with Esc. What it changes is where Enter goes — see [`Console`] and
+    /// it with Esc. What it changes is where Enter goes, see [`Console`] and
     /// [`App::submit_console`].
     pub console: Option<Console>,
     /// A console whose writer we hold but whose command has not asked anything
     /// yet, if any.
     ///
     /// Every foreground command opens a console, and almost none of them ever
-    /// prompt. Claiming has to be eager — the gate is claimed once, and the
-    /// writer has to be ours before a question can appear — but taking the
+    /// prompt. Claiming has to be eager, the gate is claimed once, and the
+    /// writer has to be ours before a question can appear, but taking the
     /// composer over for the whole of every `ls` is the bug this field exists
     /// to avoid. It is promoted into `console` on `ConsoleWaiting` and dropped
     /// on `ConsoleClosed`, so a command that never asks anything never touches
@@ -447,7 +447,7 @@ pub struct App {
     /// Previously submitted inputs, oldest first (↑/↓ recall).
     pub history: Vec<String>,
     /// Where in `history` the composer is, and the draft it displaced, while
-    /// the user is browsing it. `None` when composing fresh input — one field,
+    /// the user is browsing it. `None` when composing fresh input, one field,
     /// because a saved draft with no position (or the reverse) is not a state
     /// the recall can be in.
     history_browse: Option<HistoryBrowse>,
@@ -602,7 +602,7 @@ pub struct App {
     pub mcp_connecting: bool,
     /// Set by the deferred cloud-provider health probe when it fails, so the
     /// breakage is visible at launch (welcome screen + status bar) instead of
-    /// only on the first message. Cleared once a turn completes successfully —
+    /// only on the first message. Cleared once a turn completes successfully,
     /// the provider has proven itself, so a transient blip self-heals.
     pub provider_health_error: Option<String>,
     /// This session's events on their way off this machine, when some plugin
@@ -613,7 +613,7 @@ pub struct App {
     /// a build with it still answers `None` unless `[mesh] listen` is on,
     /// because a peer watches this node by dialling it and a tee for a stream
     /// nobody can open is a socket bound for nothing. A `dyn` rather than the
-    /// plugin's type — see [`tee`] for why core does not name it.
+    /// plugin's type, see [`tee`] for why core does not name it.
     pub mesh: Option<Box<dyn SessionTee>>,
 }
 
@@ -854,7 +854,7 @@ impl App {
     pub fn notice(&mut self, message: impl Into<String>) {
         self.stale = true;
         // A notice raised after the user has touched the keyboard is an answer
-        // to something they did, so it has to be visible — which means getting
+        // to something they did, so it has to be visible, which means getting
         // out from behind the welcome screen.
         //
         // `has_conversation` filters notices out on purpose, so that a startup
@@ -862,7 +862,7 @@ impl App {
         // connect) does not replace the splash on a session nobody has used
         // yet. That is right for those, and wrong for these: Ctrl-V on a fresh
         // session printed "no image on the clipboard to attach" into a
-        // transcript nobody could see, and — worse — the first Ctrl-C's
+        // transcript nobody could see, and, worse, the first Ctrl-C's
         // "press Ctrl-C again to exit" was invisible too, so a fresh session
         // gave no warning at all before the second press quit it.
         //
@@ -880,7 +880,7 @@ impl App {
     /// the row index, so both share this single ordered source of truth.
     ///
     /// Numeric/list fields (`max_steps`, retry/compaction knobs, spinner verbs,
-    /// gateway, …) are intentionally absent — the overlay has no text input, so
+    /// gateway, …) are intentionally absent, the overlay has no text input, so
     /// they live behind the "Open config file" row.
     fn settings_rows(&self) -> Vec<(&'static str, String, String)> {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
@@ -1388,7 +1388,7 @@ impl App {
             .collect();
         // Every backend is a plugin, so a build can have none of them. The
         // level-1 picker's "＋ Add provider…" row is still the honest thing
-        // to show there — it is how a user gets to a config file at all — but
+        // to show there, it is how a user gets to a config file at all, but
         // the menu behind it has nothing in it, and an empty picker looks
         // like a hung key rather than an answer.
         if items.is_empty() {
@@ -1510,7 +1510,7 @@ impl App {
     }
 
     /// True when the composer is collecting a masked field (an API key) in an
-    /// inline prompt — provider setup or web-search key entry. Drives the
+    /// inline prompt, provider setup or web-search key entry. Drives the
     /// bullet masking in [`crate::tui::ui`].
     pub fn prompt_is_masked(&self) -> bool {
         if self.web_key_backend.is_some() {
@@ -1656,7 +1656,7 @@ impl App {
         self.panes.iter().position(|pane| pane.run == run)
     }
 
-    /// Append to a pane's transcript and bump its unread badge — unless the
+    /// Append to a pane's transcript and bump its unread badge, unless the
     /// user is currently watching that pane, in which case they have already
     /// seen it. Scroll position is left alone: a following pane stays pinned
     /// by its follow flag, a scrolled-up pane keeps its top-anchored offset.
@@ -1692,7 +1692,7 @@ impl App {
     /// Number of runs still going.
     ///
     /// Not "the count shown on the rail header", which is what this claimed:
-    /// there is no rail header — `draw_rail` paints rows and nothing else, and
+    /// there is no rail header, `draw_rail` paints rows and nothing else, and
     /// the status bar's running count comes from `status.background_subagents`,
     /// which the event handler keeps by hand. Nothing calls this.
     #[cfg(test)]
@@ -1735,7 +1735,7 @@ impl App {
     }
 
     /// Open a pane as the main chat view: its transcript takes over the
-    /// screen until Esc. Clears the unread badge — you are looking at it now.
+    /// screen until Esc. Clears the unread badge, you are looking at it now.
     /// Starts following the live tail so opening a running agent shows the
     /// newest work rather than whatever offset it last held.
     pub fn attach_pane(&mut self, index: usize) {
@@ -1765,7 +1765,7 @@ impl App {
     }
 
     /// Leave the attached pane and go all the way back to the main chat, with
-    /// focus in the composer — one Esc, and you are typing again. (Leaving
+    /// focus in the composer, one Esc, and you are typing again. (Leaving
     /// focus parked on the rail meant a second Esc to actually get out, which
     /// is one too many for the way back.)
     pub fn detach_pane(&mut self) {
@@ -1817,7 +1817,7 @@ impl App {
     /// the turn's task and that loop is dropped mid-poll, so the event never
     /// comes: the pane keeps `finished: None`, [`App::retire_finished_panes`]
     /// retains it forever (`None => true`), and the rail grows a permanent
-    /// pulsing row — one per in-flight run, every time a turn is aborted.
+    /// pulsing row, one per in-flight run, every time a turn is aborted.
     ///
     /// The cooperative path ([`CancelHandle`](crate::agent::CancelHandle)) does not need this: every loop
     /// closes its own pane on the way out. This is for the fallback that does
@@ -1845,7 +1845,7 @@ impl App {
     /// lying: the status bar spins over a turn that has ended, the rail keeps
     /// a pulsing row for every subagent that was in flight (`/ultra` leaves
     /// several), and the composer keeps typing into the stdin of a command
-    /// whose console is gone — which is what makes Enter appear to do nothing
+    /// whose console is gone, which is what makes Enter appear to do nothing
     /// at all.
     ///
     /// `why` is what the abandoned subagent panes say about themselves, so it
@@ -1876,13 +1876,13 @@ impl App {
     /// the collapsed guidance card that phase pushes
     /// ([`AgentEvent::UltraGuidance`]).
     ///
-    /// The pane you are *inside* never retires under you — its clock starts
+    /// The pane you are *inside* never retires under you, its clock starts
     /// when you leave it.
     pub fn retire_finished_panes(&mut self) {
         if self.panes.is_empty() {
             return;
         }
-        // Selections are indices, and retiring shifts them — remember what they
+        // Selections are indices, and retiring shifts them, remember what they
         // point *at*, then re-find it afterwards.
         let attached_run = self.attached.and_then(|i| self.panes.get(i)).map(|p| p.run);
         let focus_run = self
@@ -1925,7 +1925,7 @@ impl App {
         );
     }
 
-    /// Kill the selected run. Only background runs can be killed — a
+    /// Kill the selected run. Only background runs can be killed, a
     /// foreground run has the parent turn blocked on it, so the way to stop it
     /// is to interrupt the turn (Ctrl-C).
     fn kill_pane(&mut self, index: usize) {
@@ -1975,7 +1975,7 @@ impl App {
 
     /// Reload the live-session list from the registry, keeping the selection
     /// in range. Cheap (a few small files); safe to poll. The peek panel is
-    /// refreshed separately on a slower cadence — see [`App::refresh_peek`].
+    /// refreshed separately on a slower cadence, see [`App::refresh_peek`].
     pub fn refresh_sessions(&mut self) {
         self.sessions = session_registry::list();
         if self.dashboard_selected >= self.sessions.len() {
@@ -2132,7 +2132,7 @@ impl App {
         }
         // Builtins in display order, then plugin commands by name, then custom
         // commands (already sorted). Anything this surface cannot run is left
-        // out rather than offered and then refused — the window dims those
+        // out rather than offered and then refused, the window dims those
         // instead, because it has the room to.
         let candidates: Vec<Suggestion> = crate::commands::available(Surface::Tui)
             .iter()
@@ -2575,7 +2575,7 @@ impl App {
     /// Toggle the tool card whose header line was drawn on screen row `row`
     /// in the last frame (a plain click on it). No-op off-card, on a
     /// still-running card, or while an overlay covers the transcript (the
-    /// hit map is empty then — see `card_hits`).
+    /// hit map is empty then, see `card_hits`).
     fn toggle_card_at(&mut self, row: u16) {
         let hit = self
             .card_hits
@@ -2958,7 +2958,7 @@ impl App {
                 if self.status.busy {
                     // The cancel handle reaches a parked `execute` from
                     // inside the tool, which kills the command's whole
-                    // process group — the same kill the timeout does. No
+                    // process group, the same kill the timeout does. No
                     // notice here: `turn stopped` lands once the turn has
                     // actually ended, after the text it interrupted, and
                     // the status line says what a second Ctrl-C does.
@@ -3001,7 +3001,7 @@ impl App {
                 self.set_compact_view(None);
                 return Some(None);
             }
-            // Attach an image from the clipboard — the explicit companion to
+            // Attach an image from the clipboard, the explicit companion to
             // the empty-paste path, for terminals (or a tmux passthrough)
             // that don't forward an image paste at all. Not while collecting
             // a masked field, where the clipboard would hold a secret.
@@ -3074,7 +3074,7 @@ impl App {
     fn pane_key(&mut self, index: usize, key: KeyEvent) -> bool {
         // Every navigation key is captured here. Letting an arrow fall
         // through to the composer underneath would scroll the *main*
-        // chat's history while the user is plainly looking at a pane —
+        // chat's history while the user is plainly looking at a pane,
         // the keys have to belong to what is on screen.
         match key.code {
             KeyCode::Esc => {
@@ -3082,7 +3082,7 @@ impl App {
                 return true;
             }
             // Plain ↑/↓ keep doing what they did on the rail: walk the
-            // subagents. Opening one is not supposed to end the browse —
+            // subagents. Opening one is not supposed to end the browse,
             // you keep arrowing and each run takes over the screen in
             // turn, wrapping around, so there is never a reason to back
             // out to the rail just to see the next one. j/k join in under
@@ -3156,7 +3156,7 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
-            // Arrows only — no j/k. The rail is a focus you land in from a
+            // Arrows only, no j/k. The rail is a focus you land in from a
             // live text composer, so every letter has to fall through and
             // be typed; binding letters here would eat the first character
             // of "just do X". Vim Normal mode is the exception: letters
@@ -3471,7 +3471,7 @@ impl App {
                         // which cannot change inside one process, so the
                         // second call sees the same rows the first one
                         // drew. Dispatch is on the row's `setup`, not on
-                        // its position — a filtered menu has no fixed
+                        // its position, a filtered menu has no fixed
                         // positions.
                         let Some(row) = provider_types().into_iter().nth(picker.selected) else {
                             return Some(None);
@@ -3496,7 +3496,7 @@ impl App {
                                     queue: VecDeque::from([PromptField::ApiKey]),
                                 });
                             }
-                            // OpenRouter — model is unknown, so prompt for
+                            // OpenRouter, model is unknown, so prompt for
                             // it alongside the key.
                             ProviderSetup::OpenRouter => {
                                 self.begin_provider_prompt(ProviderPrompt {
@@ -3511,7 +3511,7 @@ impl App {
                                     ]),
                                 });
                             }
-                            // Cloudflare Workers AI — account id (folded
+                            // Cloudflare Workers AI, account id (folded
                             // into the base URL) + token; model defaults to
                             // GLM 5.2 and can be changed later via /model.
                             ProviderSetup::Cloudflare => {
@@ -3527,7 +3527,7 @@ impl App {
                                     ]),
                                 });
                             }
-                            // OpenAI — model + key.
+                            // OpenAI, model + key.
                             ProviderSetup::OpenAi => {
                                 self.begin_provider_prompt(ProviderPrompt {
                                     kind: ProviderKind::OPENAI,
@@ -3541,7 +3541,7 @@ impl App {
                                     ]),
                                 });
                             }
-                            // Anthropic — model + key.
+                            // Anthropic, model + key.
                             ProviderSetup::Anthropic => {
                                 self.begin_provider_prompt(ProviderPrompt {
                                     kind: ProviderKind::ANTHROPIC,
@@ -3561,7 +3561,7 @@ impl App {
                             ProviderSetup::Cursor => {
                                 self.pending_setup = Some(SetupSection::Cursor);
                             }
-                            // OpenAI-compatible custom — everything is
+                            // OpenAI-compatible custom, everything is
                             // prompted, starting with the name.
                             ProviderSetup::Custom => {
                                 self.begin_provider_prompt(ProviderPrompt {
@@ -3579,7 +3579,7 @@ impl App {
                                 });
                             }
                             // OpenAI-compatible presets (Gemini, DeepSeek,
-                            // Groq, …) appended after the fixed rows — the
+                            // Groq, …) appended after the fixed rows, the
                             // default model is preset, so only the key is
                             // asked for.
                             ProviderSetup::Compat(index) => {
@@ -3698,7 +3698,7 @@ impl App {
                     // along with the menu: `/quit` then Esc left an empty
                     // composer. Every other overlay here closes without
                     // destroying what is behind it, and the status bar says
-                    // "Esc cancel" while the popup is up — cancelling the
+                    // "Esc cancel" while the popup is up, cancelling the
                     // popup, not the sentence.
                     self.dismissed_suggestions_for = Some(self.input.clone());
                     self.suggestions.clear();
@@ -3774,7 +3774,7 @@ impl App {
             }
             // Ctrl-G drafts the prompt in an external editor (handled by the
             // main loop, which owns the terminal). Masked key entry stays
-            // inline — a secret must not land in a temp file.
+            // inline, a secret must not land in a temp file.
             KeyCode::Char('g')
                 if key.modifiers.contains(KeyModifiers::CONTROL) && !self.prompt_is_masked() =>
             {
@@ -4053,7 +4053,7 @@ impl App {
                 let takes_args = spec.takes_args;
                 self.accept_suggestion();
                 if takes_args {
-                    // Completed to "/evolve " — wait for the arguments.
+                    // Completed to "/evolve ", wait for the arguments.
                     return None;
                 }
             }
@@ -4164,12 +4164,12 @@ impl App {
     /// Drop a console whose command is gone without having said so.
     ///
     /// The tool announces `ConsoleClosed` on every path it controls; this is
-    /// for the paths it does not — a turn that died on a hard error, or a turn
+    /// for the paths it does not, a turn that died on a hard error, or a turn
     /// task aborted after the cooperative interrupt ran out of patience. Silent
     /// on the common case, because on the common case there is nothing open.
     pub(super) fn close_stale_console(&mut self) {
         // A console still only held has no composer to give back, so it goes
-        // without a notice — but it still has to go, or its writer outlives the
+        // without a notice, but it still has to go, or its writer outlives the
         // turn and keeps a dead command's clock stopped.
         self.console_pending = None;
         if self.console.take().is_some() {
@@ -4179,7 +4179,7 @@ impl App {
 
     /// Let go of a running command's console (Esc).
     ///
-    /// The command keeps running — this is not a kill, which is Ctrl-C. What it
+    /// The command keeps running, this is not a kill, which is Ctrl-C. What it
     /// gives back is the composer, so the user can talk to the agent about
     /// something else while a build grinds on. The command's timeout clock,
     /// stopped while somebody was there to answer it, starts again when the
@@ -4202,7 +4202,7 @@ impl App {
     /// When a turn is already running the prompt is queued instead of rejected:
     /// it still lands in the transcript (so the user sees their words) and the
     /// main loop starts it once the current turn finishes. Rebuilds still
-    /// refuse — the agent slot is empty then, and a queued turn would only
+    /// refuse, the agent slot is empty then, and a queued turn would only
     /// bounce again.
     fn submit_prompt(&mut self, input: String) -> Option<AppAction> {
         if self.rebuilding.is_some() {
@@ -4265,7 +4265,7 @@ impl App {
     /// Attachments are deliberately not passed along. A staged image is a
     /// `PathBuf` at this point, not the
     /// [`ImageRef`](crate::agent::images::ImageRef) a rendered row needs, and the TUI
-    /// has never drawn a thumbnail of what the *user* sent — only of what the
+    /// has never drawn a thumbnail of what the *user* sent, only of what the
     /// turn produced. Handing the model half a reference so the renderer could
     /// ignore it would put a difference between a live turn and its replay
     /// that no screen shows.
@@ -4342,7 +4342,7 @@ impl App {
 
         // An image paste the terminal can't deliver arrives as an empty paste:
         // bracketed paste only carries text, so the image's bytes are left on
-        // the OS clipboard. Read them there and attach — the same affordance as
+        // the OS clipboard. Read them there and attach, the same affordance as
         // Claude Code's `[Image #N]`. A genuinely empty paste finds nothing and
         // stays silent.
         if text.trim().is_empty() {
@@ -4369,7 +4369,7 @@ impl App {
 
     /// Attach an image from the OS clipboard, if one is present, staging it for
     /// the next submit and showing an `[Image #N]` token. Returns whether an
-    /// image was found — so an explicit Ctrl-V can report an empty clipboard
+    /// image was found, so an explicit Ctrl-V can report an empty clipboard
     /// while an empty paste can stay quiet.
     fn attach_clipboard_image(&mut self) -> bool {
         let Some(bytes) = clipboard_image_bytes() else {
@@ -4384,7 +4384,7 @@ impl App {
     }
 
     /// Stage `path` for the next submit and insert a numbered `[Image #N]`
-    /// token — the composer indicator Claude Code shows for a pasted image.
+    /// token, the composer indicator Claude Code shows for a pasted image.
     /// `label` names the source only for the confirmation notice.
     fn stage_image(&mut self, path: PathBuf, label: &str) {
         if self.pending_images.iter().any(|p| p == &path) {
@@ -4617,8 +4617,8 @@ impl App {
     /// this screen the same event drives.
     ///
     /// The conversation half is one line: the model reads the event, exactly
-    /// as the GUI's does. Everything below is what is *not* conversation — the
-    /// status bar's counters, the modal a gate opens, the subagent rail — and
+    /// as the GUI's does. Everything below is what is *not* conversation, the
+    /// status bar's counters, the modal a gate opens, the subagent rail, and
     /// none of it touches the transcript, which is what keeps the two surfaces
     /// from drifting again.
     pub fn handle_agent_event(&mut self, event: AgentEvent) {
@@ -4627,8 +4627,8 @@ impl App {
         // The tee: the same value, on its way to the peers watching this node.
         //
         // Here rather than in the turn task, because *here* is the one place
-        // every agent event on this surface passes through — a turn's stream, a
-        // session-start hook, a background task reporting in, a subagent run —
+        // every agent event on this surface passes through, a turn's stream, a
+        // session-start hook, a background task reporting in, a subagent run,
         // and a tee hung off the turn alone would show a watcher a session that
         // went silent between turns. What crosses is not decided here: see
         // [`SessionTee::publish`] and whatever implements it.
@@ -4704,7 +4704,7 @@ impl App {
                     return;
                 };
                 // Defensive: an empty set would leave the modal with nothing
-                // to answer and the turn wedged — decline immediately.
+                // to answer and the turn wedged, decline immediately.
                 if questions.is_empty() {
                     let _ = respond.send(None);
                 } else {
@@ -4718,7 +4718,7 @@ impl App {
                 }
             }
             // A foreground command opened its stdin to a human. Claim the
-            // writer before anything else can — the same rule, and the same
+            // writer before anything else can, the same rule, and the same
             // reason, as `PlanReady` above: the composer below is what types
             // into this child, and a gate somebody else already claimed is not
             // ours to drive.
@@ -4726,8 +4726,8 @@ impl App {
                 let Some(writer) = gate.claim() else {
                     return;
                 };
-                // Held, not driven. Claiming has to happen now — the writer
-                // must be ours before any question can appear — but the
+                // Held, not driven. Claiming has to happen now, the writer
+                // must be ours before any question can appear, but the
                 // composer stays the agent's until the command actually asks
                 // something, which is `ConsoleWaiting` below. Most commands
                 // never get there.
@@ -4783,7 +4783,7 @@ impl App {
             }
             AgentEvent::OmakaseProceeding { .. } => {
                 // Chef's choice: no review gate. Mirror the agent clearing its
-                // flags, and open the card the model just laid down — it is
+                // flags, and open the card the model just laid down, it is
                 // the only record of a decision the user never got to review,
                 // so folding it by length would hide the whole point of it.
                 self.plan_mode = false;
@@ -4794,6 +4794,7 @@ impl App {
             AgentEvent::Usage {
                 prompt_tokens,
                 completion_tokens,
+                ..
             } => {
                 // Session lifetime totals (for /cost).
                 self.status.prompt_tokens += prompt_tokens;
@@ -4836,7 +4837,7 @@ impl App {
             // subagent) each land in their own pane instead of interleaving
             // into the parent transcript. Their conversation content is
             // translated back into ordinary events and folded by the same
-            // model — see [`App::pane_event`].
+            // model, see [`App::pane_event`].
             AgentEvent::SubagentRunStarted {
                 run,
                 bg,
@@ -4899,7 +4900,7 @@ impl App {
                 // A console cannot outlive the turn that opened it. The tool
                 // closes its own on the way out, but a turn that died on a hard
                 // error never reached that line, and a composer left pointing
-                // at a dead child is a composer whose Enter key does nothing —
+                // at a dead child is a composer whose Enter key does nothing,
                 // which is the bug, not the fix.
                 self.close_stale_console();
                 self.permission_prompts.clear();
@@ -4934,7 +4935,7 @@ impl App {
         };
         pane.finished = Some(Instant::now());
         // The subagent's final message is the step that made no tool call, so
-        // the sub-loop ends on it without streaming it — it arrives here, as
+        // the sub-loop ends on it without streaming it, it arrives here, as
         // the report. Without this the pane would show all of the work and
         // none of the conclusion.
         let already_last = matches!(

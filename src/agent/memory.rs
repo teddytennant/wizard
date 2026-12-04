@@ -5,7 +5,7 @@
 //! files on every save/delete. The index is injected into the system prompt
 //! so the model can recall saved facts across sessions via the `memory`
 //! tool. A memory body may point at related memories with `[[wiki-style]]`
-//! links, resolved on read against the entry files — there is no link
+//! links, resolved on read against the entry files, there is no link
 //! database, just the directory.
 
 use std::path::{Path, PathBuf};
@@ -19,8 +19,8 @@ use crate::config::Config;
 /// Filename of the regenerated index inside a project's memory dir.
 const INDEX_FILE: &str = "MEMORY.md";
 
-/// What a memory is *about*. The type is what makes a recall selective — the
-/// model reads the index and knows which entries bear on the turn — so every
+/// What a memory is *about*. The type is what makes a recall selective, the
+/// model reads the index and knows which entries bear on the turn, so every
 /// saved memory carries one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MemoryType {
@@ -83,7 +83,7 @@ pub struct MemoryEntry {
     pub name: String,
     /// What the memory is about. Entry files written before types existed
     /// have none in their frontmatter and read back as
-    /// [`MemoryType::Project`] — an old store still loads.
+    /// [`MemoryType::Project`], an old store still loads.
     pub kind: MemoryType,
     /// One-line summary shown in the index.
     pub description: String,
@@ -191,7 +191,7 @@ impl MemoryStore {
 
     /// The `[[wiki-style]]` links in `contents`, in first-appearance order and
     /// deduplicated, each marked with whether that memory is saved. Resolution
-    /// is a file existence check — the directory *is* the link database.
+    /// is a file existence check, the directory *is* the link database.
     pub fn links(&self, contents: &str) -> Vec<MemoryLink> {
         link_names(contents)
             .into_iter()
@@ -349,7 +349,7 @@ fn validate_name(name: &str) -> Result<()> {
 fn flatten(description: &str) -> String {
     // Whitespace-collapsing is what stops a description forging a second index
     // row, and it is not enough on its own: `ESC`, the C1 introducers and the
-    // bidi/zero-width set are not whitespace, so they survived — into an index
+    // bidi/zero-width set are not whitespace, so they survived, into an index
     // line that is pinned into this project's system prompt for every later
     // session. A page that talks the model into saving one memory gets
     // persistence, which is the reason to be strict here and not in a renderer.
@@ -447,7 +447,7 @@ mod tests {
         assert!(flat.contains("notes"), "{flat:?}");
         assert!(flat.contains("reversed"), "{flat:?}");
 
-        // Still one line, still single-spaced — the property it always had.
+        // Still one line, still single-spaced, the property it always had.
         assert!(!flat.contains('\n'));
         assert_eq!(flatten("  a   b \n c "), "a b c");
     }
@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// Every type round-trips through the frontmatter, and the index carries
-    /// it — the index is what the model reads, so a type that survives the
+    /// it, the index is what the model reads, so a type that survives the
     /// file but not the index is not saved at all.
     #[test]
     fn every_type_round_trips_into_the_index() {
@@ -522,7 +522,7 @@ mod tests {
     }
 
     /// A memory file written before types existed has no `type` in its
-    /// frontmatter. It must still load — as a project memory — and the
+    /// frontmatter. It must still load, as a project memory, and the
     /// regenerated index must not lose its description.
     #[test]
     fn an_untyped_file_from_the_old_format_still_loads() {
@@ -607,7 +607,7 @@ mod tests {
 
     /// `[[links]]` are reported in body order, deduplicated, each marked with
     /// whether it resolves. A link to a memory nobody has written yet is not
-    /// an error — it marks one worth writing.
+    /// an error, it marks one worth writing.
     #[test]
     fn links_resolve_against_the_saved_files() {
         let tmp = TempStore::new();
@@ -687,7 +687,7 @@ mod tests {
     }
 
     /// A temp project directory, together with the memory store its path slugs
-    /// to — what `/memory` reports on. Both are removed on drop.
+    /// to, what `/memory` reports on. Both are removed on drop.
     struct TempProject(PathBuf);
 
     impl TempProject {
@@ -709,7 +709,7 @@ mod tests {
         }
     }
 
-    /// `/memory`, `/memory read <name>`, `/memory forget <name>` — the one
+    /// `/memory`, `/memory read <name>`, `/memory forget <name>`, the one
     /// renderer both chat surfaces answer the command with.
     #[test]
     fn report_lists_reads_and_forgets() {

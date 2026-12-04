@@ -2,7 +2,7 @@
 //! one SSRF guard, one hand-walked redirect chain, one body cap.
 //!
 //! This is core, and the `web_fetch` / `web_search` / `x_search` tools that
-//! used to live in the same file are not — they are `src/tools/web.rs` now,
+//! used to live in the same file are not, they are `src/tools/web.rs` now,
 //! behind `--features tool-web`. The line between them is *who the caller is*,
 //! and it is the same line `src/llm/wire.rs` draws against
 //! `src/llm/providers/openai/`: protocol machinery that several unrelated callers
@@ -18,7 +18,7 @@
 //! - **`src/tools/image.rs`** — `generate_image` downloads a provider-named URL
 //!   to the user's disk and needs the same walk with a stricter hop rule
 //!   ([`HopScheme::HttpsOnly`]).
-//! - **`src/tools/web.rs`** — the tools.
+//! - **`src/tools/web.rs`**, the tools.
 //!
 //! Putting any of it in the plugin would mean the other two lost their guard
 //! the day somebody built without `tool-web`, which is the failure mode the
@@ -32,8 +32,8 @@
 //! `[web]` in `config.toml` ([`WebConfig`](crate::config::WebConfig)) stays
 //! core for the same reason the code here does. `allow_local` and
 //! `fetch_max_bytes` are promises about what this *process* does on the
-//! network — the host bridge honours both with no web tool compiled in at all
-//! — rather than settings for one tool, so a build without `tool-web` still
+//! network, the host bridge honours both with no web tool compiled in at all
+//! rather than settings for one tool, so a build without `tool-web` still
 //! reads them and still obeys them. They arrive here as arguments, from
 //! whichever caller holds the config.
 
@@ -45,7 +45,7 @@ use futures_util::StreamExt;
 /// Whole-request timeout for fetches and searches.
 ///
 /// Applied per `send()` by [`no_redirect_client_builder`], and the chain
-/// walkers additionally bound the *whole* walk — see [`REDIRECT_BUDGET`],
+/// walkers additionally bound the *whole* walk, see [`REDIRECT_BUDGET`],
 /// which is what stops ten hops of 30s from spending five minutes under a
 /// nominal 30-second budget.
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,8 +61,8 @@ pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit
 /// Whether an address is one the web tools must not reach: anything that is
 /// not a routable public internet host.
 ///
-/// `Ipv4Addr::is_private` alone is not that set. It covers exactly RFC1918 —
-/// 10/8, 172.16/12, 192.168/16 — and the interesting addresses on a real
+/// `Ipv4Addr::is_private` alone is not that set. It covers exactly RFC1918,
+/// 10/8, 172.16/12, 192.168/16, and the interesting addresses on a real
 /// deployment live outside it. `100.64.0.0/10` (carrier-grade NAT) is the
 /// worst of them: `100.100.100.200` is Alibaba Cloud's instance metadata
 /// endpoint, and Kubernetes and EKS routinely put pod and service CIDRs in
@@ -78,8 +78,8 @@ pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit
 /// - IPv6: `::`, `::1`, `fc00::/7` (unique local), `fe80::/10` (link local),
 ///   `ff00::/8` (multicast), the whole NAT64 allocation `64:ff9b::/32` (which
 ///   holds the well-known prefix `64:ff9b::/96` and the local-use
-///   `64:ff9b:1::/48`), and any address carrying an IPv4 one — both the mapped
-///   form `::ffff:127.0.0.1` and the deprecated compatible form `::7f00:1` —
+///   `64:ff9b:1::/48`), and any address carrying an IPv4 one, both the mapped
+///   form `::ffff:127.0.0.1` and the deprecated compatible form `::7f00:1`,
 ///   which is judged by the IPv4 rules above.
 fn ip_is_local(ip: IpAddr) -> bool {
     match ip {
@@ -110,7 +110,7 @@ fn ip_is_local(ip: IpAddr) -> bool {
                 return ip_is_local(IpAddr::V4(v4));
             }
             let segments = v6.segments();
-            // The NAT64 allocation, 64:ff9b::/32 — all of it, not only the two
+            // The NAT64 allocation, 64:ff9b::/32, all of it, not only the two
             // prefixes defined inside it (64:ff9b::/96, the well-known one,
             // and 64:ff9b:1::/48, for local use). Both embed an IPv4 address
             // that the translator dials on our behalf, so the v6 literal says
@@ -213,8 +213,8 @@ pub(crate) async fn check_url(url: &reqwest::Url, allow_local: bool) -> Result<(
 /// whole guard bypassed in one hop: fetch `http://blog.attacker.com/post`,
 /// which resolves publicly and passes; it answers `302 Location:
 /// http://meta.attacker.com/…`, whose `A` record is `169.254.169.254`; the sync
-/// check sees a hostname, follows, and the cloud metadata service — instance
-/// credentials and all — lands in the model's context. Public wildcard-DNS
+/// check sees a hostname, follows, and the cloud metadata service, instance
+/// credentials and all, lands in the model's context. Public wildcard-DNS
 /// services make the `127.0.0.1` variant a one-liner.
 ///
 /// So the client is told not to redirect at all, and this walks the chain
@@ -231,7 +231,7 @@ pub(crate) const MAX_REDIRECTS: usize = 10;
 /// is *per request*. A chain is [`MAX_REDIRECTS`] + 1 requests, so a server
 /// that answers each hop just inside the per-request timeout spent up to five
 /// minutes under what every caller and every doc comment called a 30-second
-/// budget — and a hostile server controls both the hop count and the delay, so
+/// budget, and a hostile server controls both the hop count and the delay, so
 /// it is the cheapest possible way to pin an agent turn. The budget below
 /// bounds the walk itself; the final response's body is streamed afterwards
 /// under [`read_capped`], which is bounded by bytes rather than by time.
@@ -245,12 +245,12 @@ pub(crate) const REDIRECT_BUDGET: Duration = FETCH_TIMEOUT;
 ///
 /// It is the wrong rule for the image downloader. There the *provider* names
 /// the URL, the bytes are written to the user's disk, and `generate_image`
-/// checked the scheme of the first URL only — so `https://cdn/…` answering
+/// checked the scheme of the first URL only, so `https://cdn/…` answering
 /// `302 Location: http://host/x.png` was fetched in cleartext, and the
 /// promise in `docs/image.md` that these downloads are "over HTTPS only" was
 /// true of exactly one hop.
 /// This governs the URLs the *chain* names. The starting URL is the caller's
-/// to vet — it came from somewhere this function knows nothing about — and
+/// to vet, it came from somewhere this function knows nothing about, and
 /// `download_image` refuses a non-https one before it gets here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HopScheme {
@@ -329,7 +329,7 @@ async fn walk_redirects(
 }
 
 /// Builder for any client whose redirects must be walked by hand rather than
-/// followed by reqwest — see [`get_following_redirects`]. Leaving reqwest's
+/// followed by reqwest, see [`get_following_redirects`]. Leaving reqwest's
 /// default follow-10 policy in place is the whole SSRF guard bypassed, because
 /// the policy callback is synchronous and cannot resolve DNS, so every caller
 /// that fetches an untrusted URL starts from here.
@@ -341,7 +341,7 @@ pub(crate) fn no_redirect_client_builder(timeout: Duration) -> reqwest::ClientBu
 }
 
 /// HTTP client for the web tools: desktop UA and a 30s timeout. Redirects are
-/// **not** followed here — see [`get_following_redirects`]. It used to take
+/// **not** followed here, see [`get_following_redirects`]. It used to take
 /// `allow_local`, for a redirect policy that no longer lives here.
 ///
 /// `pub(crate)` because a Lua plugin's `wizard.http` is the web tool's policy
@@ -357,8 +357,8 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 
 /// Strip what an arbitrary page should not be able to draw with.
 ///
-/// A fetched body is the most hostile text this program handles — anyone can
-/// author one — and it went straight into the transcript, the session JSONL and
+/// A fetched body is the most hostile text this program handles, anyone can
+/// author one, and it went straight into the transcript, the session JSONL and
 /// `--output-format stream-json` as a bare `String`. Peer text, which comes from
 /// somebody the user explicitly trusted, goes through a newtype that cannot be
 /// bypassed; web text had nothing.
@@ -375,7 +375,7 @@ pub(crate) fn web_client() -> Result<reqwest::Client, reqwest::Error> {
 /// collapsing its layout would damage the thing the tool exists to deliver.
 /// What goes is the set that draws nothing and moves things: C0 and C1 controls
 /// other than `\n`/`\t`, and the invisible/bidi set that
-/// [`crate::platform::text::is_invisible`] already defines — reused rather than
+/// [`crate::platform::text::is_invisible`] already defines, reused rather than
 /// re-listed, so there is one audited answer to "what is invisible" instead of
 /// three that can drift.
 ///
@@ -477,7 +477,7 @@ mod tests {
     /// This is the SSRF hole the manual redirect walk exists to close.
     /// reqwest's redirect policy is a *synchronous* callback, so it could only
     /// reach `check_url_sync`, which returns `Ok` for any host that is not a
-    /// literal IP or a `localhost`/`*.local` name — without resolving it. One
+    /// literal IP or a `localhost`/`*.local` name, without resolving it. One
     /// hop through a public hostname that resolves privately was enough to
     /// reach the cloud metadata service and put its credentials in the model's
     /// context.
@@ -488,8 +488,8 @@ mod tests {
     /// A fetched page cannot carry terminal escapes or invisible text into the
     /// transcript.
     ///
-    /// This is the most hostile text the program handles — anyone can author a
-    /// page — and it used to arrive as a bare `String` and go straight into the
+    /// This is the most hostile text the program handles, anyone can author a
+    /// page, and it used to arrive as a bare `String` and go straight into the
     /// transcript, the session JSONL and `stream-json`. Peer text, which comes
     /// from somebody the user explicitly trusted, has always gone through a
     /// newtype that cannot be bypassed.
@@ -586,7 +586,7 @@ mod tests {
         // a literal IP, which the old synchronous check caught too. The actual
         // hole was a *hostname* that resolves privately, and reproducing that
         // needs DNS this suite must not depend on. So the resolving check being
-        // the one on the redirect path is asserted from the source instead —
+        // the one on the redirect path is asserted from the source instead,
         // swapping it back for `check_url_sync` is the regression, and it would
         // not fail either of the assertions above.
         let source =
@@ -632,7 +632,7 @@ mod tests {
     /// many more. The one that mattered was `100.64.0.0/10`: `is_private`
     /// returned false for `100.100.100.200`, which is Alibaba Cloud's instance
     /// metadata endpoint, and Kubernetes and EKS habitually allocate pod and
-    /// service CIDRs out of the same block — so a `web_fetch`, or a
+    /// service CIDRs out of the same block, so a `web_fetch`, or a
     /// `generate_image` download, could read cluster-internal services. The
     /// rest are cheap to block and were equally open.
     #[tokio::test]
@@ -670,7 +670,7 @@ mod tests {
         }
     }
 
-    /// And the neighbours of those ranges are still reachable — a guard that
+    /// And the neighbours of those ranges are still reachable, a guard that
     /// blocks the public internet is not a guard, it is an outage.
     #[tokio::test]
     async fn check_url_still_allows_the_addresses_next_door() {
@@ -727,7 +727,7 @@ mod tests {
     ///
     /// [`FETCH_TIMEOUT`] is a reqwest client setting and reqwest applies it per
     /// request, so a chain of [`MAX_REDIRECTS`] + 1 requests had a real budget
-    /// of eleven times what every caller thought it had — up to five minutes
+    /// of eleven times what every caller thought it had, up to five minutes
     /// under a nominal thirty seconds. The server below controls both halves of
     /// that (how many hops, and how slow each one is), which is what makes it a
     /// way to pin an agent turn rather than a curiosity.

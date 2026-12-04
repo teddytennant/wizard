@@ -121,7 +121,7 @@ pub async fn run_tui(
     let mcp_path = Config::mcp_config_path()?;
     // Start with no MCP servers connected. Connecting them means spawning stdio
     // servers and running the `initialize` handshake (e.g. `npx @playwright/mcp`,
-    // ~2s) — far too slow to block the first paint. The connect runs on a
+    // ~2s), far too slow to block the first paint. The connect runs on a
     // background task once the TUI is up (see below); its tools merge into the
     // registry via `Event::McpConnected`. Built-in tools work immediately.
     // Shared with background rebuild tasks (model switch, crash recovery).
@@ -155,11 +155,11 @@ pub async fn run_tui(
     }
     // `--omakase` / `omakase = true`: chef's choice. The badge in the status
     // line is lit from `config.omakase` alone (see `App::new`), so without
-    // this the TUI claimed omakase while the agent ran plain plan mode — no
+    // this the TUI claimed omakase while the agent ran plain plan mode, no
     // `OMAKASE_PROMPT`, `interview` still asking, `exit_plan` still opening the
     // human review modal. `set_omakase(true)` turns plan mode on by itself,
     // which is what makes `omakase = true` in config.toml — with no `--plan`
-    // and no `plan_first` — land the agent in the mode the badge advertises.
+    // and no `plan_first`, land the agent in the mode the badge advertises.
     if (config.omakase || handed_omakase)
         && let Some(agent) = agent_slot.as_mut()
     {
@@ -218,7 +218,7 @@ pub async fn run_tui(
     app.session_id = session_id.clone();
     app.session_name = session_name;
     // The rail kills background subagents through this, so it must be reachable
-    // while a turn holds the agent — hence a cloned Arc, not the agent itself.
+    // while a turn holds the agent, hence a cloned Arc, not the agent itself.
     app.subagents = agent_slot.as_ref().map(|agent| agent.subagent_registry());
     if resumed && let Some(agent) = agent_slot.as_ref() {
         app.load_transcript(&agent.session().entries().unwrap_or_default());
@@ -296,7 +296,7 @@ pub async fn run_tui(
     // must finish *before* EventLoop starts. EventLoop spawns a task that
     // immediately owns crossterm's EventStream; if that stream is already
     // draining stdin, `supports_keyboard_enhancement` can miss its CSI reply
-    // and loop forever on poll errors — blank alternate screen, only Ctrl-C
+    // and loop forever on poll errors, blank alternate screen, only Ctrl-C
     // gets you out. First paint also wants the terminal fully configured.
     //
     // Raw mode goes on before the image query and the alternate screen after
@@ -356,7 +356,7 @@ pub async fn run_tui(
     // round-trip doesn't delay launch. Only a failure is surfaced; success is
     // silent. The failure goes to `Event::ProviderHealthFailed` (not a plain
     // notice) so the main loop can show it where it's visible pre-conversation
-    // — otherwise the welcome screen hides it until the first message fails.
+    // otherwise the welcome screen hides it until the first message fails.
     // A keyed backend with no key and a variable to name gets the remedy
     // straight away instead of a 401 dressed up as a rejected key.
     let active = app.config.active();
@@ -513,7 +513,7 @@ pub async fn run_tui(
     let s = &mut session;
     loop {
         // A panic on a spawned task runs the process-wide hook in `main`,
-        // which restores the terminal — correctly, because it cannot know the
+        // which restores the terminal, correctly, because it cannot know the
         // process is going to survive. It does, tokio having caught the panic,
         // and the TUI is now painting into the user's scrollback with raw mode
         // off. Take the terminal back before drawing anything into it.
@@ -613,8 +613,8 @@ pub async fn run_tui(
         }
     }
 
-    // session_end hooks: best-effort — skipped when quitting mid-turn took
-    // the agent — with no event surfacing (the TUI is going away).
+    // session_end hooks: best-effort, skipped when quitting mid-turn took
+    // the agent, with no event surfacing (the TUI is going away).
     if let Some(agent) = session.agent_slot.as_ref() {
         agent.fire_session_end(None).await;
     }
@@ -805,7 +805,7 @@ impl Session {
         } = prepared;
         // A goal loop arms `expected_goal_prompt` with the exact text of its next
         // turn (kickoff or rework). When that turn is the one starting, flag it so
-        // its completion triggers the independent critic — and clear the arm, so a
+        // its completion triggers the independent critic, and clear the arm, so a
         // user's own message queued behind it is never mistaken for a goal turn.
         if self.app.expected_goal_prompt.as_deref() == Some(prompt.as_str()) {
             self.app.goal_turn_running = true;
@@ -839,7 +839,7 @@ impl Session {
             //
             // The agent is handed back afterwards rather than rebuilt. It is an
             // owned value whose future was dropped mid-poll, so its conversation
-            // may be a message short of tidy — but the history it holds is the
+            // may be a message short of tidy, but the history it holds is the
             // session's, the tool registry and MCP connections behind it are live,
             // and throwing all of that away to re-read the session file is a
             // strictly worse answer to "the renderer for one tool result had a
@@ -958,7 +958,7 @@ impl Session {
             }
             restore_ultra(&self.app, &mut agent);
             // A rebuild brings a fresh tool context, so the old registry
-            // handle is dead — re-point the rail at the live one.
+            // handle is dead, re-point the rail at the live one.
             self.app.subagents = Some(agent.subagent_registry());
             // After /compact the history shrank: refresh the context
             // meter to the post-compact estimate (last_prompt was cleared
@@ -1081,7 +1081,7 @@ impl Session {
         self.app.mcp_connecting = false;
         // Some configured servers came up but not all: surface the shortfall
         // as an `error:`-prefixed notice (bold/white, counts as conversation)
-        // — the actionable counterpart to the now-silent success path.
+        // the actionable counterpart to the now-silent success path.
         if connected < configured {
             self.app.notice(format!(
                 "error: {} of {configured} MCP servers failed to connect (see logs)",
@@ -1127,7 +1127,7 @@ impl Session {
             AppAction::Interrupt => {
                 // Ask the turn to stop before killing it. The agent checks
                 // the cancel flag between stream chunks and between tool
-                // calls, and `/ultra`'s pre-phase selects on it — so on the
+                // calls, and `/ultra`'s pre-phase selects on it, so on the
                 // cooperative path every subagent closes its own pane out,
                 // the partial answer stays on screen, and the agent comes
                 // back through the ordinary Done path with no rebuild at
@@ -1144,8 +1144,8 @@ impl Session {
                             self.interrupt_at = Some(Instant::now() + INTERRUPT_GRACE);
                         }
                         // A turn with no handle cannot be asked, only
-                        // killed. (It does not happen — the handle is cloned
-                        // wherever the task is spawned — but a Ctrl-C that
+                        // killed. (It does not happen, the handle is cloned
+                        // wherever the task is spawned, but a Ctrl-C that
                         // did nothing at all would be the worse failure.)
                         (None, None) => self.interrupt_at = Some(Instant::now()),
                     }
@@ -1287,7 +1287,7 @@ impl Session {
                 });
             }
             None => {
-                // No agent in the slot and no mid-turn snapshot — still
+                // No agent in the slot and no mid-turn snapshot, still
                 // try a bare context from the idle agent once it's back,
                 // but right now there's nothing to ask against.
                 self.app.notice(
@@ -1384,8 +1384,8 @@ impl Session {
                     .push_front(crate::commands::Preprocessed::text_only(text));
             }
         }
-        // Whatever ended it — a finished turn, or a cooperative interrupt
-        // that landed — this turn is no longer interruptible.
+        // Whatever ended it, a finished turn, or a cooperative interrupt
+        // that landed, this turn is no longer interruptible.
         self.agent_cancel = None;
         self.interrupt_at = None;
         match handle.await {
@@ -1434,7 +1434,7 @@ impl Session {
                 }
                 self.agent_slot = Some(agent);
                 // The provider just served a turn, so any earlier health
-                // warning was transient — drop it so it self-heals.
+                // warning was transient, drop it so it self-heals.
                 self.app.provider_health_error = None;
                 // MCP finished connecting mid-turn: merge its tools now that
                 // the agent is back in its slot.
@@ -1446,7 +1446,7 @@ impl Session {
             Err(err) => {
                 // The turn task was aborted, or died somewhere the
                 // `catch_unwind` in `start_turn` could not reach, and
-                // took the agent with it — and with it every subagent loop
+                // took the agent with it, and with it every subagent loop
                 // that would have closed its own pane. The queued messages
                 // are left alone: they are the user's, they were typed
                 // before any of this, and the rebuild below will run them.
@@ -1492,7 +1492,7 @@ impl Session {
         // will ever close its own pane or announce that its console
         // closed. `end_turn_abruptly` is what takes all of that back.
         self.app.end_turn_abruptly("interrupted");
-        // Queued prompts belong to the interrupted conversation flow —
+        // Queued prompts belong to the interrupted conversation flow,
         // drop them so the rebuild doesn't auto-start a turn the user may
         // no longer want.
         self.app.message_queue.clear();
@@ -1619,6 +1619,7 @@ fn maybe_review_completion(app: &mut App, agent: &Agent, events: &EventLoop) {
         || app.goal_inflight
         || critic::plan_review(
             enabled,
+            &critic::last_reply(agent.history()).unwrap_or_default(),
             agent.effects().saturating_sub(app.review_effects_mark),
             app.review_rounds,
             None,

@@ -127,13 +127,19 @@ impl App {
                 self.notice(said);
             }
             "off" | "remove" | "clear" => {
-                crate::claude::statusline::save(home, None);
+                if let Err(err) = crate::claude::statusline::save(home, None) {
+                    self.notice(format!("status line not removed: {err}"));
+                    return;
+                }
                 self.status_line.cfg = None;
                 self.status_line.lines.clear();
                 self.notice("status line removed");
             }
             command => {
-                crate::claude::statusline::save(home, Some(command));
+                if let Err(err) = crate::claude::statusline::save(home, Some(command)) {
+                    self.notice(format!("status line not set: {err}"));
+                    return;
+                }
                 self.status_line.cfg =
                     crate::claude::statusline::parse(&serde_json::json!({ "command": command }));
                 self.statusline_trigger();

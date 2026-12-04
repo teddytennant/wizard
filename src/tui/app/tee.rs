@@ -1,8 +1,8 @@
 //! The seam a live session's events leave this process through, when some
 //! plugin has somewhere to send them.
 //!
-//! The tee itself — a QUIC listener, an identity, a consent ledger, a peer
-//! watching a transcript — is the mesh plugin's
+//! The tee itself, a QUIC listener, an identity, a consent ledger, a peer
+//! watching a transcript, is the mesh plugin's
 //! (`crate::services::mesh::tee`, `--features mesh`). What stays here is the
 //! two things core needs to hold: the *shape* of "something that takes this
 //! session's events", and the lookup that finds one without naming the plugin
@@ -12,9 +12,9 @@
 //!
 //! [`App`](super::App) has held `Option<MeshTee>` since the tee landed, and
 //! `App::handle_agent_event` called `MeshTee::publish` by name. That is
-//! `docs/plugins.md`'s first rule broken twice over — a core struct with a
+//! `docs/plugins.md`'s first rule broken twice over, a core struct with a
 //! plugin's type in a field, and a core method calling a plugin's inherent
-//! method — and it compiled either way, which is how it survived. The field is
+//! method, and it compiled either way, which is how it survived. The field is
 //! now a `Box<dyn SessionTee>` and the constructor is a
 //! [`TeeFactory`](TeeFactory) injected by name, so a build without the mesh has
 //! a `None` there and one fewer socket, and core changed nothing to get it.
@@ -55,7 +55,7 @@ pub const SESSION_TEE: &str = "session-tee";
 ///
 /// Four methods, because four is what a session's lifetime asks: hand over an
 /// event, say what to tell the user at startup, and shut down cleanly. The
-/// shutdown consumes, so it is `self: Box<Self>` — closing a QUIC endpoint
+/// shutdown consumes, so it is `self: Box<Self>`, closing a QUIC endpoint
 /// politely means telling the far end, which is an async conversation a
 /// `Drop` cannot have.
 ///
@@ -77,7 +77,7 @@ pub trait SessionTee: Send + Sync + std::fmt::Debug {
     ///
     /// The plugin's words, not core's. A socket this process opened because a
     /// config file asked it to is exactly the thing a user should not have to
-    /// go and check for, so this is said out loud every time — and only the
+    /// go and check for, so this is said out loud every time, and only the
     /// thing that opened it can say what it opened.
     fn joined_notice(&self) -> String;
 
@@ -100,7 +100,7 @@ type Body = Box<dyn Fn(Config, String) -> Opening + Send + Sync>;
 /// How a plugin says "I can tee a session", injected by name.
 ///
 /// Takes an owned [`Config`] and session id rather than borrows because the
-/// future it returns outlives the call — a boxed future borrowing its
+/// future it returns outlives the call, a boxed future borrowing its
 /// arguments needs a lifetime the service registry cannot express. One clone
 /// of `Config` per session start is not a cost worth a higher-ranked trait
 /// bound.
@@ -137,7 +137,7 @@ impl std::fmt::Debug for TeeFactory {
     }
 }
 
-/// Open this session's tee, or answer `None` because nothing is listening —
+/// Open this session's tee, or answer `None` because nothing is listening,
 /// either because no plugin registered a factory, or because the one that did
 /// is configured not to.
 ///

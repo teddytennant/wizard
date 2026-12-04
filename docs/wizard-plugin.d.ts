@@ -66,7 +66,12 @@ type Json =
   | Json[]
   | { [key: string]: Json };
 
-/** A lifecycle event a plugin can subscribe to or publish. */
+/**
+ * A lifecycle event a plugin can subscribe to or publish. Wizard fires all but
+ * `pre_model_call`, `post_model_call`, `checkpoint`, `plugin_loaded`,
+ * `plugin_unloaded` and `config_reload`, which fire only when a plugin emits
+ * them.
+ */
 type WizardEvent =
   | "session_start"
   | "session_end"

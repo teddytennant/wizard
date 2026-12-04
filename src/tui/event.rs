@@ -113,7 +113,7 @@ pub enum Event {
     ///
     /// The main loop must **quit** on this. Without it the reader task simply
     /// returned while the tick task kept ticking, so the TUI went on repainting
-    /// at its full cadence — a session that looks completely alive and can
+    /// at its full cadence, a session that looks completely alive and can
     /// never receive another keystroke. The only way out is killing it from
     /// another terminal, which is as close to "it randomly stopped" as this
     /// program gets.
@@ -210,8 +210,8 @@ impl EventLoop {
         tokio::spawn(async move {
             let mut stream = Some(EventStream::new());
             let mut filter = ReplyFilter::default();
-            // Consecutive read errors. A single one is worth ignoring — a
-            // signal arriving mid-read shows up here — but a detached pty
+            // Consecutive read errors. A single one is worth ignoring, a
+            // signal arriving mid-read shows up here, but a detached pty
             // fails *every* read, and the old `continue` turned that into a
             // spin that pegged a core for as long as the session was left
             // open. Past this many in a row the stream is treated as gone.
@@ -287,7 +287,7 @@ impl EventLoop {
                 for event in events {
                     if input_tx.send(event).await.is_err() {
                         // Receiver gone: the main loop has shut down. Nothing to
-                        // report to — return rather than announce.
+                        // report to, return rather than announce.
                         return;
                     }
                 }

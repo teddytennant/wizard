@@ -219,7 +219,7 @@ fn choose<'a>(
 /// came across and what it stopped on. See [`import`].
 #[derive(Debug, Clone)]
 pub struct Imported {
-    /// The new Wizard session's id — what a surface opens next.
+    /// The new Wizard session's id, what a surface opens next.
     pub id: String,
     /// The Wizard session file that was written.
     pub path: PathBuf,
@@ -1013,7 +1013,7 @@ mod tests {
 
         // The abandoned branch is not in it. The fixture forks exactly once,
         // and the child that is not on the resumed chain is the conversation
-        // the user rewound away from — replaying it would put words in the
+        // the user rewound away from, replaying it would put words in the
         // transcript that were never in this conversation.
         let points = session.branch_points();
         assert_eq!(points.len(), 1);

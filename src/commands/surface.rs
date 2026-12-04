@@ -16,7 +16,7 @@
 //! match and the compiler walks every variant through it.
 //!
 //! A plugin-registered command goes through the same [`dispatch`] and the same
-//! gate — it declares the surfaces it runs on
+//! gate, it declares the surfaces it runs on
 //! ([`PluginCommand::only`](crate::commands::PluginCommand::only)) and the gate
 //! reads that instead of a table column. What it does *not* share is the match:
 //! its body is its own handler, so it leaves the dispatcher one line after the
@@ -74,7 +74,7 @@ pub enum Surface {
     /// [`Execution::Unavailable`] wherever it needs a screen or a human
     /// choosing from a list. Nothing is [`Execution::Ui`]: unlike the window,
     /// the gateway has no second half that could run a command *instead of*
-    /// the process holding the agent — the chat only carries text.
+    /// the process holding the agent, the chat only carries text.
     Gateway,
     /// `wizard acp`: an Agent Client Protocol client (an editor, Wizard GUI,
     /// the Android app) on the other end of a pipe.
@@ -264,7 +264,7 @@ pub struct SessionSnapshot {
     /// `(cache_read, cache_write)` prompt tokens, both subsets of
     /// `prompt_tokens`, when the surface can see them.
     ///
-    /// `None` where a surface genuinely cannot know — the terminal mid-turn,
+    /// `None` where a surface genuinely cannot know, the terminal mid-turn,
     /// where the agent is out of its slot and only the status bar's mirror of
     /// the flat totals survives. `/cost` prices `None` as all-fresh input,
     /// which overstates; it is the answer that was given unconditionally
@@ -1890,7 +1890,7 @@ mod tests {
     /// The gateway's column is the shape the surface actually is: everything a
     /// message can carry runs against the agent, everything that needs a screen
     /// or a human at a picker is declared missing, and nothing is the chat's
-    /// own — a Telegram chat has no client half to run a command in.
+    /// own, a Telegram chat has no client half to run a command in.
     #[test]
     fn the_gateway_column_is_all_agent_and_no_window() {
         assert_eq!(
@@ -2086,7 +2086,7 @@ mod tests {
     }
 
     /// `/help` is derived from the merged list, so a plugin's command is in it
-    /// wherever that plugin runs — and out of it where it does not.
+    /// wherever that plugin runs, and out of it where it does not.
     #[test]
     fn help_lists_a_plugin_command_where_it_runs() {
         let _held = hold(

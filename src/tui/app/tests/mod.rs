@@ -8,7 +8,7 @@ use super::command::{git_diff_text, is_wizard_state_path};
 use super::transcript::{collapse_long, scroll_step};
 use crate::agent::transcript::TranscriptItem;
 
-/// Replay `messages` into `app` the way `/resume` does — through session
+/// Replay `messages` into `app` the way `/resume` does, through session
 /// records, which is the only shape the replay door takes.
 fn replay(app: &mut App, messages: Vec<crate::llm::ChatMessage>) {
     app.load_transcript(&records(messages));
@@ -70,7 +70,7 @@ fn type_str(app: &mut App, text: &str) {
 }
 
 /// Untracked (new) files are invisible to plain `git diff`, so `/diff`
-/// must surface them itself — otherwise a tree whose only change is a new
+/// must surface them itself, otherwise a tree whose only change is a new
 /// file reads as "(working tree clean)".
 #[tokio::test]
 async fn diff_text_includes_untracked_files() {
@@ -97,7 +97,7 @@ async fn diff_text_includes_untracked_files() {
 }
 
 /// Wizard's own `.wizard/` session state (checkpoints, snapshots) is an
-/// implementation detail — it must never show up in `/diff`, or the
+/// implementation detail, it must never show up in `/diff`, or the
 /// sidebar fills with internal noise and looks broken.
 #[tokio::test]
 async fn diff_text_omits_wizard_state() {
@@ -138,7 +138,7 @@ fn is_wizard_state_path_matches_state_dir_only() {
 }
 
 /// The diff sidebar paginates with PgUp/PgDn (offset from the top) and Esc
-/// closes it — without this a diff taller than the pane is unreadable.
+/// closes it, without this a diff taller than the pane is unreadable.
 #[test]
 fn diff_sidebar_pages_and_closes() {
     let mut app = app();
@@ -1016,7 +1016,7 @@ fn ultra_picker_saves_the_toggled_lenses_and_the_judge_row() {
     assert!(app.picker.is_none(), "the picker closed");
 }
 
-/// Untoggling the judge row is how the compare phase is turned off — it must
+/// Untoggling the judge row is how the compare phase is turned off, it must
 /// reach `[ultra]` as `judges = 0`, not be silently floored back to one.
 #[test]
 fn ultra_picker_untoggling_the_judge_row_drops_the_compare_phase() {
@@ -1141,7 +1141,7 @@ fn resume_claude_parses_with_and_without_an_id() {
 /// [`SlashCommand::ResumeClaude`] and never a [`SlashCommand::Resume`].
 ///
 /// The two pickers are the same widget over ids that look alike, and the
-/// commands behind them do different things — one reopens a Wizard session,
+/// commands behind them do different things, one reopens a Wizard session,
 /// the other reads another program's file and writes a new session from it.
 /// Routing a Claude row to `/resume` would look up a Wizard session that does
 /// not exist and report the import as a missing session.
@@ -1182,7 +1182,7 @@ fn an_empty_claude_history_explains_itself_instead_of_opening_a_picker() {
     let mut app = app();
     // A directory Claude Code has certainly never been run in. `app()` inherits
     // the real project root, and on the machine this is being written on that
-    // root *does* have Claude Code history — a test that passes or fails on
+    // root *does* have Claude Code history, a test that passes or fails on
     // whose checkout it runs in is worse than no test.
     let empty = tempfile::tempdir().expect("workspace");
     app.project_root = empty.path().to_path_buf();
@@ -1396,7 +1396,7 @@ fn load_transcript_fills_one_card_per_result_of_a_batch() {
 ///
 /// `transcript::a_live_turn_and_its_replay_agree` pins the *model*; this pins
 /// that the TUI actually goes through it. One turn is driven the way the event
-/// loop drives it — `App::handle_agent_event`, prompt and all — and the same
+/// loop drives it, `App::handle_agent_event`, prompt and all, and the same
 /// turn is replayed the way `/resume` replays it, and the two conversations
 /// have to be the same conversation.
 ///
@@ -1550,7 +1550,7 @@ fn the_tuis_live_turn_and_its_replay_agree() {
 /// the consumer that has to survive it.
 ///
 /// A tool's images are spliced in behind the row that produced them, so every
-/// row below moves down one — and the fold flags are keyed by index. If the
+/// row below moves down one, and the fold flags are keyed by index. If the
 /// view treated that as an append, the flags below the splice would stay put
 /// while the items moved, and the wrong card would be drawn folded.
 #[test]
@@ -1651,7 +1651,7 @@ fn rewind_picker_esc_cancels() {
 #[test]
 fn agents_parses_to_the_roster_picker() {
     // /agents opens the roster picker. Live runs are watched on the
-    // subagent rail below the composer — no separate slash command.
+    // subagent rail below the composer, no separate slash command.
     assert!(matches!(
         SlashCommand::parse("/agents"),
         Some(Ok(SlashCommand::Agents))
@@ -1853,10 +1853,14 @@ fn usage_events_drive_session_totals_and_the_context_meter() {
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 100,
         completion_tokens: 20,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     app.handle_agent_event(AgentEvent::Usage {
         prompt_tokens: 50,
         completion_tokens: 5,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     });
     // Session lifetime still accumulates for /cost.
     assert_eq!(app.status.prompt_tokens, 150);
@@ -2265,7 +2269,7 @@ fn screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
 fn pixel_rows(buf: &ratatui::buffer::Buffer) -> Vec<u16> {
     use ratatui::style::Color;
     // An image paints a background into the cell. The house accent is a
-    // foreground only — the frame never fills a cell — so an RGB background
+    // foreground only, the frame never fills a cell, so an RGB background
     // is a pixel and nothing else.
     (0..buf.area.height)
         .filter(|&y| {
@@ -2326,7 +2330,7 @@ fn an_image_from_the_model_and_one_from_a_tool_both_render_with_their_file() {
         6,
         "two three-row image blocks, drawn in pixels:\n{text}"
     );
-    // Each is named by what made it, and each names its file — untruncated,
+    // Each is named by what made it, and each names its file, untruncated,
     // on a line of its own, so it can be copied out and opened.
     assert!(text.contains("image · image/png"), "{text}");
     assert!(text.contains("image from `render` · image/png"), "{text}");
@@ -2361,7 +2365,7 @@ fn a_scrolled_image_is_clipped_to_the_transcript_and_leaves_nothing_behind() {
     assert!(pixel_rows(&buf).is_empty(), "the image is scrolled away");
 
     // Scroll it back into view a row at a time. However the block straddles
-    // the edge of the viewport, its pixels stay inside the transcript body —
+    // the edge of the viewport, its pixels stay inside the transcript body,
     // never in the composer, the rail or the status bar below it.
     let body = crate::tui::ui::regions(&app, ratatui::layout::Rect::new(0, 0, width, height)).body;
     let mut ever_drawn = false;
@@ -2384,7 +2388,7 @@ fn a_scrolled_image_is_clipped_to_the_transcript_and_leaves_nothing_behind() {
     );
 
     // And back at the bottom, the screen is exactly what it was before the
-    // scroll — no pixels left over anywhere.
+    // scroll, no pixels left over anywhere.
     app.scroll_to_bottom();
     assert!(pixel_rows(&screen(&app, width, height)).is_empty());
 }
@@ -2437,7 +2441,7 @@ fn a_resumed_session_replays_the_images_it_left_on_disk() {
             assistant,
             ChatMessage::tool_result("call_render", "render", "ok"),
             // The images `render` returned, riding back to the model. Not a
-            // prompt — the agent wrote it, not the user.
+            // prompt, the agent wrote it, not the user.
             ChatMessage::user_with_images("Image(s) returned by `render`:", vec![png]),
         ],
     );
@@ -3671,7 +3675,7 @@ fn down_from_the_composer_focuses_the_rail_then_enter_attaches() {
 
     press(&mut app, KeyCode::Down);
     assert_eq!(app.rail_focus, Some(1));
-    // Clamped at the bottom rather than wrapping — you cannot fall off.
+    // Clamped at the bottom rather than wrapping, you cannot fall off.
     press(&mut app, KeyCode::Down);
     assert_eq!(app.rail_focus, Some(1));
 
@@ -3833,7 +3837,7 @@ fn run_done_retires_the_pane() {
 fn the_final_report_lands_in_the_pane() {
     let mut app = app_with_panes(1);
     // The report is the step that made no tool call, so the sub-loop ends
-    // on it and never streams it as text — it only arrives on the Done
+    // on it and never streams it as text, it only arrives on the Done
     // event. The pane must still show it.
     app.handle_agent_event(AgentEvent::SubagentRunDone {
         run: 0,
@@ -3996,7 +4000,7 @@ fn transcript_stays_put_while_streaming_after_scroll_up() {
     assert_eq!(app.transcript.scroll, 40);
 
     // Content grows (renderer would bump max_scroll); the top-anchored
-    // offset must not change — that is the whole stick-to-bottom contract.
+    // offset must not change, that is the whole stick-to-bottom contract.
     app.transcript.max_scroll.set(80);
     assert_eq!(
         app.transcript.scroll, 40,
@@ -4086,7 +4090,7 @@ fn esc_from_a_pane_lands_in_the_composer_in_one_press() {
 
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.attached, None);
-    // Focus is all the way back in the composer, not parked on the rail —
+    // Focus is all the way back in the composer, not parked on the rail,
     // one Esc, and you are typing again.
     assert_eq!(app.rail_focus, None);
     press(&mut app, KeyCode::Char('h'));
@@ -4142,7 +4146,7 @@ fn the_ultra_pre_phase_leaves_its_drafts_in_the_transcript() {
     });
 
     // The candidates' panes retire seconds after they finish, while the main
-    // agent works on for minutes — so the card is the only place the drafts
+    // agent works on for minutes, so the card is the only place the drafts
     // the user paid 3× for can still be read.
     let card = app
         .transcript
@@ -4459,7 +4463,7 @@ fn themed_fixture() -> App {
     app.config.mode = Mode::Sovereign;
 
     // The turn boundary and the prompt come in by the replay door, because a
-    // `TurnMarker` only exists in a session file — the fixture is a session,
+    // `TurnMarker` only exists in a session file, the fixture is a session,
     // resumed, and then continued live, which is the pair of doors the whole
     // model exists to keep in agreement.
     app.load_transcript(&[
@@ -4497,7 +4501,7 @@ fn themed_fixture() -> App {
             bytes: 2048,
         }],
     });
-    // Running, done, failed — the whole tool-card lifecycle.
+    // Running, done, failed, the whole tool-card lifecycle.
     for (name, output) in [
         ("probe", None),
         ("inspect", Some(crate::tools::ToolOutput::ok("output line"))),
@@ -4743,7 +4747,7 @@ fn a_skin_palette_snapshot_over_the_fixture_transcript() {
 /// frame: a diff sidebar, a todo band, a three-run rail and a status bar all
 /// competing for the same 24 rows. Every one of those is a *reserved* layout
 /// band rather than a floating panel, so the failure this catches is not
-/// ugliness — it is a band claiming rows that no longer exist and the
+/// ugliness, it is a band claiming rows that no longer exist and the
 /// transcript rendering into nothing.
 ///
 /// Checked against 100×40 rather than asserted in the abstract, so "it still
@@ -5071,7 +5075,7 @@ fn an_answer_is_echoed_into_the_commands_card() {
 }
 
 /// Esc gives the composer back without killing anything, and the writer drops
-/// — which is what tells the command it is unattended again.
+/// which is what tells the command it is unattended again.
 #[test]
 fn esc_detaches_the_console_and_enter_talks_to_the_agent_again() {
     let mut app = app();
@@ -5092,7 +5096,7 @@ fn esc_detaches_the_console_and_enter_talks_to_the_agent_again() {
     );
 }
 
-/// Ctrl-D is end-of-input for the child, exactly as in a terminal — not a
+/// Ctrl-D is end-of-input for the child, exactly as in a terminal, not a
 /// request to quit Wizard out from under a half-answered prompt.
 #[test]
 fn ctrl_d_ends_the_commands_input_instead_of_quitting() {
@@ -5143,7 +5147,7 @@ fn only_this_commands_close_gives_the_composer_back() {
     assert!(app.console.is_none(), "our command finished");
 }
 
-/// A console whose gate somebody else already claimed is not ours to drive —
+/// A console whose gate somebody else already claimed is not ours to drive,
 /// the same rule as a plan review, and the reason a teed stream cannot produce
 /// two authors of a child's input.
 #[test]
@@ -5159,7 +5163,7 @@ fn an_already_claimed_console_is_not_taken_over() {
 }
 
 /// A console cannot outlive its turn. The tool closes its own on every path it
-/// controls, but a turn that died on a hard error never got there — and a
+/// controls, but a turn that died on a hard error never got there, and a
 /// composer still pointing at a dead child is a composer whose Enter key does
 /// nothing, which is the bug rather than the fix.
 #[test]
@@ -5281,7 +5285,7 @@ fn every_key_a_surface_advertises_is_bound() {
 /// The composer is a real multi-line editor (Alt+Enter inserts a hard break),
 /// and these chords used to operate on the entire buffer. On a three-line
 /// draft Ctrl-K deleted the two lines *below* the caret and Ctrl-U deleted
-/// every line above it — silently, and with nothing to restore them: vim's undo
+/// every line above it, silently, and with nothing to restore them: vim's undo
 /// does not cover readline chords, and vim is off by default. `/help` calls
 /// these "kill word / to start / to end", and the Ctrl-U arm's own comment
 /// always said "from the line start".
@@ -5348,12 +5352,12 @@ fn the_kill_chords_only_touch_the_caret_s_own_line() {
 /// A notice the user's own keypress produced is visible, not hidden behind
 /// the welcome screen.
 ///
-/// `has_conversation` filters notices out on purpose, so a startup message —
-/// a hook that appended context, an MCP server that did not connect — does not
+/// `has_conversation` filters notices out on purpose, so a startup message,
+/// a hook that appended context, an MCP server that did not connect, does not
 /// replace the splash on a session nobody has used. That is right for those
 /// and wrong for a reply: on a fresh session Ctrl-V printed "no image on the
 /// clipboard to attach" where nobody could see it, and the first Ctrl-C's
-/// "press Ctrl-C again to exit" was invisible too — so a fresh session gave no
+/// "press Ctrl-C again to exit" was invisible too, so a fresh session gave no
 /// warning at all before the second press quit it.
 #[test]
 fn a_notice_the_user_asked_for_is_not_hidden_by_the_welcome_screen() {
@@ -5425,7 +5429,7 @@ fn vim_normal_mode_matches_vim_on_the_cases_that_diverged() {
 /// Escape closes the command popup in Normal mode too.
 ///
 /// It was unreachable from there: Escape did not close it, Tab fell through to
-/// the catch-all, and Up/Down are bound to history in Normal mode — so the only
+/// the catch-all, and Up/Down are bound to history in Normal mode, so the only
 /// way out was to edit the text, while the status bar advertised all three keys.
 #[test]
 fn the_command_popup_can_be_dismissed_from_vim_normal_mode() {
@@ -5446,7 +5450,7 @@ fn the_command_popup_can_be_dismissed_from_vim_normal_mode() {
 /// whole buffer: `0` on line two jumped to the start of line *one*, `$` on line
 /// one jumped to the end of the *last* line, and `D` at the start of line one
 /// deleted every line below it. `dd`/`S` still take the whole draft and `j`/`k`
-/// still browse history — both deliberate, both stated in `vim.rs`'s header.
+/// still browse history, both deliberate, both stated in `vim.rs`'s header.
 #[test]
 fn the_vim_line_motions_respect_hard_newlines() {
     fn vim_app(text: &str, cursor: usize) -> App {

@@ -1,5 +1,5 @@
-//! ACP (Agent Client Protocol) server: lets editors that speak ACP — Zed,
-//! Neovim (CodeCompanion/avante), Emacs — embed Wizard as their agent over
+//! ACP (Agent Client Protocol) server: lets editors that speak ACP, Zed,
+//! Neovim (CodeCompanion/avante), Emacs, embed Wizard as their agent over
 //! stdio. `wizard acp` runs the server; the editor drives it with JSON-RPC.
 //!
 //! This is the inverse of the TUI and the window: the same agent core
@@ -9,7 +9,7 @@
 //! agent's events back as `session/update` notifications; `session/cancel`
 //! interrupts it. `session/list` pages through the saved sessions for a
 //! project, and `session/load` reopens one from `~/.wizard/sessions` by id,
-//! replays its transcript as updates, and continues it — so an editor's thread
+//! replays its transcript as updates, and continues it, so an editor's thread
 //! history reaches every Wizard conversation, from any surface, and a client
 //! that restarted this process picks the conversation up where it left off.
 //! Every session advertises `model`, `thought_level`, and `wizard_mode` config
@@ -298,7 +298,7 @@ pub async fn run(config: Config) -> Result<()> {
                 let state = Arc::clone(&prompt_state);
                 let connection = cx.clone();
                 cx.spawn(async move {
-                    // Never return Err from a spawned task — that tears down the
+                    // Never return Err from a spawned task, that tears down the
                     // whole connection. Surface turn failures on the responder.
                     if let Err(err) = run_prompt(&state, args, &connection, responder).await {
                         tracing::warn!("acp: prompt task failed: {err}");
@@ -312,7 +312,7 @@ pub async fn run(config: Config) -> Result<()> {
         .on_receive_notification(
             async move |args: CancelNotification, _cx: ConnectionTo<Client>| {
                 // Fires the cancel handle without touching the agent lock the
-                // running turn holds — cooperative, stops at the next
+                // running turn holds, cooperative, stops at the next
                 // stream/tool boundary.
                 if let Some(entry) = cancel_state
                     .sessions
@@ -1509,7 +1509,7 @@ struct Translator {
     updates: mpsc::UnboundedSender<Outgoing>,
     next_call_id: Arc<AtomicU64>,
     /// Per tool name: a FIFO of (call id, args) from starts awaiting their
-    /// finishes — the event stream carries no id tying the two together.
+    /// finishes, the event stream carries no id tying the two together.
     open_calls: HashMap<String, VecDeque<(String, Value)>>,
     /// A finished plan is put to the client; off, it is approved here.
     ask: bool,
@@ -1848,7 +1848,7 @@ impl AcpPlugin {
                               editors that embed Wizard"
                     .to_string(),
                 // Everything a headless agent can do, because that is what a
-                // `session/new` builds — and this surface runs its tools with
+                // `session/new` builds, and this surface runs its tools with
                 // no per-action approval gate, so the editor never sees a
                 // permission prompt and the process does its own file and
                 // shell I/O. `Ui` is the transcript: every agent event becomes

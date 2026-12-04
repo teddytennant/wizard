@@ -25,8 +25,8 @@ use crate::tui::event::Event;
 
 /// Spawn a background task that cannot fail to answer the main loop.
 ///
-/// Several of the TUI's latches — `App::rebuilding`, `App::compacting`,
-/// `App::btw_inflight`, `App::mcp_connecting` — are set on the event loop and
+/// Several of the TUI's latches, `App::rebuilding`, `App::compacting`,
+/// `App::btw_inflight`, `App::mcp_connecting`, are set on the event loop and
 /// cleared *only* by the [`Event`] the background task promises to send back.
 /// A task that panics never sends it, and the consequences are not cosmetic:
 /// `rebuilding` being stuck is enough on its own to make the session inert,
@@ -36,7 +36,7 @@ use crate::tui::event::Event;
 /// about.
 ///
 /// So the task body runs inside `catch_unwind` and an unwind is converted into
-/// `fallback` — whatever event releases the latch this task was holding. The
+/// `fallback`, whatever event releases the latch this task was holding. The
 /// answer is a value rather than a side effect so the task cannot forget to
 /// send it: returning `None` is the explicit "this one holds nothing" case
 /// (used by tasks that already reported through their own `notify` clone).
@@ -82,7 +82,7 @@ where
 /// for: the turn task unwound, no `Done` was ever sent, and without a
 /// substitute the UI stays busy forever with a spinner over a turn that ended
 /// some time ago. The wording tells the user the conversation survived,
-/// because the agent is handed back to its slot rather than rebuilt —
+/// because the agent is handed back to its slot rather than rebuilt,
 /// retrying is one keypress, and they should know that.
 pub(super) fn turn_failure<T>(
     outcome: Result<Result<T, anyhow::Error>, Box<dyn Any + Send>>,
@@ -106,7 +106,7 @@ pub(super) fn turn_failure<T>(
 /// connection and then stopped answering its `initialize` handshake parks the
 /// rebuild on a mutex that will never be released. With the agent gone and
 /// `App::rebuilding` set, the composer keeps accepting text and nothing will
-/// ever run again — and nothing on screen says so.
+/// ever run again, and nothing on screen says so.
 pub(super) const AGENT_REBUILD_DEADLINE: Duration = Duration::from_secs(180);
 
 /// The same bound for `/compact`, which is one model call over the entire
@@ -121,7 +121,7 @@ pub(super) const COMPACTION_DEADLINE: Duration = Duration::from_secs(600);
 /// because there is only ever one thing to say and exactly one caller shape:
 /// a background task holding the agent, whose failure has to become an
 /// `AgentRebuild` notice. Timing out drops the future, which drops the agent
-/// with it — that is the intent. An agent parked on a lock nobody will release
+/// with it, that is the intent. An agent parked on a lock nobody will release
 /// is already lost; the loop's recovery path rebuilds a working one from the
 /// session file, which is a strictly better place to be than waiting.
 pub(super) async fn within<T>(
@@ -144,7 +144,7 @@ pub(super) async fn within<T>(
 /// At the loop's 100 ms tick this is about three seconds of trying. A single
 /// failed `write` to a terminal is routinely nothing — an `EINTR` from a
 /// signal, a `EAGAIN` from a full pty buffer while something else is draining
-/// it, a resize landing mid-frame — and exiting on the first one turned a
+/// it, a resize landing mid-frame, and exiting on the first one turned a
 /// hiccup into a lost session. Three seconds of *every* frame failing is a
 /// different claim, and at that point exiting with the error is the honest
 /// thing to do rather than spinning forever against a dead fd.
@@ -197,8 +197,8 @@ const REARM_COOLDOWN: Duration = Duration::from_secs(2);
 /// [`restore_terminal_best_effort`](super::term::restore_terminal_best_effort)
 /// so that a crash never leaves an unusable shell behind. But a panic hook has
 /// no way to know whether the panicking thread is about to end the process.
-/// When the panic happens on a *spawned task* — an MCP connect, a `/btw`, the
-/// event forwarder — tokio catches it, the process lives on, and the hook has
+/// When the panic happens on a *spawned task*, an MCP connect, a `/btw`, the
+/// event forwarder, tokio catches it, the process lives on, and the hook has
 /// already left raw mode and returned to the primary screen. From the user's
 /// side the application is now drawing frames into their scrollback, their
 /// keystrokes are line-buffered somewhere they can't see, and Wizard looks
@@ -264,9 +264,9 @@ pub(super) enum RebuildRecovery {
 
 /// Decide how to respond to a rebuild that produced no agent.
 ///
-/// An empty agent slot is not a visible state — `App` keeps drawing, the
+/// An empty agent slot is not a visible state, `App` keeps drawing, the
 /// composer keeps accepting text, and `drain_message_queue` quietly declines
-/// to start anything — so a failed rebuild that nobody retries reads exactly
+/// to start anything, so a failed rebuild that nobody retries reads exactly
 /// like the application having stopped for no reason. This is the loop's
 /// answer: try again, a bounded number of times, and then say plainly that the
 /// session needs relaunching instead of pretending to work.

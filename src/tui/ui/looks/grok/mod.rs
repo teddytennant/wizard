@@ -10,16 +10,16 @@
 //! **The one idea.** Every scrollback entry is a `│A│PL│content│PR│` block: one
 //! column of accent rail, two of left padding, the content, two held back at
 //! the right (`P/src/scrollback/layout.rs:41-56`). The rail is painted down the
-//! block's *whole* height — vertical padding included — and its colour is the
+//! block's *whole* height, vertical padding included, and its colour is the
 //! block's entire status readout. Nothing else in the screen has a border
 //! except the composer, and that is painted cell by cell rather than with a
 //! `ratatui::widgets::Block`, because the info line has to sit *inside* its
 //! bottom edge.
 //!
 //! **What this is not.** It is Wizard wearing Grok Build's chrome, not a clone.
-//! The commands are Wizard's, the state on screen is Wizard's — genie/sovereign
+//! The commands are Wizard's, the state on screen is Wizard's, genie/sovereign
 //! mode, `ULTRA ×N`, fusion, background subagents and tasks, the context meter,
-//! the queued-message count, `/diff`, the todo band — and where Grok Build has
+//! the queued-message count, `/diff`, the todo band, and where Grok Build has
 //! a block shaped like one of those (it has real subagent and background-task
 //! rows) Wizard's is mapped onto it rather than something new being invented.
 //!
@@ -27,7 +27,7 @@
 //! they bite:
 //!
 //! 1. *Meaning never rests on hue.* Grok Build carries tool status in colour
-//!    alone — the `◆` bullet and the `┃` rail go red, green or violet and no
+//!    alone, the `◆` bullet and the `┃` rail go red, green or violet and no
 //!    glyph changes ([`tool_bullet`]). Wizard keeps `✗` for failure, so a
 //!    16-colour terminal and `NO_COLOR` still say which call broke.
 //! 2. *Tokens, never colours.* Nothing here names a [`ratatui::style::Color`];
@@ -35,7 +35,7 @@
 //!    [`Token::BgBase`] (grok-build's `bg_base`). The exception the house
 //!    rules already carve out is [`crate::tui::skin::blend`], whose [`Tint`]
 //!    blends against the terminal's own background when the environment
-//!    reports one and otherwise reads `bg.raised` / `bg.sunken` off the theme —
+//!    reports one and otherwise reads `bg.raised` / `bg.sunken` off the theme,
 //!    that is what the prompt band and the tool-output panels are made of.
 //!
 //! **What Wizard cannot reach.** Upstream's scrollback has a *selection* (one
@@ -43,7 +43,7 @@
 //! (`Collapsed → Truncated → Expanded`). Wizard has neither: the only fold
 //! state in [`crate::tui::app::TranscriptView`] is a boolean on tool rows. So every
 //! display mode a user could not leave again is rendered one step more open
-//! than upstream defaults to — see [`Mode`] — because a collapsed block nobody
+//! than upstream defaults to, see [`Mode`], because a collapsed block nobody
 //! can expand is not a fold, it is deletion.
 //!
 //! The other thing out of reach is **timestamps**. Upstream overlays a
@@ -51,7 +51,7 @@
 //! reserving 10 columns off the wrap width for it
 //! (`P/src/scrollback/wrappers/entry_renderer.rs:371-388`, `:931-958`).
 //! [`crate::agent::transcript::TranscriptItem`] records no creation time, and the only
-//! clock a renderer can reach is "now" — which would stamp every message of a
+//! clock a renderer can reach is "now", which would stamp every message of a
 //! resumed session with the moment it was redrawn. So the gutter is not
 //! reserved and nothing is overlaid: a wrong timestamp is worse than none, and
 //! the alternative needs a field on the transcript model, not on this file.
@@ -155,7 +155,7 @@ fn user_arrow_style(focused: bool) -> Style {
 }
 
 /// The turn spinner. Upstream's braille wheel, *not* the four half-circles the
-/// skin table carries for `grok` — that table is shared with the parts of the
+/// skin table carries for `grok`, that table is shared with the parts of the
 /// TUI this file does not own, and it is not editable from here.
 ///
 /// Ported from `R/src/glyphs.rs:226-229`.
@@ -175,7 +175,7 @@ const MONITOR: [&str; 4] = ["\u{25cb}", "\u{25ce}", "\u{25c9}", "\u{25ce}"];
 /// Upstream animates at 30 fps (`R/src/appearance/config.rs:398-404`); Wizard's
 /// event loop ticks at 10 Hz (`crate::tui::app::runtime`, a 100 ms interval). Every
 /// speed and divisor below is therefore upstream's value rescaled by 3 so the
-/// *wall-clock* cadence matches — the thing a person can actually see. Porting
+/// *wall-clock* cadence matches, the thing a person can actually see. Porting
 /// the raw numbers would have run every animation at a third of its speed.
 const TICK_RATIO: f32 = 3.0;
 
@@ -248,7 +248,7 @@ const SUMMARY_WIDTH: usize = 64;
 // Colour helpers
 // ---------------------------------------------------------------------------
 
-/// `token`'s colour blended `amount` of the way toward the page —
+/// `token`'s colour blended `amount` of the way toward the page,
 /// upstream's `blend_color(bg, color, 1.0 - amount)`.
 ///
 /// Ported in spirit from `R/src/render/color.rs:198-206`, which likewise gives
@@ -256,7 +256,7 @@ const SUMMARY_WIDTH: usize = 64;
 /// or named colour is whatever the user's palette says it is, so there is
 /// nothing to interpolate). Where upstream would then simply look undimmed,
 /// this adds `Modifier::DIM` instead, so the low-colour path still separates a
-/// collapsed block from an open one — the house rule that meaning survives
+/// collapsed block from an open one, the house rule that meaning survives
 /// palette loss, applied to the one place upstream lets it rest on hue.
 fn fade(token: Token, amount: f32) -> Style {
     let color = theme::color(token);
@@ -352,7 +352,7 @@ fn blanks(n: usize, bg: Option<Color>) -> Span<'static> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// The user's echoed prompt. The *only* block with vertical padding and a
-    /// background — everything else overrides both away
+    /// background, everything else overrides both away
     /// (`P/src/scrollback/blocks/user.rs:484-492`).
     UserPrompt,
     /// An assistant message. No rail at all: the column is reserved and left
@@ -399,7 +399,7 @@ impl Kind {
     /// so it matches content"). Upstream names `theme.bg_light`; here it is a
     /// [`Tint`], which blends against the terminal's own background when the
     /// environment reports one and otherwise takes the colour the theme
-    /// declares — `bg.raised`, set in `assets/themes/grok.toml` to GrokNight's
+    /// declares, `bg.raised`, set in `assets/themes/grok.toml` to GrokNight's
     /// `bg_light`. See [`Tint::resolve`].
     fn tint(self) -> Option<Tint> {
         (self == Kind::UserPrompt).then_some(Tint::Raised)
@@ -425,14 +425,14 @@ struct Entry {
     kind: Kind,
     mode: Mode,
     /// The rail's colour, or `None` for a block that paints no rail. `None` is
-    /// not the same as "leave the cell alone" — the column is still *cleared*,
+    /// not the same as "leave the cell alone", the column is still *cleared*,
     /// which is why this is an `Option<Token>` and not an absent rail
     /// (`P/src/scrollback/wrappers/entry_renderer.rs:802-807`).
     accent: Option<Token>,
     /// The rail and the bullet breathe while the block is working.
     animated: bool,
     /// The agent is blocked on the user, so the wave freezes into a solid bar
-    /// at full colour — "paused on you" rather than "loading"
+    /// at full colour, "paused on you" rather than "loading"
     /// (`entry_renderer.rs:813-820`).
     pending: bool,
     /// The `◆` leading the first content row, and the token it takes its
@@ -499,7 +499,7 @@ fn decorate(entry: &Entry, width: u16, tick: u64) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::with_capacity(total as usize);
     let mut push = |content: Vec<Span<'static>>, row: u16, panel: bool, bullet: bool| {
         // A panel band is a per-line background that overrides the block's,
-        // and it covers the content columns only — the rail and the pads stay
+        // and it covers the content columns only, the rail and the pads stay
         // on whatever the block itself sits on. Upstream paints these
         // `theme.bg_dark` (`.with_panel_background(...)`); [`Tint::Sunken`] is
         // that same step *away* from the background, resolved through
@@ -580,7 +580,7 @@ fn decorate(entry: &Entry, width: u16, tick: u64) -> Vec<Line<'static>> {
 /// session's every tool call at startup.
 fn rail_span(entry: &Entry, row: u16, tick: u64, bg: Option<Color>) -> Span<'static> {
     let Some(token) = entry.accent else {
-        // No accent still *clears* the column with background-styled spaces —
+        // No accent still *clears* the column with background-styled spaces,
         // it is one cell of chrome that must not show what the row above put
         // there, and under a tinted block it must carry the tint.
         return blanks(ACCENT as usize, bg);
@@ -647,7 +647,7 @@ fn bulleted_width(width: u16) -> u16 {
 /// that has not changed since the last frame is not laid out again (see
 /// [`crate::tui::ui::rows`]).
 ///
-/// `width` is the block width — the content rect, not the screen.
+/// `width` is the block width, the content rect, not the screen.
 fn scrollback(
     view: &TranscriptView,
     app: &App,
@@ -770,7 +770,7 @@ fn scrollback(
 /// rows its images (`blocks`) are painted into.
 fn entry_rows(entry: &Entry, width: u16, tick: u64, blocks: Vec<ImageBlock>) -> ItemRows {
     let mut out = ItemRows::plain(decorate(entry, width, tick));
-    // The header is the first *content* row, below any vertical padding —
+    // The header is the first *content* row, below any vertical padding,
     // clicking a prompt band's margin must not fold anything.
     let vpad = entry.kind.vpad() as usize;
     if let Some(card) = entry.card
@@ -801,7 +801,7 @@ fn entry_rows(entry: &Entry, width: u16, tick: u64, blocks: Vec<ImageBlock>) -> 
 /// Ported from `P/src/scrollback/blocks/user.rs:230-304`. The prefix is
 /// `prompt_arrow()` (two columns), continuation rows indent by the same width
 /// in the same style, and a recognised `/command` token is restyled to
-/// `accent_skill` (`user.rs:44-79`) — Wizard's commands, not Grok's.
+/// `accent_skill` (`user.rs:44-79`), Wizard's commands, not Grok's.
 ///
 /// **Divergence:** upstream folds a prompt over three visual lines to three
 /// lines plus ` …` (`user.rs:17`, `:500-527`) and offers a key to unfold it.
@@ -892,8 +892,8 @@ fn agent_entry(message: &str, width: u16) -> Entry {
 /// reasoning.
 ///
 /// **Divergence:** upstream's `finished_display_mode()` is `Collapsed`
-/// (`thinking.rs:510-512`) — reasoning auto-folds to its header once the turn
-/// moves on — but its *declared* default is `Truncated` (`:506`), and Wizard
+/// (`thinking.rs:510-512`), reasoning auto-folds to its header once the turn
+/// moves on, but its *declared* default is `Truncated` (`:506`), and Wizard
 /// has no key to unfold either one. Truncated is what a host with no fold cycle
 /// should render: the shape is upstream's and no text becomes unreachable.
 fn thinking_entry(message: &str, width: u16, live: bool) -> Entry {
@@ -930,7 +930,7 @@ fn thinking_entry(message: &str, width: u16, live: bool) -> Entry {
         kind: Kind::Thinking,
         mode: Mode::Truncated,
         // `blocks.thinking.accent` defaults to `theme.gray_dim`
-        // (`R/src/appearance/config.rs:583`) — the dimmest gray, not the violet
+        // (`R/src/appearance/config.rs:583`), the dimmest gray, not the violet
         // `accent_thinking`, which upstream only ever uses for the finish flash.
         accent: Some(Token::Faint),
         animated: live,
@@ -986,8 +986,8 @@ fn notice_entry(message: &str, width: u16) -> Entry {
 
 /// Which of upstream's tool blocks a Wizard tool call reads as.
 ///
-/// Every variant owns its own header upstream — `P/src/scrollback/blocks/tool/`
-/// is a sum type that delegates and no more (`mod.rs:190-297`) — so this is a
+/// Every variant owns its own header upstream, `P/src/scrollback/blocks/tool/`
+/// is a sum type that delegates and no more (`mod.rs:190-297`), so this is a
 /// mapping of Wizard's tool names onto those headers, not onto a generic one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolKind {
@@ -1029,7 +1029,7 @@ impl ToolKind {
     ///
     /// Ported from the `accent()` implementations: Read, Search and ListDir
     /// return `None` *ever* (`read.rs:406`, `search.rs:522`, `list_dir.rs:198`)
-    /// — they are cheap and quiet and get no bar at all; Execute finishes in
+    /// they are cheap and quiet and get no bar at all; Execute finishes in
     /// `accent_success` (`execute.rs:695-709`); everything else finishes in
     /// `accent_tool`, the mid gray (`other.rs:310-323`).
     fn done_accent(self) -> Option<Token> {
@@ -2613,7 +2613,7 @@ fn edit_body(tool: &ToolItem, text: &str, width: u16) -> Vec<Row> {
 /// `"Subagent "` label, a state verb, the description in curly quotes, the
 /// persona in parentheses, and an activity suffix after an em dash. The rail is
 /// **static** `accent_running` while the run is going and only the *bullet*
-/// animates (`subagent.rs:263-281`) — the one block that splits them.
+/// animates (`subagent.rs:263-281`), the one block that splits them.
 ///
 /// Wizard's own state comes from the matching [`SubagentPane`], which is what
 /// keeps a background subagent visible in the transcript as well as on the rail
@@ -2756,7 +2756,7 @@ fn bg_task_entry(tool: &ToolItem, index: usize, width: u16) -> Entry {
 /// Upstream carries a separate `activity_label` alongside the description
 /// (`P/src/views/tasks_pane.rs:403-410`), so the em-dash suffix is always new
 /// information. Wizard's [`SubagentPane::activity`] falls back to the task when
-/// there is nothing more specific, which would print the description twice — so
+/// there is nothing more specific, which would print the description twice, so
 /// a fallback that repeats the task is treated as no activity at all.
 fn live_activity(pane: &SubagentPane) -> String {
     let activity = pane.activity().trim().lines().next().unwrap_or("").trim();
@@ -2849,7 +2849,7 @@ fn context_chip_token(used: u64, total: u64) -> Token {
 /// Grok Build's agent view (`P/src/views/agent.rs:196-236`): an outer margin,
 /// a right-aligned status bar, the scrollback, the turn status on its own row
 /// with a gap either side, the composer, and a shortcuts bar. Wizard adds two
-/// bands of its own — the todo list and the subagent rail — because both carry
+/// bands of its own, the todo list and the subagent rail, because both carry
 /// state that has nowhere else to go, and a skin is not allowed to hide state.
 #[derive(Debug, Clone, Copy)]
 struct Screen {
@@ -3422,7 +3422,7 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
     // layout entirely (`P/src/views/agent.rs:363`, `gap_left`/`gap_right` both
     // 0). Upstream paints a `scrollbar_bg` track under a `scrollbar_fg` thumb;
     // the house rule is that nothing paints a background, so both are drawn as
-    // foreground glyphs instead — the two-tone bar survives, the opaque slab
+    // foreground glyphs instead, the two-tone bar survives, the opaque slab
     // does not.
     if total > height {
         let mut state = ScrollbarState::new(max_scroll + 1).position(start);
@@ -3453,8 +3453,8 @@ fn draw_scrollback(frame: &mut Frame, app: &App, area: Rect) {
 /// The turn status: `⠧ Run cargo test 12.4s        1m20s ⇣12k [stop]`.
 ///
 /// Ported from `P/src/views/turn_status.rs`. The wording is upstream's fixed
-/// set — there is no shuffled verb pool anywhere in Grok Build, which is why
-/// Wizard's `spinner_verb` does not appear here — mapped onto the states Wizard
+/// set, there is no shuffled verb pool anywhere in Grok Build, which is why
+/// Wizard's `spinner_verb` does not appear here, mapped onto the states Wizard
 /// actually has. Returns `None` when there is nothing to narrate, and the row
 /// then costs no screen space.
 fn turn_status(app: &App) -> Option<TurnStatus> {
@@ -3501,7 +3501,7 @@ fn turn_status(app: &App) -> Option<TurnStatus> {
         Span::styled(label, style),
     ];
     // The step counter, in the slot and the gray upstream gives its *phase*
-    // timer (`turn_status.rs:433-448`) — the field that says how far into the
+    // timer (`turn_status.rs:433-448`), the field that says how far into the
     // current activity the turn is. Grok Build has no step budget and so no
     // counter, but Wizard does, and a skin restyles what is on screen rather
     // than withholding from it. The capped form shows its denominator; the
@@ -3513,7 +3513,7 @@ fn turn_status(app: &App) -> Option<TurnStatus> {
         },
         gray,
     ));
-    // Queued prompts. Upstream's parked cue is `· N queued — Enter to send
+    // Queued prompts. Upstream's parked cue is `· N queued, Enter to send
     // now`; Wizard's Enter queues rather than sending, so the copy says what
     // this Enter does.
     if !app.message_queue.is_empty() {
@@ -3543,7 +3543,7 @@ fn turn_status(app: &App) -> Option<TurnStatus> {
     // `[stop]` is upstream's cancel affordance and there is deliberately no
     // "esc to interrupt" string anywhere in Grok Build. Wizard's hit map lives
     // in `App` and this renderer must not add to it, so the button is a label
-    // rather than a target — the shortcuts bar directly below names the key
+    // rather than a target, the shortcuts bar directly below names the key
     // that does it.
     right.push(Span::styled(" [stop]", theme::style(Token::Faint)));
     Some(TurnStatus { left, right })
@@ -3874,7 +3874,7 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     // The session title, right-aligned in the top border ending 3 cells before
-    // the `╮`, in the shared chrome-caption style — the same one the info line
+    // the `╮`, in the shared chrome-caption style, the same one the info line
     // uses, so both borders read as one chrome (`mod.rs:2984-3004`, `:3361`).
     let title = session_title(app);
     if !title.is_empty() && area.width > 12 {
@@ -4343,7 +4343,7 @@ fn draw_tasks_pane(frame: &mut Frame, app: &App, area: Rect) {
         inner,
     );
 
-    // The selection is a lifted row, upstream's `selection_bg` — painted over
+    // The selection is a lifted row, upstream's `selection_bg`, painted over
     // the *whole* band including the chrome columns, which is what makes it
     // read as a cursor line rather than as highlighted text.
     if let Some(row) = selected_row.filter(|row| *row < height)
@@ -4359,7 +4359,7 @@ fn draw_tasks_pane(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// `▾ Subagents 2` — a chevron, a bold label, a count.
+/// `▾ Subagents 2`, a chevron, a bold label, a count.
 ///
 /// Ported from `P/src/views/tasks_pane.rs:640-654`.
 fn group_header(label: &'static str, count: usize) -> Line<'static> {
@@ -4382,7 +4382,7 @@ fn overflow_row(hidden: usize) -> Line<'static> {
 /// One subagent: `  Researcher map the auth flow — Thinking     0.4s`.
 ///
 /// Ported from `P/src/views/tasks_pane.rs:376-445`: a capitalized type label
-/// coloured by state (running, completed, failed — blended 0.45 toward the
+/// coloured by state (running, completed, failed, blended 0.45 toward the
 /// background once it is no longer running), the description in body text while
 /// running and gray once it is not, a live activity suffix after an em dash,
 /// and the elapsed clock right-aligned as its own overlay.
@@ -4424,7 +4424,7 @@ fn agent_row(pane: &SubagentPane, width: usize, cursor: bool, attached: bool) ->
     let mut used = 2 + name.width() + 1;
     let activity = live_activity(pane);
     // Room for the description, the activity suffix, the elapsed overlay, and
-    // the unread badge — the description yields first, as upstream's does.
+    // the unread badge, the description yields first, as upstream's does.
     // What this run did while you were looking somewhere else. Suppressed
     // while it is the run you are inside, where there is nothing unread.
     let unread = if pane.unread > 0 && !attached {
@@ -4467,7 +4467,7 @@ fn agent_row(pane: &SubagentPane, width: usize, cursor: bool, attached: bool) ->
 
 /// One background command: `  exit 0 cargo build --release          12s`.
 ///
-/// Ported from `P/src/views/tasks_pane.rs:267-330` (the bg-task arm) — the same
+/// Ported from `P/src/views/tasks_pane.rs:267-330` (the bg-task arm), the same
 /// row shape as an agent's, with the exit status standing in for the persona.
 fn task_row(task: &Task, width: usize) -> Line<'static> {
     let (label, token) = match task.status {
@@ -4544,7 +4544,7 @@ fn todos_height(app: &App, area: Rect, below: u16) -> u16 {
 /// `▶` in progress, `✓` done and `✗` cancelled; in-progress rows are
 /// `theme.warning` + bold, done rows take a green icon over gray text, and
 /// cancelled rows are struck through. There is no border and **no header
-/// row** — `TodoPane::render` (`todo_pane.rs:486-522`) puts a bare `ListPane`
+/// row**, `TodoPane::render` (`todo_pane.rs:486-522`) puts a bare `ListPane`
 /// into the block's own columns and nothing else. The `▾ Group N` header
 /// belongs to the *tasks* pane (`tasks_pane.rs:637-653`), which is a different
 /// pane; borrowing it for the todos was the mistake.
@@ -4607,7 +4607,7 @@ fn draw_todos(frame: &mut Frame, app: &App, area: Rect) {
 ///
 /// Ported from `P/src/views/todo_pane.rs:103-124`. The icons carry the meaning
 /// on their own, which is the house rule and happens also to be what upstream
-/// does here — unlike its tool bullets.
+/// does here, unlike its tool bullets.
 ///
 /// `TodoPaneStyle::default` (`todo_pane.rs:34-61`) is the whole table, and two
 /// of its rows are easy to get wrong: a **pending** item is `text_primary`, the
@@ -4776,7 +4776,7 @@ fn compact_shortcut_pairs(
 /// The same art as `crate::tui::ui::welcome`'s, which is private to that module and
 /// not reachable from here; it is duplicated rather than the shared file being
 /// widened, per the brief. Every pad cell is U+2800 BRAILLE PATTERN BLANK, not
-/// an ASCII space — the same rule upstream's `assets/logo/logo07.txt` follows —
+/// an ASCII space, the same rule upstream's `assets/logo/logo07.txt` follows,
 /// so the rows are all the same *cell* width whatever the terminal does with
 /// trailing whitespace.
 ///
@@ -4887,7 +4887,7 @@ fn welcome_body(app: &App) -> Vec<Line<'static>> {
     // The menu, upstream's shape: a label flush left and its key flush right in
     // a column of a fixed width (`P/src/views/welcome/menu.rs:36-53`, with
     // `MENU_MIN_WIDTH`), which is why the rows are padded out to that width
-    // rather than centred one at a time — a menu whose keys do not line up in
+    // rather than centred one at a time, a menu whose keys do not line up in
     // a column has stopped being a menu. Labels take `text_primary` + bold,
     // keys `gray_bright` (`menu.rs:23-33`). The commands are Wizard's: a skin
     // never renames one.
@@ -4982,7 +4982,7 @@ fn draw_welcome_stacked(frame: &mut Frame, app: &App, area: Rect) {
 /// Upstream sweeps a raised-cosine shine band diagonally across the glyphs on a
 /// wall-clock 4-second cycle (`P/src/views/welcome/logo.rs:88-138`). That is a
 /// per-glyph effect and the mark here is drawn a row at a time, so this keeps
-/// the *cycle* — a slow breath between `theme.gray` and `theme.text_primary` —
+/// the *cycle*, a slow breath between `theme.gray` and `theme.text_primary`,
 /// and drops the spatial sweep, which is the part a row-wise renderer cannot
 /// carry without one span per cell.
 fn shimmer_style(tick: u64) -> Style {

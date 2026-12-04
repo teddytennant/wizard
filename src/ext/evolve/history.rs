@@ -24,7 +24,7 @@ const MAX_FAILURE_CHARS: usize = 8_000;
 /// `.prev` and `.bak` suffixes `crate::platform::update` owns.
 const UNDONE_BACKUP_SUFFIX: &str = "undone";
 
-/// One line of `~/.wizard/evolution.jsonl` — every evolution, both tiers.
+/// One line of `~/.wizard/evolution.jsonl`, every evolution, both tiers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvolutionEvent {
     pub timestamp: DateTime<Utc>,
@@ -122,7 +122,7 @@ pub(super) fn append(path: &Path, record: &impl Serialize) -> Result<()> {
 }
 
 /// CLI entry point for `wizard evolve list|undo`: inspect and roll back the
-/// evolution history in `~/.wizard/evolution.jsonl`. Self-contained — no
+/// evolution history in `~/.wizard/evolution.jsonl`. Self-contained, no
 /// config load, no LLM.
 pub fn run_history_cli(cmd: crate::cli::EvolveCmd) -> Result<i32> {
     let path = Config::evolution_log_path()?;
@@ -181,7 +181,7 @@ fn outcome_label(outcome: &EvolveOutcome) -> String {
     }
 }
 
-/// `wizard evolve list`: numbered history, most recent first (#1 newest —
+/// `wizard evolve list`: numbered history, most recent first (#1 newest,
 /// the number `evolve undo` takes).
 fn list_events(path: &Path) -> Result<i32> {
     let events = read_events(path)?;

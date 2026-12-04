@@ -4,7 +4,7 @@
 //! `~/.wizard/running/<id>.json`, refreshed every few seconds. The
 //! `/dashboard` reads the directory to list every live session on the machine.
 //! Records whose last heartbeat is
-//! older than [`STALE`] are treated as exited and pruned — a clean exit removes
+//! older than [`STALE`] are treated as exited and pruned, a clean exit removes
 //! its own file, and a crash ages out.
 
 use std::path::{Path, PathBuf};
@@ -88,7 +88,7 @@ pub struct SessionRecord {
     pub updated_unix: u64,
 }
 
-/// `~/.wizard/running/` — heartbeat files live here.
+/// `~/.wizard/running/`, heartbeat files live here.
 pub fn running_dir() -> Option<PathBuf> {
     Config::wizard_dir().ok().map(|dir| dir.join("running"))
 }
@@ -194,16 +194,16 @@ pub(crate) fn list_from(dir: &Path) -> Vec<SessionRecord> {
 
 // What a session *picker* shows.
 //
-// The three things below — merging the sessions on disk with the live
+// The three things below, merging the sessions on disk with the live
 // registry, grouping the result by workspace, and saying how long ago a chat
-// was touched — were once written only in the browser GUI's JavaScript, which
+// was touched, were once written only in the browser GUI's JavaScript, which
 // re-derived in the page a merge the server had already done in Rust. Grouping
 // is a property of the session store rather than of whatever draws it, and "2m"
 // is a format three surfaces want. They live here, beside the registry they
 // read, so the window and the TUI's `/resume` picker share them instead of each
-// growing a copy — which is why deleting that page took nothing with it.
+// growing a copy, which is why deleting that page took nothing with it.
 
-/// Which store a picker row came out of — and therefore what opening it *does*.
+/// Which store a picker row came out of, and therefore what opening it *does*.
 ///
 /// This is not decoration. Selecting a [`Origin::Wizard`] row reopens a file
 /// Wizard owns; selecting a [`Origin::Claude`] row reads another program's
@@ -220,7 +220,7 @@ pub enum Origin {
     /// conversation is walked back from `leaf` and written as a new Wizard
     /// session, and the file below is left exactly as it was found.
     Claude {
-        /// The transcript file — the only handle
+        /// The transcript file, the only handle
         /// [`crate::claude::resume::import`] needs. It resumes from the tip
         /// Claude Code itself would.
         path: PathBuf,
@@ -238,7 +238,7 @@ pub struct ChatRow {
     /// When the session file (or the heartbeat) last moved, in unix seconds.
     pub updated_unix: u64,
     /// What is running behind it, or `None` for a session on disk with no
-    /// process — which is a real distinction and not a missing value: an idle
+    /// process, which is a real distinction and not a missing value: an idle
     /// live chat can be typed at *now*, a dormant one has to be re-opened.
     pub state: Option<SessionState>,
     /// Which store it came out of. See [`Origin`].

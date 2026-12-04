@@ -51,7 +51,7 @@ pub struct Answers {
     /// config mapping, exactly like [`Self::web_search_api_key`]. It never
     /// reaches `config.toml`.
     pub provider_api_key: Option<String>,
-    /// Path to the GGUF model file (llama.cpp only) — lets Wizard spawn
+    /// Path to the GGUF model file (llama.cpp only), lets Wizard spawn
     /// `llama-server` itself.
     pub gguf_path: Option<String>,
     /// Messaging gateway to configure.
@@ -79,7 +79,7 @@ pub struct Answers {
     pub web_search_api_key: Option<String>,
     /// Pasted Telegram bot token (Telegram gateway only). Stored under
     /// `telegram` in `~/.wizard/credentials.toml` by [`run_blocking`] after the
-    /// pure config mapping — same pattern as [`Self::web_search_api_key`].
+    /// pure config mapping, same pattern as [`Self::web_search_api_key`].
     pub gateway_bot_token: Option<String>,
     /// Artifacts to import from an existing Claude Code install, if any. The
     /// actual import (file writes + spinner verbs) runs in [`run_blocking`]
@@ -112,8 +112,8 @@ impl Answers {
     }
 
     /// Build a [`Config`] from the answers: one configured provider (set
-    /// active), the chosen mode, the `[gateway]` section, and — for an Ollama
-    /// choice — the legacy `model` / `ollama_host` fields mirrored for
+    /// active), the chosen mode, the `[gateway]` section, and, for an Ollama
+    /// choice, the legacy `model` / `ollama_host` fields mirrored for
     /// back-compat with pre-`providers` config readers.
     pub fn into_config(self) -> Config {
         let mut config = Config::default();
@@ -236,7 +236,7 @@ const OPENAI_MODELS: &[&str] = &[
     "gpt-5.3-codex",
 ];
 
-/// Anthropic model options offered in the picker (first is the default — the
+/// Anthropic model options offered in the picker (first is the default, the
 /// latest Claude).
 const ANTHROPIC_MODELS: &[&str] = &[
     "claude-fable-5",
@@ -1204,7 +1204,7 @@ fn url_host(url: &str) -> String {
 /// every backend is a plugin behind a cargo feature now, so a menu written out
 /// as eleven literals offered whatever it was written with, and a build
 /// without `provider-anthropic` still had a row that produced a config failing
-/// at `build()` — an entry that should never have been on the screen.
+/// at `build()`, an entry that should never have been on the screen.
 struct ProviderChoice<T = ProviderAnswers> {
     label: &'static str,
     detail: String,
@@ -1215,7 +1215,7 @@ struct ProviderChoice<T = ProviderAnswers> {
     kinds: Vec<ProviderKind>,
     /// The questions this row asks next. A function pointer rather than an
     /// index into a `match`, so a row that is filtered out cannot shift the
-    /// meaning of the ones after it — which is what an index-dispatched menu
+    /// meaning of the ones after it, which is what an index-dispatched menu
     /// does the first time it is filtered.
     collect: fn(&mut Tui) -> Result<Option<T>>,
 }
@@ -1291,7 +1291,7 @@ pub enum LocalPlan {
 }
 
 /// Decide the one-click local plan. Pure, so it is unit-tested:
-/// 1. A GGUF already in `~/.wizard/models` wins — nothing to download
+/// 1. A GGUF already in `~/.wizard/models` wins, nothing to download
 ///    (preferring the hardware-suggested tier, else the first by name).
 /// 2. Otherwise an Ollama install with at least one model pulled is reused
 ///    (the hardware-suggested tag when pulled, else the first listed).
@@ -1638,7 +1638,7 @@ mod tests {
             gateway_token_env: Some("MY_TOKEN".to_string()),
             gateway_allowed_chat_ids: vec![1, 2, 3],
             // Token is stored via credentials::store in run_blocking, not in
-            // config — into_config stays pure.
+            // config, into_config stays pure.
             gateway_bot_token: Some("123456:ABC-test-token".to_string()),
             ..base_answers()
         };

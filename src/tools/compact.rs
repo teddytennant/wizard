@@ -2,7 +2,7 @@
 //! mid-turn, on every surface (TUI, GUI, headless, gateway).
 //!
 //! The real work lives on [`Agent::compact_now`](crate::agent::Agent::compact_now)
-//! and is invoked from the agent loop's dispatch path — a tool cannot borrow
+//! and is invoked from the agent loop's dispatch path, a tool cannot borrow
 //! `&mut Agent` through [`ToolContext`]. Direct registry execution (tests,
 //! subagents, MCP serve) hits [`CompactTool::execute`] and gets a clear
 //! error so nothing fails silently.
@@ -15,7 +15,7 @@ use super::{Tool, ToolAccess, ToolContext, ToolError, ToolOutput};
 /// Advertised name of the tool.
 pub const COMPACT_TOOL_NAME: &str = "compact";
 
-/// `compact` — force mid-turn history summarization.
+/// `compact`, force mid-turn history summarization.
 pub struct CompactTool;
 
 #[async_trait]

@@ -343,7 +343,7 @@ project's `.claude/settings.json`, `.wizard/settings.json`, `.claude/settings.lo
 | `outputStyle`, `language`, `agent` | The style when `/output-style` has not chosen one; "Respond in X" in the system prompt; the agent when `--agent` is not given. |
 | `statusLine` | Run by the terminal UI and the claude look; see [Status line](#status-line). |
 | `editorMode` | `"vim"` turns on vim mode; read from `~/.claude/settings.json` and the project's `.claude/settings.json` and `settings.local.json`. |
-| `apiKeyHelper` | A command run once at startup (10 second limit); its output becomes the active provider's key unless that provider's variable is set. User and managed files only. |
+| `apiKeyHelper` | A command run once at startup (10 second limit); its output becomes the active provider's key unless that provider's variable is set. The commands the agent runs do not inherit it. User and managed files only. |
 | `cleanupPeriodDays` | Sessions not written to for that many days are deleted at startup (0 means never). A session named by `--resume` is kept. |
 | `attribution.commit`, `attribution.pr` | Text the model is told to end commit messages and pull request descriptions with; an empty string means none. Wizard adds no attribution by default. |
 | `includeCoAuthoredBy`, `includeGitInstructions` | `false` is an empty `attribution.commit`; `false` tells the model not to commit, push or open pull requests unless asked. |

@@ -74,8 +74,8 @@ fn the_user_prompt_takes_the_skins_own_marker() {
     for (skin, marker) in [
         (crate::tui::skin::Skin::Wizard, "❯ show me the theme"),
         (crate::tui::skin::Skin::Codex, "› show me the theme"),
-        // A Grok Build user prompt has no rail of its own — the accent column
-        // is reserved and cleared — so what marks it is the `❯` hanging in the
+        // A Grok Build user prompt has no rail of its own, the accent column
+        // is reserved and cleared, so what marks it is the `❯` hanging in the
         // block's content column, three columns in from the screen edge.
         (crate::tui::skin::Skin::Grok, "   ❯ show me the theme"),
     ] {
@@ -93,7 +93,7 @@ fn the_user_prompt_takes_the_skins_own_marker() {
 fn a_borrowed_cell_carries_no_row_its_upstream_does_not_have() {
     // Three places where Wizard's own state used to be bolted onto a cell that
     // was ported whole, and each one made the skin readable as a copy rather
-    // than as the thing. The state itself is not lost — it moved to the
+    // than as the thing. The state itself is not lost, it moved to the
     // surfaces that already carried that class of fact.
     let codex = skinned_screen(crate::tui::skin::Skin::Codex, 92, 60).join("\n");
     // `plans.rs:204` writes `• ` and `Updated Plan` and stops.
@@ -186,7 +186,7 @@ fn the_grok_shortcut_bar_names_keys_the_way_grok_build_does() {
 
 #[test]
 fn the_composer_is_framed_the_way_the_skin_asks() {
-    // Rules, a box, or nothing — and the draft has to be inside whichever it
+    // Rules, a box, or nothing, and the draft has to be inside whichever it
     // is. A boxed composer whose text started a column left of its border was
     // the first thing this feature got wrong.
     let rules = skinned_screen(crate::tui::skin::Skin::Wizard, 60, 24);
@@ -231,7 +231,7 @@ fn a_boxed_composer_wraps_inside_its_border() {
     for y in 0..buf.area.height {
         let row = row_text(&buf, y);
         // Grok Build's box sits inside the screen's own margin, so the border
-        // is not in column zero — trim before looking for it, or this walks
+        // is not in column zero, trim before looking for it, or this walks
         // every row and checks nothing.
         if row.trim_start().starts_with('│') {
             assert!(
@@ -252,7 +252,7 @@ fn every_welcome_screen_says_who_it_is_and_nothing_it_is_not() {
             "{} must say which agent this is:\n{screen}",
             skin.key()
         );
-        // A borrowed home screen carries no extra row of ours — the credit for
+        // A borrowed home screen carries no extra row of ours, the credit for
         // the chrome lives in `docs/ui-skins.md` and `NOTICE`, where the rest
         // of the attribution already is, and the screen itself is upstream's
         // shape with Wizard's name and Wizard's commands on it.
@@ -475,7 +475,7 @@ fn a_killed_turn_hands_the_whole_surface_back() {
 }
 
 /// Queued prompts are the user's, and whether they survive depends on why the
-/// turn ended — so the teardown does not decide it.
+/// turn ended, so the teardown does not decide it.
 #[test]
 fn the_message_queue_outlives_the_teardown_that_did_not_ask_about_it() {
     let mut app = app();

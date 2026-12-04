@@ -54,7 +54,7 @@ const MAX_DOWNSCALE_STEPS: u32 = 4;
 ///
 /// Twenty seconds, not the minute it used to be. `rg` walks a large
 /// repository in well under a second and the fallback `grep` in a few, so a
-/// search still going after twenty is not a slow search — it is a pattern
+/// search still going after twenty is not a slow search, it is a pattern
 /// with catastrophic backtracking, or a path that wandered into a network
 /// mount or `/proc`. None of those get better with another forty seconds, and
 /// the matches found so far come back either way (the `timed_out` branch in
@@ -75,7 +75,7 @@ pub struct ReadFileArgs {
     pub end_line: Option<usize>,
 }
 
-/// `read_file` — read file contents with optional line range.
+/// `read_file`, read file contents with optional line range.
 pub struct ReadFileTool;
 
 #[async_trait]
@@ -404,7 +404,7 @@ pub struct WriteFileArgs {
     pub content: String,
 }
 
-/// `write_file` — create or overwrite a file.
+/// `write_file`, create or overwrite a file.
 pub struct WriteFileTool;
 
 #[async_trait]
@@ -476,7 +476,7 @@ pub struct EditFileArgs {
     pub replace_all: bool,
 }
 
-/// `edit_file` — exact search-and-replace edit.
+/// `edit_file`, exact search-and-replace edit.
 pub struct EditFileTool;
 
 #[async_trait]
@@ -594,7 +594,7 @@ pub struct ListFilesArgs {
     pub glob: Option<String>,
 }
 
-/// `list_files` — directory listing with optional glob filter.
+/// `list_files`, directory listing with optional glob filter.
 pub struct ListFilesTool;
 
 #[async_trait]
@@ -795,7 +795,7 @@ pub struct SearchFilesArgs {
     pub glob: Option<String>,
 }
 
-/// `search_files` — content search via ripgrep, falling back to grep.
+/// `search_files`, content search via ripgrep, falling back to grep.
 pub struct SearchFilesTool;
 
 #[async_trait]

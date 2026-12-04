@@ -2,8 +2,8 @@
 //!
 //! Everything that crosses the plugin boundary crosses as JSON, exactly as it
 //! does for Lua: a tool's arguments, a tool's answer, an event payload, a
-//! service, a config slice. What is different here — and it is the reason the
-//! example plugin is written in JavaScript rather than in Lua — is that the
+//! service, a config slice. What is different here, and it is the reason the
+//! example plugin is written in JavaScript rather than in Lua, is that the
 //! round trip is *exact*. Lua has one table type, so `{}` is ambiguous between
 //! the empty object and the empty array and `src/ext/kernel/lua/host.rs` carries an
 //! `object_schema` repair for the half of that it can fix and a note saying the
@@ -32,7 +32,7 @@ use serde_json::{Map, Number, Value};
 ///
 /// A cycle is the reason. `const a = {}; a.self = a;` is two lines of
 /// JavaScript and would otherwise walk until the stack ends, which on a
-/// bounded plugin is a segfault rather than a caught error — the interrupt
+/// bounded plugin is a segfault rather than a caught error, the interrupt
 /// handler cannot fire inside a Rust recursion. The limit is far past any
 /// honest document (JSON.stringify's own limit in most engines is around
 /// this) and the refusal names the reason.
@@ -100,7 +100,7 @@ pub(crate) fn json_to_js<'js>(ctx: &Ctx<'js>, value: &Value) -> rquickjs::Result
         Value::Bool(flag) => Ok(JsValue::new_bool(ctx.clone(), *flag)),
         Value::Number(number) => Ok(match number.as_i64() {
             // Integers that fit go across as integers, so `1` reaches a plugin
-            // as `1` rather than as `1.0` — which matters because
+            // as `1` rather than as `1.0`, which matters because
             // `String(1) !== String(1.0)` is false in JavaScript but
             // `JSON.stringify` of the round trip is not what a reader expects.
             Some(int) if i32::try_from(int).is_ok() => JsValue::new_int(ctx.clone(), int as i32),

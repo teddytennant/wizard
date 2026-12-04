@@ -30,17 +30,26 @@ pub fn command(command_line: &str) -> std::process::Command {
 }
 
 /// Variables the command lines do not inherit from the process environment:
-/// the ones this run's own flags published (`ClaudeFlags::publish`). Set once,
-/// before the first command.
-static HIDDEN_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+/// the ones this run set for itself (`ClaudeFlags::publish`), its flags and
+/// the key an `apiKeyHelper` printed. Set once, before the first command.
+static HIDDEN_ENV: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Signs in the harness, not anything a command runs, so like Claude Code
+/// the commands never get it even when the user exported it.
+const HARNESS_CREDENTIALS: [&str; 1] = ["CLAUDE_CODE_OAUTH_TOKEN"];
 
 /// Keep `names` out of every command line's environment (see [`HIDDEN_ENV`]).
-pub fn hide_env(names: Vec<&'static str>) {
+pub fn hide_env(names: Vec<String>) {
     let _ = HIDDEN_ENV.set(names);
 }
 
-fn hidden_env() -> &'static [&'static str] {
-    HIDDEN_ENV.get().map_or(&[], Vec::as_slice)
+fn hidden_env() -> impl Iterator<Item = &'static str> {
+    HIDDEN_ENV
+        .get()
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(HARNESS_CREDENTIALS)
 }
 
 /// Variables every command line inherits on top of the process environment:

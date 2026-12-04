@@ -41,7 +41,7 @@
 //!    [`Consent`](super::consent::Consent) twice: once during the handshake, so
 //!    a stranger never gets a stream to ask on, and once when the `Watch` frame
 //!    arrives, against the stronger condition a subscription needs
-//!    ([`Trust::may_send_work`]). The second check is not redundant — trust can
+//!    ([`Trust::may_send_work`]). The second check is not redundant, trust can
 //!    change while a connection is open.
 //! 6. **A peer's clock is a peer's claim.** Both places a timestamp arrives
 //!    from a peer, it is replaced with this machine's clock: `last_seen` on an
@@ -65,8 +65,8 @@
 //!
 //! # Where the address comes from
 //!
-//! A node's *identity* is its key and is not routable. A node's *route* — the
-//! `host:port` a QUIC packet goes to — is a separate fact, and it has to be,
+//! A node's *identity* is its key and is not routable. A node's *route*, the
+//! `host:port` a QUIC packet goes to, is a separate fact, and it has to be,
 //! because the whole point of deriving the address from the key is that it does
 //! not encode a location that can change or be forged.
 //!
@@ -204,7 +204,7 @@ struct Inner {
     /// security property rather than bookkeeping. A QUIC connection is
     /// symmetric: either end may open a stream on it. If this node served
     /// requests on connections it had *dialled*, then `[mesh] listen = false`
-    /// would stop meaning "nobody can watch this machine" — a peer would only
+    /// would stop meaning "nobody can watch this machine", a peer would only
     /// have to wait for this node to call it, and then ask over the connection
     /// it opened itself. So the accept loop serves inbound connections and
     /// nothing else, and a dial-only node answers no one.
@@ -317,8 +317,8 @@ impl QuicTransport {
     ///
     /// The one place `[mesh] listen` turns into a socket, and the reason it is
     /// one place: a default that is enforced in two constructors is a default
-    /// that is enforced in one of them. `listen = false` — which is
-    /// [`MeshConfig`](crate::config::MeshConfig)'s own default — gives
+    /// that is enforced in one of them. `listen = false`, which is
+    /// [`MeshConfig`](crate::config::MeshConfig)'s own default, gives
     /// [`QuicTransport::dial_only`], and nothing else in this crate calls
     /// [`QuicTransport::listening`] outside a test.
     ///
@@ -355,7 +355,7 @@ impl QuicTransport {
     /// What this machine has decided about the peers that reach it.
     ///
     /// Exposed so [`super::discovery`] can ask the one question it is entitled
-    /// to — is this node already a peer? — without being handed a peer store or
+    /// to, is this node already a peer?, without being handed a peer store or
     /// a second copy of the policy.
     pub fn consent(&self) -> &Arc<dyn Consent> {
         &self.consent
@@ -499,7 +499,7 @@ impl QuicTransport {
 /// far end presented.
 ///
 /// The handshake already proved possession of the matching private key, so this
-/// is a read rather than a check — but it is the *transport's* read, and it is
+/// is a read rather than a check, but it is the *transport's* read, and it is
 /// what every inbound record is filed under. Nothing here believes a field a
 /// peer wrote about itself.
 pub fn peer_of(connection: &Connection) -> Result<NodeId> {
@@ -633,7 +633,7 @@ impl QuicTransport {
     /// Ask a peer whether it is there, and how long the round trip took.
     ///
     /// The liveness half of the protocol. The answer is an observation this
-    /// machine made — a peer that replies was reachable *now* — which is
+    /// machine made, a peer that replies was reachable *now*, which is
     /// exactly the fact [`super::PeerStore::mark_seen`] wants and exactly the
     /// fact a peer's own `last_seen` field is not.
     pub async fn ping(&self, peer: &NodeId) -> Result<Duration> {
@@ -740,7 +740,7 @@ impl QuicTransport {
         }
         self.remember(&peer, connection.clone(), true);
 
-        // Ends when the connection does — because the peer closed it, because
+        // Ends when the connection does, because the peer closed it, because
         // it went idle, or because `revoke` closed it from this side.
         while let Ok((send, recv)) = connection.accept_bi().await {
             let transport = Arc::clone(&self);
@@ -795,8 +795,8 @@ impl QuicTransport {
     /// Serve one peer's subscription to this node's sessions.
     ///
     /// The publisher's consent, checked here and not only at the handshake.
-    /// Trust can change while a connection is open — that is the whole point of
-    /// `wizard peers trust <address> known` — and a check that only ran at
+    /// Trust can change while a connection is open, that is the whole point of
+    /// `wizard peers trust <address> known`, and a check that only ran at
     /// connect time would leave a peer watching a machine that had stopped
     /// trusting it until it happened to reconnect.
     async fn serve_watch(
@@ -1038,7 +1038,7 @@ impl Transport for QuicTransport {
     /// Three things, and the third is what makes it immediate:
     ///
     /// 1. the sinks feeding the peer are dropped, so this node's events stop
-    ///    reaching a machine it has just un-trusted — the expensive half of the
+    ///    reaching a machine it has just un-trusted, the expensive half of the
     ///    mistake, because it leaks a workspace rather than a screen;
     /// 2. the task reading the peer's stream is aborted, so the local
     ///    [`Subscription`] ends rather than going quiet;
@@ -1230,7 +1230,7 @@ mod tests {
             QuicTransport::dial_only(&identity(1), TrustLedger::new().shared()).expect("dial-only");
         assert!(!transport.is_listening());
         assert_eq!(transport.local_id(), identity(1).id());
-        // It is bound — a QUIC client needs a socket — but on an ephemeral
+        // It is bound, a QUIC client needs a socket, but on an ephemeral
         // port with no server configuration behind it.
         assert_ne!(transport.local_addr().expect("bound").port(), 0);
         transport.shutdown().await;

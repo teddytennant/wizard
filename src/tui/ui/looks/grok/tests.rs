@@ -132,7 +132,7 @@ fn the_accent_rail_runs_the_blocks_whole_height_padding_included() {
     let rows = decorate(&entry, 40, 0);
     // One padding row above, the prompt, one below.
     assert_eq!(rows.len(), 3);
-    // The user prompt paints no rail of its own — the column is *cleared*,
+    // The user prompt paints no rail of its own, the column is *cleared*,
     // which is a blank cell and not an absent one, so the prose still
     // starts three columns in.
     for row in &rows {
@@ -267,7 +267,7 @@ fn the_prompt_band_covers_the_pads_and_the_padding_rows() {
     // The block background is the one thing a text dump cannot show, and
     // it is the whole of what a prompt band *is*: `bg_light` across the
     // accent column, both pads and the content, on every row of the entry
-    // — the blank ones above and below included.
+    // the blank ones above and below included.
     let _theme = grok_theme();
     let rows = decorate(&user_entry("hello", 40), 40, 0);
     assert_eq!(rows.len(), 3, "one padding row each side of the prompt");
@@ -409,7 +409,7 @@ fn a_run_of_collapsed_tools_is_solid_and_an_open_one_breaks_it() {
     }
     let out = stack.window(0, stack.rows());
     let rows: Vec<String> = out.lines.iter().map(text).collect();
-    // a, b, gap, c — three entries and exactly one blank row.
+    // a, b, gap, c, three entries and exactly one blank row.
     assert_eq!(rows.len(), 4, "{rows:?}");
     assert!(rows[2].trim().is_empty(), "{rows:?}");
 }
@@ -456,7 +456,7 @@ fn the_session_title_is_inlined_in_the_top_border() {
     assert!(top.contains("fix the parser"), "{top}");
     // Right-aligned, ending three cells before the ╮: one trailing pad
     // space (which blanks the `─` under it), then two plain border cells.
-    // Counted in *cells*, not bytes — `─` is three bytes wide.
+    // Counted in *cells*, not bytes, `─` is three bytes wide.
     let cells: Vec<char> = top.chars().collect();
     let corner = cells.iter().position(|ch| *ch == '\u{256e}').unwrap();
     let end = top
@@ -1628,7 +1628,7 @@ fn a_turn_in_flight_gets_a_status_row_and_an_idle_one_does_not() {
     let rendered = text(&line);
     assert!(rendered.contains("[stop]"), "{rendered}");
     assert!(rendered.contains("step 0"), "{rendered}");
-    // Upstream's fixed wording, not a shuffled verb pool — and Wizard's
+    // Upstream's fixed wording, not a shuffled verb pool, and Wizard's
     // own step counter, which no skin gets to withhold.
     assert!(rendered.contains("Thinking\u{2026}"), "{rendered}");
 }
@@ -1849,8 +1849,8 @@ fn the_welcome_screen_swaps_shape_at_ninety_columns() {
     assert_eq!(boxed, 1, "only the composer is boxed below 90 columns");
 
     // Under both, the menu is a column: labels flush left, keys flush right
-    // at a common edge. Centring the rows one at a time — which is what
-    // this did before the rows were padded to `MENU_WIDTH` — puts every
+    // at a common edge. Centring the rows one at a time, which is what
+    // this did before the rows were padded to `MENU_WIDTH`, puts every
     // key in a different place and the menu stops reading as one.
     for rows in [render(&app, 100, 30), narrow] {
         // Flush *right*, so what lines up is where each key ends. Counted

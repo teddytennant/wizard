@@ -87,10 +87,10 @@ pub(super) fn setup_terminal() -> Result<Tui> {
     // Capture the mouse so the scroll wheel scrolls the transcript (see the
     // ScrollUp/ScrollDown handler in `handle_event`). Without capture, the
     // terminal translates the wheel into ↑/↓ arrow keys in the alternate
-    // screen, which the composer reads as input-history recall — so spinning
+    // screen, which the composer reads as input-history recall, so spinning
     // the wheel cycled previous messages instead of scrolling the text.
     // Tradeoff: capture pre-empts the terminal's native click-drag-to-select,
-    // so wizard draws its own selection instead — drag to highlight, and the
+    // so wizard draws its own selection instead, drag to highlight, and the
     // covered text is copied on release by every route the terminal stack
     // offers (see `copy_to_clipboard`, the Down/Drag/Up handlers in
     // `handle_event`, and the highlight overlay in `crate::tui::ui`). `/copy` is the
@@ -108,7 +108,7 @@ pub(super) fn setup_terminal() -> Result<Tui> {
     super::program_status::armed(&mut stdout);
     // Kitty keyboard protocol (best-effort): with disambiguation on, terminals
     // report Shift+Enter as Enter+SHIFT instead of a bare Enter, which lets the
-    // composer bind it to a newline. Push unconditionally — unsupported
+    // composer bind it to a newline. Push unconditionally, unsupported
     // terminals ignore the CSI, and Pop in `restore_terminal` is also a no-op
     // there. Do **not** call `supports_keyboard_enhancement()` here: that
     // probe writes a CSI query and blocks on the reply (up to 2s, or forever
@@ -1073,7 +1073,7 @@ fn restore_terminal() -> Result<()> {
 }
 
 /// Restore the terminal if (and only if) raw mode is active. Safe to call
-/// from a panic hook or after a headless run — it does nothing when the TUI
+/// from a panic hook or after a headless run, it does nothing when the TUI
 /// never started.
 pub fn restore_terminal_best_effort() {
     if is_terminal_armed() {
@@ -1087,7 +1087,7 @@ pub fn restore_terminal_best_effort() {
 /// comes off last, and every teardown path in this module (and the panic hook
 /// in `main`) moves it in lockstep with the alternate screen, mouse capture,
 /// and bracketed paste. The event loop polls this every frame because the
-/// panic hook can strip all of it while the process keeps running — see
+/// panic hook can strip all of it while the process keeps running, see
 /// [`crate::tui::app::recover::TerminalWatchdog`] for why that happens and what the
 /// loop does about it.
 pub(super) fn is_terminal_armed() -> bool {

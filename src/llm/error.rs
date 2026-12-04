@@ -173,8 +173,8 @@ impl ProviderError {
     /// Every provider in the tree reports it as a plain HTTP 400, which
     /// [`ProviderError::is_transient`] correctly calls permanent: re-sending
     /// the identical oversized prompt cannot work. But it is the one permanent
-    /// failure with a *mechanical* remedy — compact the history and send
-    /// again — so a caller that can drive compaction needs to tell it apart
+    /// failure with a *mechanical* remedy, compact the history and send
+    /// again, so a caller that can drive compaction needs to tell it apart
     /// from a 400 that means the request was malformed, and the only place the
     /// distinction survives is the body text ([`says_context_overflow`]).
     /// Anything unrecognized reads as `false`, so a caller that acts on this
@@ -252,7 +252,7 @@ pub fn error_is_context_overflow(err: &anyhow::Error) -> bool {
 /// chunk, so it has to decide what an unterminated stream means. Treating it
 /// as a normal ending is the worst available answer: the agent receives a
 /// perfectly well-formed completion that happens to be short, or empty, and
-/// ends the turn — which is what "it randomly stops" looks like from the
+/// ends the turn, which is what "it randomly stops" looks like from the
 /// outside. A dropped connection, a proxy that timed the upstream out
 /// mid-generation and a server that was restarted under the request all land
 /// here, and all three are worth another attempt, so it carries no status and

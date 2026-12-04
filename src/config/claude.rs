@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
@@ -61,7 +62,7 @@ pub const PROJECT_FILES: [&str; 4] = [
 ];
 
 /// Everything read from the layers that Wizard acts on.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ClaudeSettings {
     pub env: BTreeMap<String, String>,
     pub model: Option<String>,
@@ -286,15 +287,59 @@ pub fn load_from(
     managed: &[PathBuf],
     trust: Trust<'_>,
 ) -> ClaudeSettings {
+    // A file a trust prompt approved is read from the prompt, not the disk.
+    let files: Vec<(Layer, Option<Vec<u8>>)> = layers(project_root, user_dirs, managed)
+        .into_iter()
+        .map(|layer| {
+            let approved = match (trust, layer.project_rel) {
+                (Trust::Approved(surface), Some(rel)) => {
+                    surface.contents_of(rel).map(<[u8]>::to_vec)
+                }
+                _ => None,
+            };
+            let bytes = approved.or_else(|| std::fs::read(&layer.path).ok());
+            (layer, bytes)
+        })
+        .collect();
+    let key = LoadKey {
+        root: project_root.to_path_buf(),
+        refused: matches!(trust, Trust::Refused),
+        files: files
+            .iter()
+            .map(|(layer, bytes)| (layer.path.clone(), bytes.clone()))
+            .collect(),
+    };
+    let mut cache = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, settings)) = cache.iter().find(|(seen, _)| *seen == key) {
+        return settings.clone();
+    }
+    let settings = merge_files(project_root, files, trust);
+    cache.retain(|(seen, _)| seen.root != key.root || seen.refused != key.refused);
+    cache.push((key, settings.clone()));
+    settings
+}
+
+/// The last settings merged for each project root, with the bytes they came
+/// from. Settings are read from many places in one turn, and while no file
+/// changed the merge is the same.
+static LOADED: Mutex<Vec<(LoadKey, ClaudeSettings)>> = Mutex::new(Vec::new());
+
+#[derive(PartialEq)]
+struct LoadKey {
+    root: PathBuf,
+    refused: bool,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+fn merge_files(
+    project_root: &Path,
+    files: Vec<(Layer, Option<Vec<u8>>)>,
+    trust: Trust<'_>,
+) -> ClaudeSettings {
     let mut settings = ClaudeSettings::default();
-    for layer in layers(project_root, user_dirs, managed) {
-        let approved = match (trust, layer.project_rel) {
-            (Trust::Approved(surface), Some(rel)) => surface.contents_of(rel).map(<[u8]>::to_vec),
-            _ => None,
-        };
-        let bytes = match approved.or_else(|| std::fs::read(&layer.path).ok()) {
-            Some(bytes) => bytes,
-            None => continue,
+    for (layer, bytes) in files {
+        let Some(bytes) = bytes else {
+            continue;
         };
         let value: Value = match serde_json::from_slice(&bytes) {
             Ok(Value::Object(map)) => Value::Object(map),
@@ -733,6 +778,18 @@ mod tests {
             &[],
             trust,
         )
+    }
+
+    #[test]
+    fn a_reread_sees_every_edit_even_one_of_the_same_length() {
+        let d = dirs();
+        let file = d.wizard.join("settings.json");
+        for model in ["aa", "bb", "bb", "cc"] {
+            write(file.clone(), &format!(r#"{{"model":"{model}"}}"#));
+            assert_eq!(run(&d, Trust::Refused).model.as_deref(), Some(model));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(run(&d, Trust::Refused).model, None);
     }
 
     #[test]

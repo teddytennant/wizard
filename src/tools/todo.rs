@@ -6,7 +6,7 @@
 //! and every write emits [`AgentEvent::TodoUpdated`] so the TUI overlay
 //! above the composer and the headless printer can mirror progress. The tool is classified
 //! [`ToolAccess::ReadOnly`]: it touches nothing outside the agent, so todo
-//! upkeep stays available in plan mode — planning is exactly when the list
+//! upkeep stays available in plan mode, planning is exactly when the list
 //! gets drafted.
 
 use async_trait::async_trait;
@@ -117,7 +117,7 @@ enum Action {
     Read,
 }
 
-/// `todo` — maintain the session's working todo list.
+/// `todo`, maintain the session's working todo list.
 pub struct TodoTool;
 
 #[async_trait]
@@ -168,7 +168,7 @@ impl Tool for TodoTool {
     }
 
     /// Mutates only agent-local state (never the filesystem), so it stays
-    /// usable in plan mode — drafting the todo list is part of planning.
+    /// usable in plan mode, drafting the todo list is part of planning.
     fn access(&self) -> ToolAccess {
         ToolAccess::ReadOnly
     }

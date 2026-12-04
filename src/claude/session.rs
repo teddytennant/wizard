@@ -211,7 +211,7 @@ impl ClaudeNode {
     ///
     /// The last two were parsed and then never consulted. `is_api_error` was
     /// read out of `isApiErrorMessage` and used nowhere at all, and
-    /// `is_synthetic_prompt` was used only to pick a picker title — so
+    /// `is_synthetic_prompt` was used only to pick a picker title, so
     /// `wizard resume --claude` replayed `<command-name>/dashboard</command-name>`
     /// as something the user had typed and `API Error: 529 …` as something the
     /// model had said. Both then went into the Wizard session, into the
@@ -226,7 +226,7 @@ impl ClaudeNode {
         }
         // Only when the node is *nothing but* text. A user node also carries
         // `tool_result` blocks answering the assistant turn before it, and
-        // those have no text at all — dropping them would strand every tool
+        // those have no text at all, dropping them would strand every tool
         // call in the imported conversation with no result.
         if self.kind == NodeKind::User
             && self
@@ -1238,7 +1238,7 @@ pub fn list_sessions_for_cwd(cwd: &str) -> Vec<SessionPreview> {
 ///
 /// `~/.claude` is read from more than one place now — [`list_sessions`] here,
 /// [`crate::agent::session_registry::claude_chats_in`] above it, and
-/// [`crate::claude::resume::import`] beside it — and every one of them owes the
+/// [`crate::claude::resume::import`] beside it, and every one of them owes the
 /// same proof: the tree it read is byte-for-byte the tree it found. One
 /// snapshot function, so the three guards cannot drift into checking different
 /// things.
@@ -1801,7 +1801,7 @@ mod tests {
     /// title; `is_api_error` was parsed off `isApiErrorMessage` and read
     /// nowhere at all. So `wizard resume --claude` imported
     /// `<command-name>/model</command-name>` as a user turn and `API Error:
-    /// 529 …` as an assistant turn — then wrote both into the Wizard session,
+    /// 529 …` as an assistant turn, then wrote both into the Wizard session,
     /// where they were re-sent to the provider on every later turn as things
     /// the two of them had supposedly said.
     #[test]
@@ -1992,8 +1992,8 @@ mod tests {
         // untouched afterwards.
         //
         // The GUI pickers reach this module through two callers that live
-        // outside it and therefore outside the source scan — the shared
-        // listing and the import that a picker click runs — so both are driven
+        // outside it and therefore outside the source scan, the shared
+        // listing and the import that a picker click runs, so both are driven
         // here too. Otherwise the strongest guarantee in this file would stop
         // one function short of the code that a user actually clicks.
         use crate::claude::session::tests_support::snapshot;
@@ -2023,7 +2023,7 @@ mod tests {
         let _ = session_files(&dir);
 
         // The picker's own path: list the workspace, then import a row the way
-        // clicking it would. The import writes — into Wizard's sessions
+        // clicking it would. The import writes, into Wizard's sessions
         // directory, which under `cfg(test)` is a temp dir of its own.
         let workspace = tempfile::tempdir().expect("workspace");
         let rows = crate::agent::session_registry::claude_chats_in(root.path(), cwd);

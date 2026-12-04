@@ -456,7 +456,7 @@ pub(super) struct Choice {
 /// Every model a session can pick: the selected provider first, then the
 /// rest in config order; within a provider, what it listed (newest first),
 /// then its configured model and the current selection when it didn't list
-/// them — the selection is always present.
+/// them, the selection is always present.
 pub(super) fn choices(config: &Config, catalog: &Catalog, selection: &Selection) -> Vec<Choice> {
     let mut providers = providers(config);
     providers.sort_by_key(|p| p.name != selection.provider);
