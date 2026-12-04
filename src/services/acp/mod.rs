@@ -643,8 +643,13 @@ async fn open_session(
 /// for its session only, since Wizard GUI and editors set each thread's
 /// options again whenever they open it.
 fn saves_default(meta: Option<&Meta>) -> bool {
+    wizard_flag(meta, "saveDefault")
+}
+
+/// `"_meta": {"wizard": {key: true}}` on a request.
+fn wizard_flag(meta: Option<&Meta>, key: &str) -> bool {
     meta.and_then(|meta| meta.get("wizard"))
-        .and_then(|wizard| wizard.get("saveDefault"))
+        .and_then(|wizard| wizard.get(key))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
@@ -1037,7 +1042,10 @@ async fn run_prompt(
 ) -> Result<(), acp::Error> {
     let session_id = args.session_id.clone();
     let text = prompt_text(&args.prompt);
-    if let Some(line) = command::command_line(&text) {
+    // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
+    // user's own `execute` call, through the same permission rules and hooks as the model's.
+    let shell = wizard_flag(args.meta.as_ref(), "shell");
+    if !shell && let Some(line) = command::command_line(&text) {
         let save = saves_default(args.meta.as_ref());
         return run_slash_command(state, &session_id, line, save, connection, responder).await;
     }
@@ -1055,7 +1063,9 @@ async fn run_prompt(
     // `@file` references; a `/name` nothing runs is answered without a model call.
     let custom = crate::commands::load(&cwd);
     let answer_unknown = state.answer_unknown.load(Ordering::Relaxed);
-    if let Some(name) = crate::commands::unknown(&text, &custom).filter(|_| answer_unknown) {
+    if let Some(name) =
+        crate::commands::unknown(&text, &custom).filter(|_| answer_unknown && !shell)
+    {
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(format!(
@@ -1064,7 +1074,11 @@ async fn run_prompt(
         ))?;
         return responder.respond(PromptResponse::new(StopReason::EndTurn));
     }
-    let prepared = crate::commands::preprocess(&text, &custom, &cwd);
+    let prepared = if shell {
+        crate::commands::Preprocessed::text_only(text)
+    } else {
+        crate::commands::preprocess(&text, &custom, &cwd)
+    };
 
     // pi extensions start with the first prompt rather than with `session/new`.
     let (_, failed) = crate::ext::pi::ext::start_deferred().await;
@@ -1185,10 +1199,18 @@ async fn run_prompt(
             }
             translator.handle(event);
         };
-        let (mut text, mut images) = (prepared.text, prepared.images);
+        let (mut text, mut images, mut shell) = (prepared.text, prepared.images, shell);
         let result = loop {
             let result = {
-                let run = agent.run_turn_with_images(&text, images, events_tx.clone());
+                let events = events_tx.clone();
+                let agent = &mut *agent;
+                let run = async move {
+                    if shell {
+                        agent.run_shell(&text, events).await
+                    } else {
+                        agent.run_turn_with_images(&text, images, events).await
+                    }
+                };
                 tokio::pin!(run);
                 // Stream while the turn runs: the bounded channel back-pressures, so
                 // draining concurrently is required. The turn ending is what stops
@@ -1213,7 +1235,7 @@ async fn run_prompt(
             for message in &unread {
                 forward(AgentEvent::UserMessageRead(message.clone()));
             }
-            (text, images) = (unread.join("\n\n"), Vec::new());
+            (text, images, shell) = (unread.join("\n\n"), Vec::new(), false);
         };
         // No turn runs now, so a row still open is a background run or stale.
         if let Some(board) = &board {

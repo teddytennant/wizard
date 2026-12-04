@@ -19,7 +19,6 @@ pub mod pop;
 pub mod run;
 pub mod screen;
 pub mod select;
-pub mod shell;
 pub mod style;
 pub mod termcap;
 pub mod text;

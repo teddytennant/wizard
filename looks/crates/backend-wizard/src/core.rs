@@ -145,7 +145,8 @@ pub struct Core {
     /// A session was loaded and its context size has not been read yet.
     probe_after_load: bool,
     replay: Option<Replay>,
-    queue: VecDeque<String>,
+    /// Prompts held until the turn is over, and whether each is a `!` command.
+    queue: VecDeque<(String, bool)>,
     /// Texts handed to the running turn (`_wizard/steer`) that it has not read yet. The
     /// ones still here when it ends are sent as prompts, before the queue.
     steers: VecDeque<String>,
@@ -387,7 +388,13 @@ impl Core {
                 if !text.trim().is_empty() {
                     // `wizard acp` never answers a prompt sent while a turn runs,
                     // so hold it until the turn is over.
-                    self.queue.push_back(text);
+                    self.queue.push_back((text, false));
+                    self.pump();
+                }
+            }
+            Request::Shell(cmd) => {
+                if !cmd.trim().is_empty() {
+                    self.queue.push_back((cmd, true));
                     self.pump();
                 }
             }
@@ -573,9 +580,9 @@ impl Core {
                 text: text.clone(),
                 read: true,
             });
-            self.start_prompt(text);
-        } else if let Some(text) = self.queue.pop_front() {
-            self.start_prompt(text);
+            self.start_prompt(text, false);
+        } else if let Some((text, shell)) = self.queue.pop_front() {
+            self.start_prompt(text, shell);
         }
     }
 
@@ -616,13 +623,15 @@ impl Core {
         (self.answer_unknown && plain && !path).then(|| word.to_lowercase())
     }
 
-    fn start_prompt(&mut self, text: String) {
+    /// Send `text` as the next prompt; with `shell`, as a command wizard runs for the user,
+    /// which is not a turn of the model's.
+    fn start_prompt(&mut self, text: String, shell: bool) {
         let Some(sid) = self.session.clone() else {
             return;
         };
         // a preview from before this turn no longer lists all that a rewind would undo
         self.rewind_turns.clear();
-        if self.command_of(&text).is_none() {
+        if !shell && self.command_of(&text).is_none() {
             self.prompts.push(text.clone());
         }
         self.turn = Some(Turn {
@@ -635,7 +644,7 @@ impl Core {
             json!({
                 "sessionId": sid,
                 "prompt": [{"type": "text", "text": text}],
-                "_meta": save_default(),
+                "_meta": if shell { json!({"wizard": {"shell": true}}) } else { save_default() },
             }),
             Pending::Prompt,
         );

@@ -1134,3 +1134,37 @@ fn acp_a_steer_that_missed_its_turn_is_not_delivered_later() {
     assert_eq!(turns.len(), 2);
     assert!(turns.iter().all(|body| !body.contains("a late steer")));
 }
+
+/// `!cmd` from a look comes as a prompt marked `_meta.wizard.shell`: wizard runs it as the
+/// user's own `execute` call, shows it as a tool call, makes no model call for it, and the
+/// next turn's model sees the command and what it printed.
+#[test]
+fn acp_a_shell_prompt_runs_the_command_through_wizard() {
+    let mut acp = AcpSession::start("shell");
+    let params = serde_json::json!({
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "echo bang-$((40 + 2))"}],
+        "_meta": {"wizard": {"shell": true}},
+    });
+    let (reply, notifications) = acp.call("session/prompt", params);
+    assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+    let updates: Vec<_> = notifications
+        .iter()
+        .map(|value| &value["params"]["update"])
+        .collect();
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["sessionUpdate"] == "tool_call" && update["kind"] == "execute"),
+        "{updates:?}"
+    );
+    assert!(
+        acp.model_turns().is_empty(),
+        "no model call for a shell command"
+    );
+
+    acp.prompt("what did it print");
+    let turns = acp.model_turns();
+    let sent = turns.last().expect("a model turn");
+    assert!(sent.contains("bang-42"), "{sent}");
+}

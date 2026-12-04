@@ -32,16 +32,6 @@ pub enum Msg {
     ),
     PopCols(usize),
     PopGone(Option<String>),
-    ShellOutput {
-        id: usize,
-        text: String,
-        /// Bytes dropped so far.
-        cut: usize,
-    },
-    ShellDone {
-        id: usize,
-        code: Option<i32>,
-    },
     /// Stopped from outside (SIGTSTP from a script, the shell's `suspend`).
     Stop,
     /// Continued (SIGCONT), after any stop: one rune could tidy up for or not (SIGSTOP).
@@ -324,13 +314,6 @@ pub async fn run(
                     app.send_progress();
                     screen.forget();
                 }
-                Effect::Shell(cmd) => {
-                    let id = app.shell_started(&cmd);
-                    let group = crate::shell::start(id, &cmd, &app.cwd, msg_tx.clone());
-                    if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
-                        s.group = group;
-                    }
-                }
                 Effect::PasteImage => {
                     let tx = msg_tx.clone();
                     tokio::spawn(async move {
@@ -573,12 +556,6 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
                 app.flash(why);
             }
         }
-        TermEvent::Msg(Msg::ShellOutput { id, text, cut }) => {
-            if let Some(s) = app.shells.iter_mut().find(|s| s.id == id) {
-                s.push(&text, cut);
-            }
-        }
-        TermEvent::Msg(Msg::ShellDone { id, code }) => app.shell_done(id, code),
         TermEvent::Mouse(m) => mouse(app, screen, m),
         TermEvent::Tick => match (&mut app.view, screen) {
             (Some(v), _) => v.edge_scroll(),

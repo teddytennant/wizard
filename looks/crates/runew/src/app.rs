@@ -34,8 +34,6 @@ pub enum Effect {
     EditDraft,
     /// Attach the image on the clipboard.
     PasteImage,
-    /// Run a shell command typed after `!`.
-    Shell(String),
     /// Wipe the live region and draw it again (ctrl+l).
     Redraw,
     /// ctrl+z, or a SIGTSTP from anywhere.
@@ -196,6 +194,12 @@ fn in_background(call: &ToolCall) -> bool {
 pub fn is_command(text: &str) -> bool {
     let word = text.split_whitespace().next().unwrap_or("");
     word.strip_prefix('/').is_some_and(|w| !w.contains('/'))
+}
+
+/// The command of a `!cmd` message, which wizard runs rather than the model.
+pub fn shell_command(text: &str) -> Option<&str> {
+    let cmd = text.strip_prefix('!')?.trim();
+    (!cmd.is_empty()).then_some(cmd)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,8 +400,6 @@ pub struct App {
     pub branch: String,
     pub fatal: Option<String>,
     pub history_file: Option<PathBuf>,
-    /// Output of `!` commands, given to the model with the next prompt.
-    pub shell_context: Vec<String>,
     /// Something has been said this session: the empty-state hint is gone.
     pub spoken: bool,
     pub plan: bool,
@@ -464,9 +466,6 @@ pub struct App {
     pub status: bool,
     /// Rows drawn over the end of the conversation in full screen: a menu, or the keys.
     pub overlay: Vec<Line>,
-    /// `!` commands that are running, oldest first.
-    pub shells: Vec<crate::shell::Shell>,
-    shell_id: usize,
     /// Long pastes, which stand in the draft as markers.
     pub pastes: crate::paste::Pastes,
     /// When the terminal was last told the progress.
@@ -592,7 +591,6 @@ impl App {
             branch,
             fatal: None,
             history_file: None,
-            shell_context: Vec::new(),
             spoken: false,
             plan: false,
             switch_to: None,
@@ -629,8 +627,6 @@ impl App {
             wanted: Vec::new(),
             status: false,
             overlay: Vec::new(),
-            shells: Vec::new(),
-            shell_id: 0,
             pastes: Default::default(),
             progress_at: Instant::now(),
             fold: Vec::new(),
@@ -667,8 +663,6 @@ impl App {
                 .map(|c| format!("{} {}", transcript::label(c), transcript::target(c)))
                 .unwrap_or_default();
             (State::Working, doing)
-        } else if let Some(s) = self.shells.last() {
-            (State::Working, format!("run {}", s.cmd))
         } else if self.user_turns.is_empty() {
             (State::Idle, String::new())
         } else {
@@ -691,7 +685,6 @@ impl App {
         self.user_turns.clear();
         self.last_reply.clear();
         self.last_call = None;
-        self.shell_context.clear();
         (self.rewind, self.rewinding) = (None, None);
         self.skip_history = false;
         self.spoken = false;
@@ -790,7 +783,6 @@ impl App {
         // a question waiting on the person has nothing moving: the status row is hidden
         (self.turn.is_some() && self.pending.is_none())
             || self.payout.is_some()
-            || !self.shells.is_empty()
             || self.flash.is_some()
             || self.quit_armed.is_some()
     }
@@ -1141,10 +1133,6 @@ impl App {
         let id = call.id.clone();
         let known = self.calls.contains_key(&id);
         let finished = matches!(call.status, ToolStatus::Completed | ToolStatus::Failed);
-        if !self.shells.is_empty() {
-            // the user's own commands change files too
-            self.edits.disturbed();
-        }
         if !known {
             self.edits.start(&call, &self.cwd);
         }
@@ -1323,7 +1311,7 @@ impl App {
     /// row; anything else has a row of its own, where it ran.
     fn commit_call(&mut self, piece: crate::piece::CallPiece) {
         let id = piece.call.id.clone();
-        if piece.quiet.is_none() && transcript::is_routine(&piece.call, &self.cwd) {
+        if piece.quiet.is_none() && transcript::is_routine(&piece.call) {
             let mut call = piece.call;
             // the row only names it, and the log has its output
             call.output = None;
@@ -1354,10 +1342,7 @@ impl App {
                 continue;
             }
             // one that may fold has no row of its own to keep
-            let folds = self
-                .calls
-                .get(id)
-                .is_some_and(|c| transcript::may_be_routine(c, &self.cwd));
+            let folds = self.calls.get(id).is_some_and(transcript::may_be_routine);
             if !all && !folds {
                 break;
             }
@@ -1571,9 +1556,6 @@ impl App {
         if stop == StopReason::Cancelled {
             self.flash = None;
         }
-        if !self.shells.is_empty() {
-            self.set_progress(Progress::Busy);
-        }
         self.branch = git_branch(&self.cwd);
         self.after_turn();
     }
@@ -1710,6 +1692,7 @@ impl App {
     /// The draft, to be sent: its pastes whole. History keeps it as it looked.
     pub fn take_draft(&mut self) -> String {
         let draft = self.editor.submit();
+        self.editor.forget_kill();
         self.vim.reset_to_insert();
         self.pastes.expand(&draft)
     }
@@ -1726,13 +1709,6 @@ impl App {
             return;
         }
         self.remember(&text);
-        if let Some(rest) = text.strip_prefix('!') {
-            let cmd = rest.trim().to_string();
-            if !cmd.is_empty() {
-                self.effects.push(Effect::Shell(cmd));
-            }
-            return;
-        }
         if is_command(&text) && self.hold.is_some() {
             self.flash("the session is still loading");
             self.editor.set_text(&text);
@@ -1781,7 +1757,9 @@ impl App {
     pub fn start_prompt(&mut self, text: String) {
         self.land_payout();
         self.echo_user(&text);
-        let command = is_command(&text);
+        // `!cmd` runs in wizard, under its permission rules, and stays in the conversation
+        let shell = shell_command(&text);
+        let command = is_command(&text) || shell.is_some();
         if !command {
             self.user_turns.push(text.clone());
         }
@@ -1789,13 +1767,10 @@ impl App {
         let verb = feel::pick_verb(seed, &self.feel.recent_verbs);
         self.turn = Some(Turn::new(&text, command, &self.usage, seed, verb));
         self.set_progress(Progress::Busy);
-        let full = if self.shell_context.is_empty() || command {
-            text
-        } else {
-            let ctx = std::mem::take(&mut self.shell_context).join("\n\n");
-            format!("{ctx}\n\n{text}")
-        };
-        self.send(Request::Prompt(full));
+        self.send(match shell {
+            Some(cmd) => Request::Shell(cmd.to_string()),
+            None => Request::Prompt(text),
+        });
     }
 
     /// Commands rune answers itself. Returns false for one wizard should get.
@@ -1915,6 +1890,17 @@ impl App {
     /// pager.
     /// ctrl+o: the whole session. In Rex it opens in a split beside this pane, wrapped to the
     /// split's width; elsewhere in rune's own view, which stays live while it is open.
+    /// ctrl+f: the whole session, with a search started.
+    pub fn find(&mut self) {
+        if self.log.is_empty() {
+            self.flash("nothing to search yet");
+            return;
+        }
+        let mut view = crate::view::View::default();
+        view.typing = Some(String::new());
+        self.view = Some(view);
+    }
+
     pub fn pop_out(&mut self) {
         if self.log.is_empty() && self.pending.is_none() {
             self.flash("nothing to show yet");
@@ -2067,11 +2053,6 @@ impl App {
                 rows.extend(self.call_rows(c, cols));
             }
         }
-        for s in &self.shells {
-            let glyph = plain("◐");
-            rows.extend(transcript::command_rows(glyph, "shell", &s.cmd, cols));
-            rows.extend(transcript::tail_rows(&s.output, cols, usize::MAX));
-        }
         // what waits for an answer, whole: the prompt may have had to cut it
         if let Some(p) = self
             .pending
@@ -2090,10 +2071,9 @@ impl App {
         let turn = self.turn.as_ref();
         let running = turn.map_or(0, |t| t.running.len());
         let said = turn.map_or(0, |t| t.text.len() + t.thought.len());
-        let shells: usize = self.shells.iter().map(|s| 1 + s.output.len()).sum();
         (
             self.log.len() + usize::from(self.pending.is_some()) + self.sessions_before * SESSION,
-            self.calls.values().map(call_size).sum::<usize>() + shells + said,
+            self.calls.values().map(call_size).sum::<usize>() + said,
             self.calls.len() * 64 + running,
         )
     }
@@ -2189,112 +2169,6 @@ impl App {
         turn.quiet = true;
         self.turn = Some(turn);
         self.send(Request::Prompt(text.to_string()));
-    }
-
-    /// A `!` command starts. Its id is what its output comes with.
-    pub fn shell_started(&mut self, cmd: &str) -> usize {
-        self.land_payout();
-        self.echo_user(&format!("!{cmd}"));
-        self.shell_id += 1;
-        self.shells.push(crate::shell::Shell {
-            id: self.shell_id,
-            cmd: cmd.to_string(),
-            started: Instant::now(),
-            output: String::new(),
-            cut: 0,
-            group: None,
-            stopping: false,
-        });
-        if self.turn.is_none() {
-            self.set_progress(Progress::Busy);
-        }
-        self.shell_id
-    }
-
-    /// It ended. The model sees its output with the next message, the way it would have if it
-    /// had run it.
-    pub fn shell_done(&mut self, id: usize, code: Option<i32>) {
-        let Some(at) = self.shells.iter().position(|s| s.id == id) else {
-            return;
-        };
-        let s = self.shells.remove(at);
-        let mut output = crate::text::clean(&s.output);
-        if s.cut > 0 {
-            output.push_str(&format!("\n[{} more bytes, not kept]", s.cut));
-        }
-        let call = ToolCall {
-            id: format!("shell-{id}"),
-            name: "shell".into(),
-            kind: ToolKind::Execute,
-            title: s.cmd.clone(),
-            input: serde_json::json!({ "command": s.cmd }),
-            status: match code {
-                Some(0) => ToolStatus::Completed,
-                _ => ToolStatus::Failed,
-            },
-            output: Some(output.clone()),
-            ..Default::default()
-        };
-        if s.stopping {
-            self.quiet_calls.insert(call.id.clone(), "stopped");
-        }
-        self.flush_text(true);
-        self.gap(Block::Tool);
-        self.commits.push(Piece::Shell(
-            Box::new(crate::piece::CallPiece {
-                call: call.clone(),
-                elapsed: Some(s.started.elapsed()),
-                children: 0,
-                quiet: s.stopping.then_some("stopped"),
-            }),
-            code,
-        ));
-        self.log.push(LogEntry::Call(Box::new(call)));
-        let mut kept: String = output.chars().take(8000).collect();
-        if kept.len() < output.len() {
-            kept.push_str("\n[output cut]");
-        }
-        let ended = match (s.stopping, code) {
-            (true, _) => "stopped by the user".to_string(),
-            (_, Some(c)) => format!("exit {c}"),
-            (_, None) => "killed".to_string(),
-        };
-        self.shell_context
-            .push(format!("I ran `{}` ({ended}):\n```\n{kept}\n```", s.cmd));
-        if self.turn.is_none() && self.shells.is_empty() {
-            self.set_progress(Progress::Off);
-        }
-        if !s.stopping {
-            self.flash("output goes to the model with your next message");
-        }
-    }
-
-    /// Esc and ctrl+c stop what started last: a `!` command that did after the turn, or while
-    /// there is none. The command comes back to an empty composer. False when there is none.
-    pub fn stop_shell(&mut self) -> bool {
-        let turn = self
-            .turn
-            .as_ref()
-            .filter(|t| !t.stopping)
-            .map(|t| t.started);
-        let Some(s) = self
-            .shells
-            .iter_mut()
-            .rev()
-            .find(|s| !s.stopping && turn.is_none_or(|t| s.started > t))
-        else {
-            return false;
-        };
-        s.stopping = true;
-        if let Some(g) = s.group {
-            crate::shell::stop(g);
-        }
-        if self.editor.is_empty() {
-            let cmd = format!("!{}", s.cmd);
-            self.editor.set_text(&cmd);
-        }
-        self.flash("stopping the command");
-        true
     }
 
     /// Plan mode after the turn that is running, when shift+tab asked to change it. Wizard
