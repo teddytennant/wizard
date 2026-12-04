@@ -334,7 +334,7 @@ below keep it safe.
   list are repeated word for word in the note instead. If the provider refuses a
   prompt as too long anyway, the step is compacted and sent again rather than
   failing the cycle, and a resumed run starts from its last compaction
-  ([Token-aware compaction](usage.md#token-aware-compaction)). Well before that,
+  ([Token-aware compaction](usage.md#compaction)). Well before that,
   past `prune_after_tokens`, old tool results stop being re-sent whole; that pass
   costs no model call. The agent is also
   taught to compact deliberately (and to save durable facts with `memory` when the
