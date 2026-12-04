@@ -533,17 +533,14 @@ pub fn xai_search_credentials() -> bool {
 pub struct ShellConfig {
     /// How long an `execute` call that does not name its own `timeout_secs`
     /// waits in the foreground before the command becomes a background task
-    /// (default 30 seconds).
+    /// (default 120 seconds, Claude Code's own default).
     ///
-    /// This is short on purpose, and it is short *because* the command is no
-    /// longer killed when it runs out. The old budget was two minutes and its
-    /// end was a death sentence, so the number had to cover the longest
-    /// command anybody might reasonably run, which meant every wedged command
-    /// cost two minutes of a turn doing nothing, and every genuinely long one
-    /// cost two minutes and then died anyway. With the handover in place the
-    /// two questions come apart: this one is only "how long is it worth
-    /// blocking the turn for an answer", and half a minute is a generous
-    /// answer to that. The command itself runs on either way.
+    /// The command is not killed when it runs out, so this is only "how long
+    /// is it worth blocking the turn for an answer". Half a minute was too
+    /// short an answer: builds and test runs crossed it, and each one became
+    /// a handover plus a `task_output` wait, two model requests where one
+    /// would do, each re-reading the whole context. The command itself runs
+    /// on either way.
     pub timeout_secs: u64,
     /// The shell every command line runs through (`execute`, background
     /// tasks, hooks, MCP stdio servers). Unset means `sh` from `PATH`, or on

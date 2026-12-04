@@ -61,7 +61,7 @@ use crate::platform::shell;
 /// tool's own description cannot drift from it.
 ///
 /// Short because reaching it is a handover, not a kill: see [`OnTimeout`].
-pub const DEFAULT_FOREGROUND_SECS: u64 = 30;
+pub const DEFAULT_FOREGROUND_SECS: u64 = 120;
 
 /// Default budget for a command whose caller names none.
 ///
@@ -1110,8 +1110,8 @@ impl Tool for ExecuteTool {
     fn description(&self) -> &str {
         r#"Run a shell command in the project root and return its stdout, stderr and exit code.
 
-- The foreground wait is 30s by default (`timeout_secs`, up to 600). A command still running then is not killed: it becomes a background task, you get its id and a notification when it ends, and `task_output(id, wait=true)` waits for it. `run_in_background=true` starts it that way from the start.
-- A background task has no time limit and ends with the session. You get a note when it finishes, so do not poll it or `sleep`: do something else, or block on it with `task_output(id, wait=true)`. Only a server, VM or anything else that must outlive the session goes under `nohup <cmd> > log 2>&1 &`.
+- The foreground wait is 120s by default (`timeout_secs`, up to 600). For a build or test whose result you need next, run it in the foreground with a `timeout_secs` that covers it; that is one call, where a background task and a wait are two. A command still running at the budget is not killed: it becomes a background task, you get its id, and `task_output(id, wait=true)` blocks until it ends.
+- `run_in_background=true` is for work you can overlap with other calls, or that must keep running (a server, a watcher). A background task ends with the session and you get a note when it finishes, so do not poll it, `sleep`, or inspect it with `ps`. Only something that must outlive the session goes under `nohup <cmd> > log 2>&1 &`.
 - Pipelines run under `pipefail`: `apt-get install ... | tail` fails when apt fails. A probe you expect to come up empty needs `|| true`.
 - stdin is not yours: a prompt is answered by the user in an interactive session and reads EOF everywhere else. Use non-interactive flags (`-y`, `--yes`).
 - A non-zero exit is information: read stderr and adapt.
@@ -1123,7 +1123,7 @@ impl Tool for ExecuteTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command line (run via sh -c, pipefail on)" },
-                "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 30, max 600). Past it the command moves to a background task instead of being killed; raise it when you would rather wait inline. Ignored for background tasks" },
+                "timeout_secs": { "type": "integer", "description": "Foreground budget in seconds (default 120, max 600). Past it the command moves to a background task instead of being killed; raise it to wait inline for a long build or test. Ignored for background tasks" },
                 "run_in_background": { "type": "boolean", "description": "Detach as a background task and return immediately (default false)" }
             },
             "required": ["command"]
@@ -1186,9 +1186,8 @@ impl Tool for ExecuteTool {
                     .await;
             }
             return Ok(ToolOutput::ok(format!(
-                "Background task #{id} started: {}\nYou will be notified when it finishes; \
-                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it.",
-                args.command,
+                "Background task #{id} started. You will be notified when it finishes; \
+                 task_output({id}, wait=true) blocks until it does, task_kill({id}) stops it."
             )));
         }
 
@@ -1358,11 +1357,9 @@ mod tests {
         assert!(!out.is_error);
         assert!(out.content.len() > 4_000, "{}", out.content.len());
         assert!(out.content.len() <= EXECUTE_CAP, "{}", out.content.len());
-        assert!(
-            out.content.ends_with("1200 matched line"),
-            "{}",
-            out.content
-        );
+        // Another test may have a spill sink installed, which puts the notice
+        // after the tail; either way the tail is kept.
+        assert!(out.content.contains("1200 matched line"), "{}", out.content);
     }
 
     /// The bug this fixes, in the shape it was found in: an `apt-get install`
@@ -1731,8 +1728,7 @@ mod tests {
             .unwrap();
         assert!(!out.is_error);
         assert!(
-            out.content
-                .contains("Background task #1 started: echo bg-marker"),
+            out.content.contains("Background task #1 started."),
             "{}",
             out.content
         );

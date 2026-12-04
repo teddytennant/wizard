@@ -804,11 +804,18 @@ pub enum FinishedNotification {
 
 /// History/system note announcing a finished background task.
 fn task_note(task: &crate::tools::tasks::FinishedTask) -> String {
+    // The command's first line names it; the whole script went out with the
+    // call that started it.
+    let line = task.command.lines().next().unwrap_or_default();
+    let name = match line.char_indices().nth(80) {
+        Some((cut, _)) => format!("{}...", &line[..cut]),
+        None if task.command.contains('\n') => format!("{line} ..."),
+        None => line.to_string(),
+    };
     let mut note = format!(
-        "[background task #{} finished ({})] {}",
+        "[background task #{} finished ({})] {name}",
         task.id,
         task.status.describe(),
-        task.command
     );
     let tail = task.tail.trim();
     if !tail.is_empty() {

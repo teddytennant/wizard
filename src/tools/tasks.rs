@@ -547,6 +547,16 @@ impl TaskRegistry {
         }
     }
 
+    /// Count a finished task as reported: the model read its end through
+    /// `task_output`, so no finish note follows.
+    pub fn mark_reported(&self, id: u32) {
+        if let Some(entry) = self.lock().get_mut(&id)
+            && entry.status.is_finished()
+        {
+            entry.reported = true;
+        }
+    }
+
     /// Finished tasks not yet reported, each returned exactly once, ordered
     /// by id. The tail carries the last [`NOTIFY_TAIL_BYTES`] of output.
     pub fn drain_completed(&self) -> Vec<FinishedTask> {
@@ -718,12 +728,13 @@ impl Tool for TaskOutputTool {
                 args.id
             )));
         };
-        let mut content = format!(
-            "Background task #{} [{}]: {}",
-            task.id,
-            task.status.describe(),
-            task.command
-        );
+        // The model wrote the command and has it above; only the id and the
+        // state are news. Seeing a finished task here is seeing its end, so
+        // the finish note that would repeat this tail is dropped.
+        if task.status.is_finished() {
+            ctx.tasks.mark_reported(task.id);
+        }
+        let mut content = format!("Background task #{} [{}]", task.id, task.status.describe());
         if output.trim().is_empty() {
             content.push_str("\n(no output)");
         } else {
@@ -986,6 +997,15 @@ mod tests {
             .unwrap();
         assert!(out.content.contains("[exit 0]"), "{}", out.content);
         assert!(out.content.contains("landed"), "{}", out.content);
+        assert!(
+            !out.content.contains("sleep 1"),
+            "the command is not echoed back: {}",
+            out.content
+        );
+        assert!(
+            registry.drain_completed().is_empty(),
+            "a finish the model waited for is not announced again"
+        );
     }
 
     /// A build past half an hour is the run's to wait for, not a timer's to

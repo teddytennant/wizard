@@ -176,12 +176,12 @@ pub fn terse_core_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::function(
             "execute",
-            "Run a shell command in the project root (sh -c, pipefail). Returns stdout, stderr and exit code. A command still running after 30s becomes a background task; read it with task_output. run_in_background:true starts it as one.",
+            "Run a shell command in the project root (sh -c, pipefail). Returns stdout, stderr and exit code. A command still running after 120s becomes a background task; read it with task_output. run_in_background:true starts it as one.",
             json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string" },
-                    "timeout_secs": { "type": "integer", "description": "only to wait longer than 30, max 600" }
+                    "timeout_secs": { "type": "integer", "description": "only to wait longer than 120, max 600" }
                 },
                 "required": ["command"]
             }),

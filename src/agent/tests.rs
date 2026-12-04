@@ -2902,7 +2902,7 @@ async fn background_task_finish_is_injected_into_the_next_step() {
         .expect("turn ok");
     let feedback = tool_feedback_of(&provider, 1);
     assert!(
-        feedback.contains("Background task #1 started: echo task-payload"),
+        feedback.contains("Background task #1 started."),
         "spawn returns immediately with the id: {feedback}"
     );
 
