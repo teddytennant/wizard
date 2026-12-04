@@ -938,6 +938,7 @@ impl App {
                 }
             }
             Event::Usage(u) => self.on_usage(u),
+            Event::UserMessage(text) => self.send_or_queue(text),
             Event::TurnEnd(stop) => self.end_turn(stop),
             Event::Notice { level, text } => self.on_notice(level, text),
             // drawn above the composer, not in the transcript
@@ -1731,11 +1732,16 @@ impl App {
         if is_command(&text) && self.local_command(&text) {
             return;
         }
+        self.send_or_queue(text);
+    }
+
+    /// A message that is not a command: sent now, or queued behind the running turn.
+    fn send_or_queue(&mut self, text: String) {
         if self.turn.is_some() || self.pending.is_some() || self.hold.is_some() {
             self.queue.push(text);
-            return;
+        } else {
+            self.start_prompt(text);
         }
-        self.start_prompt(text);
     }
 
     pub fn steer(&mut self, text: String) {

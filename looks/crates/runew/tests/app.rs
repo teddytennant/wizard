@@ -938,6 +938,21 @@ fn a_dialog_title_of_several_lines_wraps_at_any_width() {
     }
 }
 
+#[test]
+fn an_extensions_message_starts_a_turn_or_waits_for_the_running_one() {
+    let (mut app, mut rx) = app();
+    app.on_event(Event::UserMessage("check the logs".into()));
+    assert!(
+        matches!(&sent(&mut rx)[..], [Request::Prompt(t)] if t == "check the logs"),
+        "idle: it is sent"
+    );
+    assert!(scrollback(&mut app).contains("check the logs"), "and shown");
+    app.on_event(Event::UserMessage("then the tests".into()));
+    assert!(sent(&mut rx).is_empty(), "a turn runs: it waits");
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(matches!(&sent(&mut rx)[..], [Request::Prompt(t)] if t == "then the tests"));
+}
+
 fn stuck_turn(app: &mut App) {
     typed(app, "run it");
     key(app, KeyCode::Enter);

@@ -633,12 +633,18 @@ impl AcpSession {
 
     /// [`Self::start`] with `meta` as `initialize`'s `_meta`.
     fn start_with(tag: &str, meta: serde_json::Value) -> Self {
+        Self::start_in(tag, meta, |_| ())
+    }
+
+    /// [`Self::start_with`], with `setup` run on the home directory before wizard starts.
+    fn start_in(tag: &str, meta: serde_json::Value, setup: impl FnOnce(&Path)) -> Self {
         let home = TempDir(
             std::env::temp_dir().join(format!("wizard-acp-itest-{tag}-{}", std::process::id())),
         );
         std::fs::create_dir_all(&home.0).expect("create temp dir");
         let (port, chats) = spawn_recording_ollama();
         write_config(&home.0, port);
+        setup(&home.0);
         let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
             .arg("acp")
             .env("HOME", &home.0)
@@ -1269,4 +1275,47 @@ fn acp_a_shell_prompt_runs_the_command_through_wizard() {
     let turns = acp.model_turns();
     let sent = turns.last().expect("a model turn");
     assert!(sent.contains("bang-42"), "{sent}");
+}
+
+/// A pi extension's `sendUserMessage` reaches a client that opted in as `_wizard/message`, and
+/// one that did not never hears of it.
+#[test]
+fn acp_an_extensions_message_is_sent_to_the_client() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let extension = "export default (pi) => {\n\
+        let sent = false;\n\
+        pi.on('agent_end', () => { if (!sent) { sent = true; pi.sendUserMessage('check the logs'); } });\n\
+        };\n";
+    for (opted, tag) in [(true, "message-yes"), (false, "message-no")] {
+        let meta = serde_json::json!({"wizard": {"questions": opted}});
+        let mut acp = AcpSession::start_in(tag, meta, |home| {
+            let dir = home.join(".wizard/extensions");
+            std::fs::create_dir_all(&dir).expect("create extensions dir");
+            std::fs::write(dir.join("say.ts"), extension).expect("write the extension");
+        });
+        let params = serde_json::json!({
+            "sessionId": acp.session_id,
+            "prompt": [{"type": "text", "text": "hello"}],
+        });
+        let (reply, mut frames) = acp.call("session/prompt", params);
+        assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+        // the hook runs as the turn ends: a frame may come after the answer
+        while let Ok(line) = acp.lines.recv_timeout(Duration::from_secs(2)) {
+            frames.push(serde_json::from_str(&line).expect("JSON"));
+        }
+        let said: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["method"] == "_wizard/message")
+            .map(|frame| &frame["params"])
+            .collect();
+        if opted {
+            assert_eq!(said.len(), 1, "{frames:?}");
+            assert_eq!(said[0]["text"], "check the logs");
+            assert_eq!(said[0]["sessionId"], acp.session_id.as_str());
+        } else {
+            assert!(said.is_empty(), "{frames:?}");
+        }
+    }
 }

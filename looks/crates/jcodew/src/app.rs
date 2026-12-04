@@ -411,6 +411,8 @@ impl App {
                 }
                 self.turn.open = true;
             }
+            // only rune sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(u) => {
                 if let Some(idx) = self.awaiting_usage.take() {
                     let before = &self.turn.usage_before;

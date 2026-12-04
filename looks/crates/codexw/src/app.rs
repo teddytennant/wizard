@@ -445,6 +445,8 @@ impl<W: Write> App<W> {
             Event::TurnStart => {
                 self.set_running(true);
             }
+            // only rune sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(u) => {
                 self.usage = u.clone();
                 // Only shown when the status line is off; wizard may not report either number.

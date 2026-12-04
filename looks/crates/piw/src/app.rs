@@ -1010,6 +1010,8 @@ impl App {
                 self.transcript.apply(&ev);
                 self.sync_items();
             }
+            // only rune sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(_) => {
                 self.transcript.apply(&ev);
                 self.context_unknown = false;

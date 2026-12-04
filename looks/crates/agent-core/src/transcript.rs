@@ -177,6 +177,7 @@ impl Transcript {
                     .push(Part::Text(crate::subagents::steer_note(text, *read)));
                 self.messages.push(m);
             }
+            Event::UserMessage(_) => {}
             Event::Usage(u) => self.usage = u.clone(),
             Event::TurnEnd(reason) => {
                 self.busy = false;

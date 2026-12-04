@@ -581,6 +581,9 @@ struct SessionEntry {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
+/// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
+/// the user typed, queued behind a running turn as in the terminal.
+const MESSAGE_METHOD: &str = "_wizard/message";
 
 /// Send a session's subagent rows; see [`subagents`].
 fn send_rows(connection: &ConnectionTo<Client>, session: &SessionId, rows: Value) {
@@ -1547,7 +1550,8 @@ fn interview_answers(
 }
 
 /// pi extensions' `ctx.ui` dialogs, put to the session whose prompt came last
-/// the way the `interview` tool's questions are, and their notes, said in it.
+/// the way the `interview` tool's questions are, and their notes, said in it. Their
+/// `sendUserMessage` goes to the client as [`MESSAGE_METHOD`].
 fn listen_to_extensions(state: Arc<State>) {
     use crate::ext::pi::ext::ToUser;
     let (inbox, mut items) = mpsc::unbounded_channel();
@@ -1591,8 +1595,13 @@ fn listen_to_extensions(state: Arc<State>) {
                         ))),
                     ));
                 }
-                ToUser::Message(_) => {
-                    tracing::warn!("acp: an extension's message for the next turn was dropped");
+                ToUser::Message(text) => {
+                    let params = serde_json::json!({ "sessionId": session, "text": text });
+                    let sent = UntypedMessage::new(MESSAGE_METHOD, params)
+                        .and_then(|message| connection.send_notification(message));
+                    if let Err(err) = sent {
+                        tracing::warn!("acp: an extension's message was not sent: {err}");
+                    }
                 }
             }
         }

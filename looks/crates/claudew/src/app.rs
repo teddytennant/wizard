@@ -1105,6 +1105,8 @@ impl App {
             }
             // the tasks sit in a panel above the prompt, not in the transcript
             Event::Todos(t) => self.todos = t,
+            // only rune sends a pi extension's message on
+            Event::UserMessage(_) => {}
             Event::Usage(u) => self.usage = u,
             // the side question's turn: it never ends the user's turn, and nothing was sent
             // behind it, so a held prompt or a mode change goes next

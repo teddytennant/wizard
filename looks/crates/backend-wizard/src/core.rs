@@ -771,6 +771,13 @@ impl Core {
                 self.subagents = wire::subagents(&params);
                 self.emit(Event::Subagents(self.subagents.clone()));
             }
+            // a pi extension called `sendUserMessage`
+            "_wizard/message" if self.session.as_deref() == Some(str_of(&params, "sessionId")) => {
+                let text = str_of(&params, "text");
+                if !text.trim().is_empty() {
+                    self.emit(Event::UserMessage(text.to_string()));
+                }
+            }
             "_wizard/auth_url" => {
                 let url = str_of(&params, "url");
                 self.notice(NoticeLevel::Warn, format!("Sign in to continue: {url}"));

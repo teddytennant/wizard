@@ -90,8 +90,10 @@ What works:
 - `pi.appendEntry` keeps data with the Wizard session, and
   `ctx.sessionManager.getEntries()` (or `getBranch()`) reads it back, so state
   survives a restart and `/resume`. Only custom entries are there, not messages.
-- `pi.sendUserMessage` queues the text as your next message in the TUI (elsewhere
-  it is dropped with a warning in the log), and `ctx.isIdle()` is always true.
+- `pi.sendUserMessage` queues the text as your next message in the TUI and in rune
+  (elsewhere it is dropped with a warning in the log), and `ctx.isIdle()` is always
+  true. It starts a turn when none runs and waits behind the running one, whatever
+  `deliverAs` says.
 - `pi.exec`, `pi.events`, and `ctx.cwd`. `setStatus`, `setWidget` and `setTitle` do
   nothing, and message and tool renderers are ignored.
 

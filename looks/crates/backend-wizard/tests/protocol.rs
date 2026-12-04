@@ -984,3 +984,20 @@ fn interview_questions_are_answered_with_the_answers() {
     assert_eq!(r["result"]["outcome"]["optionId"], "answer");
     assert_eq!(r["result"]["_meta"]["answers"], json!(["postgres"]));
 }
+
+#[test]
+fn an_extensions_message_reaches_the_frontend_as_a_message() {
+    let mut run = ready();
+    let message = |session: &str, text: &str| json!({"jsonrpc":"2.0","method":"_wizard/message","params":{"sessionId":session,"text":text}});
+    run.line(&message("s1", "run the tests again"));
+    run.line(&message("other", "not this session's"));
+    let said: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::UserMessage(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["run the tests again"]);
+}

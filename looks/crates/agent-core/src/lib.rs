@@ -362,6 +362,9 @@ pub enum Event {
         read: bool,
     },
     Usage(Usage),
+    /// A message for the agent that did not come from the composer: a pi extension's
+    /// `sendUserMessage`. A look sends it as it would a typed one, behind a running turn.
+    UserMessage(String),
     TurnEnd(StopReason),
     /// Out-of-band text: slash-command output, retries, warnings.
     Notice {

@@ -212,6 +212,11 @@ With `"_meta": {"wizard": {"questions": true}}` in `initialize`, the
 `"_meta": {"answers": [...]}`, one string per question, or `skip`. Any other
 client has them declined, so the model goes on without them.
 
+The same opt-in sends a pi extension's `sendUserMessage` as a `_wizard/message`
+notification, `{"sessionId": "…", "text": "…"}`. The client takes it as a message the
+user typed: it starts a turn, or waits behind the running one. A client that did
+not opt in never gets it.
+
 A prompt with `"_meta": {"wizard": {"shell": true}}` is a command the user
 typed after `!`: Wizard runs it as the user's own `execute` call, under the
 same permission rules and hooks as the model's, sends it as a tool call, and
