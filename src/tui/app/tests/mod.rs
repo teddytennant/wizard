@@ -5527,3 +5527,13 @@ fn the_dashboard_selection_follows_its_session_when_the_list_reorders() {
     ]);
     assert_eq!(app.sessions[app.dashboard_selected].id, "b");
 }
+
+#[test]
+fn an_interrupted_turn_takes_its_plan_review_with_it() {
+    let mut app = app();
+    let _rx = open_review(&mut app, "# the plan");
+    app.handle_agent_event(AgentEvent::Done {
+        reason: DoneReason::Stopped,
+    });
+    assert!(app.plan_review.is_none(), "the review outlived its turn");
+}

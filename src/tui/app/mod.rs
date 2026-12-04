@@ -1816,6 +1816,14 @@ impl App {
         }
     }
 
+    /// A question the turn asked is moot once the turn is over (an interrupt
+    /// resolves its gate as cancelled), and a modal left open would eat keys.
+    fn drop_modals(&mut self) {
+        self.permission_prompts.clear();
+        self.plan_review = None;
+        self.interview = None;
+    }
+
     /// Put the UI back to an idle, usable state after a turn ended without
     /// ever saying so.
     ///
@@ -1841,7 +1849,7 @@ impl App {
         self.transcript.commit();
         self.fail_running_panes(why);
         self.close_stale_console();
-        self.permission_prompts.clear();
+        self.drop_modals();
         self.status.busy = false;
         self.status.step = 0;
         self.turn_started = None;
@@ -4816,7 +4824,7 @@ impl App {
                 // at a dead child is a composer whose Enter key does nothing,
                 // which is the bug, not the fix.
                 self.close_stale_console();
-                self.permission_prompts.clear();
+                self.drop_modals();
                 match reason {
                     DoneReason::Completed => {}
                     DoneReason::MaxSteps => self.notice(format!(
