@@ -506,29 +506,66 @@ impl Tool for EditFileTool {
         ToolAccess::Edit
     }
 
+    async fn would_fail(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> Option<Result<ToolOutput, ToolError>> {
+        self.plan(args.clone(), ctx).await.err()
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let args: EditFileArgs = parse_args(self.name(), args)?;
-        if args.old_string.is_empty() {
-            return Err(ToolError::InvalidArgs {
+        let edit = match self.plan(args, ctx).await {
+            Ok(edit) => edit,
+            Err(answer) => return answer,
+        };
+        if let Err(err) = tokio::fs::write(&edit.path, &edit.updated).await {
+            return Ok(ToolOutput::error(format!(
+                "failed to write {}: {err}",
+                edit.path.display()
+            )));
+        }
+        Ok(ToolOutput::ok(edit.message))
+    }
+}
+
+/// An edit worked out against the file and not yet written.
+struct PlannedEdit {
+    path: PathBuf,
+    updated: String,
+    message: String,
+}
+
+impl EditFileTool {
+    /// Everything short of the write. `Err` is the answer for an edit that
+    /// cannot apply.
+    async fn plan(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+    ) -> Result<PlannedEdit, Result<ToolOutput, ToolError>> {
+        let invalid = |message: &str| {
+            Err(Err(ToolError::InvalidArgs {
                 tool: self.name().to_string(),
-                message: "old_string must not be empty".to_string(),
-            });
+                message: message.to_string(),
+            }))
+        };
+        let args: EditFileArgs = parse_args(self.name(), args).map_err(Err)?;
+        if args.old_string.is_empty() {
+            return invalid("old_string must not be empty");
         }
         if args.old_string == args.new_string {
-            return Err(ToolError::InvalidArgs {
-                tool: self.name().to_string(),
-                message: "old_string and new_string are identical".to_string(),
-            });
+            return invalid("old_string and new_string are identical");
         }
 
         let path = resolve_path(ctx, &args.path);
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(content) => content,
             Err(err) => {
-                return Ok(ToolOutput::error(format!(
+                return Err(Ok(ToolOutput::error(format!(
                     "failed to read {}: {err}",
                     path.display()
-                )));
+                ))));
             }
         };
 
@@ -536,17 +573,17 @@ impl Tool for EditFileTool {
         if count == 0 {
             let lines: Vec<&str> = content.lines().collect();
             let old: Vec<&str> = args.old_string.lines().collect();
-            return Ok(ToolOutput::error(format!(
+            return Err(Ok(ToolOutput::error(format!(
                 "old_string not found in {}. {}",
                 path.display(),
                 super::patch::closest(&lines, &old, 0)
-            )));
+            ))));
         }
         if count > 1 && !args.replace_all {
-            return Ok(ToolOutput::error(format!(
+            return Err(Ok(ToolOutput::error(format!(
                 "old_string matches {count} times in {}; provide more surrounding context to make it unique, or set replace_all",
                 path.display()
-            )));
+            ))));
         }
 
         // Line of the first match, for the confirmation message.
@@ -560,14 +597,6 @@ impl Tool for EditFileTool {
         } else {
             content.replacen(&args.old_string, &args.new_string, 1)
         };
-
-        if let Err(err) = tokio::fs::write(&path, &updated).await {
-            return Ok(ToolOutput::error(format!(
-                "failed to write {}: {err}",
-                path.display()
-            )));
-        }
-
         let message = if count == 1 {
             format!(
                 "Edited {}: replaced 1 occurrence (line {first_line})",
@@ -579,7 +608,11 @@ impl Tool for EditFileTool {
                 path.display()
             )
         };
-        Ok(ToolOutput::ok(message))
+        Ok(PlannedEdit {
+            path,
+            updated,
+            message,
+        })
     }
 }
 
@@ -983,6 +1016,33 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(tmp.0.join("a/b/c.txt")).unwrap(),
             "hi"
+        );
+    }
+
+    /// The answer for an edit that cannot apply is known without running it,
+    /// which is what lets the call skip the approval prompt.
+    #[tokio::test]
+    async fn an_edit_that_cannot_apply_says_so_before_it_runs() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("f.txt"), "foo bar").unwrap();
+        let ctx = tmp.ctx();
+        let would = |old: &'static str| {
+            let args = json!({ "path": "f.txt", "old_string": old, "new_string": "x" });
+            let ctx = ctx.clone();
+            async move { EditFileTool.would_fail(&args, &ctx).await }
+        };
+        let missing = would("absent").await.expect("a failure").unwrap();
+        assert!(missing.is_error);
+        assert!(missing.content.contains("old_string not found"));
+        assert!(matches!(
+            would("").await,
+            Some(Err(ToolError::InvalidArgs { .. }))
+        ));
+        assert!(would("foo").await.is_none(), "this one applies");
+        assert_eq!(
+            std::fs::read_to_string(tmp.0.join("f.txt")).unwrap(),
+            "foo bar",
+            "asking changed the file"
         );
     }
 

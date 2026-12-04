@@ -700,6 +700,17 @@ pub trait Tool: Send + Sync {
         ToolSpec::function(self.name(), self.description(), self.parameters())
     }
 
+    /// What [`Self::execute`] would answer, when the tool can tell without
+    /// changing anything that the call cannot work. The call is then answered
+    /// with this and never run, so nobody is asked to approve it.
+    async fn would_fail(
+        &self,
+        _args: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> Option<Result<ToolOutput, ToolError>> {
+        None
+    }
+
     /// Run the tool with `args` (a JSON object) in `ctx`.
     async fn execute(
         &self,
