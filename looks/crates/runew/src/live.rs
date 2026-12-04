@@ -99,7 +99,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         over.extend(status_panel(app));
     }
     if let Some(m) = &app.menu {
-        over.extend(menu_rows(m, cols));
+        over.extend(menu_rows(m, cols, feel::spinner(ms, reduced)));
     }
     if !over.is_empty() {
         over.insert(0, Line::blank());
@@ -706,8 +706,46 @@ fn composer_rows(app: &mut App) -> (Vec<Line>, (usize, usize), usize) {
     (rows, (crow - start, ccol + 2), start)
 }
 
-fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
+fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
     let mut rows = Vec::new();
+    if m.kind == Kind::Field {
+        // what is asked for, the answer as it is typed (a key as dots), and the two keys
+        let typed = match m.masked {
+            true => "•".repeat(m.query.chars().count()),
+            false => m.query.clone(),
+        };
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(m.note.clone(), style::dim()),
+        ]));
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(typed, style::bold()),
+            span("▏", Style::default()),
+        ]));
+        // the key is the last thing asked for
+        let keys = match m.masked {
+            true => "enter checks it · esc cancels",
+            false => "enter goes on · esc cancels",
+        };
+        rows.push(Line::new(vec![plain("  "), span(keys, style::dim())]));
+        return rows;
+    }
+    if m.loading && !m.note.is_empty() {
+        // a check that is with wizard
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(spinner, Style::default()),
+            span(format!(" {}", m.note), style::dim()),
+        ]));
+        return rows;
+    }
+    if !m.note.is_empty() {
+        rows.push(Line::new(vec![
+            plain("  "),
+            span(m.note.clone(), style::bold()),
+        ]));
+    }
     // lists with a filter of their own show it, so what is typed is never invisible
     if matches!(
         m.kind,
@@ -715,6 +753,7 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
             | Kind::Sessions
             | Kind::Rewind
             | Kind::Providers
+            | Kind::AddProvider
             | Kind::Efforts
             | Kind::Modes
     ) && !m.query.is_empty()
@@ -731,7 +770,7 @@ fn menu_rows(m: &menu::List, cols: usize) -> Vec<Line> {
             plain("  "),
             span(
                 match m.kind {
-                    Kind::Providers => "loading providers…",
+                    Kind::Providers | Kind::AddProvider => "loading providers…",
                     Kind::Files => "searching…",
                     _ => "loading sessions…",
                 },

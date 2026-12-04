@@ -172,17 +172,6 @@ pub enum SlashCommand {
     Ultra(UltraAction),
     /// `/provider ...`, add, remove, or switch LLM providers.
     Provider(ProviderAction),
-    /// Finalize an interactive provider setup: add the provider (storing the
-    /// API key in `~/.wizard/credentials.toml` when present) and switch to it.
-    /// Emitted internally by the inline prompt flow, never parsed from text,
-    /// hence the primitive fields (so `SlashCommand` can stay `Eq`).
-    ProviderSetup {
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    },
     /// `/server ...`, status / start / stop the local llama-server.
     Server(ServerAction),
     /// `/login <provider> [force]`: OAuth sign-in for providers that support it
@@ -276,7 +265,13 @@ pub enum ProviderAction {
     List,
     /// `/provider use <name>`, switch the active provider.
     Use(String),
-    /// `/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]`.
+    /// `/provider add <what> [key] [model]`: a name from the key list,
+    /// `ollama`, `claude-code`, `cursor`, or a base URL, resolved by
+    /// [`crate::config::providers::plan_add`]. Bare `/provider add` has an
+    /// empty `what`.
+    Connect { what: String, args: Vec<String> },
+    /// `/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]`, every
+    /// field spelled out.
     Add {
         name: String,
         kind: ProviderKind,
@@ -353,21 +348,13 @@ fn parse_provider(args: &[&str]) -> Result<SlashCommand, String> {
             Some(name) => ProviderAction::Use((*name).to_string()),
             None => return Err("usage: /provider use <name>".to_string()),
         },
+        // Up to three words after `add` is the short form; five or more
+        // is the long one, which no short form can be.
+        Some("add") if args.len() < 5 => ProviderAction::Connect {
+            what: args.get(1).copied().unwrap_or_default().to_string(),
+            args: args.iter().skip(2).map(|arg| arg.to_string()).collect(),
+        },
         Some("add") => {
-            if args.len() < 5 {
-                // The kinds are listed from what is installed, not from a
-                // literal. The literal that used to be here had drifted:
-                // `chatgptoauth` was a valid kind the config file loaded and
-                // this line never mentioned.
-                let kinds = crate::llm::registry::kinds()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("|");
-                return Err(format!(
-                    "usage: /provider add <name> <{kinds}> <base_url> <model> [API_KEY_ENV]"
-                ));
-            }
             // Validated against what is registered rather than against a
             // second copy of the same list.
             let kind = ProviderKind::new(args[2]);
@@ -814,7 +801,7 @@ impl SlashCommand {
                 Err("`/evolve` is a heavyweight self-edit; leave it to the user".into())
             }
             Publish { .. } => Err("`/publish` forks the tool; leave it to the user".into()),
-            Provider(_) | ProviderSetup { .. } => {
+            Provider(_) => {
                 Err("provider setup is the user's call; use `/model` to switch models".into())
             }
             Server(_) => {
@@ -861,7 +848,7 @@ impl SlashCommand {
     /// The table row this command belongs to, by name. Aliases fold into the
     /// command they are aliases *of* (`/genie` into `/mode`, `/q` into
     /// `/quit`), and the two variants the pickers emit rather than the parser
-    /// (`ProviderSetup`, `ImportClaude`) fold into the command that opened the
+    /// (`ImportClaude`) fold into the command that opened the
     /// picker. So every parsed built-in has exactly one row, and
     /// [`dispatch`](surface::dispatch) can ask the table who runs it. A
     /// [`SlashCommand::Plugin`] names itself instead, which is why this returns
@@ -901,7 +888,7 @@ impl SlashCommand {
             Publish { .. } => "publish",
             Fusion(_) => "fusion",
             Ultra(_) => "ultra",
-            Provider(_) | ProviderSetup { .. } => "provider",
+            Provider(_) => "provider",
             Server(_) => "server",
             Login { .. } => "login",
             Settings | ImportClaude(_) => "settings",
@@ -1228,7 +1215,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "provider",
         args: "",
-        description: "add or switch LLM providers (interactive)",
+        description: "add, switch or remove providers",
         takes_args: false,
         tui: Execution::Ui,
         gui: Execution::Ui,
@@ -2586,13 +2573,6 @@ mod tests {
             SlashCommand::Fusion(FusionAction::Toggle),
             SlashCommand::Ultra(UltraAction::Toggle),
             SlashCommand::Provider(ProviderAction::Menu),
-            SlashCommand::ProviderSetup {
-                name: "x".into(),
-                kind: ProviderKind::OLLAMA,
-                base_url: "u".into(),
-                model: "m".into(),
-                api_key: None,
-            },
             SlashCommand::Server(ServerAction::Status),
             SlashCommand::Login {
                 provider: "xai".into(),
@@ -2759,11 +2739,22 @@ mod tests {
                 api_key_env: Some("OPENROUTER_KEY".to_string()),
             }))
         );
-        assert!(
-            matches!(parse("/provider add local ollama"), Err(message) if message.contains("usage"))
+        assert_eq!(
+            parse("/provider add openai sk-test"),
+            Ok(SlashCommand::Provider(ProviderAction::Connect {
+                what: "openai".to_string(),
+                args: vec!["sk-test".to_string()],
+            }))
+        );
+        assert_eq!(
+            parse("/provider add"),
+            Ok(SlashCommand::Provider(ProviderAction::Connect {
+                what: String::new(),
+                args: Vec::new(),
+            }))
         );
         assert!(
-            matches!(parse("/provider add x bogus url model"), Err(message) if message.contains("unknown provider kind"))
+            matches!(parse("/provider add x bogus url model env"), Err(message) if message.contains("unknown provider kind"))
         );
         assert!(matches!(parse("/provider use"), Err(message) if message.contains("usage")));
         assert!(

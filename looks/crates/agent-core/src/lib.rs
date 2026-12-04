@@ -4,11 +4,13 @@
 //! [`Request`] going in and [`Event`] coming out. `backend-wizard` maps
 //! `wizard acp` onto this. Frontends never see protocol JSON.
 
+pub mod ask;
 pub mod commands;
 pub mod export;
 pub mod flags;
 pub mod mock;
 pub mod procs;
+pub mod providers;
 pub mod quiet;
 pub mod status;
 pub mod subagents;

@@ -22,6 +22,7 @@ use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface, dispatch,
 };
 use crate::commands::{PluginsAction, ProviderAction, ServerAction, SlashCommand};
+use crate::config::providers::{self, Check};
 use crate::config::{
     Config, Mode, ProviderConfig, ProviderKind, ReasoningEffort, StepBudget, UltraConfig,
 };
@@ -40,7 +41,7 @@ use super::session::{
 };
 use crate::agent::{subagent, ultra};
 
-use super::{App, Picker, PickerItem, PickerKind};
+use super::{App, Picker, PickerItem, PickerKind, SetupSection};
 
 /// Run `git <args>` in `root` and return stdout.
 async fn git_output(root: &Path, args: &[&str]) -> Result<String> {
@@ -340,9 +341,9 @@ impl CommandContext<'_> {
     }
 
     /// Open the interactive model picker. It paints at once on the current
-    /// model and the rest of the provider's list follows when it answers, so a
-    /// slow or hanging `/models` never freezes the screen; Esc drops the
-    /// request.
+    /// model; the rest of the provider's list follows when it answers, then
+    /// each other ready provider's as `name/model` rows, so a slow or hanging
+    /// `/models` never freezes the screen. Esc drops the requests.
     async fn open_model_picker(&mut self) {
         if self.agent_unavailable("switch models") {
             return;
@@ -353,7 +354,25 @@ impl CommandContext<'_> {
         let client = Arc::clone(self.client);
         let tx = self.events.sender();
         let listed = current.clone();
+        let active = self.app.config.active().name;
+        let others: Vec<ProviderConfig> = self
+            .app
+            .config
+            .providers
+            .iter()
+            .filter(|p| p.name != active && providers::state(p) == providers::State::Ready)
+            .cloned()
+            .collect();
         let task = tokio::spawn(async move {
+            // The others are asked meanwhile; their rows go in after the
+            // active provider's, each provider's together.
+            let mut rest = tokio::task::JoinSet::new();
+            for provider in others {
+                rest.spawn(async move {
+                    let models = crate::tui::app::session::models_of(&provider).await;
+                    (provider.name, models)
+                });
+            }
             let (rows, notice) = match client.list_models().await {
                 Ok(models) => {
                     let notice = models
@@ -383,10 +402,26 @@ impl CommandContext<'_> {
                 .send(Event::PickerRows {
                     feed: id,
                     rows,
-                    done: true,
+                    done: rest.is_empty(),
                     notice,
                 })
                 .await;
+            while let Some(joined) = rest.join_next().await {
+                let Ok((name, models)) = joined else {
+                    continue;
+                };
+                let rows = models
+                    .iter()
+                    .map(|model| PickerItem {
+                        value: format!("{name}/{model}"),
+                        detail: name.clone(),
+                        current: false,
+                    })
+                    .collect();
+                let _ = tx
+                    .send(crate::tui::app::feed::rows(id, rows, rest.is_empty()))
+                    .await;
+            }
         });
         if let Some(feed) = self.app.feed.as_mut() {
             feed.abort_with(task.abort_handle());
@@ -701,7 +736,7 @@ impl CommandContext<'_> {
         if self.app.plan_mode {
             agent.set_plan_mode(true);
         }
-        self.app.attend(&agent);
+        self.app.keep_asking(&agent);
         restore_ultra(self.app, &mut agent);
         // Replay the reopened conversation into the transcript view.
         let entries = agent.session().entries().unwrap_or_default();
@@ -1150,6 +1185,8 @@ impl CommandContext<'_> {
             }
         };
         *self.client = client;
+        // The warning was about the provider being left.
+        self.app.provider_health_error = None;
         // A switch to a backend that brings its own process may target one
         // that is not up yet: kick off the auto-start in the background (the
         // rebuild below proceeds regardless; probes fall back until the model
@@ -1196,7 +1233,7 @@ impl CommandContext<'_> {
                 if self.app.plan_mode {
                     agent.set_plan_mode(true);
                 }
-                self.app.attend(&agent);
+                self.app.keep_asking(&agent);
                 if let Some(old) = self.agent_slot.as_ref() {
                     agent.usage().carry_session(old.usage());
                 }
@@ -1419,11 +1456,31 @@ impl CommandContext<'_> {
 
     /// Handle `/provider` subcommands: list, switch, add, or remove providers.
     async fn provider_command(&mut self, action: ProviderAction) {
+        self.run_provider_command(action).await;
+        // What the picker started ends back in the picker, on the provider
+        // that is now active.
+        if std::mem::take(&mut self.app.back_to_providers) && self.app.pending_setup.is_none() {
+            self.app.open_provider_picker();
+        }
+    }
+
+    async fn run_provider_command(&mut self, action: ProviderAction) {
         match action {
             // The bare `/provider` menu is a chooser, opened by the dispatcher.
             ProviderAction::Menu => self.app.open_provider_picker(),
-            ProviderAction::List => self.provider_list(),
+            ProviderAction::List => {
+                let listing = providers::listing(
+                    &self.app.config,
+                    &self.app.config.active().name,
+                    &providers::process_env,
+                );
+                self.app.notice(listing);
+            }
             ProviderAction::Use(name) => self.provider_use(name).await,
+            ProviderAction::Connect { what, .. } if what.is_empty() => {
+                self.app.open_provider_type_picker();
+            }
+            ProviderAction::Connect { what, args } => self.provider_connect(what, args).await,
             ProviderAction::Add {
                 name,
                 kind,
@@ -1434,36 +1491,8 @@ impl CommandContext<'_> {
                 self.provider_add(name, kind, base_url, model, api_key_env)
                     .await
             }
-            ProviderAction::Remove(name) => self.provider_remove(name),
+            ProviderAction::Remove(name) => self.provider_remove(name).await,
         }
-    }
-
-    fn provider_list(&mut self) {
-        if self.app.config.providers.is_empty() {
-            let synth = self.app.config.active();
-            self.app.notice(format!(
-                "no providers configured — using the default: {} ({}) {} @ {}\n\
-                 add one with /provider (interactive)",
-                synth.name, synth.kind, synth.model, synth.base_url
-            ));
-            return;
-        }
-        let active = self.app.config.active().name;
-        let mut lines = String::from("configured providers:");
-        for provider in &self.app.config.providers {
-            let marker = if provider.name == active { "* " } else { "  " };
-            let key = provider
-                .api_key_env
-                .as_deref()
-                .map(|env| format!(" [key: ${env}]"))
-                .unwrap_or_default();
-            lines.push_str(&format!(
-                "\n{marker}{} ({}) {} @ {}{key}",
-                provider.name, provider.kind, provider.model, provider.base_url
-            ));
-        }
-        lines.push_str("\n(* = active)");
-        self.app.notice(lines);
     }
 
     async fn provider_use(&mut self, name: String) {
@@ -1480,6 +1509,63 @@ impl CommandContext<'_> {
         self.persist_config();
         self.rebuild_active_provider(format!("switched to provider '{name}'"))
             .await;
+    }
+
+    /// A model on another provider, from the model picker: that provider
+    /// becomes the active one, on that model.
+    async fn switch_provider_model(&mut self, name: String, model: String) {
+        if self.agent_unavailable("switch models") {
+            return;
+        }
+        self.app.config.active_provider = Some(name.clone());
+        self.app.config.pin_active_model(&model);
+        self.app.keep(Setting::Provider);
+        self.persist_config();
+        self.rebuild_active_provider(format!("switched to {name}/{model}"))
+            .await;
+    }
+
+    /// `/provider add <what> [key] [model]`, typed or from the add menu: one
+    /// request to the provider first, so a refused key is never stored and a
+    /// server that does not answer is said to be so.
+    async fn provider_connect(&mut self, what: String, args: Vec<String>) {
+        if self.agent_unavailable("add a provider") {
+            return;
+        }
+        // These two sign in with their own program, on the plain terminal.
+        let setup = match what.as_str() {
+            "claude-code" => Some(SetupSection::ClaudeCode),
+            "cursor" => Some(SetupSection::Cursor),
+            _ => None,
+        };
+        if setup.is_some() {
+            self.app.pending_setup = setup;
+            return;
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let planned = providers::plan_add(&what, &args, &self.app.config, &providers::process_env);
+        let mut add = match planned {
+            Ok(add) => add,
+            Err(message) => return self.app.notice(message),
+        };
+        let unchecked = match providers::check(&mut add).await {
+            Check::Ok => None,
+            Check::Rejected(reason) => {
+                return self.app.notice(format!("{reason}. Nothing was added."));
+            }
+            Check::Unreachable(reason) => Some(reason),
+        };
+        let name = add.provider.name.clone();
+        if let Some(key) = &add.key
+            && let Err(err) = crate::platform::credentials::store(&name, key)
+        {
+            return self.app.notice(format!("could not store the key: {err:#}"));
+        }
+        let summary = match unchecked {
+            Some(reason) => format!("added {name}, unchecked: {reason}"),
+            None => format!("added {name} · {}", add.provider.model),
+        };
+        self.add_provider_config(add.provider, summary).await;
     }
 
     async fn provider_add(
@@ -1499,11 +1585,7 @@ impl CommandContext<'_> {
             base_url,
             model,
             api_key_env: api_key_env.clone(),
-            gguf_path: None,
-            usd_per_mtok_in: None,
-            usd_per_mtok_out: None,
-            vision: None,
-            model_pinned: None,
+            ..ProviderConfig::default()
         };
         let reminder = api_key_env
             .map(|env| format!(" — remember to `export {env}=<key>` for this provider"))
@@ -1516,8 +1598,8 @@ impl CommandContext<'_> {
     }
 
     /// Add (or replace) `provider`, switch to it, persist config, and rebuild
-    /// the live agent. Shared by the text `/provider add`, the interactive
-    /// setup flow, and the xAI OAuth auto-add.
+    /// the live agent. Shared by both forms of `/provider add` and the xAI
+    /// OAuth auto-add.
     pub(super) async fn add_provider_config(&mut self, provider: ProviderConfig, summary: String) {
         let name = provider.name.clone();
         // Dedup by name: replace an existing entry with the same name.
@@ -1529,58 +1611,26 @@ impl CommandContext<'_> {
         self.rebuild_active_provider(summary).await;
     }
 
-    /// Finalize an interactive provider setup ([`SlashCommand::ProviderSetup`]):
-    /// store the API key in `~/.wizard/credentials.toml` when present, then add
-    /// and switch to the provider.
-    async fn finish_provider_setup(
-        &mut self,
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    ) {
-        if self.agent_unavailable("add a provider") {
+    /// `/provider remove <name>`: the provider and its stored key. Removing
+    /// the active one moves to the first that is left.
+    async fn provider_remove(&mut self, name: String) {
+        let was_active = self.app.config.active().name == name;
+        if was_active && self.agent_unavailable("remove the active provider") {
             return;
         }
-        if let Some(key) = api_key.as_deref()
-            && !key.is_empty()
-            && let Err(err) = crate::platform::credentials::store(&name, key)
-        {
-            self.app
-                .notice(format!("could not save API key for '{name}': {err:#}"));
-        }
-        let provider = ProviderConfig {
-            name: name.clone(),
-            kind,
-            base_url,
-            model,
-            api_key_env: None,
-            gguf_path: None,
-            usd_per_mtok_in: None,
-            usd_per_mtok_out: None,
-            vision: None,
-            model_pinned: None,
+        let said = match providers::remove(&mut self.app.config, &name) {
+            Ok(said) => said,
+            Err(message) => return self.app.notice(message),
         };
-        self.add_provider_config(provider, format!("added and switched to provider '{name}'"))
-            .await;
-    }
-
-    fn provider_remove(&mut self, name: String) {
-        if self.app.config.active().name == name {
-            self.app.notice(format!(
-                "'{name}' is the active provider — switch with /provider use <other> first"
-            ));
-            return;
-        }
-        let before = self.app.config.providers.len();
-        self.app.config.providers.retain(|p| p.name != name);
-        if self.app.config.providers.len() == before {
-            self.app.notice(format!("no provider named '{name}'"));
-            return;
-        }
         self.persist_config();
-        self.app.notice(format!("removed provider '{name}'"));
+        if was_active && !self.app.config.providers.is_empty() {
+            self.app.keep(Setting::Provider);
+            let next = self.app.config.active().name;
+            self.rebuild_active_provider(format!("{said}; now on {next}"))
+                .await;
+        } else {
+            self.app.notice(said);
+        }
     }
 
     /// Handle `/server` subcommands: status, start, or stop the local
@@ -1664,9 +1714,9 @@ impl CommandContext<'_> {
                 .notice("already signed in to xAI; run `/login xai force` to replace the session");
         } else {
             self.app
-                .notice("starting the xAI sign-in; your browser should open shortly");
+                .notice("starting the xAI sign-in; your browser should open shortly (esc cancels)");
         }
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let progress = {
                 let notify = notify.clone();
                 move |line: &str| {
@@ -1710,6 +1760,7 @@ impl CommandContext<'_> {
                 }
             }
         });
+        self.app.sign_in = Some(task.abort_handle());
     }
 
     /// `/plugins`: the gallery and the installed list are pickers; install
@@ -1946,7 +1997,12 @@ impl CommandSurface for CommandContext<'_> {
     }
 
     async fn set_model(&mut self, tag: String) {
-        self.switch_model(tag);
+        let other = super::session::on_another_provider(&tag, &self.app.config)
+            .map(|(name, model)| (name.to_string(), model.to_string()));
+        match other {
+            Some((name, model)) => self.switch_provider_model(name, model).await,
+            None => self.switch_model(tag),
+        }
     }
 
     async fn set_mode(&mut self, mode: Mode) -> bool {
@@ -2079,18 +2135,6 @@ impl CommandSurface for CommandContext<'_> {
 
     async fn provider(&mut self, action: ProviderAction) {
         self.provider_command(action).await;
-    }
-
-    async fn provider_setup(
-        &mut self,
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    ) {
-        self.finish_provider_setup(name, kind, base_url, model, api_key)
-            .await;
     }
 
     async fn login(&mut self, provider: String, force: bool) {

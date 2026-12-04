@@ -481,20 +481,6 @@ pub trait CommandSurface {
         self.error(message);
     }
 
-    /// Finalize an interactive provider setup: store the key, add, switch.
-    async fn provider_setup(
-        &mut self,
-        name: String,
-        kind: ProviderKind,
-        base_url: String,
-        model: String,
-        api_key: Option<String>,
-    ) {
-        let _ = (name, kind, base_url, model, api_key);
-        let message = elsewhere("provider", self.surface());
-        self.error(message);
-    }
-
     /// `/login <provider> [force]`: an OAuth sign-in.
     async fn login(&mut self, provider: String, force: bool) {
         let _ = (provider, force);
@@ -767,17 +753,6 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
             choose(surface, Chooser::Provider, spec).await
         }
         SlashCommand::Provider(action) => surface.provider(action).await,
-        SlashCommand::ProviderSetup {
-            name,
-            kind,
-            base_url,
-            model,
-            api_key,
-        } => {
-            surface
-                .provider_setup(name, kind, base_url, model, api_key)
-                .await
-        }
 
         SlashCommand::Server(action) => surface.server(action).await,
 
@@ -1394,16 +1369,6 @@ mod tests {
         }
         async fn provider(&mut self, _action: ProviderAction) {
             self.verb("provider");
-        }
-        async fn provider_setup(
-            &mut self,
-            _name: String,
-            _kind: ProviderKind,
-            _base_url: String,
-            _model: String,
-            _api_key: Option<String>,
-        ) {
-            self.verb("provider_setup");
         }
         async fn login(&mut self, _provider: String, _force: bool) {
             self.verb("login");

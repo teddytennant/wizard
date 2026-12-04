@@ -1,16 +1,18 @@
 # Permissions and settings
 
-Wizard runs the model's tool calls without asking, with one exception: a destructive command asks first when someone is there to answer ([below](#destructive-commands)). Permissions are an option you turn on: nothing else is checked, prompted or refused until you pass `--permission-mode`, `--allowedTools` or `--disallowedTools`, set `[permissions]` in `config.toml`, or put a `permissions` block in `~/.wizard/settings.json`, `.wizard/settings.json`, a file given to `--settings`, or a managed settings file. A `permissions` block in a Claude Code file (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`) is read but does nothing on its own; once you have opted in, those files' rules apply too.
+Wizard runs the model's tool calls without asking. A file edit, a shell command, `rm -rf`, a push: each runs the moment the model calls it, as the user who started Wizard, in the terminal UI, in every look, over ACP and headless. That is the default and it is deliberate. Permissions are an option you turn on.
+
+To be asked first:
+
+- `wizard --permission-mode default` for one run: file edits, commands, the web and MCP tools ask before they run.
+- `mode = "default"` under `[permissions]` in `~/.wizard/config.toml` to make that every run.
+- Shift+Tab in the terminal UI, for the session. Its first stop (`ASK` in the status line) turns the same mode on; Shift+Tab again moves on to plan mode and puts the session's own mode back.
+
+Every look shows the prompt once prompts are on. Nothing is checked, prompted or refused until you pass `--permission-mode`, `--allowedTools` or `--disallowedTools`, set `[permissions]` in `config.toml`, or put a `permissions` block in `~/.wizard/settings.json`, `.wizard/settings.json`, a file given to `--settings`, or a managed settings file. A `permissions` block in a Claude Code file (`~/.claude/settings.json`, `.claude/settings.json`, `.claude/settings.local.json`) is read but does nothing on its own; once you have opted in, those files' rules apply too.
+
+Prompts and rules read what a call says, not what it does: a script that deletes files looks like any other script. They are not a sandbox. For work you do not trust (an unfamiliar repository, instructions pasted from somewhere, a long run nobody is watching) run Wizard in a container or a virtual machine that holds only the files and credentials the task needs. [SECURITY.md](../SECURITY.md) says what is and is not protected.
 
 Rules live in three lists, `deny`, `ask` and `allow`, under `permissions` in a settings file, in `[permissions]` in `config.toml`, or on the command line.
-
-## Destructive commands
-
-With no mode named, a shell command asks before it runs when a piece of it throws work away with no way back: `rm` with `-r` or `-f`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `dd`, `shred`, `wipefs` and `mkfs`. `sudo` and `xargs` in front are looked past. The prompt is the dialog described under [What "ask" does](#what-ask-does). Its second answer allows that exact command for the rest of the session and is not written to a file.
-
-Only a person is asked. A sovereign run, a headless run (`-p`), a subagent, a fleet run and the gateway have nobody to ask, and run the command as they always have. An `allow` rule that covers the command runs it without asking, and `--dangerously-skip-permissions` or `mode = "bypassPermissions"` turns the question off. The check reads the command's text, so a script that deletes files is not seen. It is a seat belt, not a sandbox.
-
-In the terminal UI, Shift+Tab's first stop (`ASK` in the status line) turns on the named `default` mode for the session: file edits and commands ask first. Shift+Tab again moves on to plan mode and puts the session's own mode back.
 
 ## Rule syntax
 
@@ -57,7 +59,7 @@ A call needs approval when an `ask` rule matches it, when a `pre_tool_use` hook 
 1. `permission_request` hooks (see [hooks.md](hooks.md)). A hook that answers `{"behavior": "allow"}` lets the call run; `deny` refuses it. The payload carries `tool_name`, `tool_input`, `reason` and `permission_suggestions`, the rules the prompt would offer to save.
 2. Whoever is at the surface:
    - **The terminal UI** draws Claude Code's dialog: *Yes*, *Yes, and don't ask again for ...*, and *No, and tell Wizard what to do differently*. An edit shows its change as a numbered diff against the file, with the lines around it; a new file shows every line that fits and says how many more there are. Number keys, arrows and Enter pick. Choosing the third opens a line for what to do instead. Enter with something typed sends it to the model, which carries on. Enter with nothing typed, or Esc, refuses the call and ends the turn, so the next message is yours. An edit that cannot apply (its `old_string` is not in the file) is never asked about: the model gets the tool's error. Keys count only once the dialog has been on screen for half a second with nothing typed, and a paste never answers it, so what you were typing into the composer when it opened cannot approve anything. A refused call shows as `denied` in the transcript, not as a failure. For a file edit the second choice is *Yes, allow all edits during this session*, which switches the session to `acceptEdits`. For a command it is a rule for the command (`git commit:*`, `cargo test:*`), for `WebFetch` the domain, for an MCP tool the tool. A destructive command is offered itself and nothing wider (`rm -rf build`, not `rm:*`), for the session only. Wizard adds the rule to the ones in force and writes it to `.claude/settings.local.json` in the project (`.wizard/settings.local.json` when the project has a `.wizard/` and no `.claude/`), keeping every other key in the file.
-   - **ACP clients** (`wizard acp`, the claude look, the GUI) get a `session/request_permission` on the tool call, with allow once, allow always (when a rule is on offer) and reject options. A reject ends the turn.
+   - **ACP clients** (`wizard acp`, the looks, the GUI) get a `session/request_permission` on the tool call, with allow once, allow always (when a rule is on offer) and reject options. A reject ends the turn. Every look puts it to you: the claude, codex, opencode and rune looks in their own dialogs, and the pi, grok and jcode looks, whose originals have none, as one line (`? run rm -rf build  y yes · n no`, with `a always` when a rule is on offer). A key or paste that arrives in the first half second answers nothing, and Esc is no.
    - **Headless runs, the gateway, fleet runs and subagents** have nobody to ask, so the call is refused.
 3. A refusal tells the model why. If a mode was named, the text is Claude Code's: `Claude requested permissions to write to /path, but you haven't granted it yet.`, `Claude requested permissions to use WebFetch, but you haven't granted it yet.`, `This command requires approval`, `This Bash command contains multiple operations. The following parts require approval: ...`. Otherwise (an `ask` rule and no mode named) it says no one was available and points at an allow rule or a hook. A *No* from the dialog reads `The user doesn't want to proceed with this tool use. The tool use was rejected ... STOP what you are doing and wait for the user to tell you how to proceed.`, with what you typed in its place when there is something.
 
@@ -71,7 +73,7 @@ Set with `--permission-mode`, `permissions.mode` in `config.toml`, or `permissio
 
 | Mode | Behavior |
 |------|----------|
-| `default` | Not named: anything no rule objects to runs, and a [destructive command](#destructive-commands) asks first. Named (`--permission-mode default`, or `permissions.mode` or `defaultMode` set to `default`): Claude Code's. Read-only tools and read-only commands run; file edits, other commands, the web, MCP tools, `run_code` and `Monitor` ask. The todo list, questions to you, subagents and task control never ask. |
+| `default` | Not named: anything no rule objects to runs, which is Wizard's long-standing behavior. Named (`--permission-mode default`, or `permissions.mode` or `defaultMode` set to `default`): Claude Code's. Read-only tools and read-only commands run; file edits, other commands, the web, MCP tools, `run_code` and `Monitor` ask. The todo list, questions to you, subagents and task control never ask. |
 | `acceptEdits` | File edits inside the project run, and so do `touch`, `mkdir`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it. Edits and those commands on paths outside the project, a `cd` next to a write, and every other command or side effect ask. |
 | `plan` | Starts the session in Wizard's plan mode (the same as `--plan`): read-only tools and read-only commands (`ls`, `pwd`) run, writes are refused with `Cannot write to <path> while in plan mode`, and the plan is put to you with `exit_plan`. After you approve it the session carries on in `default` with Claude's prompts on. |
 | `dontAsk` | Read-only tools and calls an `allow` rule names run. Everything else is refused, without asking. |

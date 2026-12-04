@@ -183,40 +183,6 @@ pub(super) fn is_local_kind(kind: &ProviderKind) -> bool {
         .is_some_and(|descriptor| descriptor.credentials().is_local())
 }
 
-/// Cloud providers synthesized from standard API-key env vars when the local
-/// backend is unavailable and nothing usable is configured:
-/// `(key env var, kind, base URL, model, provider name)`.
-const BYOP_ENV_FALLBACKS: &[(&str, ProviderKind, &str, &str, &str)] = &[
-    (
-        "ANTHROPIC_API_KEY",
-        ProviderKind::ANTHROPIC,
-        "https://api.anthropic.com",
-        "claude-fable-5",
-        "anthropic",
-    ),
-    (
-        "OPENAI_API_KEY",
-        ProviderKind::OPENAI,
-        "https://api.openai.com/v1",
-        "gpt-4o",
-        "openai",
-    ),
-    (
-        "XAI_API_KEY",
-        ProviderKind::XAI,
-        "https://api.x.ai/v1",
-        crate::llm::xai_oauth::DEFAULT_MODEL,
-        "xai",
-    ),
-    (
-        "OPENROUTER_API_KEY",
-        ProviderKind::OPENROUTER,
-        "https://openrouter.ai/api/v1",
-        "openrouter/auto",
-        "openrouter",
-    ),
-];
-
 /// Resolve a working LLM client at startup. The active provider is tried
 /// first. A failing *local* backend (llama.cpp not installed, server not
 /// running, no model file, …) is not fatal: Wizard falls back to
@@ -262,42 +228,28 @@ pub(super) async fn startup_client(config: &mut Config) -> Result<Arc<dyn LlmPro
         }
     }
 
-    // A provider synthesized from a standard API-key env var.
-    for (key_env, kind, base_url, model, name) in BYOP_ENV_FALLBACKS {
-        if !std::env::var(key_env).is_ok_and(|v| !v.trim().is_empty()) {
+    // A provider from a key that is exported: `ANTHROPIC_API_KEY`,
+    // `OPENAI_API_KEY` and the rest of the key list.
+    let env = &crate::config::providers::process_env;
+    for found in crate::config::providers::found(config, env) {
+        let Ok(add) = crate::config::providers::plan_add(found.add, &[], config, env) else {
             continue;
-        }
-        // The kind is a name, and a name is not a backend: a provider that
-        // lives in a plugin this build was compiled without has nothing to
-        // build. Synthesizing an entry for it would replace a real failure
-        // ("llama.cpp is not running") with a confusing one ("unknown provider
-        // kind 'anthropic'") about a provider the user never configured.
-        if crate::llm::registry::installed(kind).is_none() {
+        };
+        let provider = add.provider;
+        let Some(key_env) = provider.api_key_env.clone().filter(|var| !var.is_empty()) else {
             continue;
-        }
-        let provider = ProviderConfig {
-            name: name.to_string(),
-            kind: kind.clone(),
-            base_url: base_url.to_string(),
-            model: model.to_string(),
-            api_key_env: Some(key_env.to_string()),
-            gguf_path: None,
-            usd_per_mtok_in: None,
-            usd_per_mtok_out: None,
-            vision: None,
-            model_pinned: None,
         };
         match crate::agent::ready_client(&provider).await {
             Ok(client) => {
-                println!("falling back to {model} via ${key_env}");
-                // Replace any same-named (failed) entry so active() resolves
-                // to this one.
-                config.providers.retain(|p| p.name != provider.name);
+                println!("falling back to {} via ${key_env}", provider.model);
                 config.active_provider = Some(provider.name.clone());
                 config.providers.push(provider);
                 return Ok(client);
             }
-            Err(err) => println!("{name} via ${key_env} is also unavailable: {err:#}"),
+            Err(err) => println!(
+                "{} via ${key_env} is also unavailable: {err:#}",
+                provider.name
+            ),
         }
     }
 
@@ -340,18 +292,36 @@ fn adopt_provider(config: &mut Config, picked: &Config) {
     config.providers.push(provider);
 }
 
+/// `tag` read as `<provider>/<model>` on a configured provider that is not
+/// the active one, which is how the model picker names another provider's
+/// rows. `None` for a tag on the active provider, slashes and all
+/// (`anthropic/claude-sonnet-5` on OpenRouter).
+pub(super) fn on_another_provider<'a>(tag: &'a str, config: &Config) -> Option<(&'a str, &'a str)> {
+    let (name, model) = tag.split_once('/')?;
+    let other = name != config.active().name
+        && !model.is_empty()
+        && config.providers.iter().any(|p| p.name == name);
+    other.then_some((name, model))
+}
+
+/// What another provider lists for the model picker, at most 60 and never
+/// nothing: its configured model is offered even when it does not answer.
+pub(super) async fn models_of(provider: &ProviderConfig) -> Vec<String> {
+    let listed = async { provider.build()?.list_models().await };
+    let mut models = match tokio::time::timeout(std::time::Duration::from_secs(8), listed).await {
+        Ok(Ok(models)) => models,
+        _ => Vec::new(),
+    };
+    models.truncate(60);
+    if !models.contains(&provider.model) && !provider.model.is_empty() {
+        models.insert(0, provider.model.clone());
+    }
+    models
+}
+
 /// Why `/model <tag>` did not switch, and what would. Only Ollama pulls.
 fn unknown_model(tag: &str, config: &Config) -> String {
     let active = config.active();
-    if let Some((provider, _)) = tag.split_once('/')
-        && provider != active.name
-        && config.providers.iter().any(|p| p.name == provider)
-    {
-        return format!(
-            "'{provider}' is another provider: /provider use {provider} switches to it, then \
-             /model picks its model"
-        );
-    }
     match active.kind == ProviderKind::OLLAMA {
         true => format!("model '{tag}' is not installed (try `ollama pull {tag}`)"),
         false => format!(
@@ -552,7 +522,15 @@ mod tests {
             active_provider: Some("alpha".into()),
             ..Config::default()
         };
-        assert!(unknown_model("beta/m", &config).contains("/provider use beta"));
+        assert_eq!(on_another_provider("beta/m", &config), Some(("beta", "m")));
+        assert_eq!(
+            on_another_provider("beta/vendor/m", &config),
+            Some(("beta", "vendor/m"))
+        );
+        let active = config.active().name;
+        assert_eq!(on_another_provider(&format!("{active}/m"), &config), None);
+        assert_eq!(on_another_provider("vendor/m", &config), None);
+        assert_eq!(on_another_provider("gpt-9", &config), None);
         let other = unknown_model("gpt-9", &config);
         assert!(other.contains("not offered by provider 'alpha'"), "{other}");
         assert!(!other.contains("ollama"), "{other}");

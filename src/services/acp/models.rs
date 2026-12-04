@@ -75,6 +75,10 @@ const MODELS_PER_PROVIDER: usize = 60;
 /// One provider's models, or `None` when it failed or did not answer within
 /// [`LIST_TIMEOUT`].
 pub(super) async fn fetch(provider: &ProviderConfig) -> Option<Vec<String>> {
+    // One with no key or no server would only spend the timeout.
+    if !ready(provider) {
+        return None;
+    }
     let listed = async {
         let client = provider.build()?;
         client.list_models().await
@@ -158,6 +162,13 @@ pub(super) fn providers(config: &Config) -> Vec<ProviderConfig> {
     } else {
         config.providers.clone()
     }
+}
+
+/// Whether `provider` can take a turn as this machine sees it; see
+/// [`crate::config::providers::state`].
+fn ready(provider: &ProviderConfig) -> bool {
+    use crate::config::providers::{State, state};
+    state(provider) == State::Ready
 }
 
 /// Split a `<provider>/<model>` id against the configured providers. `None`
@@ -454,11 +465,18 @@ pub(super) struct Choice {
 }
 
 /// Every model a session can pick: the selected provider first, then the
-/// rest in config order; within a provider, what it listed (newest first),
-/// then its configured model and the current selection when it didn't list
-/// them, the selection is always present.
-pub(super) fn choices(config: &Config, catalog: &Catalog, selection: &Selection) -> Vec<Choice> {
+/// rest that are `ready`, in config order; within a provider, what it listed
+/// (newest first), then its configured model and the current selection when
+/// it didn't list them, the selection is always present. A provider with no
+/// key or no server is left out: its models could only fail.
+pub(super) fn choices(
+    config: &Config,
+    catalog: &Catalog,
+    selection: &Selection,
+    ready: &dyn Fn(&ProviderConfig) -> bool,
+) -> Vec<Choice> {
     let mut providers = providers(config);
+    providers.retain(|p| p.name == selection.provider || ready(p));
     providers.sort_by_key(|p| p.name != selection.provider);
     let mut rows: Vec<(ProviderConfig, String)> = Vec::new();
     for provider in providers {
@@ -527,7 +545,7 @@ pub(super) fn config_options(
     catalog: &Catalog,
     selection: &Selection,
 ) -> Vec<SessionConfigOption> {
-    let models: Vec<SessionConfigSelectOption> = choices(config, catalog, selection)
+    let models: Vec<SessionConfigSelectOption> = choices(config, catalog, selection, &ready)
         .into_iter()
         .map(|choice| {
             SessionConfigSelectOption::new(choice.id, choice.label).description(choice.description)
@@ -631,7 +649,9 @@ mod tests {
         let claude = provider("claude-code", "claudecode", "opus");
         let config = config(vec![claude.clone()], None);
         let catalog = Catalog::default().with(&claude, 0, &["claude-opus-5-5", "claude-fable-5-2"]);
-        let rows = choices(&config, &catalog, &Selection::from_config(&config));
+        let rows = choices(&config, &catalog, &Selection::from_config(&config), &|_| {
+            true
+        });
         let rows: Vec<_> = rows.iter().map(|r| (&*r.id, &*r.label)).collect();
         assert_eq!(
             rows,
@@ -641,6 +661,33 @@ mod tests {
                 ("claude-code/opus", "Opus 5.5 (opus)"),
             ]
         );
+    }
+
+    /// A provider with no key or no server used to be offered like any
+    /// other, and picking one of its models could only fail.
+    #[test]
+    fn a_provider_that_is_not_ready_is_left_out_unless_the_session_is_on_it() {
+        let config = config(
+            vec![
+                provider("xai", "xaioauth", "grok-4.6"),
+                provider("chatgpt", "chatgptoauth", "gpt-5.6-sol"),
+            ],
+            Some("xai"),
+        );
+        let ids = |ready: &dyn Fn(&ProviderConfig) -> bool| -> Vec<String> {
+            choices(
+                &config,
+                &Catalog::default(),
+                &Selection::from_config(&config),
+                ready,
+            )
+            .into_iter()
+            .map(|choice| choice.id)
+            .collect()
+        };
+        assert_eq!(ids(&|_| true), ["xai/grok-4.6", "chatgpt/gpt-5.6-sol"]);
+        assert_eq!(ids(&|p| p.name != "chatgpt"), ["xai/grok-4.6"]);
+        assert_eq!(ids(&|_| false), ["xai/grok-4.6"], "its own always stays");
     }
 
     #[test]
@@ -806,7 +853,7 @@ mod tests {
             .with(&xai, 1, &["grok-4.7", "grok-4.6", "grok-4.6-fast"])
             .with(&key, 1, &["grok-4.6"]);
         let selection = Selection::from_config(&config);
-        let rows = choices(&config, &catalog, &selection);
+        let rows = choices(&config, &catalog, &selection, &|_| true);
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -827,7 +874,9 @@ mod tests {
         let xai = provider("xai", "xaioauth", "grok-legacy");
         let config = config(vec![xai.clone()], Some("xai"));
         let catalog = Catalog::default().with(&xai, 1, &["grok-4.7", "grok-4.6"]);
-        let rows = choices(&config, &catalog, &Selection::from_config(&config));
+        let rows = choices(&config, &catalog, &Selection::from_config(&config), &|_| {
+            true
+        });
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["xai/grok-4.7", "xai/grok-4.6", "xai/grok-legacy"]);
     }
@@ -840,7 +889,9 @@ mod tests {
         let catalog = Catalog::default().with(&before, 1, &["gpt-5.6", "gpt-5.6-mini"]);
         let config = config(vec![after], None);
         assert!(catalog.is_missing_any(&config));
-        let rows = choices(&config, &catalog, &Selection::from_config(&config));
+        let rows = choices(&config, &catalog, &Selection::from_config(&config), &|_| {
+            true
+        });
         assert_eq!(rows.len(), 1);
     }
 

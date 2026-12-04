@@ -26,6 +26,22 @@ pub const SHARED: &[(&str, &str, &str)] = &[
     ("settings", "", "open this look's settings"),
 ];
 
+/// A typed line as a look's history keeps it. A `/provider ... add <name> <key>` line is cut
+/// after the name: what follows is a key, and history is a file.
+pub fn for_history(text: &str) -> &str {
+    let line = text.trim_start();
+    if !line.starts_with("/provider ") && !line.starts_with("/providers ") {
+        return text;
+    }
+    let Some(add) = text.find(" add ") else {
+        return text;
+    };
+    let rest = &text[add + " add ".len()..];
+    let name = rest.trim_start();
+    let name_end = name.find(char::is_whitespace).unwrap_or(name.len());
+    &text[..text.len() - name.len() + name_end]
+}
+
 /// What `/settings` says in a look that has no settings view.
 pub const NO_SETTINGS: &str =
     "This look has no settings view. Wizard's own settings are in ~/.wizard/config.toml.";
@@ -134,6 +150,30 @@ fn usage(c: &SlashCommand) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_typed_into_provider_add_stays_out_of_history() {
+        assert_eq!(
+            for_history("/provider add openai sk-secret gpt-x"),
+            "/provider add openai"
+        );
+        assert_eq!(
+            for_history("  /providers add http://127.0.0.1:8080/v1 key"),
+            "  /providers add http://127.0.0.1:8080/v1"
+        );
+        // a doubled command word, as a look's completion can leave it
+        assert_eq!(
+            for_history("/provider /provider add openai sk-secret"),
+            "/provider /provider add openai"
+        );
+        assert_eq!(
+            for_history("/provider add  openai  sk-secret"),
+            "/provider add  openai"
+        );
+        assert_eq!(for_history("/provider add"), "/provider add");
+        assert_eq!(for_history("/provider use openai"), "/provider use openai");
+        assert_eq!(for_history("add openai sk-secret"), "add openai sk-secret");
+    }
 
     fn cmd(name: &str, description: &str) -> SlashCommand {
         SlashCommand {

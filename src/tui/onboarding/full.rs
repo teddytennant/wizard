@@ -142,6 +142,7 @@ pub fn run_gateway_setup_blocking() -> Result<Option<Config>> {
 /// itself. `docs/plugins.md` already permits core to hold the text a user
 /// would otherwise type; this is the same boundary one step further out.
 fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
+    let keyed = key_providers(installed);
     let all = vec![
         ProviderChoice {
             label: "xAI account sign-in",
@@ -153,17 +154,19 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
             collect: collect_xai_oauth,
         },
         ProviderChoice {
-            label: "xAI (Grok), API key",
-            detail: format!("{} via XAI_API_KEY", crate::llm::xai_oauth::DEFAULT_MODEL),
-            kinds: vec![ProviderKind::XAI],
-            collect: collect_xai,
-        },
-        ProviderChoice {
             label: "Claude subscription",
             detail: "Pro or Max, through Claude Code; sign in with `wizard --login claude`"
                 .to_string(),
             kinds: vec![ProviderKind::CLAUDE_CODE],
             collect: collect_claude_code,
+        },
+        // Every provider that needs only a key, from the one list the first
+        // run and `/provider` also show.
+        ProviderChoice {
+            label: "API key",
+            detail: key_row_detail(&keyed),
+            kinds: keyed.into_iter().map(|row| row.kind).collect(),
+            collect: collect_keyed,
         },
         ProviderChoice {
             label: "Local",
@@ -172,39 +175,6 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
                 .to_string(),
             kinds: vec![ProviderKind::LLAMACPP, ProviderKind::OLLAMA],
             collect: collect_local_auto,
-        },
-        ProviderChoice {
-            label: "OpenRouter",
-            detail: "hundreds of models via OPENROUTER_API_KEY".to_string(),
-            kinds: vec![ProviderKind::OPENROUTER],
-            collect: collect_openrouter,
-        },
-        ProviderChoice {
-            label: "Cloudflare Workers AI",
-            detail: "GLM 5.2 via CLOUDFLARE_API_TOKEN (+ account id)".to_string(),
-            kinds: vec![ProviderKind::CLOUDFLARE],
-            collect: collect_cloudflare,
-        },
-        ProviderChoice {
-            label: "OpenAI / OpenAI-compatible",
-            detail: "gpt-5.6 family and friends".to_string(),
-            kinds: vec![ProviderKind::OPENAI],
-            collect: collect_openai,
-        },
-        ProviderChoice {
-            label: "Anthropic (Claude)",
-            detail: "claude-fable-5".to_string(),
-            kinds: vec![ProviderKind::ANTHROPIC],
-            collect: collect_anthropic,
-        },
-        // Gemini, DeepSeek, Groq and the rest are `compat.rs` presets, which
-        // are `kind = "openai"` with a base URL: they need the OpenAI plugin
-        // and nothing else.
-        ProviderChoice {
-            label: "More cloud providers",
-            detail: "Gemini, DeepSeek, Groq, Mistral, Kimi, GLM, …".to_string(),
-            kinds: vec![ProviderKind::OPENAI],
-            collect: collect_compat_menu,
         },
         ProviderChoice {
             label: "Custom OpenAI-compatible endpoint",
@@ -787,7 +757,7 @@ fn collect_ollama(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     Ok(Some(ProviderAnswers {
         provider_name: "local".to_string(),
         kind: ProviderKind::OLLAMA,
-        base_url: OLLAMA_BASE_URL.to_string(),
+        base_url: ollama_url(),
         model,
         api_key_env: None,
         api_key: None,
@@ -795,190 +765,55 @@ fn collect_ollama(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
     }))
 }
 
-fn collect_openai(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    let models: Vec<(String, String)> = OPENAI_MODELS
+/// The "API key" row: the key list, then the model and the key. Cloudflare
+/// is asked for its account id first, which its URL is built from.
+fn collect_keyed(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
+    let rows = key_providers(&crate::llm::registry::kinds());
+    let options: Vec<Opt> = rows
+        .iter()
+        .map(|row| Opt::new(row.label, format!("{} · ${}", row.model(), row.key_env)))
+        .collect();
+    let Some(index) = select(terminal, "Provider", "Each needs only a key.", &options, 0)? else {
+        return Ok(None);
+    };
+    let row = &rows[index];
+    let cloudflare = row.kind == ProviderKind::CLOUDFLARE;
+    let base_url = if cloudflare {
+        let Some(account_id) = text_input(
+            terminal,
+            "Cloudflare account ID",
+            "Dashboard → Workers AI (or `wrangler whoami`). Folded into the endpoint URL.",
+            "",
+        )?
+        else {
+            return Ok(None);
+        };
+        crate::llm::registry::defaults::cloudflare_base_url(&account_id)
+    } else {
+        row.base_url.to_string()
+    };
+    let models: Vec<(String, String)> = row
+        .models
         .iter()
         .enumerate()
-        .map(|(i, m)| {
-            (
-                (*m).to_string(),
-                if i == 0 {
-                    "default".to_string()
-                } else {
-                    String::new()
-                },
-            )
+        .map(|(i, model)| {
+            let detail = if i == 0 { "default" } else { "" };
+            (model.to_string(), detail.to_string())
         })
         .collect();
-    let model = match pick_model(
-        terminal,
-        "OpenAI-compatible model.",
-        &models,
-        OPENAI_MODELS[0],
-    )? {
-        Some(model) => model,
-        None => return Ok(None),
+    let subtitle = format!("{} model.", row.label);
+    let Some(model) = pick_model(terminal, &subtitle, &models, row.model())? else {
+        return Ok(None);
     };
-    let (api_key, api_key_env) =
-        match collect_api_key(terminal, "OpenAI", "API key", OPENAI_KEY_ENV)? {
-            Some(pair) => pair,
-            None => return Ok(None),
-        };
-    Ok(Some(ProviderAnswers {
-        provider_name: "openai".to_string(),
-        kind: ProviderKind::OPENAI,
-        base_url: OPENAI_BASE_URL.to_string(),
-        model,
-        api_key_env: Some(api_key_env),
-        api_key,
-        gguf_path: None,
-    }))
-}
-
-fn collect_anthropic(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    let models: Vec<(String, String)> = ANTHROPIC_MODELS
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            (
-                (*m).to_string(),
-                if i == 0 {
-                    "latest Claude (default)".to_string()
-                } else {
-                    String::new()
-                },
-            )
-        })
-        .collect();
-    let model = match pick_model(
-        terminal,
-        "Anthropic Claude model.",
-        &models,
-        ANTHROPIC_MODELS[0],
-    )? {
-        Some(model) => model,
-        None => return Ok(None),
-    };
-    let (api_key, api_key_env) =
-        match collect_api_key(terminal, "Anthropic", "API key", ANTHROPIC_KEY_ENV)? {
-            Some(pair) => pair,
-            None => return Ok(None),
-        };
-    Ok(Some(ProviderAnswers {
-        provider_name: "claude".to_string(),
-        kind: ProviderKind::ANTHROPIC,
-        base_url: ANTHROPIC_BASE_URL.to_string(),
-        model,
-        api_key_env: Some(api_key_env),
-        api_key,
-        gguf_path: None,
-    }))
-}
-
-fn collect_openrouter(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    let models: Vec<(String, String)> = vec![(
-        OPENROUTER_MODEL.to_string(),
-        "Auto Router picks a model per prompt (default)".to_string(),
-    )];
-    let model = match pick_model(
-        terminal,
-        "OpenRouter model (any vendor/model tag from openrouter.ai/models).",
-        &models,
-        OPENROUTER_MODEL,
-    )? {
-        Some(model) => model,
-        None => return Ok(None),
-    };
-    let (api_key, api_key_env) =
-        match collect_api_key(terminal, "OpenRouter", "API key", OPENROUTER_KEY_ENV)? {
-            Some(pair) => pair,
-            None => return Ok(None),
-        };
-    Ok(Some(ProviderAnswers {
-        provider_name: "openrouter".to_string(),
-        kind: ProviderKind::OPENROUTER,
-        base_url: OPENROUTER_BASE_URL.to_string(),
-        model,
-        api_key_env: Some(api_key_env),
-        api_key,
-        gguf_path: None,
-    }))
-}
-
-fn collect_cloudflare(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    // The account id is folded into the endpoint URL (Workers AI is
-    // account-scoped); the token is read from an env var at request time.
-    let account_id = match text_input(
-        terminal,
-        "Cloudflare account ID",
-        "Dashboard → Workers AI (or `wrangler whoami`). Folded into the endpoint URL.",
-        "",
-    )? {
-        Some(value) => value,
-        None => return Ok(None),
-    };
-    let models: Vec<(String, String)> = vec![
-        (
-            CLOUDFLARE_MODEL.to_string(),
-            "GLM 5.2, most capable (default)".to_string(),
-        ),
-        (
-            "@cf/zai-org/glm-4.7-flash".to_string(),
-            "GLM 4.7 Flash: cheaper, faster".to_string(),
-        ),
-    ];
-    let model = match pick_model(
-        terminal,
-        "Cloudflare Workers AI model (any @cf/... text-generation tag).",
-        &models,
-        CLOUDFLARE_MODEL,
-    )? {
-        Some(model) => model,
-        None => return Ok(None),
-    };
-    let (api_key, api_key_env) =
-        match collect_api_key(terminal, "Cloudflare", "API token", CLOUDFLARE_KEY_ENV)? {
-            Some(pair) => pair,
-            None => return Ok(None),
-        };
-    Ok(Some(ProviderAnswers {
-        provider_name: "cloudflare".to_string(),
-        kind: ProviderKind::CLOUDFLARE,
-        base_url: crate::llm::registry::defaults::cloudflare_base_url(&account_id),
-        model,
-        api_key_env: Some(api_key_env),
-        api_key,
-        gguf_path: None,
-    }))
-}
-
-fn collect_xai(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    let models: Vec<(String, String)> = XAI_MODELS
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            (
-                (*m).to_string(),
-                if i == 0 {
-                    "default".to_string()
-                } else {
-                    String::new()
-                },
-            )
-        })
-        .collect();
-    let model = match pick_model(terminal, "xAI Grok model.", &models, XAI_MODELS[0])? {
-        Some(model) => model,
-        None => return Ok(None),
-    };
-    let (api_key, api_key_env) = match collect_api_key(terminal, "xAI", "API key", XAI_KEY_ENV)? {
-        Some(pair) => pair,
-        None => return Ok(None),
+    let noun = if cloudflare { "API token" } else { "API key" };
+    let Some((api_key, api_key_env)) = collect_api_key(terminal, row.label, noun, row.key_env)?
+    else {
+        return Ok(None);
     };
     Ok(Some(ProviderAnswers {
-        provider_name: "xai".to_string(),
-        kind: ProviderKind::XAI,
-        base_url: XAI_BASE_URL.to_string(),
+        provider_name: row.name.to_string(),
+        kind: row.kind.clone(),
+        base_url,
         model,
         api_key_env: Some(api_key_env),
         api_key,
@@ -1035,71 +870,6 @@ fn collect_xai_oauth(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
         model,
         api_key_env: None,
         api_key: None,
-        gguf_path: None,
-    }))
-}
-
-/// The "More cloud providers" submenu: every OpenAI-compatible preset from
-/// [`crate::llm::compat::PRESETS`], then the usual model + key-env questions.
-fn collect_compat_menu(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
-    let options: Vec<Opt> = crate::llm::compat::PRESETS
-        .iter()
-        .map(|preset| Opt::new(preset.label, preset.detail))
-        .collect();
-    let index = match select(
-        terminal,
-        "Provider",
-        "All OpenAI-compatible: pick one.",
-        &options,
-        0,
-    )? {
-        Some(index) => index,
-        None => return Ok(None),
-    };
-    collect_compat(terminal, &crate::llm::compat::PRESETS[index])
-}
-
-/// Model + key-env questions for one OpenAI-compatible preset.
-fn collect_compat(
-    terminal: &mut Tui,
-    preset: &crate::llm::compat::CompatPreset,
-) -> Result<Option<ProviderAnswers>> {
-    let models: Vec<(String, String)> = preset
-        .models
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            (
-                (*m).to_string(),
-                if i == 0 {
-                    "default".to_string()
-                } else {
-                    String::new()
-                },
-            )
-        })
-        .collect();
-    let model = match pick_model(
-        terminal,
-        &format!("{} model.", preset.label),
-        &models,
-        preset.default_model(),
-    )? {
-        Some(model) => model,
-        None => return Ok(None),
-    };
-    let (api_key, api_key_env) =
-        match collect_api_key(terminal, preset.label, "API key", preset.key_env)? {
-            Some(pair) => pair,
-            None => return Ok(None),
-        };
-    Ok(Some(ProviderAnswers {
-        provider_name: preset.name.to_string(),
-        kind: ProviderKind::OPENAI,
-        base_url: preset.base_url.to_string(),
-        model,
-        api_key_env: Some(api_key_env),
-        api_key,
         gguf_path: None,
     }))
 }
@@ -1457,22 +1227,15 @@ mod tests {
         // one kind, one row, so it is the sharpest version of the claim.
         let anthropic = provider_choices(&[ProviderKind::ANTHROPIC]);
         assert_eq!(anthropic.len(), 1);
-        assert_eq!(anthropic[0].label, "Anthropic (Claude)");
+        assert_eq!(anthropic[0].label, "API key");
+        assert_eq!(anthropic[0].detail, "Anthropic");
 
-        // The OpenAI kind carries three rows, because the compat presets and
-        // the custom-endpoint row are both `kind = "openai"`.
+        // The OpenAI kind carries the key list and the custom-endpoint row.
         let openai: Vec<&str> = provider_choices(&[ProviderKind::OPENAI])
             .iter()
             .map(|choice| choice.label)
             .collect();
-        assert_eq!(
-            openai,
-            [
-                "OpenAI / OpenAI-compatible",
-                "More cloud providers",
-                "Custom OpenAI-compatible endpoint",
-            ]
-        );
+        assert_eq!(openai, ["API key", "Custom OpenAI-compatible endpoint"]);
 
         // "Local" needs either local backend, not both.
         for kind in [ProviderKind::LLAMACPP, ProviderKind::OLLAMA] {
@@ -1498,12 +1261,9 @@ mod tests {
         assert_eq!(labels, sorted);
     }
 
-    /// A stock build's menu is the one it has always been: eleven rows, in
-    /// the order they were written, xAI first.
-    ///
-    /// The point of the change was to stop offering what a build lacks, not
-    /// to redesign the menu, and this is the half of that claim a filtered
-    /// list could quietly break.
+    /// A stock build's menu, in the order it is written: the sign-ins, then
+    /// one row for every provider that needs only a key, which is the same
+    /// list the first run and `/provider` show.
     #[test]
     #[cfg(all(
         feature = "provider-anthropic",
@@ -1514,27 +1274,27 @@ mod tests {
         feature = "provider-openai",
         feature = "provider-xai",
     ))]
-    fn a_stock_build_offers_the_menu_it_always_did() {
-        let labels: Vec<&str> = provider_choices(&crate::llm::registry::kinds())
-            .iter()
-            .map(|choice| choice.label)
-            .collect();
+    fn a_stock_build_offers_the_sign_ins_then_the_shared_key_list() {
+        let choices = provider_choices(&crate::llm::registry::kinds());
+        let labels: Vec<&str> = choices.iter().map(|choice| choice.label).collect();
         assert_eq!(
             labels,
             [
                 "xAI account sign-in",
-                "xAI (Grok), API key",
                 "Claude subscription",
+                "API key",
                 "Local",
-                "OpenRouter",
-                "Cloudflare Workers AI",
-                "OpenAI / OpenAI-compatible",
-                "Anthropic (Claude)",
-                "More cloud providers",
                 "Custom OpenAI-compatible endpoint",
                 "BYOM: llama.cpp",
                 "BYOM: Ollama",
             ]
+        );
+        assert!(
+            choices[2]
+                .detail
+                .starts_with("Anthropic, OpenAI, xAI, Gemini and "),
+            "{}",
+            choices[2].detail
         );
     }
 

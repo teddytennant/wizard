@@ -156,7 +156,7 @@ fn api_key_provider(meta: &serde_json::Map<String, Value>) -> Result<ProviderCon
     if meta_str(meta, "apiKey").is_none() {
         return Err(acp::Error::invalid_params().data("api-key needs _meta.apiKey"));
     }
-    let mut provider = crate::tui::onboarding::keyed_provider(name).ok_or_else(|| {
+    let mut provider = crate::config::providers::keyed_provider(name).ok_or_else(|| {
         acp::Error::invalid_params().data(format!("no API-key provider named {name} in this build"))
     })?;
     if let Some(model) = meta_str(meta, "model") {

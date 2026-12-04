@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::claude::import::ImportSelection;
+use crate::config::providers::{
+    CHECK_TIMEOUT, Check, KeyProvider, OPENAI_BASE_URL, OPENAI_KEY_ENV, XAI_MODELS, key_providers,
+    rejection, url_host,
+};
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
 };
@@ -228,36 +232,6 @@ pub fn parse_chat_ids(input: &str) -> Result<Vec<i64>, String> {
     Ok(ids)
 }
 
-/// OpenAI model options offered in the picker (first is the default).
-const OPENAI_MODELS: &[&str] = &[
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-    "gpt-5.3-codex",
-];
-
-/// Anthropic model options offered in the picker (first is the default, the
-/// latest Claude).
-const ANTHROPIC_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-sonnet-5",
-    "claude-haiku-4-5",
-];
-
-/// xAI (Grok) model options offered in the picker (first is the default).
-///
-/// The first entry is the offline floor, `llm::xai_oauth::DEFAULT_MODEL`. An
-/// unpinned provider replaces it with the newest flagship the next time a
-/// launch can reach the model list, so this list is a fallback, not a pin.
-const XAI_MODELS: &[&str] = &[
-    crate::llm::xai_oauth::DEFAULT_MODEL,
-    "grok-4.5",
-    "grok-4.3",
-    "grok-4.20-0309-reasoning",
-    "grok-build-0.1",
-];
-
 /// Ollama tier options offered alongside the hardware-suggested default. Must
 /// list every tag [`hardware::suggest_ollama_model`] can return, including the
 /// 4B tier: a machine below 8 GB is suggested `qwen3.5:4b`, and leaving it out
@@ -269,41 +243,8 @@ const OLLAMA_TIERS: &[&str] = &["qwen3.6:35b", "qwen3.6:27b", "qwen3.5:9b", "qwe
 /// Default base URL for a local llama.cpp `llama-server`.
 const LLAMACPP_BASE_URL: &str = crate::config::DEFAULT_LLAMACPP_HOST;
 
-/// Default base URL for a local Ollama server.
-const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
-
-/// Default base URL for the OpenAI API.
-const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
-
-/// Default base URL for the Anthropic API.
-const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
-
 /// Default base URL for the xAI API.
 const XAI_BASE_URL: &str = crate::llm::xai_oauth::DEFAULT_BASE_URL;
-
-/// Default base URL for the OpenRouter API.
-const OPENROUTER_BASE_URL: &str = crate::llm::registry::defaults::OPENROUTER_BASE_URL;
-
-/// Default env var name for the OpenAI key.
-const OPENAI_KEY_ENV: &str = "OPENAI_API_KEY";
-
-/// Default env var name for the Anthropic key.
-const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
-
-/// Default env var name for the xAI key.
-const XAI_KEY_ENV: &str = crate::llm::xai_oauth::DEFAULT_KEY_ENV;
-
-/// Default env var name for the OpenRouter key.
-const OPENROUTER_KEY_ENV: &str = crate::llm::registry::defaults::OPENROUTER_KEY_ENV;
-
-/// Default OpenRouter model (the Auto Router).
-const OPENROUTER_MODEL: &str = crate::llm::registry::defaults::OPENROUTER_MODEL;
-
-/// Default env var name for the Cloudflare API token.
-const CLOUDFLARE_KEY_ENV: &str = crate::llm::registry::defaults::CLOUDFLARE_KEY_ENV;
-
-/// Default Cloudflare Workers AI model (GLM 5.2).
-const CLOUDFLARE_MODEL: &str = crate::llm::registry::defaults::CLOUDFLARE_MODEL;
 
 /// The one-screen first run. Returns the saved config and the card's
 /// [`FirstRun`] line, or `Ok(None)` on Esc at the first screen or Ctrl-C
@@ -445,14 +386,25 @@ enum Login {
 fn first_run_choices(
     installed: &[ProviderKind],
     local: Option<&LocalPlan>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<ProviderChoice<FirstRunPick>> {
     let keyed = key_providers(installed);
-    let mut all = vec![ProviderChoice {
+    let mut all = Vec::new();
+    // A key that is already exported comes first: enter, and it is checked.
+    if let Some(row) = exported_key(&keyed, env) {
+        all.push(ProviderChoice {
+            label: "Use the key in your environment",
+            detail: format!("{}, {}, ${} is set", row.label, row.model(), row.key_env),
+            kinds: vec![row.kind.clone()],
+            collect: first_exported_key,
+        });
+    }
+    all.push(ProviderChoice {
         label: "Sign in with xAI",
         detail: format!("{}, in the browser", XAI_MODELS[0]),
         kinds: vec![ProviderKind::XAI_OAUTH],
         collect: first_xai_oauth,
-    }];
+    });
     #[cfg(feature = "provider-chatgpt")]
     all.push(ProviderChoice {
         label: "Sign in with ChatGPT",
@@ -550,7 +502,11 @@ fn local_plan() -> Option<LocalPlan> {
 
 fn collect_first_run(terminal: &mut Tui, retry: Option<String>) -> Result<Option<FirstRunPick>> {
     let installed = crate::llm::registry::kinds();
-    let choices = first_run_choices(&installed, local_plan().as_ref());
+    let choices = first_run_choices(
+        &installed,
+        local_plan().as_ref(),
+        &crate::config::providers::process_env,
+    );
     if choices.is_empty() {
         anyhow::bail!(
             "this build has no provider backends compiled in, so there is nothing to \
@@ -669,114 +625,6 @@ fn first_local(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     }))
 }
 
-/// One keyed cloud provider on the first run's compact list.
-struct KeyProvider {
-    label: &'static str,
-    /// The word the first screen's row uses for it.
-    short: &'static str,
-    name: &'static str,
-    kind: ProviderKind,
-    base_url: &'static str,
-    model: &'static str,
-    key_env: &'static str,
-}
-
-/// OpenRouter's first-run default. Not the Auto Router: it can hand a
-/// tool-calling turn to a model without tool support.
-const OPENROUTER_FIRST_RUN_MODEL: &str = "anthropic/claude-sonnet-5";
-
-/// The compact list: the keyed clouds, then every OpenAI-compatible preset.
-/// Cloudflare's base URL is a template; `first_api_key` fills the account in.
-fn key_providers(installed: &[ProviderKind]) -> Vec<KeyProvider> {
-    let mut rows = vec![
-        KeyProvider {
-            label: "xAI (Grok)",
-            short: "xAI",
-            name: "xai",
-            kind: ProviderKind::XAI,
-            base_url: XAI_BASE_URL,
-            model: XAI_MODELS[0],
-            key_env: XAI_KEY_ENV,
-        },
-        KeyProvider {
-            label: "Anthropic (Claude)",
-            short: "Anthropic",
-            name: "claude",
-            kind: ProviderKind::ANTHROPIC,
-            base_url: ANTHROPIC_BASE_URL,
-            model: ANTHROPIC_MODELS[0],
-            key_env: ANTHROPIC_KEY_ENV,
-        },
-        KeyProvider {
-            label: "OpenAI",
-            short: "OpenAI",
-            name: "openai",
-            kind: ProviderKind::OPENAI,
-            base_url: OPENAI_BASE_URL,
-            model: OPENAI_MODELS[0],
-            key_env: OPENAI_KEY_ENV,
-        },
-        KeyProvider {
-            label: "OpenRouter",
-            short: "OpenRouter",
-            name: "openrouter",
-            kind: ProviderKind::OPENROUTER,
-            base_url: OPENROUTER_BASE_URL,
-            model: OPENROUTER_FIRST_RUN_MODEL,
-            key_env: OPENROUTER_KEY_ENV,
-        },
-        KeyProvider {
-            label: "Cloudflare Workers AI",
-            short: "Cloudflare",
-            name: "cloudflare",
-            kind: ProviderKind::CLOUDFLARE,
-            base_url: "",
-            model: CLOUDFLARE_MODEL,
-            key_env: CLOUDFLARE_KEY_ENV,
-        },
-    ];
-    for preset in crate::llm::compat::PRESETS {
-        rows.push(KeyProvider {
-            label: preset.label,
-            short: match preset.name {
-                "gemini" => "Gemini",
-                _ => preset.label.split(' ').next().unwrap_or(preset.label),
-            },
-            name: preset.name,
-            kind: ProviderKind::OPENAI,
-            base_url: preset.base_url,
-            model: preset.default_model(),
-            key_env: preset.key_env,
-        });
-    }
-    rows.retain(|row| installed.contains(&row.kind));
-    rows
-}
-
-/// The provider entry a key pasted for `name` earns, by the key list's own
-/// names (`xai`, `claude`, `openai`, `openrouter`, and the OpenAI-compatible
-/// presets), for a client that hands Wizard a key rather than a terminal to
-/// paste it in. `api_key_env` names no variable, so a stale export cannot
-/// shadow the key stored under `name`. `None` for a name this build has no
-/// backend for, and for Cloudflare, whose URL needs an account id.
-pub(crate) fn keyed_provider(name: &str) -> Option<ProviderConfig> {
-    key_providers(&crate::llm::registry::kinds())
-        .into_iter()
-        .find(|row| row.name == name && !row.base_url.is_empty())
-        .map(|row| ProviderConfig {
-            name: row.name.to_string(),
-            kind: row.kind,
-            base_url: row.base_url.to_string(),
-            model: row.model.to_string(),
-            api_key_env: Some(String::new()),
-            gguf_path: None,
-            usd_per_mtok_in: None,
-            usd_per_mtok_out: None,
-            vision: None,
-            model_pinned: None,
-        })
-}
-
 /// The exported value of `name`, when it has one that is not blank.
 fn exported(name: &str) -> Option<String> {
     std::env::var(name)
@@ -822,11 +670,34 @@ fn key_answers(
         provider_name: row.name.to_string(),
         kind: row.kind.clone(),
         base_url,
-        model: row.model.to_string(),
+        model: row.model().to_string(),
         api_key_env,
         api_key: pasted,
         gguf_path: None,
     }
+}
+
+/// The first provider on the key list whose variable is exported.
+/// Cloudflare is passed over: its URL needs an account id as well.
+fn exported_key<'a>(
+    rows: &'a [KeyProvider],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<&'a KeyProvider> {
+    rows.iter().find(|row| {
+        !row.base_url.is_empty() && env(row.key_env).is_some_and(|key| !key.trim().is_empty())
+    })
+}
+
+/// The "use the key in your environment" row: nothing to ask.
+fn first_exported_key(_terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
+    let rows = key_providers(&crate::llm::registry::kinds());
+    Ok(
+        exported_key(&rows, &crate::config::providers::process_env).map(|row| FirstRunPick {
+            answers: key_answers(row, row.base_url.to_string(), None, true),
+            login: None,
+            title: format!("{} API key", row.label),
+        }),
+    )
 }
 
 fn first_api_key_row(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
@@ -852,9 +723,9 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
         .zip(&env)
         .map(|(row, value)| {
             let detail = if value.is_some() {
-                format!("{} · ${} is set", row.model, row.key_env)
+                format!("{} · ${} is set", row.model(), row.key_env)
             } else {
-                format!("{} · ${}", row.model, row.key_env)
+                format!("{} · ${}", row.model(), row.key_env)
             };
             Opt::new(row.label, detail)
         })
@@ -1018,8 +889,14 @@ async fn finish_first_run(screen: &mut Screen, pick: FirstRunPick) -> Result<Fin
             crate::platform::credentials::unstage(&name);
             match verdict {
                 Check::Ok => {}
-                Check::Rejected(reason) => return Ok(Finished::Rejected(reason)),
-                Check::Unreachable(reason) => notice = Some(reason),
+                Check::Rejected(reason) => {
+                    return Ok(Finished::Rejected(format!(
+                        "{reason}: paste another, or esc."
+                    )));
+                }
+                Check::Unreachable(reason) => {
+                    notice = Some(format!("{reason}; the key is saved unchecked"));
+                }
             }
         }
     }
@@ -1103,20 +980,6 @@ fn credential_plan(
     }
 }
 
-/// The verdict of one request against the provider just configured.
-enum Check {
-    Ok,
-    /// The provider answered and refused the credential; the text is the
-    /// key list's subtitle.
-    Rejected(String),
-    /// No verdict: a transport failure or no answer in time. Not worth
-    /// holding the user at the key screen for; the card says so.
-    Unreachable(String),
-}
-
-/// How long the first-run credential check waits for an answer.
-const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
 /// How often the checking screen's spinner turns.
 const CHECK_FRAME: std::time::Duration = std::time::Duration::from_millis(80);
 
@@ -1147,7 +1010,7 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
         Ok(Ok(())) => Check::Ok,
         Ok(Err(err)) => rejection(&host, &err),
         Err(_) => Check::Unreachable(format!(
-            "{host} did not answer in {} seconds; the key is saved unchecked",
+            "{host} did not answer in {} seconds",
             CHECK_TIMEOUT.as_secs()
         )),
     };
@@ -1161,40 +1024,6 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
         started.elapsed().as_secs_f64()
     );
     verdict
-}
-
-/// Plain words for a failed check: the status, never the response body.
-fn rejection(host: &str, err: &anyhow::Error) -> Check {
-    let status = err
-        .downcast_ref::<crate::llm::ProviderError>()
-        .and_then(|provider| provider.status);
-    // Cloudflare answers 403 to a wrong account id as readily as to a bad
-    // token, so its line names both.
-    let what = if host.contains("cloudflare") {
-        "that token or account id"
-    } else {
-        "that key"
-    };
-    match status {
-        Some(code @ (401 | 403)) => Check::Rejected(format!(
-            "{host} rejected {what} ({code}): paste another, or esc."
-        )),
-        Some(code) => Check::Unreachable(format!(
-            "{host} answered HTTP {code}; the key is saved unchecked"
-        )),
-        None => Check::Unreachable(format!("cannot reach {host}; the key is saved unchecked")),
-    }
-}
-
-/// `api.anthropic.com` out of `https://api.anthropic.com/v1`.
-fn url_host(url: &str) -> String {
-    url.split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or(url)
-        .to_string()
 }
 
 /// One row of the provider menu.
@@ -1353,24 +1182,15 @@ pub fn plan_local_auto(
     })
 }
 
-/// Model tags an installed Ollama already has pulled (empty when Ollama is
-/// absent, its server is down, or the listing fails).
+/// Where this machine's Ollama listens: `$OLLAMA_HOST`, else the default.
+fn ollama_url() -> String {
+    crate::config::providers::ollama_url(&Config::default(), &crate::config::providers::process_env)
+}
+
+/// Model tags the Ollama on this machine already has pulled, asked over its
+/// HTTP API (empty when no server answers).
 fn installed_ollama_models() -> Vec<String> {
-    if !crate::platform::host::on_path("ollama") {
-        return Vec::new();
-    }
-    let Ok(output) = std::process::Command::new("ollama").arg("list").output() else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .skip(1) // header row
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_string)
-        .collect()
+    crate::config::providers::ollama_models(&ollama_url())
 }
 
 /// The one-click "Local" pick: no questions. Resolve the plan from what is
@@ -1416,7 +1236,7 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
         LocalPlan::Ollama { model } => ProviderAnswers {
             provider_name: "local".to_string(),
             kind: ProviderKind::OLLAMA,
-            base_url: OLLAMA_BASE_URL.to_string(),
+            base_url: ollama_url(),
             model,
             api_key_env: None,
             api_key: None,
@@ -1429,12 +1249,18 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::providers::{ANTHROPIC_BASE_URL, ANTHROPIC_KEY_ENV, OPENAI_MODELS};
+    use crate::llm::registry::defaults::{
+        CLOUDFLARE_KEY_ENV, CLOUDFLARE_MODEL, OPENROUTER_BASE_URL, OPENROUTER_KEY_ENV,
+        OPENROUTER_MODEL,
+    };
+    use crate::llm::xai_oauth::DEFAULT_KEY_ENV as XAI_KEY_ENV;
 
     pub(super) fn base_answers() -> Answers {
         Answers {
             provider_name: "local".to_string(),
             kind: ProviderKind::OLLAMA,
-            base_url: OLLAMA_BASE_URL.to_string(),
+            base_url: crate::config::providers::OLLAMA_BASE_URL.to_string(),
             model: "qwen3.6:27b".to_string(),
             api_key_env: None,
             provider_api_key: None,
@@ -2046,11 +1872,34 @@ mod tests {
         assert_eq!(config.ui.skin, None);
     }
 
+    /// With `OPENAI_API_KEY` exported the first screen used to say nothing
+    /// about it: the key showed two screens in, under "Paste an API key".
+    #[test]
+    #[cfg(feature = "provider-openai")]
+    fn an_exported_key_is_the_first_row_of_the_first_screen() {
+        let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "sk-env".to_string());
+        let choices = first_run_choices(&all_shipped_kinds(), None, &env);
+        assert_eq!(choices[0].label, "Use the key in your environment");
+        assert_eq!(
+            choices[0].detail,
+            format!("OpenAI, {}, $OPENAI_API_KEY is set", OPENAI_MODELS[0])
+        );
+        let blank = |name: &str| (name == "OPENAI_API_KEY").then(|| " ".to_string());
+        let labels: Vec<&str> = first_run_choices(&all_shipped_kinds(), None, &blank)
+            .iter()
+            .map(|choice| choice.label)
+            .collect();
+        assert!(
+            !labels.contains(&"Use the key in your environment"),
+            "{labels:?}"
+        );
+    }
+
     #[test]
     fn the_first_screen_offers_only_what_this_build_installed() {
-        assert!(first_run_choices(&[], None).is_empty());
+        assert!(first_run_choices(&[], None, &|_| None).is_empty());
         let labels = |kinds: &[ProviderKind]| -> Vec<&str> {
-            first_run_choices(kinds, None)
+            first_run_choices(kinds, None, &|_| None)
                 .iter()
                 .map(|choice| choice.label)
                 .collect()
@@ -2072,7 +1921,7 @@ mod tests {
     /// The label on a sign-in row names the model that lands in config.toml.
     #[test]
     fn sign_in_rows_name_the_model_they_configure() {
-        let choices = first_run_choices(&all_shipped_kinds(), None);
+        let choices = first_run_choices(&all_shipped_kinds(), None, &|_| None);
         let xai = choices
             .iter()
             .find(|choice| choice.label == "Sign in with xAI")
@@ -2140,7 +1989,7 @@ mod tests {
     fn the_key_list_leads_with_xai_and_carries_every_preset() {
         let rows = key_providers(&all_shipped_kinds());
         assert_eq!(rows[0].name, "xai");
-        assert_eq!(rows[0].model, XAI_MODELS[0]);
+        assert_eq!(rows[0].model(), XAI_MODELS[0]);
         for preset in crate::llm::compat::PRESETS {
             assert!(
                 rows.iter().any(|row| row.name == preset.name),
@@ -2160,8 +2009,11 @@ mod tests {
         // OpenRouter is not left on the Auto Router, which may pick a model
         // that cannot call tools.
         let openrouter = rows.iter().find(|row| row.name == "openrouter").unwrap();
-        assert_eq!(openrouter.model, OPENROUTER_FIRST_RUN_MODEL);
-        assert_ne!(openrouter.model, "openrouter/auto");
+        assert_eq!(
+            openrouter.model(),
+            crate::config::providers::OPENROUTER_MODEL
+        );
+        assert_ne!(openrouter.model(), "openrouter/auto");
     }
 
     #[test]
@@ -2233,46 +2085,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_key_is_reported_in_plain_words_never_the_body() {
-        let body = r#"{"type":"error","error":{"message":"API key is invalid."}}"#;
-        let err = anyhow::Error::new(crate::llm::ProviderError::http(
-            401,
-            format!("https://api.anthropic.com returned HTTP 401: {body}"),
-        ));
-        match rejection("api.anthropic.com", &err) {
-            Check::Rejected(reason) => {
-                assert_eq!(
-                    reason,
-                    "api.anthropic.com rejected that key (401): paste another, or esc."
-                );
-            }
-            _ => panic!("a 401 is a rejection"),
-        }
-        let forbidden = anyhow::Error::new(crate::llm::ProviderError::http(403, "nope"));
-        match rejection("api.cloudflare.com", &forbidden) {
-            Check::Rejected(reason) => assert_eq!(
-                reason,
-                "api.cloudflare.com rejected that token or account id (403): paste another, or esc."
-            ),
-            _ => panic!("a 403 is a rejection"),
-        }
-        let transport = anyhow::anyhow!("connection refused");
-        assert!(matches!(
-            rejection("api.openai.com", &transport),
-            Check::Unreachable(_)
-        ));
-        let server = anyhow::Error::new(crate::llm::ProviderError::http(500, "boom"));
-        assert!(matches!(
-            rejection("api.openai.com", &server),
-            Check::Unreachable(_)
-        ));
-    }
-
-    #[test]
-    fn hosts_and_glimpses_are_cut_the_same_way_every_time() {
-        assert_eq!(url_host("https://api.anthropic.com"), "api.anthropic.com");
-        assert_eq!(url_host("https://api.openai.com/v1"), "api.openai.com");
-        assert_eq!(url_host("localhost:8000/v1"), "localhost:8000");
+    fn glimpses_are_cut_the_same_way_every_time() {
         assert_eq!(key_glimpse("sk-abcdefgh1234"), "sk-…1234");
         assert_eq!(key_glimpse("dummy"), "5 characters");
     }

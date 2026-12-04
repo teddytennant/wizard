@@ -1650,7 +1650,7 @@ fn the_composer_and_the_conversation_stay_put_under_every_menu() {
             for list in [
                 List::models(&app.cfg),
                 List::sessions(&[], &app.cwd),
-                List::providers_loading(),
+                List::providers_loading(runew::menu::Kind::Providers, ""),
                 List::history(
                     ["one".to_string(), "two".to_string()]
                         .iter()
@@ -2961,4 +2961,159 @@ fn subagents_have_live_rows_above_the_composer() {
     }
     app.on_event(Event::Subagents(Vec::new()));
     assert!(!live(&mut app).contains("worker ·"));
+}
+
+/// wizard says `text` to a command a key sent, and that command's turn ends.
+fn answered(app: &mut App, text: &str) {
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: text.into(),
+    });
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+}
+
+/// The open list, which full screen draws over the conversation.
+fn drawn(app: &mut App) -> String {
+    runew::live::build(app);
+    app.overlay.iter().map(|l| l.text() + "\n").collect()
+}
+
+const TWO_PROVIDERS: &str = "configured providers:\n- fake (openai) m @ http://x · ready (current)\n- down (openai) m @ http://y · not running: start the server at http://y";
+
+/// Adding a provider is a list, a field and a check. Nothing is typed as a command, the key
+/// shows as dots and reaches only wizard, and a key wizard refuses asks for another.
+#[test]
+fn a_provider_is_added_from_the_list_with_only_its_key() {
+    let (mut app, mut rx) = app();
+    app.submit("/provider".into());
+    assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
+    answered(&mut app, TWO_PROVIDERS);
+    // the last row opens what can be added
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("/provider add".into())]);
+    answered(
+        &mut app,
+        "providers to add:\n- openai · OpenAI · key\n- url · OpenAI-compatible server · url\n\nusage: /provider add <name>",
+    );
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "sk-secret");
+    let rows = drawn(&mut app);
+    assert!(
+        rows.contains("OpenAI key") && rows.contains("•••••••••"),
+        "{rows}"
+    );
+    assert!(!rows.contains("sk-secret"), "a key is never drawn: {rows}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Prompt("/provider add openai sk-secret".into())]
+    );
+    let rows = drawn(&mut app);
+    assert!(rows.contains("checking OpenAI…"), "{rows}");
+
+    // refused: wizard's words, and the same field again
+    answered(
+        &mut app,
+        "api.openai.com rejected that key (401). Nothing was added.",
+    );
+    let rows = drawn(&mut app);
+    assert!(
+        rows.contains("api.openai.com rejected that key (401) · OpenAI key"),
+        "{rows}"
+    );
+    keys::on_paste(&mut app, "sk-good\n");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Prompt("/provider add openai sk-good".into())]
+    );
+    // taken: the list is asked for again, to open on what was added
+    answered(&mut app, "added openai\n\nswitched to model openai/gpt");
+    assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
+    assert!(app.adding.is_none());
+    let said = scrollback(&mut app);
+    assert!(!said.contains("sk-"), "nor echoed: {said}");
+}
+
+/// A server is asked for its URL and then a key it may not have.
+#[test]
+fn a_server_is_added_by_its_url_and_may_have_no_key() {
+    let (mut app, mut rx) = app();
+    app.submit("/provider".into());
+    answered(&mut app, "no provider is set up.");
+    key(&mut app, KeyCode::Enter);
+    answered(
+        &mut app,
+        "providers to add:\n- openai · OpenAI · key\n- url · OpenAI-compatible server · url",
+    );
+    sent(&mut rx);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "http://127.0.0.1:8080/v1");
+    let rows = drawn(&mut app);
+    assert!(
+        rows.contains("http://127.0.0.1:8080/v1"),
+        "a URL is no secret: {rows}"
+    );
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "sk-old");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Prompt(
+            "/provider add http://127.0.0.1:8080/v1 sk-old".into()
+        )]
+    );
+    // a refused key is asked for again, and the URL is kept
+    answered(
+        &mut app,
+        "127.0.0.1:8080 rejected that key (401). Nothing was added.",
+    );
+    let rows = drawn(&mut app);
+    assert!(rows.contains("rejected that key (401) · its key"), "{rows}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Prompt(
+            "/provider add http://127.0.0.1:8080/v1".into()
+        )]
+    );
+    // a server that is not there is asked for its URL again
+    answered(
+        &mut app,
+        "127.0.0.1:8080 did not list its models: name one. Nothing was added.",
+    );
+    let rows = drawn(&mut app);
+    assert!(rows.contains("the server's base URL"), "{rows}");
+}
+
+/// Delete asks before it removes, and any other key takes the question back.
+#[test]
+fn a_provider_is_removed_on_a_second_delete() {
+    let (mut app, mut rx) = app();
+    app.submit("/provider".into());
+    answered(&mut app, TWO_PROVIDERS);
+    sent(&mut rx);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Delete);
+    assert!(sent(&mut rx).is_empty(), "the first only asks");
+    let rows = drawn(&mut app);
+    assert!(rows.contains("del again removes down"), "{rows}");
+    key(&mut app, KeyCode::Up);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Delete);
+    assert!(
+        sent(&mut rx).is_empty(),
+        "moving away took the question back"
+    );
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Prompt("/provider remove down".into())]
+    );
+    // and the list comes back
+    answered(&mut app, "removed down");
+    assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
 }

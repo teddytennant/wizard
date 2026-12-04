@@ -5,7 +5,7 @@ Wizard is an agent that runs shell commands, writes files, and (if you ask it to
 ## The short version
 
 - Everything Wizard does runs **as you**, with your privileges. There is no sandbox.
-- **There is no per-action y/n approval gate, by design.** In normal genie and sovereign use, tool calls run as soon as the model makes them. Plan mode still blocks non-read-only tools until a plan is approved, and hooks can block or rewrite calls. Sovereign mode is headless and autonomous for one task; perpetual self-direction is `--continuous` (which implies sovereign).
+- **By default nothing asks before it runs.** In normal genie and sovereign use, tool calls run as soon as the model makes them. Approval prompts are opt-in (`--permission-mode default`, `[permissions]` in `config.toml`, or Shift+Tab in the terminal UI; see [docs/permissions.md](docs/permissions.md)), and they read a call's text, so they are not a sandbox either. For work you do not trust, run Wizard in a container or a virtual machine that holds only what the task needs. Plan mode still blocks non-read-only tools until a plan is approved, and hooks can block or rewrite calls. Sovereign mode is headless and autonomous for one task; perpetual self-direction is `--continuous` (which implies sovereign).
 - MCP servers and scripted tools are programs you chose to run. Wizard scrubs their environment and bounds their time, but it cannot make an untrustworthy program trustworthy.
 - A project's own `.wizard/hooks.toml` does not run until you approve that project once. Cloning a repository is not consent; unattended surfaces refuse by default.
 - Deep `/evolve` is gated by a clean `cargo build --release --locked`, a passing `cargo test --release --locked`, and a smoke test, and keeps the old binary for one-`mv` rollback. There is no diff-approval step.
@@ -14,7 +14,7 @@ Wizard is an agent that runs shell commands, writes files, and (if you ask it to
 
 ## No approval gate
 
-Wizard has no per-action y/n confirmation in either mode (genie or sovereign). Outside of plan mode and blocking hooks, every file write, shell command, MCP call, scripted tool, and `/evolve` runs the moment the model calls it. The state-changing tools include:
+By default Wizard has no per-action y/n confirmation in either mode (genie or sovereign). Outside of plan mode, blocking hooks and permissions you have turned on, every file write, shell command, MCP call, scripted tool, and `/evolve` runs the moment the model calls it. The state-changing tools include:
 
 - **File writes:** `write_file` and `edit_file`
 - **Shell:** `execute` (this is also how git commits, pushes, and any other command happen)
@@ -28,13 +28,13 @@ Wizard has no per-action y/n confirmation in either mode (genie or sovereign). O
 
 Read-only tools include `read_file`, `list_files`, `search_files`, `git_status`, `git_diff`, and also helpers that touch nothing outside the agent: `todo`, `manual`, `web_fetch`, `web_search`, `x_search`, `task_output`, `subagent_status`, and `compact` (which only rewrites the conversation's own history). MCP, scripted, and spawn tools are execute-class. `computer` is not among them: a screenshot reads your screen rather than the project, and the tool it belongs to is execute-class as a whole.
 
-Three gates still exist, and they are intentional:
+Three gates exist without any setup, and they are intentional:
 
 - **Plan mode** keeps non-read-only tools blocked until the agent presents a plan and you approve it (`exit_plan`).
 - **Hooks** (`pre_tool_use`) can block or rewrite a call before it runs.
 - **Project trust** decides whether a project's own hooks load at all (see "Project trust" below). It is a gate on what a *repository* may run, not on what the model may do.
 
-There is no config key that restores a y/n gate for ordinary execute/edit. Earlier releases had an `auto_approve` flag; it was removed, and a config that still carries it loads fine: the key is ignored and never written back.
+A y/n prompt for edits and commands is something you turn on: `--permission-mode default`, `mode = "default"` under `[permissions]`, or Shift+Tab's `ASK` stop ([docs/permissions.md](docs/permissions.md)). It is off unless you do. Earlier releases had an `auto_approve` flag; it was removed, and a config that still carries it loads fine: the key is ignored and never written back.
 
 **Sovereign mode** is headless and autonomous for a single task: no TUI, no per-action gate, one mission, then exit. **Continuous mode** (`--continuous`, implies sovereign) is the perpetual loop: it keeps going after the task, self-directs, can self-improve via `evolve`, and persists a durable mission under `<project>/.wizard/mission.toml`. A confused or prompt-injected model (in any mode) can run arbitrary commands as you. Only run Wizard on tasks and machines where that is acceptable, and prefer a container or VM for anything you would not run by hand (see "No sandbox" below).
 

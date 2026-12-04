@@ -503,6 +503,13 @@ const TRUNCATION_MARKER_RESERVE: usize = 192;
 /// the path; this only has to mark where the cut is.
 const SPILL_ELISION: &str = "\n... [output truncated] ...\n";
 
+/// Most of a spilled result the model gets inline: the head and the tail
+/// around the pointer to the file. Everything past it is one `read_file` or
+/// `search_files` away, while every inline byte is re-sent on each step for
+/// the rest of the session. A 30 KB grep left whole was about 7.5k tokens on
+/// every request after it.
+const SPILL_PREVIEW_BYTES: usize = 4_000;
+
 /// Name suggested for a spill file. Generic because `truncate_output` does not
 /// know which tool it is truncating for: the forty call sites pass a budget and
 /// nothing else, and changing that to thread a label through every tool in the
@@ -514,8 +521,9 @@ const SPILL_FILE_NAME: &str = "tool-output.txt";
 /// of output) around a marker that says how much was omitted.
 ///
 /// When a session has installed a spill sink ([`spill`]), the omitted bytes are
-/// not lost: the full text goes to a private file and the marker becomes a path
-/// the model can `read_file` or `search_files`. Without a sink, and whenever
+/// not lost: the full text goes to a private file, the marker becomes a path
+/// the model can `read_file` or `search_files`, and only a
+/// [`SPILL_PREVIEW_BYTES`] preview stays inline. Without a sink, and whenever
 /// spilling fails, this is the lossy truncation it has always been.
 pub(crate) fn truncate_output(text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -569,6 +577,7 @@ pub(crate) fn truncate_output_without_spill(mut text: String, max_bytes: usize) 
 /// tool call that already produced too much output must not also fail because
 /// the scratch directory was read-only.
 fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
+    let max_bytes = max_bytes.min(SPILL_PREVIEW_BYTES);
     // A budget this small has no head+tail framing to hang a path off, and the
     // notice alone would not fit. Leave it on the plain head cut.
     if max_bytes <= TRUNCATION_MARKER_RESERVE {
@@ -867,6 +876,11 @@ mod tests {
         assert!(
             !out.contains("rerun a narrower"),
             "the model is sent to the file, not back to the work: {out:.400}"
+        );
+        assert!(
+            out.len() <= SPILL_PREVIEW_BYTES,
+            "the rest is in the file, so only a preview rides along: {} bytes",
+            out.len()
         );
     }
 

@@ -35,6 +35,12 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.dirty = true;
+    if app.asks.open() {
+        if let Some(answer) = tuikit::ask::key(&mut app.asks, &key) {
+            app.send(answer);
+        }
+        return;
+    }
     // 0. a pending confirmation: the same chord fires it, anything else drops it
     if let Some(p) = app.pending.clone() {
         app.pending = None;
@@ -1033,6 +1039,10 @@ fn vim_key(app: &mut App, key: KeyEvent) -> bool {
 
 pub fn on_paste(app: &mut App, text: &str) {
     app.dirty = true;
+    if app.asks.open() {
+        app.asks.paste();
+        return;
+    }
     if app.view.nav.find.as_ref().is_some_and(|f| f.composing) {
         let one: String = text.lines().next().unwrap_or("").to_string();
         app.view.find_edit(|q| q.push_str(&one));

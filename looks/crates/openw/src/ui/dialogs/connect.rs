@@ -1,7 +1,6 @@
 // OWNER: dialogs
-//! `/connect`: wizard keeps its own credentials, so this lists how each provider is signed in
-//! and says the command to run. openw never asks for an API key itself, so no secret is typed
-//! into or written by this UI.
+//! `/connect`: wizard keeps its own credentials, so this lists how each provider is added and
+//! says the command for it: a `/provider add` typed here, or a sign-in run in a terminal.
 
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::buffer::Buffer;
@@ -21,7 +20,7 @@ pub struct Provider {
     pub title: &'static str,
     pub description: &'static str,
     pub popular: bool,
-    /// Shell command that does it.
+    /// The command that does it: one starting with `/` is typed here, any other in a terminal.
     pub command: &'static str,
     pub how: &'static str,
 }
@@ -48,24 +47,24 @@ pub const PROVIDERS: &[Provider] = &[
         title: "Anthropic",
         description: "(API key)",
         popular: false,
-        command: "wizard setup",
-        how: "The setup wizard asks which provider to use and keeps the key in ~/.wizard.",
+        command: "/provider add claude <key>",
+        how: "wizard checks the key with one request and keeps it in ~/.wizard.",
     },
     Provider {
         id: "openai-compatible",
         title: "OpenAI-compatible",
         description: "(API key or local server)",
         popular: false,
-        command: "wizard setup",
-        how: "Covers OpenAI, OpenRouter, Groq, vLLM, LM Studio and similar endpoints.",
+        command: "/provider add <name or base URL> [key]",
+        how: "A name is one of openai, openrouter, gemini, groq and the rest /provider add lists. A URL is any server that speaks the OpenAI API: vLLM, LM Studio, llama.cpp.",
     },
     Provider {
         id: "local",
         title: "Local model",
         description: "(Ollama or llama.cpp)",
         popular: false,
-        command: "wizard setup",
-        how: "Setup picks a model that fits the machine and starts the server for you.",
+        command: "/provider add ollama",
+        how: "Uses the Ollama running on this machine. `wizard setup` in a terminal can download a model and run it with llama.cpp instead.",
     },
 ];
 
@@ -99,13 +98,15 @@ pub fn open() -> Box<dyn Dialog> {
 
 /// The explanation shown after picking a provider.
 pub fn instructions(p: &Provider) -> Box<dyn Dialog> {
-    Box::new(Alert::new(
-        format!("Connect {}", p.title),
+    let body = if p.command.starts_with('/') {
+        format!("Type this in the prompt: {}\n{}", p.command, p.how)
+    } else {
         format!(
             "Run this in a terminal: {}\n{}\nThen restart wizard so it picks up the new credentials.",
             p.command, p.how
-        ),
-    ))
+        )
+    };
+    Box::new(Alert::new(format!("Connect {}", p.title), body))
 }
 
 impl ConnectDialog {

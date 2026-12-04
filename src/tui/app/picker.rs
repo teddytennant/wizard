@@ -85,14 +85,12 @@ pub enum PickerKind {
     /// "Import from Claude Code": a multi-select where Space toggles a row
     /// (MCP servers / commands / spinner verbs) and Enter runs the import.
     ClaudeImport,
-    /// Level 1 of `/provider`: configured providers (Enter switches) plus a
-    /// final "add provider" row that opens [`PickerKind::ProviderType`].
+    /// `/provider`: the configured providers (enter switches, del removes),
+    /// what was found on this machine, and a last row that opens
+    /// [`PickerKind::ProviderType`].
     Provider,
-    /// Level 2 of `/provider`: the backends this build can add, from
-    /// [`provider_types`](super::prompts::provider_types). Rows are the ones
-    /// whose `kind` a plugin registered, and Enter dispatches on the row's own
-    /// `ProviderSetup` rather than on its position, because a filtered menu
-    /// has no fixed positions.
+    /// The add-provider menu, from
+    /// [`provider_types`](super::prompts::provider_types).
     ProviderType,
     /// The `web_search` backend picker (from `/settings`). Item values are
     /// backend ids ([`WEB_BACKENDS`](super::prompts::WEB_BACKENDS)); selecting a keyed backend starts an
@@ -201,6 +199,7 @@ impl Picker {
             PickerKind::FusionPanel | PickerKind::UltraLenses => {
                 " ↑↓ move · space toggles · enter saves · esc cancel "
             }
+            PickerKind::Provider => " enter switch · del remove · esc cancel ",
             _ => " ↑↓ move · enter select · esc cancel ",
         }
     }

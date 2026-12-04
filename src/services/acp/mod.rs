@@ -669,10 +669,13 @@ async fn build_session_agent(
     if let Some(computer) = Config::computer_on_disk() {
         config.computer = computer;
     }
-    let mut agent =
-        agent::build_headless_agent_for_session(&config, cwd, session, Some(&state.mcp))
-            .await
-            .map_err(internal)?;
+    // A switch has to land on a provider that answers. A session that is
+    // starting does not: one whose provider is down is where `/provider`
+    // gets typed to leave it.
+    let must_answer = replacing.is_some();
+    let mut agent = agent::build_agent_for_session(&config, cwd, session, &state.mcp, must_answer)
+        .await
+        .map_err(internal)?;
     // The user's `/command` prompts are dispatched by `run_slash_command`; the
     // model's `run_command` tool stays off, so it refuses cleanly rather than
     // queueing a command nothing on this surface drains.
@@ -684,8 +687,6 @@ async fn build_session_agent(
         agent.set_plan_mode(old.plan_mode());
         agent.set_omakase(old.omakase());
     }
-    // the client can be asked: a destructive command is confirmed with it
-    agent.hooks().set_attended();
     // a model switch rebuilds the agent from the config, which would put back
     // the permission mode the client had changed
     if let Some(mode) = selection.permission {
@@ -1052,13 +1053,27 @@ async fn run_prompt(
 
     // Short borrow of the sessions map: clone out the agent cell and cancel
     // handle, then release it so `cancel` can run during the turn.
-    let cwd = {
+    let (cwd, provider) = {
         let sessions = state.sessions.lock().await;
         let entry = sessions
             .get(session_id.0.as_ref())
             .ok_or_else(acp::Error::invalid_params)?;
-        entry.cwd.clone()
+        (entry.cwd.clone(), entry.selection.provider.clone())
     };
+    // No key, no sign-in, or a local server that is down: say so now, with
+    // what to do, instead of a request that cannot work.
+    let blocked = crate::config::providers::blocked(
+        &state.config(),
+        &provider,
+        &crate::config::providers::process_env,
+    );
+    if let Some(why) = blocked {
+        connection.send_notification(SessionNotification::new(
+            session_id.clone(),
+            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(why))),
+        ))?;
+        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+    }
     // The user's `/commands` expand here as they do in the terminal and in `-p`, and so do
     // `@file` references; a `/name` nothing runs is answered without a model call.
     let custom = crate::commands::load(&cwd);
@@ -1359,9 +1374,14 @@ async fn run_slash_command(
                     next = switched;
                     line
                 }
-                Err(_) => {
+                Err(err) => {
                     pick = None;
-                    format!("could not switch to {}", switched.model_id())
+                    let why = err
+                        .data
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    format!("could not switch to {}: {why}", switched.model_id())
                 }
             }
         };

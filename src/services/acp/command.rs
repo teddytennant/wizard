@@ -28,6 +28,7 @@ use crate::commands::surface::{
 };
 use crate::commands::{ProviderAction, ServerAction};
 use crate::config::defaults::DefaultPick;
+use crate::config::providers::{self, Check};
 use crate::config::{Config, Mode, ProviderConfig, ReasoningEffort};
 use crate::ext::mcp::McpManager;
 use crate::llm::provider::{LlmProvider, probe_native_tools};
@@ -171,50 +172,102 @@ impl AcpSurface<'_> {
     }
 
     fn provider_list(&mut self) {
-        let active = &self.selection.provider;
-        if self.base.providers.is_empty() {
-            let synth = self.base.active();
-            return self.say(format!(
-                "no providers configured, using the default: {} ({}) {} @ {}",
-                synth.name, synth.kind, synth.model, synth.base_url
-            ));
-        }
-        let mut lines = String::from("configured providers:");
-        // marked in words: a client renders the answer as markdown, and `* ` is a bullet there
-        for provider in &self.base.providers {
-            let here = if &provider.name == active {
-                " (this session)"
-            } else {
-                ""
-            };
-            lines.push_str(&format!(
-                "\n  {} ({}) {} @ {}{here}",
-                provider.name, provider.kind, provider.model, provider.base_url
-            ));
-        }
-        self.say(lines);
+        let listing = providers::listing(
+            self.base_change.as_ref().unwrap_or(self.base),
+            &self.selection.provider,
+            &providers::process_env,
+        );
+        self.say(listing);
     }
 
-    /// Apply `edit` to the providers in `config.toml` and in the config this
-    /// server runs on. False, with the reason said, when the file is not
-    /// written.
-    fn edit_providers(&mut self, edit: impl Fn(&mut Vec<ProviderConfig>)) -> bool {
+    /// Apply `edit` to `config.toml` and to the config this server runs on,
+    /// and return what it said about the file. `None`, with the reason said,
+    /// when the edit refuses or the file is not written.
+    fn edit_config<T>(&mut self, edit: impl Fn(&mut Config) -> Result<T, String>) -> Option<T> {
         let mut file = match Config::load() {
             Ok(config) => config,
             Err(err) => {
                 self.say(format!("error: could not read config: {err:#}"));
-                return false;
+                return None;
             }
         };
-        edit(&mut file.providers);
+        let done = match edit(&mut file) {
+            Ok(done) => done,
+            Err(message) => {
+                self.say(message);
+                return None;
+            }
+        };
         if let Err(err) = file.save() {
             self.say(format!("error: could not save config: {err:#}"));
-            return false;
+            return None;
         }
         let mut base = self.base_change.take().unwrap_or_else(|| self.base.clone());
-        edit(&mut base.providers);
+        let _ = edit(&mut base);
         self.base_change = Some(base);
-        true
+        Some(done)
+    }
+
+    /// Save `provider` and switch this session to it.
+    fn add_provider(&mut self, provider: ProviderConfig) -> bool {
+        let (name, model) = (provider.name.clone(), provider.model.clone());
+        let saved = self.edit_config(|config| {
+            config.providers.retain(|p| p.name != provider.name);
+            config.providers.push(provider.clone());
+            Ok(())
+        });
+        if saved.is_some() {
+            self.pick = Some(DefaultPick::Provider(name.clone()));
+            self.model_change = Some((name, model));
+        }
+        saved.is_some()
+    }
+
+    /// `/provider add <what> [key] [model]`: one request to the provider
+    /// first, so a refused key is never stored.
+    async fn provider_connect(&mut self, what: String, args: Vec<String>) {
+        if what.is_empty() {
+            let base = self.base_change.as_ref().unwrap_or(self.base);
+            let menu = providers::add_menu(base, &providers::process_env);
+            return self.say(menu);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let base = self.base_change.as_ref().unwrap_or(self.base);
+        let mut add = match providers::plan_add(&what, &args, base, &providers::process_env) {
+            Ok(add) => add,
+            Err(message) => return self.say(message),
+        };
+        let unchecked = match providers::check(&mut add).await {
+            Check::Ok => None,
+            Check::Rejected(reason) => return self.say(format!("{reason}. Nothing was added.")),
+            Check::Unreachable(reason) => Some(reason),
+        };
+        let name = add.provider.name.clone();
+        if let Some(key) = &add.key
+            && let Err(err) = crate::platform::credentials::store(&name, key)
+        {
+            return self.say(format!("error: could not store the key: {err:#}"));
+        }
+        if self.add_provider(add.provider) {
+            self.say(match unchecked {
+                Some(reason) => format!("added {name}, unchecked: {reason}"),
+                None => format!("added {name}"),
+            });
+        }
+    }
+
+    /// `/provider remove <name>`. Removing the session's own provider moves
+    /// the session to the one that becomes active.
+    fn provider_remove(&mut self, name: String) {
+        let Some(said) = self.edit_config(|config| providers::remove(config, &name)) else {
+            return;
+        };
+        self.say(said);
+        let base = self.base_change.as_ref().unwrap_or(self.base);
+        let next = (!base.providers.is_empty()).then(|| base.active());
+        if let Some(next) = next.filter(|_| self.selection.provider == name) {
+            self.model_change = Some((next.name, next.model));
+        }
     }
 }
 
@@ -515,7 +568,8 @@ impl CommandSurface for AcpSurface<'_> {
     }
 
     /// `use` switches this session, the way the model menu does. `add` and
-    /// `remove` write `config.toml`, and `add` switches to what it added.
+    /// `remove` write `config.toml`; `add` switches to what it added, and
+    /// `remove` switches away from what it removed.
     async fn provider(&mut self, action: ProviderAction) {
         match action {
             ProviderAction::List | ProviderAction::Menu => self.provider_list(),
@@ -528,6 +582,7 @@ impl CommandSurface for AcpSurface<'_> {
                     None => self.say(format!("no provider named '{name}', try /provider list")),
                 }
             }
+            ProviderAction::Connect { what, args } => self.provider_connect(what, args).await,
             ProviderAction::Add {
                 name,
                 kind,
@@ -535,47 +590,22 @@ impl CommandSurface for AcpSurface<'_> {
                 model,
                 api_key_env,
             } => {
-                let provider = ProviderConfig {
+                let added = self.add_provider(ProviderConfig {
                     name: name.clone(),
                     kind,
                     base_url,
-                    model: model.clone(),
+                    model,
                     api_key_env: api_key_env.clone(),
-                    gguf_path: None,
-                    usd_per_mtok_in: None,
-                    usd_per_mtok_out: None,
-                    vision: None,
-                    model_pinned: None,
-                };
-                let saved = self.edit_providers(|providers| {
-                    providers.retain(|p| p.name != name);
-                    providers.push(provider.clone());
+                    ..ProviderConfig::default()
                 });
-                if saved {
-                    if let Some(env) = api_key_env {
-                        self.say(format!(
-                            "added provider '{name}'; remember to `export {env}=<key>` where \
-                             wizard runs"
-                        ));
-                    }
-                    self.pick = Some(DefaultPick::Provider(name.clone()));
-                    self.model_change = Some((name, model));
-                }
-            }
-            ProviderAction::Remove(name) => {
-                if self.selection.provider == name {
-                    return self.say(format!(
-                        "'{name}' is this session's provider, switch with /provider use <other> \
-                         first"
+                if let Some(env) = api_key_env.filter(|_| added) {
+                    self.say(format!(
+                        "added provider '{name}'; remember to `export {env}=<key>` where \
+                         wizard runs"
                     ));
                 }
-                if !self.base.providers.iter().any(|p| p.name == name) {
-                    return self.say(format!("no provider named '{name}'"));
-                }
-                if self.edit_providers(|providers| providers.retain(|p| p.name != name)) {
-                    self.say(format!("removed provider '{name}'"));
-                }
             }
+            ProviderAction::Remove(name) => self.provider_remove(name),
         }
     }
 

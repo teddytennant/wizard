@@ -600,6 +600,20 @@ pub fn draw_bar(buf: &mut Buffer, app: &App, lay: &Layout) {
     }
 }
 
+/// Wizard's permission request, on the last row of the transcript: what it wants to do, then
+/// the keys that answer.
+pub fn draw_ask(buf: &mut Buffer, app: &App, lay: &Layout) {
+    let room = lay.w.saturating_sub(lay.hpad * 2) as usize;
+    let Some(what) = tuikit::ask::what(&app.asks, room) else {
+        return;
+    };
+    let th = &app.theme;
+    let y = lay.view.bottom().saturating_sub(1);
+    tuikit::paint::fill(buf, Rect::new(0, y, lay.w, 1), Style::new().bg(th.bg_base));
+    let x = put(buf, lay.hpad, y, &what, bold(th.warning).bg(th.bg_base));
+    put(buf, x, y, app.asks.keys(), st(th.gray).bg(th.bg_base));
+}
+
 pub fn draw_toast(buf: &mut Buffer, app: &App, lay: &Layout) {
     let Some(t) = &app.toast else { return };
     let th = &app.theme;

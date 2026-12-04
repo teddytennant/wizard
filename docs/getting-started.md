@@ -155,17 +155,36 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 ## Providers
 
-`/provider` in the TUI lists your providers (Enter switches) and has an **Add provider…** entry for each kind: xAI (key or sign-in), OpenRouter, Cloudflare Workers AI, OpenAI, Anthropic, Claude and Cursor subscriptions, the OpenAI-compatible presets (Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras) and any custom OpenAI-compatible endpoint. A key typed there is stored in `~/.wizard/credentials.toml` (mode 0600).
+`/provider` opens the provider list: every provider with its state (ready, needs key, signed out, not installed, not running), on the one in use. Enter switches. Del asks once and a second Del removes the provider and its stored key. The last row opens what can be added, with what is already on the machine first: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Those add with Enter and nothing to type.
 
-### Using a cloud or remote provider
+Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
 
-`/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]` does the same from a script. The last argument names the variable that holds the key; the key itself isn't written to disk.
+This is the same in Wizard's own screen and in rune. The other looks answer `/provider` with the list as text and take the commands below.
+
+`/model` lists the models of every ready provider, the one in use first; picking another provider's model switches to that provider.
+
+### From a script
+
+The same steps as commands, for scripts and for the looks without the list:
 
 ```
-/provider add xai xai https://api.x.ai/v1 grok-4.7 XAI_API_KEY
-/provider add openai openai https://api.openai.com/v1 gpt-5.6-sol OPENAI_API_KEY
+/provider add openai sk-...            a name and its key
+/provider add openai                   uses $OPENAI_API_KEY when it is exported
+/provider add claude sk-ant-... claude-haiku-4-5
+/provider add ollama                   the Ollama on this machine ($OLLAMA_HOST)
+/provider add http://127.0.0.1:8080/v1 any OpenAI-compatible server, key optional
+/provider add cloudflare <token> <account id>
+/provider use openai
+/provider remove openai
+/provider list
+```
+
+`/provider add` alone lists the names. A server added by URL is never sent an exported `OPENAI_API_KEY`: it gets the key you give it, or none. A look's history keeps `/provider add openai` and drops the key.
+
+The long form names every field, and takes the name of the variable that holds the key instead of the key:
+
+```
 /provider add gemini openai https://generativelanguage.googleapis.com/v1beta/openai gemini-3.5-flash GEMINI_API_KEY
-/provider use xai
 ```
 
 When a provider has both, the exported variable wins over the stored key.

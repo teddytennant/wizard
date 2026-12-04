@@ -22,12 +22,15 @@
 mod bridge;
 pub mod limits;
 mod session;
+
+pub use session::close_idle;
 pub mod setup;
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -240,6 +243,8 @@ struct ClaudeCodeProvider {
     cli: Option<Cli>,
     model: String,
     api_key_env: Option<String>,
+    /// Each model's context window, as `claude` gave it.
+    windows: Mutex<HashMap<String, u32>>,
 }
 
 #[async_trait]
@@ -256,10 +261,28 @@ impl LlmProvider for ClaudeCodeProvider {
         Ok(true)
     }
 
-    /// Every model Claude Code offers has at least this much, and without a
-    /// window the loop falls back to compacting on a few dozen kilobytes.
-    async fn context_window(&self, _model: &str) -> Option<u32> {
-        Some(200_000)
+    /// What the installed `claude` says, asked once per model: the same
+    /// model can have 200k on one release or plan and 1M on another. When it
+    /// does not say, 200k, which every model it offers has at least; without
+    /// a window the loop would compact on a few dozen kilobytes.
+    async fn context_window(&self, model: &str) -> Option<u32> {
+        let known = self.windows.lock().ok()?.get(model).copied();
+        if known.is_some() {
+            return known;
+        }
+        let keyless = leave_keys_out(self.api_key_env.as_deref(), exported_key());
+        let read = match (&self.cli, keyless) {
+            (Some(cli), Ok(keyless)) => {
+                tokio::time::timeout(LIST_TIMEOUT, read_window(cli, model, keyless))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        let window = read.unwrap_or(200_000);
+        self.windows.lock().ok()?.insert(model.to_string(), window);
+        Some(window)
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
@@ -269,6 +292,11 @@ impl LlmProvider for ClaudeCodeProvider {
         tokio::time::timeout(LIST_TIMEOUT, read_models(cli, keyless))
             .await
             .context("Claude Code took too long to list its models")?
+    }
+
+    /// The tools go to `claude` when its process starts, and it keeps them.
+    fn fixed_tools(&self) -> bool {
+        true
     }
 
     fn takes_unlisted(&self, model: &str) -> bool {
@@ -373,6 +401,63 @@ async fn read_models(cli: &Cli, keyless: bool) -> Result<Vec<String>> {
     Ok(models)
 }
 
+/// `claude`'s answer to one control request, `{"subtype": "success",
+/// "response": ...}` when it knew the request. Nothing is said to the model,
+/// so no turn runs and nothing is billed.
+async fn control(
+    cli: &Cli,
+    model: Option<&str>,
+    keyless: bool,
+    request: Value,
+) -> std::result::Result<Value, String> {
+    let mut command = tokio::process::Command::new(&cli.program);
+    command
+        .args(["-p", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--tools", "", "--strict-mcp-config"])
+        .args(["--setting-sources", "", "--disable-slash-commands"])
+        .arg("--no-session-persistence");
+    if let Some(model) = model {
+        command.args(["--model", model]);
+    }
+    let mut child = child_env(&mut command, keyless)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("starting {}: {err}", cli.program.display()))?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("claude has no stdin or stdout".to_string());
+    };
+    // Answered with the input still open: `claude` exits at its end.
+    for (id, request) in [("init", json!({"subtype": "initialize"})), ("ask", request)] {
+        let line = json!({"type": "control_request", "request_id": id, "request": request});
+        stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .map_err(|_| "Claude Code closed its input".to_string())?;
+    }
+    let mut lines = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(mut event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if event["type"] == "control_response" && event["response"]["request_id"] == "ask" {
+            return Ok(event["response"].take());
+        }
+    }
+    Err("Claude Code exited without answering".to_string())
+}
+
+/// The window `claude` gives `model`, from the numbers behind its `/context`.
+async fn read_window(cli: &Cli, model: &str, keyless: bool) -> Option<u32> {
+    let ask = json!({"subtype": "get_context_usage"});
+    let reply = control(cli, Some(model), keyless, ask).await.ok()?;
+    let window = reply["response"]["rawMaxTokens"].as_u64()?;
+    u32::try_from(window).ok().filter(|window| *window > 0)
+}
+
 /// The ids in the handshake's `models`. Each entry is an alias and the id it
 /// resolves to; a release that does not say the id leaves the alias. Two
 /// entries can be one model: the default is also listed by its name.
@@ -446,12 +531,14 @@ impl Turn {
 /// Wizard's history as `claude -p` input: the leading system messages as the
 /// system prompt, and everything after them as one `stream-json` user line.
 ///
-/// A lone user message goes in as it is. A longer history becomes a labelled
-/// transcript, one text block per message, so a later call repeats the earlier
-/// blocks byte for byte and the prompt cache still matches them.
+/// User messages alone go in as they are, one text block each. A history
+/// with replies in it becomes a labelled transcript, one text block per
+/// message, so a later call repeats the earlier blocks byte for byte and the
+/// prompt cache still matches them.
 fn encode(messages: &[ChatMessage]) -> (String, Value) {
     let (system, rest) = split_system(messages);
-    (system, user_line(rest, rest.len() > 1))
+    let replied = rest.iter().any(|message| message.role != Role::User);
+    (system, user_line(rest, replied))
 }
 
 fn split_system(messages: &[ChatMessage]) -> (String, &[ChatMessage]) {
@@ -600,6 +687,7 @@ pub fn descriptor() -> ProviderDescriptor {
                 cli: Cli::find(),
                 model: config.model.clone(),
                 api_key_env: config.api_key_env.clone(),
+                windows: Mutex::default(),
             }))
         },
     )
@@ -722,6 +810,7 @@ mod tests {
             cli: Cli::find_in(Some(&fake.path()), None),
             model: "sonnet".to_string(),
             api_key_env: Some(String::new()),
+            windows: Mutex::default(),
         }
     }
 
@@ -852,6 +941,42 @@ mod tests {
             content.last().expect("the image")["source"],
             json!({"type": "base64", "media_type": "image/png", "data": "AAAA"})
         );
+    }
+
+    #[tokio::test]
+    async fn the_window_is_the_one_claude_gives_the_model() {
+        let fake = FakeClaude::signed_in();
+        fake.write(
+            "usage",
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"init"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"ask","response":{"totalTokens":1094,"maxTokens":967000,"rawMaxTokens":1000000}}}
+"#,
+        );
+        let claude = provider(&fake);
+        assert_eq!(claude.context_window("sonnet").await, Some(1_000_000));
+        let args = fake.read("args");
+        assert!(
+            args.lines()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w == ["--model", "sonnet"])
+        );
+        assert!(fake.read("stdin").contains("get_context_usage"));
+
+        // Asked once per model.
+        std::fs::remove_file(fake.file("usage")).expect("remove");
+        fake.write("events", "");
+        assert_eq!(claude.context_window("sonnet").await, Some(1_000_000));
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_does_not_say_leaves_200k() {
+        let fake = FakeClaude::signed_in();
+        fake.write(
+            "usage",
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"ask"}}"#,
+        );
+        assert_eq!(provider(&fake).context_window("haiku").await, Some(200_000));
     }
 
     #[tokio::test]

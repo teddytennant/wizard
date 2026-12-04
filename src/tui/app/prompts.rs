@@ -3,37 +3,59 @@
 
 use crate::agent::{ConsoleGate, ConsoleWriter, InterviewQuestion, PlanVerdict, ultra};
 use crate::config::ProviderKind;
+use crate::config::providers;
 
-/// A field being collected in the inline provider-setup prompt.
+/// One question of the inline add-provider prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PromptField {
-    Name,
-    /// Cloudflare account id, substituted into the base-URL template before
-    /// the provider is built (Cloudflare setup only).
-    AccountId,
+    /// The base URL of an OpenAI-compatible server.
     BaseUrl,
-    Model,
+    /// The Cloudflare account id.
+    AccountId,
+    /// A key, typed hidden.
     ApiKey,
 }
 
-/// In-progress provider setup driven by composer prompts. Each queued
-/// [`PromptField`] is asked in turn; the answers fill the draft, and the last
-/// answer emits a [`SlashCommand::ProviderSetup`](crate::commands::SlashCommand::ProviderSetup).
-#[derive(Debug, Clone)]
+/// An add-provider prompt in progress. Each queued [`PromptField`] is asked
+/// in turn, and the last answer becomes a `/provider add`, so a provider
+/// added from the menu and one added by typing the command go the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderPrompt {
-    pub(super) kind: ProviderKind,
-    pub(super) name: String,
-    pub(super) base_url: String,
-    pub(super) model: String,
-    pub(super) api_key: Option<String>,
+    /// What `/provider add` will be given: a name from the key list, or
+    /// empty for a server, whose URL is asked for.
+    pub(super) what: String,
+    /// What the questions call it.
+    pub(super) label: String,
+    /// A server, which may take no key at all: enter on an empty key goes on
+    /// without one.
+    pub(super) server: bool,
+    pub(super) account: String,
+    pub(super) key: String,
     /// Remaining fields to ask, in order.
     pub(super) queue: std::collections::VecDeque<PromptField>,
 }
 
-/// Sentinel value of the final "add provider" row in the level-1 provider
-/// picker. The dispatch also keys off the last index, but matching the value
-/// keeps it robust if the list grows.
+impl ProviderPrompt {
+    /// The `/provider add` this prompt's answers make.
+    pub(super) fn command(self) -> crate::commands::ProviderAction {
+        let args = match self.what.as_str() {
+            "cloudflare" => vec![self.key, self.account],
+            _ => vec![self.key],
+        };
+        crate::commands::ProviderAction::Connect {
+            what: self.what,
+            args: args.into_iter().filter(|arg| !arg.is_empty()).collect(),
+        }
+    }
+}
+
+/// The last row of the provider picker, which opens the add menu. It starts
+/// with [`PROVIDER_FOUND_MARK`], so del leaves it alone too.
 pub(super) const PROVIDER_ADD_ROW: &str = "＋ Add provider…";
+
+/// What a provider-picker row starts with when it is not a configured
+/// provider but something found on this machine that enter adds.
+pub(super) const PROVIDER_FOUND_MARK: &str = "＋ ";
 
 /// Value of the final row in the `/ultra config` picker: the judge, which is
 /// not a lens and must not land in the roster. It is deliberately the same
@@ -41,144 +63,77 @@ pub(super) const PROVIDER_ADD_ROW: &str = "＋ Add provider…";
 /// name from the lens rows, so this row cannot collide with one of them.
 pub(super) const ULTRA_JUDGE_ROW: &str = ultra::JUDGE_NAME;
 
-/// What a row of the level-2 provider-type menu starts when it is chosen.
-///
-/// The rows used to be dispatched by position: a `match picker.selected` with
-/// eight arms and a comment asking the next person to keep two lists in step.
-/// A menu that is filtered cannot do that, drop one row and every arm after
-/// it starts a different provider than the one on the screen, so the row
-/// carries what it does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProviderSetup {
-    /// The OAuth flow, which adds the provider itself on success.
+/// What a row of the add-provider menu does when it is chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AddRow {
+    /// The xAI browser sign-in, which adds the provider itself on success.
     XaiSignIn,
-    XaiKey,
-    OpenRouter,
-    Cloudflare,
-    OpenAi,
-    Anthropic,
-    /// Claude Code's own sign-in, on the plain terminal; see
-    /// [`SetupSection::ClaudeCode`](super::SetupSection::ClaudeCode).
-    ClaudeCode,
-    /// `cursor-agent`'s own sign-in, on the plain terminal; see
-    /// [`SetupSection::Cursor`](super::SetupSection::Cursor).
-    Cursor,
-    /// Everything prompted, starting with the name.
-    Custom,
-    /// One of [`crate::llm::compat::PRESETS`], by index into that table. The
-    /// index is into a `const` slice compiled into this binary, not into the
-    /// filtered menu, so it cannot shift.
-    Compat(usize),
+    /// Ask what this prompt asks, then `/provider add`.
+    Ask(ProviderPrompt),
+    /// `/provider add <id>`: nothing to ask.
+    Add(&'static str),
 }
 
-/// One row of the level-2 provider-type menu.
+/// One row of the add-provider menu.
 pub(super) struct ProviderType {
     pub(super) label: String,
     pub(super) detail: String,
-    pub(super) setup: ProviderSetup,
-    /// The `kind` the row writes into `config.toml`. The row is offered when
-    /// this kind is registered and dropped when it is not, an "Anthropic,
-    /// API key" row on a build with no Anthropic plugin collects a key, saves
-    /// it, and then fails at the first turn.
-    pub(super) kind: ProviderKind,
+    pub(super) row: AddRow,
 }
 
-/// The provider-type menu this build can actually carry out, in display
-/// order.
-///
-/// Order is the written order, then the OpenAI-compatible presets from
-/// [`crate::llm::compat::PRESETS`]. Those are all `kind = "openai"`, so they
-/// stand or fall with that one plugin, which is also why they are appended
-/// rather than interleaved: they are one backend's worth of base URLs, not
-/// seven backends.
-///
-/// The labels stay written out. A descriptor's `display_name` answers "what
-/// is this backend called" ("xAI", "OpenAI-compatible"); these rows answer
-/// "which of these should you pick", and "xAI (Grok) — sign in" versus "xAI
-/// (Grok), API key" is a distinction between two ways of paying for the same
-/// endpoint that no single descriptor can draw. What is derived from the
-/// registry is which rows exist.
-pub(super) fn provider_types() -> Vec<ProviderType> {
-    let row = |label: &str, detail: &str, setup, kind| ProviderType {
-        label: label.to_string(),
-        detail: detail.to_string(),
-        setup,
-        kind,
-    };
-    let fixed = [
-        row(
-            "xAI (Grok) — sign in",
-            "OAuth · no API key",
-            ProviderSetup::XaiSignIn,
-            ProviderKind::XAI_OAUTH,
-        ),
-        row(
-            "xAI (Grok) — API key",
-            "stored in ~/.wizard/credentials.toml",
-            ProviderSetup::XaiKey,
-            ProviderKind::XAI,
-        ),
-        row(
-            "OpenRouter — API key",
-            "openrouter.ai",
-            ProviderSetup::OpenRouter,
-            ProviderKind::OPENROUTER,
-        ),
-        row(
-            "Cloudflare Workers AI — API token",
-            "GLM 5.2 · account id + token",
-            ProviderSetup::Cloudflare,
-            ProviderKind::CLOUDFLARE,
-        ),
-        row(
-            "OpenAI — API key",
-            "api.openai.com",
-            ProviderSetup::OpenAi,
-            ProviderKind::OPENAI,
-        ),
-        row(
-            "Anthropic (Claude) — API key",
-            "api.anthropic.com",
-            ProviderSetup::Anthropic,
-            ProviderKind::ANTHROPIC,
-        ),
-        row(
-            "Claude (subscription)",
-            "Pro or Max · through Claude Code",
-            ProviderSetup::ClaudeCode,
-            ProviderKind::CLAUDE_CODE,
-        ),
-        row(
-            "Cursor (subscription)",
-            "Cursor models · through cursor-agent",
-            ProviderSetup::Cursor,
-            ProviderKind::CURSOR,
-        ),
-        row(
-            "OpenAI-compatible — custom",
-            "any base URL + key",
-            ProviderSetup::Custom,
-            ProviderKind::OPENAI,
-        ),
-    ];
-    let presets = crate::llm::compat::PRESETS
-        .iter()
-        .enumerate()
-        .map(|(index, preset)| {
-            row(
-                &format!("{} — API key", preset.label),
-                preset.detail,
-                ProviderSetup::Compat(index),
-                ProviderKind::OPENAI,
-            )
-        });
-
-    let installed = crate::llm::registry::kinds();
-    fixed
+/// The add-provider menu: [`providers::addable`], which every surface
+/// shows, and the xAI browser sign-in, which needs this terminal. A row's
+/// detail is what was found on this machine for it, or what it will ask.
+pub(super) fn provider_types(
+    config: &crate::config::Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ProviderType> {
+    use providers::Needs;
+    let mut rows: Vec<ProviderType> = providers::addable(config, env)
         .into_iter()
-        .chain(presets)
-        .filter(|row| installed.contains(&row.kind))
-        .collect()
+        .map(|item| {
+            let ask = |fields: &[PromptField]| {
+                AddRow::Ask(ProviderPrompt {
+                    what: match item.needs {
+                        Needs::Url => String::new(),
+                        _ => item.id.to_string(),
+                    },
+                    label: item.label.to_string(),
+                    server: item.needs == Needs::Url,
+                    account: String::new(),
+                    key: String::new(),
+                    queue: fields.iter().copied().collect(),
+                })
+            };
+            let (detail, row) = match item.needs {
+                Needs::Nothing => (item.found.unwrap_or_default(), AddRow::Add(item.id)),
+                Needs::Key => ("API key".to_string(), ask(&[PromptField::ApiKey])),
+                Needs::AccountAndKey => (
+                    "account id and API token".to_string(),
+                    ask(&[PromptField::AccountId, PromptField::ApiKey]),
+                ),
+                Needs::Url => (
+                    "llama.cpp, LM Studio, vLLM, any /v1".to_string(),
+                    ask(&[PromptField::BaseUrl, PromptField::ApiKey]),
+                ),
+            };
+            ProviderType {
+                label: item.label.to_string(),
+                detail,
+                row,
+            }
+        })
+        .collect();
+    let xai = ProviderKind::XAI_OAUTH;
+    if crate::llm::registry::installed(&xai).is_some() && !crate::llm::xai_oauth::signed_in() {
+        let sign_in = ProviderType {
+            label: "xAI (Grok) sign-in".to_string(),
+            detail: "in the browser".to_string(),
+            row: AddRow::XaiSignIn,
+        };
+        rows.insert(0, sign_in);
+    }
+    rows
 }
 
 /// The `web_search` backend menu (`/settings`): `(id, label, detail)`. The id
@@ -224,30 +179,22 @@ pub(super) fn xai_oauth_session_present() -> bool {
         .unwrap_or(false)
 }
 
-/// Human-readable provider name for a kind, used in inline prompt questions.
-///
-/// The backend's own descriptor answers this now. A kind nothing has
-/// registered falls back to its id, which is the string the user typed or
-/// configured, worse than "OpenAI-compatible" but never wrong, and it keeps
-/// a prompt for an unknown backend readable instead of blank.
-pub(super) fn provider_display(kind: &ProviderKind) -> String {
-    crate::llm::registry::installed(kind)
-        .map(|descriptor| descriptor.display_name().to_string())
-        .unwrap_or_else(|| kind.to_string())
-}
-
 /// The question shown when collecting `field` for the in-progress `prompt`.
 pub(super) fn prompt_question(field: PromptField, prompt: &ProviderPrompt) -> String {
     match field {
-        PromptField::Name => "Provider name (id):".to_string(),
-        PromptField::AccountId => {
-            "Cloudflare account ID (dash.cloudflare.com → Workers AI → account id):".to_string()
+        PromptField::BaseUrl => {
+            "Base URL of the server, like http://127.0.0.1:8080/v1, then enter (esc cancels):"
+                .to_string()
         }
-        PromptField::BaseUrl => "Base URL:".to_string(),
-        PromptField::Model => "Model:".to_string(),
+        PromptField::AccountId => {
+            "Cloudflare account id (dashboard, Workers AI), then enter (esc cancels):".to_string()
+        }
+        PromptField::ApiKey if prompt.server => {
+            "Paste the server's key, or enter alone if it takes none (input hidden):".to_string()
+        }
         PromptField::ApiKey => format!(
-            "Paste your {} API key, then enter (input hidden):",
-            provider_display(&prompt.kind)
+            "Paste your {} key, then enter (input hidden, esc cancels):",
+            prompt.label
         ),
     }
 }
@@ -321,121 +268,121 @@ pub struct Console {
 mod tests {
     use super::*;
 
-    /// `/provider` → add offers a backend exactly when its plugin is
-    /// compiled in.
-    ///
-    /// The bug this pins is the one the whole picker was rewritten for: a
-    /// build without `provider-anthropic` used to draw an "Anthropic (Claude)
-    /// API key" row, take a pasted key, store it in
-    /// `~/.wizard/credentials.toml`, write the provider into `config.toml`,
-    /// and only then fail, at the first turn, with the key already on disk.
-    ///
-    /// One row per feature rather than a count, because the interesting
-    /// builds are the leave-one-out ones
-    /// (`contrib/check-provider-plugins.sh`) and a count agrees with itself
-    /// on all of them.
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    fn rows(env: &dyn Fn(&str) -> Option<String>) -> Vec<ProviderType> {
+        provider_types(&crate::config::Config::default(), env)
+    }
+
+    fn prompt_for(label: &str) -> ProviderPrompt {
+        rows(&no_env)
+            .into_iter()
+            .find_map(|row| match row.row {
+                AddRow::Ask(prompt) if row.label == label => Some(prompt),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no `{label}` row that asks"))
+    }
+
+    /// A row whose backend is not compiled in would collect a key and then
+    /// fail at the first turn, with the key already on disk.
     #[test]
     fn the_add_provider_menu_offers_a_backend_exactly_when_its_plugin_is_compiled_in() {
-        let offered: Vec<ProviderKind> = provider_types()
-            .iter()
-            .map(|row| row.kind.clone())
-            .collect();
-        for (compiled_in, kind) in [
-            (
-                cfg!(feature = "provider-anthropic"),
-                ProviderKind::ANTHROPIC,
-            ),
+        let labels: Vec<String> = rows(&no_env).into_iter().map(|row| row.label).collect();
+        for (compiled_in, label) in [
+            (cfg!(feature = "provider-anthropic"), "Anthropic (Claude)"),
             (
                 cfg!(feature = "provider-claude-code"),
-                ProviderKind::CLAUDE_CODE,
+                "Claude subscription",
             ),
             (
                 cfg!(feature = "provider-cloudflare"),
-                ProviderKind::CLOUDFLARE,
+                "Cloudflare Workers AI",
             ),
-            (cfg!(feature = "provider-cursor"), ProviderKind::CURSOR),
-            (cfg!(feature = "provider-openai"), ProviderKind::OPENAI),
-            (cfg!(feature = "provider-openai"), ProviderKind::OPENROUTER),
-            (cfg!(feature = "provider-xai"), ProviderKind::XAI),
-            (cfg!(feature = "provider-xai"), ProviderKind::XAI_OAUTH),
+            (cfg!(feature = "provider-cursor"), "Cursor subscription"),
+            (cfg!(feature = "provider-ollama"), "Ollama"),
+            (cfg!(feature = "provider-openai"), "OpenAI"),
+            (cfg!(feature = "provider-openai"), "OpenRouter"),
+            (
+                cfg!(feature = "provider-openai"),
+                "OpenAI-compatible server",
+            ),
+            (cfg!(feature = "provider-xai"), "xAI (Grok)"),
         ] {
             assert_eq!(
-                offered.contains(&kind),
+                labels.iter().any(|row| row == label),
                 compiled_in,
-                "`{kind}` in the add-provider menu"
+                "`{label}` in the add-provider menu"
             );
         }
     }
 
-    /// Dispatch follows the row, not the row's position.
-    ///
-    /// The old handler was a `match picker.selected` against a fixed array,
-    /// which a filtered menu silently breaks: drop the two xAI rows and
-    /// "OpenRouter" moves to index 0, where the handler starts an xAI OAuth
-    /// sign-in. Nothing about that fails to compile, and on the screen it
-    /// looks like the wrong provider was clicked.
+    /// The menu asks for a key and nothing else: the model and the URL come
+    /// from the list, and a key that is already exported needs no typing.
     #[test]
-    fn every_offered_row_carries_its_own_setup() {
-        let rows = provider_types();
-        let setups: Vec<ProviderSetup> = rows.iter().map(|row| row.setup).collect();
-        let mut seen = setups.clone();
-        seen.sort_by_key(|setup| format!("{setup:?}"));
-        seen.dedup();
-        assert_eq!(seen.len(), setups.len(), "two rows share a setup");
+    #[cfg(feature = "provider-openai")]
+    fn a_keyed_row_asks_only_for_the_key() {
+        use crate::commands::ProviderAction;
+        let mut prompt = prompt_for("OpenAI");
+        assert_eq!(prompt.queue, [PromptField::ApiKey]);
+        assert!(!prompt.server);
+        prompt.key = "sk-test".to_string();
+        assert_eq!(
+            prompt.command(),
+            ProviderAction::Connect {
+                what: "openai".to_string(),
+                args: vec!["sk-test".to_string()],
+            }
+        );
 
-        // And a row's setup agrees with the kind it is gated on, which is what
-        // makes the gate mean anything.
-        for row in &rows {
-            let expected = match row.setup {
-                ProviderSetup::XaiSignIn => ProviderKind::XAI_OAUTH,
-                ProviderSetup::XaiKey => ProviderKind::XAI,
-                ProviderSetup::OpenRouter => ProviderKind::OPENROUTER,
-                ProviderSetup::Cloudflare => ProviderKind::CLOUDFLARE,
-                ProviderSetup::OpenAi | ProviderSetup::Custom | ProviderSetup::Compat(_) => {
-                    ProviderKind::OPENAI
-                }
-                ProviderSetup::Anthropic => ProviderKind::ANTHROPIC,
-                ProviderSetup::ClaudeCode => ProviderKind::CLAUDE_CODE,
-                ProviderSetup::Cursor => ProviderKind::CURSOR,
-            };
-            assert_eq!(row.kind, expected, "{}", row.label);
-        }
+        let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "sk-env".to_string());
+        let exported = rows(&env)
+            .into_iter()
+            .find(|row| row.row != AddRow::XaiSignIn)
+            .expect("a row");
+        assert_eq!(exported.label, "OpenAI", "what is here comes first");
+        assert_eq!(exported.detail, "$OPENAI_API_KEY is set");
+        assert_eq!(exported.row, AddRow::Add("openai"));
     }
 
-    /// A stock build's menu is the one it has always been, in the order it
-    /// was written: the eight fixed rows, then the compat presets.
+    /// A server is asked for its URL and a key it may not want. The old
+    /// prompt cancelled on an empty key, so a keyless local server could not
+    /// be added from the menu at all.
     #[test]
-    #[cfg(all(
-        feature = "provider-anthropic",
-        feature = "provider-claude-code",
-        feature = "provider-cloudflare",
-        feature = "provider-cursor",
-        feature = "provider-openai",
-        feature = "provider-xai",
-    ))]
-    fn a_stock_build_offers_the_add_provider_menu_it_always_did() {
-        let labels: Vec<String> = provider_types().into_iter().map(|row| row.label).collect();
-        let fixed = [
-            "xAI (Grok) — sign in",
-            "xAI (Grok) — API key",
-            "OpenRouter — API key",
-            "Cloudflare Workers AI — API token",
-            "OpenAI — API key",
-            "Anthropic (Claude) — API key",
-            "Claude (subscription)",
-            "Cursor (subscription)",
-            "OpenAI-compatible — custom",
-        ];
-        assert_eq!(&labels[..fixed.len()], &fixed);
+    #[cfg(feature = "provider-openai")]
+    fn a_server_row_asks_for_the_url_and_an_optional_key() {
+        use crate::commands::ProviderAction;
+        let mut prompt = prompt_for("OpenAI-compatible server");
+        assert_eq!(prompt.queue, [PromptField::BaseUrl, PromptField::ApiKey]);
+        assert!(prompt.server);
+        // as the URL answer leaves it
+        prompt.what = "http://127.0.0.1:8080/v1".to_string();
+        assert!(prompt_question(PromptField::ApiKey, &prompt).contains("if it takes none"));
         assert_eq!(
-            labels.len(),
-            fixed.len() + crate::llm::compat::PRESETS.len()
+            prompt.command(),
+            ProviderAction::Connect {
+                what: "http://127.0.0.1:8080/v1".to_string(),
+                args: Vec::new(),
+            }
         );
-        for (row, preset) in labels[fixed.len()..]
-            .iter()
-            .zip(crate::llm::compat::PRESETS.iter())
-        {
-            assert_eq!(row, &format!("{} — API key", preset.label));
-        }
+    }
+
+    #[test]
+    #[cfg(feature = "provider-cloudflare")]
+    fn cloudflare_asks_for_the_account_then_the_token() {
+        use crate::commands::ProviderAction;
+        let mut prompt = prompt_for("Cloudflare Workers AI");
+        assert_eq!(prompt.queue, [PromptField::AccountId, PromptField::ApiKey]);
+        prompt.account = "acct".to_string();
+        prompt.key = "token".to_string();
+        assert_eq!(
+            prompt.command(),
+            ProviderAction::Connect {
+                what: "cloudflare".to_string(),
+                args: vec!["token".to_string(), "acct".to_string()],
+            }
+        );
     }
 }

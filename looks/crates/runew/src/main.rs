@@ -117,7 +117,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let BackendHandle { tx, mut rx } = if o.mock {
         agent_core::mock::MockBackend::spawn(o.cwd.clone(), o.resume.clone())?
     } else {
-        backend_wizard::WizardBackend::spawn_with(o.cwd.clone(), o.resume.clone(), true, true)?
+        backend_wizard::WizardBackend::spawn_with(o.cwd.clone(), o.resume.clone(), true)?
     };
     let (msg_tx, msg_rx) = unbounded_channel::<Msg>();
     run::watch_job_signals(msg_tx.clone());

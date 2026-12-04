@@ -45,8 +45,10 @@ pub struct Session {
     child: Child,
     stderr: JoinHandle<String>,
     _files: [tempfile::NamedTempFile; 2],
-    /// How many messages the request that produced the last reply held.
+    /// How many messages the request that produced the last reply held, and
+    /// where its closing run of user messages began.
     seen: usize,
+    from: usize,
     /// Tool calls the child is waiting on. Empty once its turn has ended.
     pending: Vec<String>,
     calls: Vec<ToolCall>,
@@ -85,7 +87,14 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
             session
         }
     };
-    session.seen = request.messages.len();
+    let messages = &request.messages;
+    let closing = messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role == Role::User)
+        .count();
+    session.seen = messages.len();
+    session.from = messages.len() - closing;
     session.pending.clear();
     session.said.clear();
 
@@ -132,6 +141,14 @@ fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
             .map(|next| (index, next))
     })?;
     Some((idle.remove(index), next))
+}
+
+/// Kill every idle child, for when the conversations they kept are over. A
+/// child mid-reply is not here: its stream owns it, and dropping the stream
+/// kills it.
+pub fn close_idle() {
+    let idle = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(idle);
 }
 
 fn keep(mut session: Session) {
@@ -205,6 +222,7 @@ impl Session {
             stderr,
             _files: [system_file, config_file],
             seen: 0,
+            from: 0,
             pending: Vec::new(),
             calls: Vec::new(),
             said: String::new(),
@@ -224,8 +242,18 @@ impl Session {
     /// What `messages` adds, if it is this session's conversation one step on:
     /// the reply this session gave, then either the results of every call it
     /// is waiting on or what the user said next.
+    ///
+    /// The user messages that closed the last request need not come back:
+    /// the loop sends its per-step notes (how full the context is, the clock)
+    /// last and drops them again, and the child has already read them.
     fn continues(&self, messages: &[ChatMessage]) -> Option<Next> {
-        let (reply, added) = messages.get(self.seen..)?.split_first()?;
+        let kept = messages
+            .get(self.from..)?
+            .iter()
+            .take(self.seen - self.from)
+            .take_while(|message| message.role == Role::User)
+            .count();
+        let (reply, added) = messages.get(self.from + kept..)?.split_first()?;
         let said: String = reply
             .content
             .iter()
@@ -451,6 +479,63 @@ mod tests {
         let args = fake.read("args");
         assert!(args.lines().any(|arg| arg == "--mcp-config"), "{args}");
         assert!(args.lines().any(|arg| arg == "mcp__wizard"), "{args}");
+    }
+
+    /// The loop ends every request with notes that change each step (how
+    /// full the context is, the clock) and drops them again before the next.
+    /// Each used to look like a rewritten history, so past the first note
+    /// every step started a new child and replayed the whole conversation
+    /// into it uncached.
+    #[tokio::test]
+    async fn twenty_steps_with_a_new_note_each_keep_one_child() {
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let fake = FakeClaude::signed_in();
+        fake.write("call-every", "");
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+        let note = |step: usize| ChatMessage::user(format!("[context pressure] {step}0k tok"));
+
+        let mut messages = vec![ChatMessage::system("You are Wizard.")];
+        for turn in 0..10 {
+            messages.push(ChatMessage::user(format!("turn {turn}")));
+            messages.push(note(2 * turn));
+            let (_, last) = reply(&cli, &messages).await;
+            messages.pop();
+            let calls = last.message.expect("the tool call").take_tool_calls();
+            messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+            messages.push(ChatMessage::tool_result("toolu_1", "read_file", "plinth"));
+            messages.push(note(2 * turn + 1));
+            let (text, _) = reply(&cli, &messages).await;
+            assert_eq!(text, "Plinth.");
+            messages.pop();
+            messages.push(ChatMessage::assistant("Plinth."));
+        }
+
+        assert_eq!(fake.read("starts").lines().count(), 1);
+        let sent = fake.read("stdin");
+        assert_eq!(sent.lines().count(), 10);
+        let last: Value = serde_json::from_str(sent.lines().last().expect("a line")).expect("JSON");
+        assert_eq!(
+            last["message"]["content"],
+            json!([
+                {"type": "text", "text": "turn 9"},
+                {"type": "text", "text": "[context pressure] 180k tok"},
+            ])
+        );
+        let result: Value = serde_json::from_str(&fake.read("tool-result")).expect("JSON-RPC");
+        assert_eq!(
+            result["result"]["content"][1]["text"],
+            "[context pressure] 190k tok"
+        );
     }
 
     #[tokio::test]

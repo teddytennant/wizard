@@ -8,12 +8,19 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Added
+
+- `/provider` is one list in Wizard's own screen and in rune: every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
+- `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
+- The first run offers a key that is already exported as its first row.
+
 ### Changed
 
 - `wizard` opens rune, Wizard's own look (`wizard-ui-rune`). The house look is gone: `[ui] skin = "wizard"` and `WIZARD_SKIN=wizard` mean rune. `wizard --prompt "task"` opens rune with that first message, and `--resume`, `-c`, `--plan` and `--mode` reach it. When `wizard-ui-rune` is missing, `wizard` says how to install it and draws the codex look. A minimal install and the nix package include rune.
 - `!cmd` in rune runs through Wizard, under the same permission rules and hooks as the model's commands, and the command and its output stay in the conversation. In rune Ctrl-Y puts back what Ctrl-W, Ctrl-K or Ctrl-U cut (with nothing cut it still copies the last reply), Ctrl-C keeps the draft it clears for `↑`, Ctrl-F searches the session, and a command keeps its row with the first lines of its output.
 - The codex and grok looks `wizard` draws itself show the `?` keys, Ctrl-R, Ctrl-F, Ctrl-B and the workflow panel. They opened and drew nothing.
 - A destructive command asks before it runs: `rm -r` or `rm -f`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `dd`, `shred`, `wipefs`, `mkfs`. Before, a bare `wizard` ran `rm -rf` without a word. Only a person at the screen is asked. Sovereign and headless runs, subagents, fleet runs and the gateway run the command as before, and so does a session with `--dangerously-skip-permissions`, `bypassPermissions` or an allow rule for it ([docs/permissions.md](docs/permissions.md#destructive-commands)).
+- Every look shows Wizard's permission prompts once you turn them on (`--permission-mode default`, `[permissions]`, Shift+Tab). The codex, opencode, pi, grok and jcode looks answered yes for you without showing them, a finished plan included. The pi, grok and jcode looks draw one line, `? run rm -rf build  y yes · n no`. Wizard still runs every tool call without asking by default ([docs/permissions.md](docs/permissions.md)).
 - The transcript shows what the agent did. Each command stays on screen with the first lines of its output, and each edit with a line diff of the whole lines it changed. Reads and searches still fold into one line, and so do a turn's older commands once it has more than five. Before, the default view said `ran 1 command` and `edited main.rs` and showed neither.
 - Saying no at a permission prompt without typing anything ends the turn. Before, the model was called again at once. Type what to do instead and it reads that and carries on.
 - "Don't ask again" for a destructive command allows that command, for the session, and not every `rm`.
@@ -28,6 +35,12 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
+- `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
+- Esc cancels a waiting xAI sign-in and frees its callback port.
+- The first run finds a running Ollama through its HTTP API and `$OLLAMA_HOST`; it used to run `ollama list`.
+- Removing a provider also removes its stored key, and the active provider can be removed.
+- A turn that fails on a refused key says how to replace it.
 - An edit that cannot apply is no longer put to you for approval. The model gets the tool's error and the transcript does not call it an edit.
 - The codex look drew the rows after a table a second time when the answer ended.
 

@@ -472,27 +472,16 @@ fn acp_sessions_offer_model_options_and_probes_leave_no_file() {
     assert_eq!(files(), 0, "an unprompted session leaves no file");
 }
 
-/// A session that cannot start says why. The agent build refusing is the
-/// common way `session/new` fails — a provider whose sign-in is gone — and
-/// the client has only the error it is sent: a bare "Internal error" left
-/// Wizard GUI with nothing to show but the code.
-#[cfg(feature = "provider-xai")]
-#[test]
-fn acp_session_new_failure_carries_the_reason() {
-    let home = TempDir::new();
-    let dir = home.0.join(".wizard");
-    std::fs::create_dir_all(&dir).expect("create .wizard dir");
-    // An account sign-in with no `xai_oauth.json` beside it: signed out.
-    std::fs::write(
-        dir.join("config.toml"),
-        "[[providers]]\n\
-         name = \"xai-oauth\"\n\
-         kind = \"xaioauth\"\n\
-         base_url = \"https://api.x.ai/v1\"\n\
-         model = \"grok-4.6\"\n",
-    )
-    .expect("write config.toml");
-
+/// Start `wizard acp` in `home`, initialize it and ask for a session:
+/// the server, its pipes, and the reply to `session/new`.
+fn new_session_in(
+    home: &TempDir,
+) -> (
+    Server,
+    std::process::ChildStdin,
+    mpsc::Receiver<String>,
+    serde_json::Value,
+) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wizard"))
         .arg("acp")
         .env("HOME", &home.0)
@@ -534,14 +523,91 @@ fn acp_session_new_failure_carries_the_reason() {
         "session/new",
         serde_json::json!({"cwd": cwd, "mcpServers": []}),
     );
+    (server, stdin, lines, session)
+}
+
+/// A provider whose sign-in is gone still gets its session, and the first
+/// prompt is answered with what is wrong and how to fix it. `session/new`
+/// used to fail there, which left a look with a dead screen: no session, so
+/// no `/provider` to switch away with.
+#[cfg(feature = "provider-xai")]
+#[test]
+fn acp_a_signed_out_provider_gets_a_session_that_says_what_to_do() {
+    let home = TempDir::new();
+    let dir = home.0.join(".wizard");
+    std::fs::create_dir_all(&dir).expect("create .wizard dir");
+    // An account sign-in with no `xai_oauth.json` beside it: signed out.
+    std::fs::write(
+        dir.join("config.toml"),
+        "[[providers]]\n\
+         name = \"xai-oauth\"\n\
+         kind = \"xaioauth\"\n\
+         base_url = \"https://api.x.ai/v1\"\n\
+         model = \"grok-4.6\"\n",
+    )
+    .expect("write config.toml");
+
+    let (_server, mut stdin, lines, session) = new_session_in(&home);
+    let session_id = session["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("session/new must succeed while signed out, got: {session}"));
+
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {
+        "sessionId": session_id,
+        "prompt": [{"type": "text", "text": "hello"}],
+    }});
+    writeln!(stdin, "{frame}").expect("write request");
+    stdin.flush().expect("flush request");
+    let mut said = String::new();
+    loop {
+        let line = lines
+            .recv_timeout(REPLY_TIMEOUT)
+            .expect("an answer to the prompt");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("a JSON frame");
+        if value["id"] == 3 {
+            assert_eq!(value["result"]["stopReason"], "end_turn", "{value}");
+            break;
+        }
+        let update = &value["params"]["update"];
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            said.push_str(update["content"]["text"].as_str().unwrap_or_default());
+        }
+    }
+    assert!(
+        said.starts_with("xai-oauth is signed out: wizard --login xai\n\nconfigured providers:"),
+        "the answer should say what is wrong and how to fix it, got: {said}"
+    );
+    assert!(said.contains("/provider add <name> [key]"), "{said}");
+}
+
+/// A session that cannot start says why. The client has only the error it is
+/// sent: a bare "Internal error" left Wizard GUI with nothing to show but the
+/// code.
+#[test]
+fn acp_session_new_failure_carries_the_reason() {
+    let home = TempDir::new();
+    let dir = home.0.join(".wizard");
+    std::fs::create_dir_all(&dir).expect("create .wizard dir");
+    // A kind no backend in this build answers to: nothing to build.
+    std::fs::write(
+        dir.join("config.toml"),
+        "[[providers]]\n\
+         name = \"typo\"\n\
+         kind = \"opneai\"\n\
+         base_url = \"https://api.openai.com/v1\"\n\
+         model = \"m\"\n",
+    )
+    .expect("write config.toml");
+
+    let (_server, _stdin, _lines, session) = new_session_in(&home);
     let error = session
         .get("error")
-        .unwrap_or_else(|| panic!("session/new must fail with no xAI sign-in, got: {session}"));
+        .unwrap_or_else(|| panic!("session/new must fail on an unknown kind, got: {session}"));
     assert_eq!(error["code"], -32603, "{error}");
     let detail = error["data"].as_str().unwrap_or_default();
     assert!(
-        detail.contains("not signed in to xAI") && detail.contains("wizard --login xai"),
-        "the error should say what is wrong and how to fix it, got: {error}"
+        detail.contains("unknown provider kind 'opneai'"),
+        "the error should say what is wrong, got: {error}"
     );
 }
 
@@ -784,10 +850,12 @@ fn acp_provider_adds_switches_and_removes() {
         .to_string();
 
     let (_, updates) = acp.prompt("/providers");
+    let list = said(&updates);
     assert!(
-        said(&updates).contains("fake (ollama)") && said(&updates).contains("(this session)"),
-        "{updates:?}"
+        list.starts_with("configured providers:\n- fake (ollama)"),
+        "{list}"
     );
+    assert!(list.contains("· ready (current)"), "{list}");
 
     let (_, updates) = acp.prompt(&format!(
         "/provider add other ollama {base_url} other-model:test"
@@ -805,15 +873,12 @@ fn acp_provider_adds_switches_and_removes() {
     let config = std::fs::read_to_string(&path).expect("config.toml");
     assert!(config.contains("name = \"other\""), "{config}");
 
+    // Removing the session's own provider moves the session to the one left.
     let (_, updates) = acp.prompt("/provider remove other");
-    assert!(
-        said(&updates).contains("this session's provider"),
-        "{updates:?}"
+    assert_eq!(
+        said(&updates),
+        "removed other\n\nswitched to model fake/fake-model:test"
     );
-    let (_, updates) = acp.prompt("/provider use fake");
-    assert_eq!(said(&updates), "switched to model fake/fake-model:test");
-    let (_, updates) = acp.prompt("/provider remove other");
-    assert_eq!(said(&updates), "removed provider 'other'");
     let menu = updates
         .iter()
         .find(|update| update["sessionUpdate"] == "config_option_update")
@@ -822,6 +887,43 @@ fn acp_provider_adds_switches_and_removes() {
     assert!(!menu.contains("other/"), "{menu}");
     let config = std::fs::read_to_string(&path).expect("config.toml");
     assert!(!config.contains("other"), "{config}");
+
+    // The short form: a server's URL, a key and a model. Nothing listens on
+    // port 1, so it is saved unchecked and the session stays where it is.
+    let (_, updates) = acp.prompt("/provider add http://127.0.0.1:1/v1 sk-test some-model");
+    let added = said(&updates);
+    assert!(
+        added.starts_with("added local, unchecked: cannot reach 127.0.0.1:1"),
+        "{added}"
+    );
+    assert!(
+        added.contains("could not switch to local/some-model"),
+        "{added}"
+    );
+    let credentials = acp._home.0.join(".wizard/credentials.toml");
+    let stored = std::fs::read_to_string(&credentials).expect("credentials.toml");
+    assert!(
+        stored.contains("local = \"sk-test\""),
+        "the key is stored under the name"
+    );
+    let config = std::fs::read_to_string(&path).expect("config.toml");
+    assert!(config.contains("name = \"local\""), "{config}");
+    assert!(
+        !config.contains("sk-test"),
+        "the key never reaches config.toml"
+    );
+
+    // Removing a provider forgets its key too.
+    let (_, updates) = acp.prompt("/provider remove local");
+    assert_eq!(said(&updates), "removed local and its stored key");
+    let stored = std::fs::read_to_string(&credentials).expect("credentials.toml");
+    assert!(!stored.contains("sk-test"), "the key outlived its provider");
+
+    let (_, updates) = acp.prompt("/provider add nope");
+    assert!(
+        said(&updates).starts_with("no provider called 'nope'\nusage: /provider add <name>"),
+        "{updates:?}"
+    );
     assert!(
         acp.model_turns().is_empty(),
         "a command is not a model turn"

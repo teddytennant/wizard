@@ -167,6 +167,9 @@ pub struct App {
     /// `Ctrl+L`: how many messages are hidden behind a screen of blank rows.
     pub cleared_at: Option<usize>,
     pub notice: Option<(String, Duration)>,
+    /// Wizard's permission requests, on the notification row. jcode asks nothing of its own
+    /// to copy; it owns the keyboard while one is up.
+    pub asks: agent_core::ask::Asks,
     /// What a rarely used chord just did, or that a chord does nothing.
     pub hotkey_note: Option<(String, Duration)>,
     pub hotkey_uses: HashMap<String, u32>,
@@ -221,6 +224,7 @@ impl App {
             view: ViewMetrics::default(),
             cleared_at: None,
             notice: None,
+            asks: Default::default(),
             hotkey_note: None,
             hotkey_uses: crate::hotkeys::load(opts.state_dir.as_deref()),
             unknown_notes: HashMap::new(),
@@ -421,8 +425,13 @@ impl App {
                     }
                 }
             }
+            Event::Permission(request) => {
+                self.asks.push(request.clone());
+                return;
+            }
             Event::TurnEnd(reason) => {
                 let reason = *reason;
+                self.asks.clear();
                 self.tr.apply(&ev);
                 self.finish_turn(reason);
                 if reason == StopReason::Cancelled {
@@ -433,6 +442,7 @@ impl App {
                 return;
             }
             Event::Fatal(_) => {
+                self.asks.clear();
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
                 return;
@@ -559,7 +569,8 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        self.history.push(text.clone());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
         self.sugg_sel = 0;
         self.tab_base = None;
         self.dispatch(text);
