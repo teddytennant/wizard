@@ -8,6 +8,12 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+### Added
+
+- `/provider` is one list in Wizard's own screen and in rune: every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
+- `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
+- The first run offers a key that is already exported as its first row.
+
 ### Changed
 
 - Every look shows Wizard's permission prompts once you turn them on (`--permission-mode default`, `[permissions]`, Shift+Tab). The codex, opencode, pi, grok and jcode looks answered yes for you without showing them, a finished plan included. The pi, grok and jcode looks draw one line, `? run rm -rf build  y yes · n no`. Wizard still runs every tool call without asking by default ([docs/permissions.md](docs/permissions.md)).
@@ -25,6 +31,12 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
+- `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
+- Esc cancels a waiting xAI sign-in and frees its callback port.
+- The first run finds a running Ollama through its HTTP API and `$OLLAMA_HOST`; it used to run `ollama list`.
+- Removing a provider also removes its stored key, and the active provider can be removed.
+- A turn that fails on a refused key says how to replace it.
 - An edit that cannot apply is no longer put to you for approval. The model gets the tool's error and the transcript does not call it an edit.
 - The codex look drew the rows after a table a second time when the answer ended.
 

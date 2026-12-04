@@ -155,16 +155,20 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 ## Providers
 
-`/provider` lists your providers with their state (ready, needs key, signed out, not installed, not running). Enter switches to one and Del removes it, along with its stored key. Below them is whatever is already on the machine and not added yet: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Enter on one of those adds it with nothing to type. The last row, **Add provider…**, has the sign-ins, every provider that needs only a key (xAI, Anthropic, OpenAI, OpenRouter, Cloudflare Workers AI, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), Ollama, and any OpenAI-compatible server by its URL.
+`/provider` opens the provider list: every provider with its state (ready, needs key, signed out, not installed, not running), on the one in use. Enter switches. Del asks once and a second Del removes the provider and its stored key. The last row opens what can be added, with what is already on the machine first: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Those add with Enter and nothing to type.
 
-A key is the only thing asked for. The model starts as the provider's default and `/model` changes it; a server is asked for its model list. Wizard sends one request before saving, so a key the provider refuses is never stored, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600).
+Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
 
-### From the command line
+This is the same in Wizard's own screen and in rune. The other looks answer `/provider` with the list as text and take the commands below.
 
-The same thing, typed. It works in every look and over ACP:
+`/model` lists the models of every ready provider, the one in use first; picking another provider's model switches to that provider.
+
+### From a script
+
+The same steps as commands, for scripts and for the looks without the list:
 
 ```
-/provider add openai sk-...            a name from the list and its key
+/provider add openai sk-...            a name and its key
 /provider add openai                   uses $OPENAI_API_KEY when it is exported
 /provider add claude sk-ant-... claude-haiku-4-5
 /provider add ollama                   the Ollama on this machine ($OLLAMA_HOST)
