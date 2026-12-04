@@ -1789,6 +1789,15 @@ impl Agent {
         self.dispatcher.effects()
     }
 
+    /// Whether the run's last effect was a check that passed (see
+    /// [`critic::ends_checked`]).
+    pub fn ends_checked(&self) -> bool {
+        let registry = self.dispatcher.registry();
+        critic::ends_checked(self.history(), |name| {
+            registry.get(name).map(|tool| tool.access())
+        })
+    }
+
     /// Snapshot for running the critic or the completion review without
     /// borrowing the agent. Pass `events` to stream the run's panes to a
     /// surface, or `None` for a silent run whose only output is the returned

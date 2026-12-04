@@ -1625,6 +1625,7 @@ fn maybe_review_completion(app: &mut App, agent: &Agent, events: &EventLoop) {
             agent.effects().saturating_sub(app.review_effects_mark),
             app.review_rounds,
             None,
+            agent.ends_checked(),
         )
         .is_err()
     {

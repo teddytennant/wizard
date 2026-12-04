@@ -1126,6 +1126,7 @@ impl Run {
                 self.agent.effects().saturating_sub(failed_at),
                 0,
                 secs_left(self.deadline),
+                false,
             )
             .is_ok()
             {
@@ -1153,6 +1154,7 @@ impl Run {
                 self.agent.effects().saturating_sub(self.effects_mark),
                 self.review_rounds,
                 secs_left(self.deadline),
+                self.agent.ends_checked(),
             ) {
                 Err(skip)
                     if skip != critic::ReviewSkip::Unverified
