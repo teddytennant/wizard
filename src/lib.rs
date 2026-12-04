@@ -467,6 +467,7 @@ async fn acp() -> Result<i32> {
     // Same resolution as the TUI: an editor session should not keep running a
     // stamped Grok the account has moved past.
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    agent::token_profile::init(config.token_profile.as_deref());
     platform::logging::timing::decide(config.timing);
     services::acp::run(config).await.map(|()| 0)
 }
