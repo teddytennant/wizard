@@ -111,7 +111,7 @@ pub struct SubagentRunResult {
 }
 
 impl SubagentRunResult {
-    fn killed() -> Self {
+    pub(crate) fn killed() -> Self {
         Self {
             completed: false,
             output: String::new(),

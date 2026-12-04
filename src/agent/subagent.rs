@@ -1430,37 +1430,19 @@ impl Tool for SpawnSubagentTool {
             let mut fut_options = options.clone();
             fut_options.inbox = ctx.subagents.inbox_of(id);
             let fut = async move {
-                match spawn(
-                    run,
-                    &config,
-                    &task,
-                    &fut_options,
-                    &client,
-                    &registry,
-                    &hooks,
-                    &fut_ctx,
+                as_run_result(
+                    run_owned(
+                        run,
+                        config,
+                        task,
+                        fut_options,
+                        client,
+                        registry,
+                        hooks,
+                        fut_ctx,
+                    )
+                    .await,
                 )
-                .await
-                {
-                    Ok(result) => SubagentRunResult {
-                        completed: result.completed,
-                        output: result.output,
-                        steps_used: result.steps_used,
-                        error: None,
-                    },
-                    Err(err) => {
-                        let steps_used = err
-                            .downcast_ref::<SubagentStop>()
-                            .map(|stop| stop.steps_used())
-                            .unwrap_or(0);
-                        SubagentRunResult {
-                            completed: false,
-                            output: format!("subagent failed: {err:#}"),
-                            steps_used,
-                            error: Some(format!("{err:#}")),
-                        }
-                    }
-                }
             };
             // Announce the run *before* attaching the driver, so the pane
             // exists by the time the subagent's first event lands in it.
@@ -1507,21 +1489,49 @@ impl Tool for SpawnSubagentTool {
             .await;
         }
 
-        let result = spawn(
+        // The run goes on a task of its own so that Ctrl+B can hand it to the background registry
+        // while it works, as it hands a command to the task registry. Dropped, it is aborted.
+        let fut = run_owned(
             run,
-            config,
-            &args.task,
-            &options,
-            &self.client,
-            &self.registry,
-            &self.hooks,
-            ctx,
-        )
-        .await
-        .map_err(|err| ToolError::Execution {
-            tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
-            source: err,
-        })?;
+            config.clone(),
+            args.task.clone(),
+            options.clone(),
+            Arc::clone(&self.client),
+            Arc::clone(&self.registry),
+            Arc::clone(&self.hooks),
+            ctx.clone(),
+        );
+        let mut running = AbortOnDrop(Some(tokio::spawn(fut)));
+        let backgroundable = self.binding.cancel();
+        let ended = tokio::select! {
+            ended = running.join() => ended,
+            () = crate::agent::background_requested(backgroundable.as_ref()) => {
+                let id = ctx.subagents.reserve(&config.name, &args.task);
+                let moved = running.0.take();
+                ctx.subagents.attach(id, async move {
+                    match moved {
+                        Some(task) => task.await.map_or_else(
+                            |_| SubagentRunResult::killed(),
+                            as_run_result,
+                        ),
+                        None => SubagentRunResult::killed(),
+                    }
+                });
+                return Ok(ToolOutput::ok(format!(
+                    "The user moved subagent '{}' to the background (ctrl+b) as #{id}. Its report \
+                     is added to your context when it finishes. To wait for it, call \
+                     subagent_status with id {id} and wait: true.",
+                    config.name
+                )));
+            }
+        };
+        let result = ended
+            .map_err(anyhow::Error::from)
+            .and_then(|ran| ran)
+            .map_err(|err| ToolError::Execution {
+                tool: SPAWN_SUBAGENT_TOOL_NAME.to_string(),
+                source: err,
+            })?;
 
         let summary = format!(
             "Subagent '{}' {} after {} step(s).\n\n{}",
@@ -1539,6 +1549,68 @@ impl Tool for SpawnSubagentTool {
         } else {
             ToolOutput::error(summary)
         })
+    }
+}
+
+/// [`spawn`] over what it needs owned, so that the run can go on a task of its own.
+#[allow(clippy::too_many_arguments)]
+async fn run_owned(
+    run: u64,
+    config: SubagentConfig,
+    task: String,
+    options: SpawnOptions,
+    client: Arc<dyn LlmProvider>,
+    registry: Arc<ToolRegistry>,
+    hooks: Arc<HookEngine>,
+    ctx: ToolContext,
+) -> Result<SubagentResult> {
+    spawn(
+        run, &config, &task, &options, &client, &registry, &hooks, &ctx,
+    )
+    .await
+}
+
+/// A run's end as the registry keeps it: a failure is a result with its error.
+fn as_run_result(ended: Result<SubagentResult>) -> SubagentRunResult {
+    match ended {
+        Ok(result) => SubagentRunResult {
+            completed: result.completed,
+            output: result.output,
+            steps_used: result.steps_used,
+            error: None,
+        },
+        Err(err) => {
+            let steps_used = err
+                .downcast_ref::<SubagentStop>()
+                .map(|stop| stop.steps_used())
+                .unwrap_or(0);
+            SubagentRunResult {
+                completed: false,
+                output: format!("subagent failed: {err:#}"),
+                steps_used,
+                error: Some(format!("{err:#}")),
+            }
+        }
+    }
+}
+
+/// A foreground run's task, aborted if the call that waits on it goes away.
+struct AbortOnDrop(Option<tokio::task::JoinHandle<Result<SubagentResult>>>);
+
+impl AbortOnDrop {
+    async fn join(&mut self) -> Result<Result<SubagentResult>, tokio::task::JoinError> {
+        match self.0.as_mut() {
+            Some(task) => task.await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
     }
 }
 
@@ -3103,6 +3175,44 @@ mod tests {
         ) -> Result<ToolOutput, ToolError> {
             std::future::pending().await
         }
+    }
+
+    /// Ctrl+B: the foreground subagent the turn waits on becomes a background run, the call
+    /// returns at once, and the run goes on and reports through the registry.
+    #[tokio::test]
+    async fn ctrl_b_moves_a_foreground_subagent_to_the_background() {
+        let tmp = TempDir::new();
+        let ctx = ToolContext::new(&tmp.0);
+        let client: Arc<dyn LlmProvider> =
+            ScriptedProvider::new(vec![vec![tool_call_chunk("wait", "working on it")]]);
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(HangingTool));
+        let tool =
+            SpawnSubagentTool::new(vec![worker()], client, Arc::new(registry), test_hooks(&tmp));
+        let cancel = CancelHandle::default();
+        tool.binding
+            .bind("m".into(), cancel.clone(), breaker::LlmBreaker::new());
+
+        let press = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            cancel.background();
+        };
+        let (out, ()) = tokio::join!(
+            tool.execute(
+                json!({ "subagent": worker().name, "task": "find the leak" }),
+                &ctx
+            ),
+            press
+        );
+        let out = out.expect("the call returns");
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("moved subagent") && out.content.contains("(ctrl+b)"),
+            "{}",
+            out.content
+        );
+        assert_eq!(ctx.subagents.pending_count(), 1, "the run keeps going");
+        ctx.subagents.kill_all();
     }
 
     /// A run stopped at its deadline hands back more than "timed out",
