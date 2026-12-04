@@ -292,6 +292,11 @@ impl LlmProvider for ClaudeCodeProvider {
             .context("Claude Code took too long to list its models")?
     }
 
+    /// The tools go to `claude` when its process starts, and it keeps them.
+    fn fixed_tools(&self) -> bool {
+        true
+    }
+
     fn takes_unlisted(&self, model: &str) -> bool {
         ALIASES.contains(&model) || crate::llm::claude_names::title(model, &[]).is_some()
     }

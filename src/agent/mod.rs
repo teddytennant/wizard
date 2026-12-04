@@ -1118,6 +1118,9 @@ impl Agent {
         )));
         crate::tools::compat::install(&mut registry, Arc::clone(&plan_mode));
         apply_tool_deferral(&mut registry, None);
+        if let Some(deferral) = registry.deferral() {
+            deferral.suspend(client.fixed_tools());
+        }
 
         // The agent's token counters, shared into the tool context so a
         // subagent's model calls bill the parent (see `ToolContext::usage`).
@@ -1613,6 +1616,9 @@ impl Agent {
             &mut registry,
             self.dispatcher.registry().deferral().cloned(),
         );
+        if let Some(deferral) = registry.deferral() {
+            deferral.suspend(self.client.fixed_tools());
+        }
         // Stash `run_code` if this registry has one, and keep the old stash if
         // it does not: a registry built without code mode legitimately omits it,
         // and forgetting it there would mean `/model` back to a native-tool
@@ -1813,6 +1819,11 @@ impl Agent {
     /// The caller must also rebuild the tool registry against the new client
     /// ([`build_tool_registry`]), or subagents keep spawning on the old one.
     pub fn set_client(&mut self, client: Arc<dyn LlmProvider>, native_tools: bool) {
+        // In chat mode the registry with the deferral is the stashed one.
+        let stashed = self.chat_stash.as_ref().and_then(ToolRegistry::deferral);
+        if let Some(deferral) = self.dispatcher.registry().deferral().or(stashed) {
+            deferral.suspend(client.fixed_tools());
+        }
         self.client = client;
         self.native_tools = native_tools;
         // A new endpoint starts with a clean breaker, don't inherit the old
