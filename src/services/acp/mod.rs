@@ -679,8 +679,6 @@ async fn build_session_agent(
         agent.set_plan_mode(old.plan_mode());
         agent.set_omakase(old.omakase());
     }
-    // the client can be asked: a destructive command is confirmed with it
-    agent.hooks().set_attended();
     // a model switch rebuilds the agent from the config, which would put back
     // the permission mode the client had changed
     if let Some(mode) = selection.permission {

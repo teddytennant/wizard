@@ -703,7 +703,7 @@ impl CommandContext<'_> {
         if self.app.plan_mode {
             agent.set_plan_mode(true);
         }
-        self.app.attend(&agent);
+        self.app.keep_asking(&agent);
         restore_ultra(self.app, &mut agent);
         // Replay the reopened conversation into the transcript view.
         let entries = agent.session().entries().unwrap_or_default();
@@ -1198,7 +1198,7 @@ impl CommandContext<'_> {
                 if self.app.plan_mode {
                     agent.set_plan_mode(true);
                 }
-                self.app.attend(&agent);
+                self.app.keep_asking(&agent);
                 if let Some(old) = self.agent_slot.as_ref() {
                     agent.usage().carry_session(old.usage());
                 }

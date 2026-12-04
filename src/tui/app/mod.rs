@@ -2333,11 +2333,9 @@ impl App {
         });
     }
 
-    /// What this screen sets on an agent's hooks, and a rebuilt agent starts
-    /// without: someone is here to confirm a destructive command, and
-    /// Shift+Tab's ask stop when it is on.
-    pub(crate) fn attend(&self, agent: &crate::agent::Agent) {
-        agent.hooks().set_attended();
+    /// Shift+Tab's ask stop lives in the agent's policy, and a rebuilt agent
+    /// starts without it.
+    pub(crate) fn keep_asking(&self, agent: &crate::agent::Agent) {
         if self.ask_restore.is_some() {
             agent.hooks().ask_first();
         }

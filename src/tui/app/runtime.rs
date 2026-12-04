@@ -214,10 +214,9 @@ pub async fn run_tui(
             })
             .collect();
     }
-    if let Some(agent) = agent_slot.as_ref() {
-        app.attend(agent);
-        app.asking = agent.hooks().policy().asks_first();
-    }
+    app.asking = agent_slot
+        .as_ref()
+        .is_some_and(|agent| agent.hooks().policy().asks_first());
     app.custom_commands = crate::commands::load(&project_root);
     app.session_id = session_id.clone();
     app.session_name = session_name;
@@ -960,7 +959,7 @@ impl Session {
             if self.app.plan_mode {
                 agent.set_plan_mode(true);
             }
-            self.app.attend(&agent);
+            self.app.keep_asking(&agent);
             restore_ultra(&self.app, &mut agent);
             // A rebuild brings a fresh tool context, so the old registry
             // handle is dead, re-point the rail at the live one.
