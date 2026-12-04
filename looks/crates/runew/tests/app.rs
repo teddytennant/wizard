@@ -1711,7 +1711,7 @@ fn the_composer_and_the_conversation_stay_put_under_every_menu() {
             for list in [
                 List::models(&app.cfg),
                 List::sessions(&[], &app.cwd),
-                List::providers_loading(runew::menu::Kind::Providers, ""),
+                List::from_picker(&agent_core::provider_flow::Flow::new().view()),
                 List::history(
                     ["one".to_string(), "two".to_string()]
                         .iter()
@@ -3090,10 +3090,16 @@ fn a_provider_is_added_from_the_list_with_only_its_key() {
         sent(&mut rx),
         [Request::Prompt("/provider add openai sk-good".into())]
     );
-    // taken: the list is asked for again, to open on what was added
+    // taken: its model is asked for, and wizard has not listed any yet, so enter keeps the default
     answered(&mut app, "added openai\n\nswitched to model openai/gpt");
+    let rows = drawn(&mut app);
+    assert!(
+        rows.contains("added openai \u{b7} pick its model"),
+        "{rows}"
+    );
+    key(&mut app, KeyCode::Enter);
+    // then the list is asked for again, to open on what was added
     assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
-    assert!(app.adding.is_none());
     let said = scrollback(&mut app);
     assert!(!said.contains("sk-"), "nor echoed: {said}");
 }

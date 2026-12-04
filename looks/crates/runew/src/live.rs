@@ -715,10 +715,9 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             true => "•".repeat(m.query.chars().count()),
             false => m.query.clone(),
         };
-        rows.push(Line::new(vec![
-            plain("  "),
-            span(m.note.clone(), style::dim()),
-        ]));
+        for row in tuikit::provider_picker::note_rows(&m.note, cols.saturating_sub(2).max(8)) {
+            rows.push(Line::new(vec![plain("  "), span(row, style::dim())]));
+        }
         rows.push(Line::new(vec![
             plain("  "),
             span(typed, style::bold()),
@@ -754,7 +753,6 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             | Kind::Sessions
             | Kind::Rewind
             | Kind::Providers
-            | Kind::AddProvider
             | Kind::Efforts
             | Kind::Modes
     ) && !m.query.is_empty()
@@ -771,7 +769,7 @@ fn menu_rows(m: &menu::List, cols: usize, spinner: &'static str) -> Vec<Line> {
             plain("  "),
             span(
                 match m.kind {
-                    Kind::Providers | Kind::AddProvider => "loading providers…",
+                    Kind::Providers => "loading providers…",
                     Kind::Files => "searching…",
                     _ => "loading sessions…",
                 },

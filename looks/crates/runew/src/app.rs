@@ -439,10 +439,8 @@ pub struct App {
     pub feel: FeelState,
     /// Commands for keys pressed mid-turn, run when it ends.
     pub quiet_queue: std::collections::VecDeque<String>,
-    /// A bare /provider went to wizard for its list, which opens as a menu.
-    pub provider_wanted: bool,
-    /// A provider is being added from that list.
-    pub adding: Option<crate::provider::Adding>,
+    /// The provider picker: `/provider`, drawn as the open list.
+    pub providers: tuikit::provider_picker::Picker,
     /// ctrl+o's view, while it is open.
     pub view: Option<crate::view::View>,
     /// Where the current session's entries start in `log`.
@@ -622,8 +620,7 @@ impl App {
             feel: FeelState::default(),
             quiet_queue: std::collections::VecDeque::new(),
             view: None,
-            provider_wanted: false,
-            adding: None,
+            providers: Default::default(),
             session_log_start: 0,
             quiet_calls: HashMap::new(),
             denials: 0,
@@ -814,6 +811,39 @@ impl App {
     // -----------------------------------------------------------------------------------
 
     pub fn on_event(&mut self, ev: Event) {
+        // wizard's answer to the picker's own command is the picker's; its turn is rune's
+        let own = self.providers.event(&ev) && matches!(ev, Event::Notice { .. });
+        if !own {
+            self.handle_event(ev);
+        }
+        self.pump_providers();
+    }
+
+    /// Send what the provider picker asks wizard, draw its screen as the open list, and show
+    /// what wizard said when it closed.
+    pub fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.quiet_command(&line);
+        }
+        match self.providers.view() {
+            Some(view) => self.menu = Some(crate::menu::List::from_picker(&view)),
+            None => {
+                let ours = |m: &crate::menu::List| {
+                    matches!(
+                        m.kind,
+                        crate::menu::Kind::Providers | crate::menu::Kind::Field
+                    )
+                };
+                self.menu = self.menu.take().filter(|m| !ours(m));
+            }
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
+        }
+    }
+
+    fn handle_event(&mut self, ev: Event) {
         match ev {
             Event::Ready { session_id, config } => {
                 let another = !self.session_id.is_empty() && self.session_id != session_id;
@@ -1078,34 +1108,6 @@ impl App {
     }
 
     fn show_notice(&mut self, level: NoticeLevel, text: String) {
-        if self.adding.is_some() && crate::provider::answer(self, &text) {
-            return;
-        }
-        if self.provider_wanted {
-            if let Some(mut list) = crate::menu::List::providers(&text) {
-                self.provider_wanted = false;
-                // keep what was typed into the list while it was loading
-                if let Some(q) = self
-                    .menu
-                    .as_ref()
-                    .filter(|m| m.kind == crate::menu::Kind::Providers)
-                    .map(|m| m.query.clone())
-                {
-                    if !q.is_empty() {
-                        list.filter(&q);
-                    }
-                }
-                // only if the loading list is still what is open
-                if self
-                    .menu
-                    .as_ref()
-                    .is_some_and(|m| m.kind == crate::menu::Kind::Providers)
-                {
-                    self.menu = Some(list);
-                }
-                return;
-            }
-        }
         // a retry is a passing state of the turn, not a record: it shows on the reel line, and
         // only goes into the scrollback if the turn fails on it
         if self.turn.is_some() && is_retry(&text) {
@@ -1830,8 +1832,8 @@ impl App {
                     self.flash("finish or stop the turn first (esc)");
                     return true;
                 }
-                // wizard answers a bare /provider with a list; it opens as a menu instead
-                crate::provider::open_list(self);
+                self.providers.open();
+                self.pump_providers();
                 true
             }
             "help" | "keys" => {

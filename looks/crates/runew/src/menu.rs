@@ -22,10 +22,8 @@ pub enum Kind {
     History,
     /// The user's earlier messages, to go back to.
     Rewind,
-    /// wizard's configured providers.
+    /// The provider picker's rows and waits.
     Providers,
-    /// The providers that can be added.
-    AddProvider,
     /// One thing to type for a provider being added: a key, a URL. `query` holds it.
     Field,
     Efforts,
@@ -59,10 +57,6 @@ pub struct List {
 
 /// Rows of the list on screen at once.
 pub const ROWS: usize = 6;
-
-/// The value of the provider list's last row, which opens what can be added. No provider is
-/// named this: a name has no space.
-pub const PROVIDER_ADD: &str = "+ add";
 
 pub type Menu = List;
 
@@ -247,73 +241,41 @@ impl List {
         List::new(Kind::History, "history", all)
     }
 
-    /// A provider list still on its way from wizard, or with `note` a check that is.
-    pub fn providers_loading(kind: Kind, note: &str) -> List {
-        let mut l = List::new(kind, "providers", Vec::new());
-        l.loading = true;
-        l.note = note.to_string();
-        l
-    }
-
-    /// wizard's answer to a bare `/provider` as a list: Enter uses a provider, Delete twice
-    /// removes it, and the last row opens the providers that can be added. `None` when the
-    /// text is not that answer.
-    pub fn providers(text: &str) -> Option<List> {
-        let rows = agent_core::providers::configured(text)?;
-        let current = rows.iter().position(|r| r.current);
-        let mut items: Vec<Item> = rows
-            .into_iter()
-            .map(|r| {
-                let mut detail = format!("{} · {} · {}", r.kind, r.model, r.state);
-                if r.current {
-                    detail.push_str(" · current");
-                }
-                Item {
-                    label: r.name.clone(),
-                    detail,
-                    value: r.name,
-                    takes_arg: false,
-                }
-            })
-            .collect();
-        items.push(Item {
-            label: "+ add a provider".to_string(),
-            detail: "del twice on a row removes it".to_string(),
-            value: PROVIDER_ADD.to_string(),
-            takes_arg: false,
-        });
-        let mut l = List::new(Kind::Providers, "providers", items);
-        l.sel = current.unwrap_or(0);
-        Some(l)
-    }
-
-    /// The providers that can be added, what is already on this machine first: Enter adds
-    /// one, asking only for what its row says it needs.
-    pub fn add_menu(rows: &[agent_core::providers::Addable]) -> List {
-        use agent_core::providers::Needs;
-        let items = rows
-            .iter()
-            .map(|r| Item {
-                label: r.label.clone(),
-                detail: match (r.found.as_str(), r.needs) {
-                    ("", Needs::Nothing) => String::new(),
-                    ("", Needs::Key) => "asks for its key".to_string(),
-                    ("", Needs::AccountAndKey) => "asks for the account id and a token".to_string(),
-                    ("", Needs::Url) => "asks for its URL, and a key if it takes one".to_string(),
-                    (found, _) => found.to_string(),
-                },
-                value: r.id.clone(),
-                takes_arg: false,
-            })
-            .collect();
-        List::new(Kind::AddProvider, "add a provider", items)
-    }
-
-    /// One thing to type, asked for by `note`.
-    pub fn field(note: String, masked: bool) -> List {
-        let mut l = List::new(Kind::Field, "", Vec::new());
-        l.note = note;
-        l.masked = masked;
+    /// The provider picker's screen as a list: rows to pick from, a field to type in, or a
+    /// wait for wizard.
+    pub fn from_picker(view: &agent_core::provider_flow::View) -> List {
+        use agent_core::provider_flow::Body;
+        let mut l = match &view.body {
+            Body::Rows { rows, sel } => {
+                let items = rows
+                    .iter()
+                    .map(|r| Item {
+                        label: r.label.clone(),
+                        detail: match r.current {
+                            true if r.detail.is_empty() => "current".to_string(),
+                            true => format!("{} · current", r.detail),
+                            false => r.detail.clone(),
+                        },
+                        value: r.label.clone(),
+                        takes_arg: false,
+                    })
+                    .collect();
+                let mut l = List::new(Kind::Providers, view.title, items);
+                l.sel = *sel;
+                l
+            }
+            Body::Field { text } => {
+                let mut l = List::new(Kind::Field, "", Vec::new());
+                l.query = text.clone();
+                l
+            }
+            Body::Wait => {
+                let mut l = List::new(Kind::Providers, view.title, Vec::new());
+                l.loading = true;
+                l
+            }
+        };
+        l.note = view.note.clone();
         l
     }
 
@@ -491,61 +453,48 @@ mod tests {
     }
 
     #[test]
-    fn wizards_provider_answer_becomes_a_list() {
-        let text = "configured providers:\n- xai (xaioauth) grok-4.7 @ https://api.x.ai/v1 · signed out: wizard --login xai\n- claude (anthropic) claude-sonnet-5-5 @ https://api.anthropic.com · ready (current)\n\nfound here, not added yet:\n- /provider add openai · $OPENAI_API_KEY is set";
-        let l = List::providers(text).expect("parsed");
-        let rows: Vec<(&str, &str, &str)> = l
-            .all
-            .iter()
-            .map(|i| (i.label.as_str(), i.detail.as_str(), i.value.as_str()))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("xai", "xaioauth · grok-4.7 · signed out", "xai"),
-                (
-                    "claude",
-                    "anthropic · claude-sonnet-5-5 · ready · current",
-                    "claude"
-                ),
-                (
-                    "+ add a provider",
-                    "del twice on a row removes it",
-                    PROVIDER_ADD
-                ),
-            ]
-        );
-        assert_eq!(
-            l.selected().unwrap().value,
-            "claude",
-            "the current one is picked"
-        );
-        assert!(List::providers("something else").is_none());
-        // with none configured there is still the row that adds one
-        let empty = List::providers("no provider is set up.").expect("parsed");
-        assert_eq!(empty.all.len(), 1);
-    }
-
-    #[test]
-    fn the_add_menu_says_what_each_row_will_ask_or_what_is_already_here() {
-        let rows = agent_core::providers::add_menu("providers to add:\n- groq · Groq · nothing · $GROQ_API_KEY is set\n- openai · OpenAI · key\n- url · OpenAI-compatible server · url").expect("parsed");
-        let l = List::add_menu(&rows);
+    fn the_pickers_screens_become_lists() {
+        use agent_core::provider_flow::{Body, Row, View};
+        let view = |body, note: &str| View {
+            title: "providers",
+            note: note.into(),
+            body,
+            hint: "",
+        };
+        let row = |label: &str, detail: &str, current| Row {
+            label: label.into(),
+            detail: detail.into(),
+            current,
+        };
+        let rows = Body::Rows {
+            rows: vec![
+                row("xai", "grok · signed out", false),
+                row("claude", "", true),
+            ],
+            sel: 1,
+        };
+        let l = List::from_picker(&view(rows, "del again removes xai"));
         let seen: Vec<(&str, &str)> = l
             .all
             .iter()
             .map(|i| (i.label.as_str(), i.detail.as_str()))
             .collect();
+        assert_eq!(seen, [("xai", "grok · signed out"), ("claude", "current")]);
         assert_eq!(
-            seen,
-            [
-                ("Groq", "$GROQ_API_KEY is set"),
-                ("OpenAI", "asks for its key"),
-                (
-                    "OpenAI-compatible server",
-                    "asks for its URL, and a key if it takes one"
-                ),
-            ]
+            (l.kind, l.sel, l.note.as_str()),
+            (Kind::Providers, 1, "del again removes xai")
         );
+
+        let field = List::from_picker(&view(
+            Body::Field {
+                text: "•••".into()
+            },
+            "OpenAI key",
+        ));
+        assert_eq!((field.kind, field.query.as_str()), (Kind::Field, "•••"));
+
+        let wait = List::from_picker(&view(Body::Wait, "checking OpenAI…"));
+        assert!(wait.loading && wait.note == "checking OpenAI…");
     }
 
     #[test]

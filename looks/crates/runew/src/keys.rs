@@ -203,9 +203,8 @@ fn press(app: &mut App, mut key: KeyEvent) {
 /// Text arrived as a paste: it goes in as typed, newlines and all.
 pub fn on_paste(app: &mut App, text: &str) {
     app.typed_at = Instant::now();
-    if let Some(field) = app.menu.as_mut().filter(|m| m.kind == Kind::Field) {
-        // a key is one line, whatever came with it
-        field.query.push_str(text.trim());
+    if app.providers.paste(text.trim()) {
+        app.pump_providers();
         return;
     }
     if app.pending.as_ref().is_some_and(|p| !p.note) {
@@ -265,7 +264,6 @@ pub fn refresh_menu(app: &mut App) {
                 | Kind::History
                 | Kind::Rewind
                 | Kind::Providers
-                | Kind::AddProvider
                 | Kind::Field
                 | Kind::Efforts
                 | Kind::Modes
@@ -319,21 +317,15 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
         return false;
     };
     let kind = m.kind;
-    if kind == Kind::Field && key.code == KeyCode::Enter {
-        crate::provider::submit(app);
+    if matches!(kind, Kind::Providers | Kind::Field) {
+        // the picker's own keys: the list is drawn from its screen
+        app.providers.key(key);
+        app.pump_providers();
         return true;
-    }
-    // any other key takes back the question a first Delete asked
-    if kind == Kind::Providers && !m.loading && key.code != KeyCode::Delete && !m.note.is_empty() {
-        m.note.clear();
-        if key.code == KeyCode::Esc {
-            return true;
-        }
     }
     match key.code {
         KeyCode::Esc => {
             app.menu = None;
-            app.adding = None;
             true
         }
         KeyCode::Up => {
@@ -375,19 +367,6 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
             choose(app, kind, item, enter);
             true
         }
-        KeyCode::Delete if kind == Kind::Providers => {
-            crate::provider::remove(app);
-            true
-        }
-        // a field takes everything typed, and shows it as dots when it is a key
-        KeyCode::Char(c) if kind == Kind::Field && !ctrl => {
-            m.query.push(c);
-            true
-        }
-        KeyCode::Backspace if kind == Kind::Field => {
-            m.query.pop();
-            true
-        }
         // the history list has its own query: typing goes there, not into the draft
         KeyCode::Char(c) if kind == Kind::History && !ctrl => {
             let q = format!("{}{c}", m.query);
@@ -407,7 +386,6 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                     | Kind::Sessions
                     | Kind::Rewind
                     | Kind::Providers
-                    | Kind::AddProvider
                     | Kind::Efforts
                     | Kind::Modes
             ) && !ctrl =>
@@ -423,7 +401,6 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
                     | Kind::Sessions
                     | Kind::Rewind
                     | Kind::Providers
-                    | Kind::AddProvider
                     | Kind::Efforts
                     | Kind::Modes
             ) =>
@@ -489,15 +466,8 @@ fn choose(app: &mut App, kind: Kind, item: menu::Item, enter: bool) {
         Kind::History => {
             app.editor.set_text(&item.value);
         }
-        Kind::Providers if item.value == crate::menu::PROVIDER_ADD => {
-            crate::provider::open_add(app);
-        }
-        Kind::AddProvider => crate::provider::pick(app, &item.value),
-        // a field has no rows: Enter is taken before this
-        Kind::Field => {}
-        Kind::Providers => {
-            app.quiet_command(&format!("/provider use {}", item.value));
-        }
+        // the picker takes its own keys before this
+        Kind::Providers | Kind::Field => {}
         Kind::Rewind => {
             if let Ok(turn) = item.value.parse() {
                 app.preview_rewind(turn);
