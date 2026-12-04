@@ -10,7 +10,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Added
 
-- `/provider` is one list in Wizard's own screen and in rune: every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
+- `/provider` is one list in Wizard's own screen and in every look (opencode's Connect provider row opens it too): every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
 - `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
 - The first run offers a key that is already exported as its first row.
 - In rune, a pi extension's `sendUserMessage` shows as a message and starts a turn, as in the terminal, through a `_wizard/message` notification ([docs/acp.md](docs/acp.md#questions-and--commands)).

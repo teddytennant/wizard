@@ -159,7 +159,7 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 Any other row asks only for what it needs: a key, typed hidden, for the providers that take one (xAI, Anthropic, OpenAI, OpenRouter, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), an account id and a token for Cloudflare Workers AI, a base URL and an optional key for any OpenAI-compatible server. The model starts as the provider's default, or the first one a server lists, and `/model` changes it. Wizard sends one request before it saves, so a key the provider refuses is never stored and the field asks again, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600). The list comes back on the provider that was added.
 
-This is the same in Wizard's own screen and in rune. The other looks answer `/provider` with the list as text and take the commands below.
+This is the same in Wizard's own screen and in every look. A bare `/provider` opens the list; a typed `/provider add ...`, `use` or `remove` still runs as the commands below.
 
 `/model` lists the models of every ready provider, the one in use first; picking another provider's model switches to that provider.
 
