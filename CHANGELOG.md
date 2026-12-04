@@ -36,6 +36,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- A dialog title in rune wraps at the width of the window and keeps its line breaks (pi's `ctx.ui.confirm` joins title and message), and a long header wraps too.
 - A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
 - `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
 - Esc cancels a waiting xAI sign-in and frees its callback port.

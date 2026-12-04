@@ -892,6 +892,52 @@ fn the_question_is_pinned_and_shows_the_whole_command() {
         .any(|l| l.text().contains("step-59")));
 }
 
+#[test]
+fn a_dialog_title_of_several_lines_wraps_at_any_width() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    // pi's `ctx.ui.confirm(title, message)` is one title: the two joined by a line break
+    let title = "Delete the build directory?\nIt holds 3 GB of artifacts that take twenty minutes to rebuild";
+    let q = serde_json::json!({
+        "header": "A header that is longer than a narrow row",
+        "question": title,
+        "options": [{"label": "Yes"}, {"label": "No"}],
+    });
+    ask(
+        &mut app,
+        "AskUserQuestion",
+        serde_json::json!({"questions": [q]}),
+    );
+    for cols in [20, 33, 80] {
+        app.cols = cols;
+        let (rows, _, flow) = runew::live::build(&mut app);
+        let text: Vec<String> = rows[flow..].iter().map(|l| l.text()).collect();
+        for row in &text {
+            assert!(!row.contains('\n'), "{cols}: a break inside a row: {row:?}");
+            assert!(runew::text::width(row) <= cols, "{cols}: {row:?} overflows");
+        }
+        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let all = squash(&text.concat());
+        assert!(
+            all.contains(&squash("Delete the build directory?")),
+            "{cols}: {text:?}"
+        );
+        assert!(
+            all.contains(&squash("twenty minutes to rebuild")),
+            "{cols}: {text:?}"
+        );
+        assert!(
+            all.contains(&squash("narrow row")),
+            "{cols}: the header is cut: {text:?}"
+        );
+        let first = text.iter().position(|r| r.contains("Delete the")).unwrap();
+        assert!(
+            !text[first].contains("It holds"),
+            "{cols}: the break between title and message is kept: {text:?}"
+        );
+    }
+}
+
 fn stuck_turn(app: &mut App) {
     typed(app, "run it");
     key(app, KeyCode::Enter);

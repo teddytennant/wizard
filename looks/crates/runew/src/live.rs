@@ -1046,7 +1046,7 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
             let row = Line::new(vec![
                 plain(" ".repeat(INDENT + 3)),
                 span(format!("{} ", i + 1), Style::default()),
-                span(text::clean(&q.question), style::dim()),
+                span(text::clean(&q.question).replace('\n', " "), style::dim()),
                 span("  → ", style::dim()),
                 span(said, st),
             ]);
@@ -1063,10 +1063,10 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
         } else {
             q.header.to_lowercase()
         };
-        rows.push(Line::new(vec![
+        let head = Line::new(vec![
             plain(" ".repeat(INDENT)),
             span("? ", style::warn()),
-            span(head, style::dim()),
+            span(text::clean(&head).replace('\n', " "), style::dim()),
             span(
                 if qs.len() > 1 {
                     format!("  {}/{}", p.question + 1, qs.len())
@@ -1075,15 +1075,19 @@ fn permission_rows(app: &App, room: usize) -> Vec<Line> {
                 },
                 style::dim(),
             ),
-        ]));
-        rows.extend(text::wrap(
-            &Line::new(vec![
-                plain(" ".repeat(INDENT + 2)),
-                span(text::clean(&q.question), style::bold()),
-            ]),
-            cols,
-            INDENT + 2,
-        ));
+        ]);
+        rows.extend(text::wrap(&head, cols, INDENT + 2));
+        // a title of several lines (pi's confirm joins title and message) keeps its breaks
+        for part in text::clean(&q.question).split('\n') {
+            rows.extend(text::wrap(
+                &Line::new(vec![
+                    plain(" ".repeat(INDENT + 2)),
+                    span(part, style::bold()),
+                ]),
+                cols,
+                INDENT + 2,
+            ));
+        }
         for (i, (label, desc)) in q.options.iter().enumerate().take(9) {
             let on = p
                 .picked
