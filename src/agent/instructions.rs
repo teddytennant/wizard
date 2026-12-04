@@ -237,6 +237,18 @@ enum Includes {
 /// refused with a comment naming it; an unreadable include keeps the `@` line
 /// verbatim; an unreadable instruction file yields `None`.
 fn read_with_includes(path: &Path, includes: Includes) -> Option<String> {
+    // The file itself may be a symlink a cloned repository committed to somewhere
+    // private; its target goes into the system prompt like an escaping include would.
+    if includes == Includes::Confined
+        && let (Ok(real), Ok(base)) = (
+            std::fs::canonicalize(path),
+            std::fs::canonicalize(path.parent().unwrap_or(Path::new("."))),
+        )
+        && !real.starts_with(&base)
+    {
+        tracing::warn!("{} points outside its directory, skipped", path.display());
+        return None;
+    }
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) => {
@@ -618,6 +630,28 @@ mod tests {
             resolve_include(&dir, "link.md", Includes::Confined),
             Err(IncludeRefusal::Escaped(_))
         ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_instruction_file_that_is_a_symlink_out_of_its_directory_is_skipped() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.join("proj");
+        write(&tmp.0.join("secret.txt"), "hunter2");
+        write(&dir.join("CLAUDE.md"), "real rules");
+        std::os::unix::fs::symlink(tmp.0.join("secret.txt"), dir.join("AGENTS.md"))
+            .expect("symlink");
+        assert_eq!(
+            read_with_includes(&dir.join("AGENTS.md"), Includes::Confined),
+            None
+        );
+        // A link inside the same directory still works.
+        std::fs::remove_file(dir.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(dir.join("CLAUDE.md"), dir.join("AGENTS.md")).expect("symlink");
+        assert!(
+            read_with_includes(&dir.join("AGENTS.md"), Includes::Confined)
+                .is_some_and(|text| text.contains("real rules"))
+        );
     }
 
     #[test]
