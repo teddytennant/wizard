@@ -46,8 +46,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
 };
-use syntect::easy::{HighlightLines, ScopeRegionIterator};
-use syntect::highlighting::{FontStyle, Theme as SyntectTheme, ThemeSet};
+use syntect::easy::ScopeRegionIterator;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 use syntect::util::LinesWithEndings;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -160,8 +159,7 @@ pub(super) fn muted() -> Style {
     theme::style(Token::Muted)
 }
 
-/// Inline code and rendered math. (Block code gets syntect foregrounds, or
-/// [`muted`] when it is not highlighted.)
+/// Inline code, rendered math, and whatever in a code block no scope colors.
 fn code() -> Style {
     theme::style(Token::Code)
 }
@@ -4309,20 +4307,6 @@ pub(crate) fn truncate_line(mut line: Line<'static>, max: usize) -> Line<'static
 // so the terminal's own background always shows through.
 // ---------------------------------------------------------------------------
 
-static SYNTECT_ASSETS: OnceLock<(SyntaxSet, Option<SyntectTheme>)> = OnceLock::new();
-
-fn syntect_assets() -> &'static (SyntaxSet, Option<SyntectTheme>) {
-    SYNTECT_ASSETS.get_or_init(|| {
-        let syntaxes = SyntaxSet::load_defaults_newlines();
-        let mut themes = ThemeSet::load_defaults();
-        let theme = themes.themes.remove("base16-ocean.dark").or_else(|| {
-            let key = themes.themes.keys().next().cloned()?;
-            themes.themes.remove(&key)
-        });
-        (syntaxes, theme)
-    })
-}
-
 /// Color a unified diff for the `/diff` sidebar: `diff.add` additions,
 /// `diff.del` deletions, dim context. Prefix-based (not syntect) so the
 /// meaning stays legible regardless of the code-highlight theme.
@@ -4378,67 +4362,31 @@ fn diff_line_style(line: &str) -> Style {
     }
 }
 
-/// Map a syntect style to ratatui, collapsing the highlighter's foreground to
-/// its grayscale luminance (chat code reads as code, not as a second palette
-/// competing with the theme) and keeping font modifiers. Backgrounds are
-/// dropped: they would paint over the terminal transparency. Used for fenced
-/// code blocks in chat; diffs go through [`highlight_diff`] instead.
-///
-/// The grayscale ramp is computed here rather than drawn from a token (there
-/// are as many shades as syntect emits), so it is the one color in this module
-/// that does not come from the theme, and therefore the one that has to be
-/// handed to [`theme::adapt`] explicitly. Without that, a 16-color terminal
-/// would receive 24-bit escapes for code blocks and nothing else.
-fn syntect_style(style: syntect::highlighting::Style) -> Style {
-    let fg = style.foreground;
-    let luma = (u32::from(fg.r) * 299 + u32::from(fg.g) * 587 + u32::from(fg.b) * 114) / 1000;
-    let luma = luma as u8;
-    let mut out = Style::default().fg(theme::adapt(Color::Rgb(luma, luma, luma)));
-    if style.font_style.contains(FontStyle::BOLD) {
-        out = out.add_modifier(Modifier::BOLD);
-    }
-    if style.font_style.contains(FontStyle::ITALIC) {
-        out = out.add_modifier(Modifier::ITALIC);
-    }
-    if style.font_style.contains(FontStyle::UNDERLINE) {
-        out = out.add_modifier(Modifier::UNDERLINED);
-    }
-    out
-}
-
-/// Highlight one fenced code block, memoized: completed blocks are
-/// re-rendered every frame, so identical (lang, code) pairs hit the cache.
-///
-/// The cached value is *styled* lines, so whatever those styles were computed
-/// under is part of the key. That is the **color depth** today: the code ramp
-/// is grayscale and goes through [`theme::adapt`], so a cache that ignored it
-/// would hand a 16-color terminal (or the frame after a `set_color_depth`) the
-/// 24-bit escapes it cannot render. The theme **name** is in the key as well,
-/// which is belt and braces at present because the ramp does not move with the
-/// palette; it is there because the day [`syntect_style`] reads a token, a
-/// `/theme` swap would otherwise leave every code block already on screen
-/// painted in the palette it was highlighted under, and a stale cache is a
-/// silent failure.
+/// Highlight one fenced code block in the theme's own colors: keywords take
+/// the accent, strings the success hue, comments go quiet. The palette is the
+/// theme's, so `minimal` stays near monochrome and a 16-color terminal gets
+/// 16-color code.
 fn highlight_code_block(lang: &str, code: &str) -> Vec<Line<'static>> {
-    highlight_with(lang, None, code, muted(), false)
+    highlight_with(lang, None, code, self::code())
 }
 
-/// Highlight a file body the way a Read card does: syntect scopes mapped
-/// onto theme tokens (keyword → Accent, string → Success, …), else
-/// `fallback` (primary, not muted). Chat fences keep calling
-/// [`highlight_code_block`], which still uses the grayscale ramp.
+/// Highlight a file body the way a Read card does, by its path. Text no
+/// scope claims keeps `fallback`.
 pub(super) fn highlight_source(path: &str, code: &str, fallback: Style) -> Vec<Line<'static>> {
-    highlight_with("", Some(path), code, fallback, true)
+    highlight_with("", Some(path), code, fallback)
 }
 
+/// Memoized: a finished block is drawn again every frame. The cached lines
+/// are styled, so the theme and its color depth are part of the key, or a
+/// `/theme` swap would leave old blocks in the palette they were drawn under.
 fn highlight_with(
     lang: &str,
     path: Option<&str>,
     code: &str,
     fallback: Style,
-    colored: bool,
 ) -> Vec<Line<'static>> {
     static CACHE: OnceLock<Mutex<HashMap<u64, Vec<Line<'static>>>>> = OnceLock::new();
+    static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
     let active = theme::active();
@@ -4446,11 +4394,10 @@ fn highlight_with(
     lang.hash(&mut hasher);
     path.hash(&mut hasher);
     code.hash(&mut hasher);
-    colored.hash(&mut hasher);
     active.name.hash(&mut hasher);
     active.depth().hash(&mut hasher);
     // Two call sites, two fallbacks. Hashing the debug form keeps the cache
-    // from serving a muted chat fence as a primary Read body.
+    // from serving a chat fence as a Read body.
     format!("{fallback:?}").hash(&mut hasher);
     let key = hasher.finish();
     if let Ok(guard) = cache.lock()
@@ -4459,59 +4406,24 @@ fn highlight_with(
         return lines.clone();
     }
 
-    let (syntaxes, syntax_theme) = syntect_assets();
-    let syntax = {
-        let from_path = path.and_then(|p| {
-            let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
-            name.rsplit_once('.')
-                .and_then(|(_, ext)| syntaxes.find_syntax_by_extension(ext))
-                .or_else(|| syntaxes.find_syntax_by_token(name))
-        });
-        from_path.or_else(|| {
-            if lang.is_empty() {
-                None
-            } else {
-                syntaxes.find_syntax_by_token(lang)
-            }
-        })
-    };
-    let lines: Vec<Line<'static>> = if colored {
-        match syntax {
-            Some(syntax) => highlight_scopes(syntax, syntaxes, code, fallback),
-            None => code
-                .lines()
-                .map(|line| Line::from(Span::styled(line.to_string(), fallback)))
-                .collect(),
-        }
-    } else {
-        match (syntax, syntax_theme.as_ref()) {
-            (Some(syntax), Some(syntax_theme)) => {
-                let mut highlighter = HighlightLines::new(syntax, syntax_theme);
-                LinesWithEndings::from(code)
-                    .map(|line| match highlighter.highlight_line(line, syntaxes) {
-                        Ok(ranges) => Line::from(
-                            ranges
-                                .into_iter()
-                                .map(|(style, content)| {
-                                    Span::styled(
-                                        content.trim_end_matches('\n').to_string(),
-                                        syntect_style(style),
-                                    )
-                                })
-                                .collect::<Vec<_>>(),
-                        ),
-                        Err(_) => Line::from(Span::styled(
-                            line.trim_end_matches('\n').to_string(),
-                            fallback,
-                        )),
-                    })
-                    .collect()
-            }
-            _ => code
-                .lines()
-                .map(|line| Line::from(Span::styled(line.to_string(), fallback)))
-                .collect(),
-        }
+    let syntaxes = SYNTAXES.get_or_init(SyntaxSet::load_defaults_newlines);
+    let from_path = path.and_then(|p| {
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        name.rsplit_once('.')
+            .and_then(|(_, ext)| syntaxes.find_syntax_by_extension(ext))
+            .or_else(|| syntaxes.find_syntax_by_token(name))
+    });
+    let syntax = from_path.or_else(|| {
+        (!lang.is_empty())
+            .then(|| syntaxes.find_syntax_by_token(lang))
+            .flatten()
+    });
+    let lines: Vec<Line<'static>> = match syntax {
+        Some(syntax) => highlight_scopes(syntax, syntaxes, code, fallback),
+        None => code
+            .lines()
+            .map(|line| Line::from(Span::styled(line.to_string(), fallback)))
+            .collect(),
     };
 
     if let Ok(mut guard) = cache.lock() {

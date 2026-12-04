@@ -1239,7 +1239,9 @@ fn the_code_block_cache_is_keyed_by_the_depth_it_was_highlighted_under() {
     // Unique to this test so no other cached block can answer for it.
     let code = "fn code_block_cache_key_probe() -> u8 { 7 }\n";
     let at = |depth| {
-        let _pin = theme::pin(std::sync::Arc::new(theme::minimal().with_depth(depth)));
+        // The house palette: `minimal` names no 24-bit color to degrade.
+        let wizard = theme::load("wizard").expect("wizard loads");
+        let _pin = theme::pin(std::sync::Arc::new(wizard.with_depth(depth)));
         highlight_code_block("rust", code)
     };
 
@@ -1268,6 +1270,26 @@ fn the_code_block_cache_is_keyed_by_the_depth_it_was_highlighted_under() {
     }
     // And back: the cache must not have been poisoned by the narrow pass.
     assert_eq!(colors(&widened), colors(&truecolor));
+}
+
+/// A fenced block is colored from the theme: every token one gray was the
+/// one thing every other harness did better on a page of code.
+#[test]
+fn a_code_block_takes_the_themes_colors() {
+    let wizard = std::sync::Arc::new(theme::load("wizard").expect("wizard loads"));
+    let _pin = theme::pin(wizard.clone());
+    let lines = highlight_code_block("rust", "fn probe() { let s = \"hi\"; } // note\n");
+    let color_of = |needle: &str| {
+        lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains(needle))
+            .and_then(|span| span.style.fg)
+    };
+    assert_eq!(color_of("fn"), Some(wizard.color(Token::Accent)));
+    assert_eq!(color_of("hi"), Some(wizard.color(Token::Success)));
+    assert_eq!(color_of("note"), Some(wizard.color(Token::Muted)));
+    assert_ne!(color_of("fn"), color_of("hi"));
 }
 
 #[test]
@@ -2548,7 +2570,9 @@ fn the_frame_degrades_without_truecolor() {
     });
 
     for depth in [theme::ColorDepth::Ansi16, theme::ColorDepth::Mono] {
-        let _pin = theme::pin(std::sync::Arc::new(theme::minimal().with_depth(depth)));
+        // The house palette: `minimal` names no 24-bit color to degrade.
+        let wizard = theme::load("wizard").expect("wizard loads");
+        let _pin = theme::pin(std::sync::Arc::new(wizard.with_depth(depth)));
         let (_, buffer) = screen_at(&app, 80, 24);
         for color in buffer_colors(&buffer) {
             assert!(

@@ -2263,9 +2263,6 @@ fn screen(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
 /// `assets/themes/minimal.toml`), so a cell painted in RGB is an image cell
 /// and nothing else. That makes this both the "it drew" check and the "it left
 /// nothing behind" check.
-///
-/// The one other RGB source is the syntax highlighter's gray ramp, which these
-/// fixtures never render.
 fn pixel_rows(buf: &ratatui::buffer::Buffer) -> Vec<u16> {
     use ratatui::style::Color;
     // An image paints a background into the cell. The house accent is a
@@ -4601,10 +4598,9 @@ fn the_theme_fixture_contains_every_transcript_item_variant() {
 
 /// The distinct colors a frame painted, sorted and formatted stably.
 ///
-/// Syntect's grayscale ramp collapses into a single `rgb` entry: it is the one
-/// color in the UI computed rather than named by a token (see
-/// `ui::syntect_style`), so a snapshot that listed every shade would break on
-/// any highlighting change while saying nothing about the theme.
+/// Every 24-bit color collapses into a single `rgb` entry: a snapshot that
+/// listed each one would break on any change of shade while saying nothing
+/// about which tokens reached the screen.
 fn palette(buf: &Buffer) -> Vec<String> {
     let mut seen: Vec<String> = buf
         .content()
@@ -4685,8 +4681,8 @@ fn minimal_theme_snapshot_over_the_fixture_transcript() {
     let buf = assert_fixture_paints_tokens("minimal");
     // The default look: greys, with the accent following the terminal
     // (`Reset`) so the same frame reads on a light background. Hues only
-    // where a diff makes them conventional. `rgb` is the syntax highlighter's
-    // grey ramp.
+    // where a diff makes them conventional. Code is colored from the same
+    // tokens, so it adds nothing to the list.
     assert_eq!(
         palette(&buf),
         [
@@ -4695,7 +4691,6 @@ fn minimal_theme_snapshot_over_the_fixture_transcript() {
             "Green".to_string(),
             "Red".to_string(),
             "Reset".to_string(),
-            "rgb".to_string(),
         ]
     );
     // Borders are theme data too, not only colors.
@@ -4723,7 +4718,6 @@ fn a_skin_palette_snapshot_over_the_fixture_transcript() {
             "Reset".to_string(),
             "White".to_string(),
             "Yellow".to_string(),
-            "rgb".to_string(),
         ],
         "every color the palette defines reaches the screen, and no color it \
          does not define does: a token that stopped being asked for would drop \
