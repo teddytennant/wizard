@@ -85,15 +85,16 @@ What works:
 - `session_start` fires when the extension starts and again when the Wizard
   session changes (`/clear`, `/resume`); `session_shutdown` fires as Wizard exits,
   which waits up to two seconds for it.
-- In the TUI, `ctx.hasUI` is true and `ctx.ui.select`, `confirm` and `input` ask in
-  Wizard's question box. Elsewhere `ctx.hasUI` is false and they throw.
+- In the TUI, and in the looks and other ACP clients that opt in to questions
+  ([acp.md](acp.md#questions-and--commands)), `ctx.hasUI` is true and `ctx.ui.select`,
+  `confirm` and `input` ask there. In headless runs `ctx.hasUI` is false and they throw.
 - `pi.appendEntry` keeps data with the Wizard session, and
   `ctx.sessionManager.getEntries()` (or `getBranch()`) reads it back, so state
   survives a restart and `/resume`. Only custom entries are there, not messages.
-- `pi.sendUserMessage` queues the text as your next message in the TUI and in rune
-  (elsewhere it is dropped with a warning in the log), and `ctx.isIdle()` is always
-  true. It starts a turn when none runs and waits behind the running one, whatever
-  `deliverAs` says.
+- `pi.sendUserMessage` queues the text as your next message in the TUI and in every
+  look (over ACP it arrives as `_wizard/message`); headless it is dropped with a
+  warning in the log. `ctx.isIdle()` is always true. It starts a turn when none runs and
+  waits behind the running one, whatever `deliverAs` says.
 - `pi.exec`, `pi.events`, and `ctx.cwd`. `setStatus`, `setWidget` and `setTitle` do
   nothing, and message and tool renderers are ignored.
 

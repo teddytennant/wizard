@@ -6,17 +6,17 @@ There are two ways a command ends up as a background task: the agent asks for it
 
 ## The handover
 
-A foreground `execute` waits **30 seconds** by default (`[shell] timeout_secs`). Past that the command is not killed; it is handed to the background task registry, still running, with everything it has said so far returned to the model:
+A foreground `execute` waits **120 seconds** by default (`[shell] timeout_secs`). Past that the command is not killed; it is handed to the background task registry, still running, with everything it has said so far returned to the model:
 
 ```
 started
 warn
-[still running after 30s; moved to background task #2. Output above is what it had
+[still running after 120s; moved to background task #2. Output above is what it had
 produced by then, and you will be notified when it exits. task_output(2, wait=true)
 blocks until it lands; task_output(2) reads the tail now; task_kill(2) stops it.]
 ```
 
-The short budget and the handover are one decision, not two. When the end of the budget was a kill, the number had to cover the longest command anybody might reasonably run, so a wedged command cost two minutes of a turn doing nothing, and a genuinely long one cost two minutes and then died anyway. Now the budget only answers "how long is it worth blocking the turn for an answer", and the command runs on either way.
+The budget only answers "how long is it worth blocking the turn for an answer"; the command runs on either way, so a wedged command costs the turn two minutes and a long one is not killed.
 
 Two overrides, and the agent picks by what it knows:
 
