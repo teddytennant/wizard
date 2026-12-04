@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
+use crate::agent::session::Session;
 use crate::agent::skills::Skill;
 use crate::agent::{Agent, RewindCandidate};
 use crate::claude::import::{self, ImportSelection};
@@ -713,6 +714,21 @@ impl CommandContext<'_> {
         if self.agent_slot.is_none() {
             self.app.notice("the agent is busy — try again in a moment");
             return;
+        }
+        // `build_agent` falls back to the latest session when an id has
+        // vanished, which is right for crash recovery and wrong here: the user
+        // asked for this one, and would be told they resumed it.
+        match Config::sessions_dir().and_then(|dir| Session::open_by_id(&dir, &id)) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                self.app.notice(format!("no session {id}"));
+                return;
+            }
+            Err(err) => {
+                self.app
+                    .notice(format!("could not resume session: {err:#}"));
+                return;
+            }
         }
         let manager = self.manager.lock().await;
         let agent = build_agent(
@@ -2249,5 +2265,105 @@ impl crate::headless::progress::ByteProgress for NoticeBytes {
         if !msg.is_empty() {
             NoticeProgress::notice(&self.notify, msg.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session::idle::IdleProvider;
+    use super::*;
+    use crate::agent::transcript::TranscriptItem;
+    use crate::llm::ChatMessage;
+
+    /// What a slash command runs against, with a provider that is never called.
+    struct Rig {
+        app: App,
+        client: Arc<dyn LlmProvider>,
+        agent_slot: Option<Agent>,
+        manager: Arc<Mutex<McpManager>>,
+        skills: Vec<Skill>,
+        root: tempfile::TempDir,
+        events: EventLoop,
+    }
+
+    impl Rig {
+        /// A TUI on a fresh session, the way startup leaves it.
+        async fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let client: Arc<dyn LlmProvider> = Arc::new(IdleProvider);
+            let config = Config::default();
+            let agent = build_agent(
+                &client,
+                &config,
+                &[],
+                root.path(),
+                &McpManager::empty(),
+                SessionTarget::Fresh,
+            )
+            .await
+            .expect("agent builds");
+            let mut app = App::new(config);
+            app.session_id = agent.session().id.clone();
+            Rig {
+                app,
+                client,
+                agent_slot: Some(agent),
+                manager: Arc::new(Mutex::new(McpManager::empty())),
+                skills: Vec::new(),
+                root,
+                events: EventLoop::new(std::time::Duration::from_secs(60)),
+            }
+        }
+
+        fn ctx(&mut self) -> CommandContext<'_> {
+            CommandContext {
+                app: &mut self.app,
+                client: &mut self.client,
+                agent_slot: &mut self.agent_slot,
+                manager: &self.manager,
+                skills: &mut self.skills,
+                project_root: self.root.path(),
+                mcp_path: self.root.path(),
+                genie_max_steps: StepBudget::default(),
+                events: &self.events,
+            }
+        }
+
+        fn agent_session(&self) -> String {
+            self.agent_slot.as_ref().unwrap().session().id.clone()
+        }
+
+        fn last_notice(&self) -> String {
+            self.app
+                .transcript
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    TranscriptItem::Notice(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    /// `/resume` with an id nobody has used to be handed the latest session
+    /// under that name: the agent was swapped, and the notice said "resumed".
+    #[tokio::test]
+    async fn resuming_a_missing_id_changes_nothing() {
+        let mut rig = Rig::new().await;
+        // Something for "the latest session" to be.
+        let other = Session::create(&Config::sessions_dir().unwrap()).unwrap();
+        other.append(&ChatMessage::user("hello")).unwrap();
+        let before = rig.agent_session();
+
+        rig.ctx().resume_session("no-such-session".into()).await;
+
+        assert_eq!(rig.agent_session(), before);
+        assert_eq!(rig.app.session_id, before);
+        assert!(
+            rig.last_notice().contains("no-such-session"),
+            "{}",
+            rig.last_notice()
+        );
     }
 }
