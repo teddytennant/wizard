@@ -55,7 +55,6 @@ New here: [Getting started](getting-started.md), then [Using the TUI](usage.md).
 | [ACP](acp.md) | `wizard acp` for Zed, Neovim, Emacs and Buzz |
 | [Gateway](gateway.md) | The Telegram bot and its allow-list |
 | [Services](services.md) | Keeping the gateway and scheduler running as systemd or launchd units |
-| [Mesh](mesh.md) | `wizard peers`: watching your other machines' sessions |
 | [Cloud features, run locally](cloud-equivalents.md) | `Artifact`, `RemoteTrigger`, `/teleport`, `/remote-control`, Bedrock and Vertex without Anthropic's servers |
 
 ## Extending it

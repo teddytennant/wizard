@@ -154,47 +154,12 @@ fn missing_keys_take_defaults() {
 }
 
 #[test]
-fn the_mesh_listener_and_mdns_are_both_off_by_default() {
-    // The one thing about `[mesh]` that must not drift. A mesh that opened
-    // a socket on install would be a security surface nobody asked for,
-    // and an mDNS advertisement broadcasts this machine's public key to
-    // every device on the network. Both are opt-in, and this is the test
-    // that says so.
-    let mesh = MeshConfig::default();
-    assert!(!mesh.listen, "the mesh listener is off until somebody asks");
-    assert!(!mesh.mdns, "and so is announcing this machine on the LAN");
-    assert!(mesh.routes.is_empty());
-    assert_eq!(mesh.listen_addr, DEFAULT_MESH_LISTEN_ADDR);
-    assert_eq!(Config::default().mesh, mesh);
-
-    // A config file that says nothing about the mesh reads back as off,
-    // rather than as whatever a missing field happens to deserialize to.
-    let quiet: Config = toml::from_str("model = \"qwen3.6:27b\"").expect("parse");
-    assert!(!quiet.mesh.listen);
-    assert!(!quiet.mesh.mdns);
-    // And a `[mesh]` section that sets something *else* still leaves the
-    // listener off: this is the fail-open shape the module keeps warning
-    // about, where a field added later defaults to the permissive side.
-    let partial: Config = toml::from_str("[mesh]\nmdns = true\n").expect("parse");
-    assert!(partial.mesh.mdns);
-    assert!(!partial.mesh.listen);
-}
-
-#[test]
-fn a_malformed_listen_address_is_an_error_rather_than_a_silent_fallback() {
-    // Binding the default when somebody typed an address they meant is how
-    // a node ends up listening somewhere its operator did not intend.
-    let mesh = MeshConfig::default();
-    assert_eq!(
-        mesh.listen_socket().expect("the default parses").port(),
-        DEFAULT_MESH_PORT
-    );
-    let broken = MeshConfig {
-        listen_addr: "0.0.0.0".to_string(),
-        ..MeshConfig::default()
-    };
-    let err = broken.listen_socket().expect_err("no port");
-    assert!(format!("{err:#}").contains("host:port"), "{err:#}");
+fn a_mesh_section_from_an_older_config_is_ignored() {
+    let old: Config = toml::from_str(
+        "model = \"qwen3.6:27b\"\n[mesh]\nlisten = true\nlisten_addr = \"0.0.0.0:4242\"\n",
+    )
+    .expect("an old [mesh] section still loads");
+    assert_eq!(old.model, "qwen3.6:27b");
 }
 
 /// `WIZARD_CODE_MODE` moves in both directions, and an unrecognised value
@@ -303,15 +268,6 @@ fn full_file_round_trips() {
         },
         sync: SyncConfig {
             source: Some("https://example.com/wizard-sync.tar.gz".to_string()),
-        },
-        mesh: MeshConfig {
-            listen: true,
-            listen_addr: "127.0.0.1:4300".to_string(),
-            mdns: true,
-            routes: BTreeMap::from([(
-                "wiz1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
-                "10.0.0.9:4242".to_string(),
-            )]),
         },
         fusion: Some(FusionConfig {
             panel: vec!["openai".to_string()],
@@ -925,7 +881,6 @@ fn openrouter_kind_round_trips_through_toml() {
 /// The `build()` at the end is what needs the plugin; the serde round trip
 /// above it does not, and is covered for every kind by
 /// `registry::a_kind_serializes_as_the_bare_string_it_is_on_disk`.
-#[cfg(feature = "provider-cloudflare")]
 #[test]
 fn cloudflare_kind_round_trips_through_toml() {
     let original = Config {
@@ -1190,7 +1145,6 @@ model = "gpt-4o"
     // meaningful where `openai` is one of the backends this build has, with
     // the plugin left out both entries in the file are absent plugins, which
     // is a different (and also correct) story.
-    #[cfg(feature = "provider-openai")]
     assert!(config.providers[1].build().is_ok());
 
     let message = match config.providers[0].build() {
@@ -1202,7 +1156,6 @@ model = "gpt-4o"
     // out, which is the whole improvement over the old enum's error, and
     // which means on a build with no provider plugins there is nothing in it
     // to check.
-    #[cfg(feature = "provider-openai")]
     assert!(message.contains("openai"), "{message}");
 }
 
@@ -1761,14 +1714,10 @@ fn a_real_config_file_still_deserializes_after_the_provider_registry() {
     assert_eq!(provider.model, "grok-4.6");
 
     // A kind that parses must still be one the registry can actually build,
-    // otherwise "it loads" is worthless, on a build that ships it. Absent its
-    // plugin the same id parses and resolves to nothing, which is the other
-    // half of the same rule and is asserted in
-    // `plugins::a_kind_is_installed_exactly_when_its_plugin_is_compiled_in`.
-    assert_eq!(
+    // otherwise "it loads" is worthless.
+    assert!(
         crate::llm::registry::installed(&provider.kind).is_some(),
-        cfg!(feature = "provider-xai"),
-        "a shipped provider id must resolve exactly when its plugin is in"
+        "a shipped provider id must resolve"
     );
 }
 

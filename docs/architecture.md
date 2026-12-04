@@ -55,7 +55,7 @@ wizard/
 │   │                        #   settings, keybindings, statusline, transcripts, stream-json
 │   ├── ext/                 # plugin kernel and loader, hooks, MCP, evolve, the skills registry,
 │   │                        #   Pi packages
-│   ├── services/            # ACP server, gateway, fleet, mesh, scheduler, triggers, sync, teleport
+│   ├── services/            # ACP server, gateway, fleet, scheduler, triggers, sync, teleport
 │   └── platform/            # OS seams plus update, doctor, logging, trust, credentials
 ├── skills/                  # bundled skill definitions
 ├── loadout/                 # default mcp.toml + subagents
@@ -178,10 +178,6 @@ Wizard is both an MCP client and an MCP server:
 - **Client:** servers in `~/.wizard/mcp.toml` (stdio or HTTP). On startup and `/reload`, tools are listed and merged into the registry. This is the path for browser control, databases, search, and similar. (Computer use is not one of them: `computer` is a native tool.)
 - **Server:** `wizard mcp-serve` exposes the native tool set over stdio. See [mcp.md](mcp.md).
 
-### Mesh (`services/mesh/`)
-
-Peer-to-peer visibility between your own machines: discovery, a QUIC transport with per-peer trust, and `wizard peers` to list, trust, and watch them. It is an observation layer: a peer's turn arrives as an event you can watch. It does not distribute work: there is no task frame on the wire and nothing in a shipping path hands a peer a job. See [mesh.md](mesh.md). Nothing accepts a connection until `[mesh] listen` is configured.
-
 ### Subagents (`agent/subagent.rs`)
 
 Isolated workers for parallel or decomposed work:
@@ -283,7 +279,7 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 ## Security model
 
 - Inference goes to the active provider and nowhere else
-- Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check, and the mesh's QUIC dials to peers you gave routes for. MCP servers and scripted tools you add can make their own calls; they run with your privileges
+- Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check. MCP servers and scripted tools you add can make their own calls; they run with your privileges
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
 - Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)

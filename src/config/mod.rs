@@ -2,12 +2,11 @@
 //! well-known paths under `~/.wizard/` (see "Data on disk" in
 //! `docs/architecture.md`).
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub mod claude;
@@ -276,8 +275,6 @@ impl GatewayConfig {
 /// sides of the plugin boundary, `wizard doctor` is core, `wizard gateway
 /// setup` is the plugin. They have to say the same sentence, or an operator
 /// hears the warning once and is reassured by its absence the second time.
-/// Same move [`crate::platform::text::is_invisible`] made when its callers ended up on
-/// both sides of the mesh.
 ///
 /// It takes a slice rather than a [`GatewayConfig`] because one of those
 /// callers is asking about an id that is not in the config yet: `gateway
@@ -754,99 +751,6 @@ impl Default for UpdateConfig {
             repo: default_update_repo(),
             interval_hours: default_update_interval_hours(),
         }
-    }
-}
-
-/// Default port for the mesh listener.
-///
-/// Only reached when `[mesh] listen` is turned on, and deliberately not a
-/// well-known one: 4242 is what the design this transport is modelled on uses,
-/// it is outside the registered range, and it is not something else's default.
-pub const DEFAULT_MESH_PORT: u16 = 4242;
-
-/// Default bind address for the mesh listener: every interface, on
-/// [`DEFAULT_MESH_PORT`].
-///
-/// Wide, and that is the honest default *for a listener somebody turned on*:
-/// a mesh peer is on another machine, so binding loopback would make the
-/// feature do nothing and the first thing anyone did would be to change it.
-/// The protection is that the listener does not exist unless
-/// [`MeshConfig::listen`] is set, not that it exists somewhere hard to reach.
-pub const DEFAULT_MESH_LISTEN_ADDR: &str = "0.0.0.0:4242";
-
-/// P2P mesh settings (`[mesh]` in `config.toml`); see `wizard peers` and
-/// docs/mesh.md.
-///
-/// # Every default here is off
-///
-/// `listen` and `mdns` both default to `false`, and that is the whole point of
-/// this struct existing rather than the transport picking its own defaults. A
-/// mesh that opened a socket on install would be a security surface nobody
-/// asked for, and an mDNS advertisement broadcasts this machine's name and
-/// public key to every device on the network. Wizard has shipped fail-open
-/// defaults before (the Telegram allowlist that defaulted to allow-all, project
-/// hooks that ran themselves on session start), which is why these two are
-/// written down and pinned by a test rather than assumed.
-///
-/// There is deliberately **no key here that offers this machine as compute**.
-/// `accepts_work` stays false because nothing sets it: delegated work is tier 3
-/// and is cut from this release, so a configuration key for it would be a
-/// switch with nothing behind it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MeshConfig {
-    /// Accept inbound mesh connections (default **false**).
-    ///
-    /// With this off the node can still dial peers it has routes for; what it
-    /// cannot do is be dialled. That asymmetry is the point: reaching out is a
-    /// thing this machine chose to do, and listening is a thing other machines
-    /// get to do to it.
-    pub listen: bool,
-    /// Where the listener binds when [`MeshConfig::listen`] is on
-    /// (default [`DEFAULT_MESH_LISTEN_ADDR`]). Ignored otherwise.
-    pub listen_addr: String,
-    /// Announce this node on the local network, and look for peers there
-    /// (default **false**). See `crate::services::mesh::discovery` for what mDNS does
-    /// and, more importantly, what it does not.
-    pub mdns: bool,
-    /// Where to find peers, as `mesh address -> host:port`.
-    ///
-    /// Routing, not identity, and it carries no authority whatever: a mesh
-    /// address is a public key and does not encode a location, so the location
-    /// has to be written down somewhere. A wrong or hostile entry here causes a
-    /// refused handshake, never a misdirected stream, because the identity is
-    /// checked against the certificate the far end presents and not against
-    /// anything in this map.
-    ///
-    /// Adding a route does **not** add a peer. `wizard peers add` does that,
-    /// and it is still a paste and a human decision.
-    pub routes: BTreeMap<String, String>,
-}
-
-impl Default for MeshConfig {
-    fn default() -> Self {
-        Self {
-            listen: false,
-            listen_addr: DEFAULT_MESH_LISTEN_ADDR.to_string(),
-            mdns: false,
-            routes: BTreeMap::new(),
-        }
-    }
-}
-
-impl MeshConfig {
-    /// The socket the listener binds to, parsed.
-    ///
-    /// An error rather than a fallback for a malformed value: silently binding
-    /// the default when somebody typed an address they meant is how a node ends
-    /// up listening somewhere its operator did not intend.
-    pub fn listen_socket(&self) -> Result<std::net::SocketAddr> {
-        self.listen_addr.parse().map_err(|_| {
-            anyhow!(
-                "[mesh] listen_addr = {:?} is not a `host:port` address (for example {DEFAULT_MESH_LISTEN_ADDR:?})",
-                self.listen_addr
-            )
-        })
     }
 }
 
@@ -1428,10 +1332,6 @@ pub struct Config {
     /// Cross-machine sync settings (`wizard sync`).
     #[serde(default)]
     pub sync: SyncConfig,
-    /// P2P mesh settings (`wizard peers`). Every default is off; see
-    /// [`MeshConfig`].
-    #[serde(default)]
-    pub mesh: MeshConfig,
     /// Model-fusion settings (`/fusion`). Absent until configured; the toggle
     /// falls back to a default panel derived from `providers` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1553,7 +1453,6 @@ impl Default for Config {
             fleet: FleetConfig::default(),
             update: UpdateConfig::default(),
             sync: SyncConfig::default(),
-            mesh: MeshConfig::default(),
             fusion: None,
             ultra: None,
             decisions: None,
