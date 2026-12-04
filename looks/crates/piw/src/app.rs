@@ -343,6 +343,8 @@ pub struct App {
     pub click_map: Vec<(std::ops::Range<usize>, Click)>,
     /// Where the left button went down, so a release on the same cell is a click.
     press: Option<(u16, u16)>,
+    /// Transcript text selected with the mouse.
+    pub sel: crate::select::Selection,
     /// Bumped when a click changes what the cached rows hold.
     block_gen: u64,
     pub settings: Settings,
@@ -451,6 +453,7 @@ impl App {
             compaction_exp: HashMap::new(),
             click_map: Vec::new(),
             press: None,
+            sel: Default::default(),
             block_gen: 0,
             hide_thinking: settings.hide_thinking_block,
             settings,
@@ -1779,6 +1782,7 @@ impl App {
             return;
         }
         self.dirty = true;
+        self.sel.clear();
         if self.providers.key(key) {
             return self.pump_providers();
         }
@@ -2157,15 +2161,52 @@ impl App {
                 self.scroll.follow();
                 self.dirty = true;
             }
-            MouseEventKind::Down(MouseButton::Left) => self.press = Some((ev.column, ev.row)),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.press = Some((ev.column, ev.row));
+                self.sel.clear();
+                if (ev.row as usize) < self.scroll_view_rows() {
+                    let top = self.scroll.top();
+                    self.sel.down((top + ev.row as usize, ev.column as usize));
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // a drag held at the top or bottom edge takes the transcript along
+                let rows = self.scroll_view_rows();
+                match ev.row as usize {
+                    0 => self.scroll.up(1),
+                    r if r >= rows => self.scroll.down(1),
+                    _ => {}
+                }
+                let row = (ev.row as usize).min(rows.saturating_sub(1));
+                self.sel.drag((self.scroll.top() + row, ev.column as usize));
+                self.dirty = true;
+            }
             // a release on the cell the press was on is a click, anywhere else a drag
-            MouseEventKind::Up(MouseButton::Left)
-                if self.press.take() == Some((ev.column, ev.row)) =>
-            {
-                self.click(ev.row);
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.press.take() == Some((ev.column, ev.row)) {
+                    self.sel.clear();
+                    self.click(ev.row);
+                } else if self.sel.up() {
+                    let text = self.selected_text();
+                    if !text.trim().is_empty() {
+                        self.pending.push(Deferred::Copy(text));
+                        self.flash("Copied!");
+                    }
+                }
+                self.dirty = true;
             }
             _ => {}
         }
+    }
+
+    /// The text under the mouse selection.
+    fn selected_text(&mut self) -> String {
+        let (w, _) = self.size;
+        let cx = self.cx(w);
+        let limit = (w as usize).saturating_sub(cx.out_pad as usize);
+        let chunks = self.transcript_chunks(&cx);
+        let first = self.sel.first_row();
+        self.sel.text(chunks.window(first, usize::MAX), limit)
     }
 
     /// A left click on screen row `row`: the block under it flips, if it has a result to show or
@@ -2237,6 +2278,7 @@ impl App {
 
     pub fn on_resize(&mut self, w: u16, h: u16) {
         self.size = (w, h);
+        self.sel.clear();
         self.dirty = true;
     }
 
