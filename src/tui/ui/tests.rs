@@ -1339,7 +1339,8 @@ fn a_refused_call_reads_as_denied_not_failed() {
     use crate::agent::AgentEvent;
     use crate::tools::ToolOutput;
 
-    for skin in [crate::tui::skin::Skin::Codex] {
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let _pinned = crate::tui::skin::pin(skin);
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;
@@ -1845,7 +1846,8 @@ fn laid_out(app: &App) -> u64 {
 #[test]
 fn a_frame_lays_out_only_what_changed() {
     use crate::tui::skin::Skin;
-    for skin in [Skin::Codex] {
+    {
+        let skin = Skin::Codex;
         let _skin = crate::tui::skin::pin(skin);
         let _theme = theme::pin(theme::minimal());
         let fresh = || {
@@ -1897,7 +1899,8 @@ fn a_frame_lays_out_only_what_changed() {
 fn both_frames_draw_the_keys_panel() {
     // Only the house frame drew the overlays, so `?` in codex or grok opened
     // a panel nobody could see.
-    for skin in [crate::tui::skin::Skin::Codex] {
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let _skin = crate::tui::skin::pin(skin);
         let _pinned = theme::pin(theme::minimal());
         let mut app = App::new(crate::config::Config::default());

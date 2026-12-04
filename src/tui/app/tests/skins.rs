@@ -59,7 +59,8 @@ fn each_skin_marks_the_transcript_with_its_own_glyphs() {
 
 #[test]
 fn the_user_prompt_takes_the_skins_own_marker() {
-    for (skin, marker) in [(crate::tui::skin::Skin::Codex, "› show me the theme")] {
+    {
+        let (skin, marker) = (crate::tui::skin::Skin::Codex, "› show me the theme");
         let rows = skinned_screen(skin, 92, 60);
         assert!(
             rows.iter().any(|row| row.contains(marker)),
@@ -189,7 +190,8 @@ fn every_skin_survives_a_terminal_too_small_to_draw_in() {
 
 #[test]
 fn the_status_line_narrates_a_turn_in_every_skins_words() {
-    for (skin, needle) in [(crate::tui::skin::Skin::Codex, "Working")] {
+    {
+        let (skin, needle) = (crate::tui::skin::Skin::Codex, "Working");
         let _skin = crate::tui::skin::pin(skin);
         let mut app = app();
         app.welcome_dismissed = true;
