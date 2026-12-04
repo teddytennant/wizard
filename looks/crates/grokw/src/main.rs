@@ -79,49 +79,41 @@ const LOOK: Look = Look {
 ",
 };
 
-enum Parsed {
-    Run(Box<AppOpts>, Option<String>),
-    Exit(String),
-}
+type Parsed = flags::Parsed<(Box<AppOpts>, Option<String>)>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let f = match flags::parse(&LOOK, args)? {
-        flags::Parsed::Run(f) => f,
-        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
-    };
-    let task = f.task();
-    if f.print && task.is_none() {
-        return Err("--print needs a prompt".into());
-    }
-    let mock = std::env::var("GROKW_BACKEND").is_ok_and(|v| v == "mock");
-    let o = AppOpts {
-        cwd: f.cwd()?,
-        // a bare --resume is the latest session; this look has no picker
-        continue_latest: f.continue_latest || f.resume_bare,
-        resume: f.resume.clone(),
-        model: f.model.clone(),
-        effort: f.effort.clone(),
-        plan: f.plan,
-        prompts: if f.print {
-            Vec::new()
-        } else {
-            task.clone().into_iter().collect()
-        },
-        mock,
-        state_dir: flags::state_dir("GROKW_STATE_DIR", "grokw", mock),
-        screen: if f.has("--minimal") {
-            grokw::term::ScreenMode::Minimal
-        } else if f.has("--no-alt-screen") {
-            grokw::term::ScreenMode::Inline
-        } else {
-            grokw::term::ScreenMode::Fullscreen
-        },
-        ..AppOpts::default()
-    };
-    Ok(Parsed::Run(
-        Box::new(o),
-        f.print.then(|| task.unwrap_or_default()),
-    ))
+    flags::parse(&LOOK, args)?.build(|f| {
+        let task = f.task();
+        if f.print && task.is_none() {
+            return Err("--print needs a prompt".into());
+        }
+        let mock = std::env::var("GROKW_BACKEND").is_ok_and(|v| v == "mock");
+        let o = AppOpts {
+            cwd: f.cwd()?,
+            // a bare --resume is the latest session; this look has no picker
+            continue_latest: f.continue_latest || f.resume_bare,
+            resume: f.resume.clone(),
+            model: f.model.clone(),
+            effort: f.effort.clone(),
+            plan: f.plan,
+            prompts: if f.print {
+                Vec::new()
+            } else {
+                task.clone().into_iter().collect()
+            },
+            mock,
+            state_dir: flags::state_dir("GROKW_STATE_DIR", "grokw", mock),
+            screen: if f.has("--minimal") {
+                grokw::term::ScreenMode::Minimal
+            } else if f.has("--no-alt-screen") {
+                grokw::term::ScreenMode::Inline
+            } else {
+                grokw::term::ScreenMode::Fullscreen
+            },
+            ..AppOpts::default()
+        };
+        Ok((Box::new(o), f.print.then(|| task.unwrap_or_default())))
+    })
 }
 
 /// `-p`: send the prompt, print what the model said, exit. Tool calls run inside wizard.
@@ -175,7 +167,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
         app.theme = grokw::theme::Theme::terminal();
     }
     app.home.warnings = grokw::ui::welcome::probe_warnings();
-    app.branch = app::git_branch(&app.opts.cwd);
+    app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.name().to_string());
     let cwd = app.opts.cwd.clone();
     let files_tx = msg_tx.clone();
     tokio::task::spawn_blocking(move || {
@@ -202,7 +194,7 @@ fn main() -> ExitCode {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
     let (opts, single) = match parse_args(std::env::args().skip(1)) {
-        Ok(Parsed::Run(o, s)) => (*o, s),
+        Ok(Parsed::Run((o, s))) => (*o, s),
         Ok(Parsed::Exit(text)) => {
             println!("{text}");
             return ExitCode::SUCCESS;
@@ -246,7 +238,7 @@ mod tests {
 
     #[test]
     fn flags_parse() {
-        let Ok(Parsed::Run(o, single)) = parse_args(args(&[
+        let Ok(Parsed::Run((o, single))) = parse_args(args(&[
             "-c", "-m", "a/b", "--effort", "high", "fix", "the", "bug",
         ])) else {
             panic!("did not parse")
@@ -255,7 +247,8 @@ mod tests {
         assert_eq!(o.model.as_deref(), Some("a/b"));
         assert_eq!(o.effort.as_deref(), Some("high"));
         assert_eq!(o.prompts, ["fix the bug"]);
-        let Ok(Parsed::Run(o, single)) = parse_args(args(&["--permission-mode=plan", "-p", "hi"]))
+        let Ok(Parsed::Run((o, single))) =
+            parse_args(args(&["--permission-mode=plan", "-p", "hi"]))
         else {
             panic!()
         };
@@ -267,7 +260,7 @@ mod tests {
     fn screen_modes_parse() {
         use grokw::term::ScreenMode;
         let mode = |a: &[&str]| match parse_args(args(a)) {
-            Ok(Parsed::Run(o, _)) => o.screen,
+            Ok(Parsed::Run((o, _))) => o.screen,
             _ => panic!("did not parse"),
         };
         assert_eq!(mode(&[]), ScreenMode::Fullscreen);
@@ -277,11 +270,11 @@ mod tests {
 
     #[test]
     fn resume_takes_an_id_or_means_the_latest() {
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["-r", "0123456789abcdef"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["-r", "0123456789abcdef"])) else {
             panic!()
         };
         assert_eq!(o.resume.as_deref(), Some("0123456789abcdef"));
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["--resume"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["--resume"])) else {
             panic!()
         };
         assert!(o.continue_latest && o.resume.is_none());

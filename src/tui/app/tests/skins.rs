@@ -41,18 +41,10 @@ fn each_skin_marks_the_transcript_with_its_own_glyphs() {
     // The claim the whole feature rests on: one renderer, one fixture, four
     // recognizably different screens. Each row here is a glyph you could point
     // at in a screenshot of the product being borrowed from.
-    for (skin, needles) in [
-        (
-            crate::tui::skin::Skin::Codex,
-            ["• weighing options", "└ output line"],
-        ),
-        (
-            // Grok Build's own header grammar: a `◆` bullet and the tool's own
-            // name. "Ran" is Codex's past tense, not xAI's.
-            crate::tui::skin::Skin::Grok,
-            ["┃  weighing options", "┃  ◆ inspect"],
-        ),
-    ] {
+    for (skin, needles) in [(
+        crate::tui::skin::Skin::Codex,
+        ["• weighing options", "└ output line"],
+    )] {
         let rows = skinned_screen(skin, 92, 60);
         for needle in needles {
             assert!(
@@ -67,13 +59,7 @@ fn each_skin_marks_the_transcript_with_its_own_glyphs() {
 
 #[test]
 fn the_user_prompt_takes_the_skins_own_marker() {
-    for (skin, marker) in [
-        (crate::tui::skin::Skin::Codex, "› show me the theme"),
-        // A Grok Build user prompt has no rail of its own, the accent column
-        // is reserved and cleared, so what marks it is the `❯` hanging in the
-        // block's content column, three columns in from the screen edge.
-        (crate::tui::skin::Skin::Grok, "   ❯ show me the theme"),
-    ] {
+    for (skin, marker) in [(crate::tui::skin::Skin::Codex, "› show me the theme")] {
         let rows = skinned_screen(skin, 92, 60);
         assert!(
             rows.iter().any(|row| row.contains(marker)),
@@ -114,18 +100,6 @@ fn a_borrowed_cell_carries_no_row_its_upstream_does_not_have() {
         !welcome.contains("mode:"),
         "the session card should not grow a row of Wizard's:\n{welcome}"
     );
-
-    // `TodoPane::render` (`todo_pane.rs:486-522`) is a bare `ListPane`. The
-    // `▾ Group N` header belongs to the *tasks* pane, which is a different one.
-    let grok = skinned_screen(crate::tui::skin::Skin::Grok, 92, 60).join("\n");
-    assert!(
-        grok.contains("✓ done item"),
-        "the grok todo pane still lists its items:\n{grok}"
-    );
-    assert!(
-        !grok.contains("Todos"),
-        "the grok todo pane should have no header row:\n{grok}"
-    );
 }
 
 #[test]
@@ -159,38 +133,7 @@ fn the_codex_session_card_hugs_its_widest_row() {
 }
 
 #[test]
-fn the_grok_shortcut_bar_names_keys_the_way_grok_build_does() {
-    // `KeyShortcut::display()` — `P/src/input/key.rs:80-140`. Modifiers are
-    // `Ctrl+`/`Alt+`/`Shift+`, named keys are `Enter`/`Esc`/`Tab`/`PgUp`/`PgDn`,
-    // and a plain character stays lowercase. Wizard writes keys lowercase
-    // everywhere else, which is exactly why this one has to be asserted.
-    let rows = skinned_welcome(crate::tui::skin::Skin::Grok, 92, 40).join("\n");
-    for key in ["Enter:send", "Shift+Enter:newline", "Shift+Tab:mode"] {
-        assert!(
-            rows.contains(key),
-            "the grok shortcut bar should write '{key}':\n{rows}"
-        );
-    }
-    for lowercased in ["enter:send", "shift+enter", "shift+tab"] {
-        assert!(
-            !rows.contains(lowercased),
-            "'{lowercased}' is Wizard's casing, not Grok Build's:\n{rows}"
-        );
-    }
-}
-
-#[test]
 fn the_composer_is_framed_the_way_the_skin_asks() {
-    // A box or nothing, and the draft has to be inside whichever it
-    // is. A boxed composer whose text started a column left of its border was
-    // the first thing this feature got wrong.
-    let boxed = skinned_screen(crate::tui::skin::Skin::Grok, 60, 24);
-    assert!(
-        boxed.iter().any(|row| row.starts_with("  │ ❯ ")),
-        "grok boxes the composer, with the prompt inside it:\n{}",
-        boxed.join("\n")
-    );
-
     let bare = skinned_screen(crate::tui::skin::Skin::Codex, 60, 24);
     assert!(
         bare.iter().any(|row| row.starts_with("› ")),
@@ -202,31 +145,6 @@ fn the_composer_is_framed_the_way_the_skin_asks() {
         "and draws no rule:\n{}",
         bare.join("\n")
     );
-}
-
-#[test]
-fn a_boxed_composer_wraps_inside_its_border() {
-    // `composer_budget` and `draw_input` have to agree about what the frame
-    // costs. When they did not, a full row of text under the boxed skins wrote
-    // one column past the border and ratatui clipped it.
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Grok);
-    let mut app = app();
-    app.welcome_dismissed = true;
-    app.input = "x".repeat(200);
-    app.cursor = app.input.chars().count();
-    let buf = screen(&app, 40, 20);
-    for y in 0..buf.area.height {
-        let row = row_text(&buf, y);
-        // Grok Build's box sits inside the screen's own margin, so the border
-        // is not in column zero, trim before looking for it, or this walks
-        // every row and checks nothing.
-        if row.trim_start().starts_with('│') {
-            assert!(
-                row.trim_end().ends_with('│'),
-                "the composer's right border survived the draft: {row}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -271,10 +189,7 @@ fn every_skin_survives_a_terminal_too_small_to_draw_in() {
 
 #[test]
 fn the_status_line_narrates_a_turn_in_every_skins_words() {
-    for (skin, needle) in [
-        (crate::tui::skin::Skin::Codex, "Working"),
-        (crate::tui::skin::Skin::Grok, "Thinking…"),
-    ] {
+    for (skin, needle) in [(crate::tui::skin::Skin::Codex, "Working")] {
         let _skin = crate::tui::skin::pin(skin);
         let mut app = app();
         app.welcome_dismissed = true;
@@ -304,28 +219,40 @@ fn ui_command_lists_the_skins_and_marks_the_active_one() {
     let mut app = app();
     let listing = command::ui_command(&mut app, None);
     assert!(listing.contains("● codex"), "{listing}");
-    for other in ["rune", "grok", "opencode", "pi", "jcode", "claude"] {
+    for other in ["rune", "grok", "pi", "claude"] {
         assert!(listing.contains(&format!("· {other}")), "{listing}");
     }
     assert!(listing.contains("restarts"), "{listing}");
 }
 
 #[test]
-fn ui_command_switches_brings_its_palette_and_persists_the_choice() {
+fn ui_command_wears_codex_in_process_and_persists_the_choice() {
     let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _theme = theme::pin(theme::minimal());
     let mut app = app();
-    // Grok has an in-process frame, and this test binary has no companion
-    // beside it, so the switch stays in process.
-    let notice = command::ui_command(&mut app, Some("grok build"));
-    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Grok);
-    assert!(notice.contains("grok"), "{notice}");
-    assert_eq!(theme::active().name, "grok");
-    assert_eq!(app.config.ui.skin.as_deref(), Some("grok"));
-
-    command::ui_command(&mut app, Some("codex"));
-    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Codex);
+    // This test binary has no companion beside it, so codex stays in process.
+    let notice = command::ui_command(&mut app, Some("openai codex"));
+    assert!(notice.contains("codex"), "{notice}");
     assert_eq!(theme::active().name, "codex");
+    assert_eq!(app.config.ui.skin.as_deref(), Some("codex"));
+}
+
+#[test]
+fn the_grok_look_is_its_own_binary() {
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
+    let mut app = app();
+    let notice = command::ui_command(&mut app, Some("grok build"));
+    assert!(
+        notice.starts_with("error:") && notice.contains("wizard-ui-grok"),
+        "{notice}"
+    );
+    assert_ne!(app.config.ui.skin.as_deref(), Some("grok"));
+
+    let _looks = installed_looks(&["wizard-ui-grok"]);
+    let notice = command::ui_command(&mut app, Some("grok"));
+    assert_eq!(notice, "starting wizard-ui-grok");
+    assert_eq!(app.look, Some(crate::tui::skin::Skin::Grok));
+    assert_eq!(app.config.ui.skin.as_deref(), Some("grok"));
 }
 
 #[test]
@@ -377,46 +304,12 @@ fn the_claude_look_starts_its_own_binary() {
 
 #[test]
 fn an_unknown_ui_name_is_an_error_and_changes_nothing() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Grok);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let mut app = app();
     let notice = command::ui_command(&mut app, Some("emacs"));
     assert!(notice.starts_with("error:"), "{notice}");
     assert!(notice.contains("/ui lists them"), "{notice}");
-    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Grok);
-}
-
-#[test]
-fn the_settings_menu_cycles_the_interface_in_place() {
-    // The menu stays open and the row updates, so cycling is its own preview.
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
-    let _theme = theme::pin(theme::minimal());
-    let _looks = installed_looks(&["wizard-ui-codex", "wizard-ui-grok"]);
-    let mut app = app();
-    app.open_settings_picker();
-    let row = app
-        .picker
-        .as_ref()
-        .expect("settings menu")
-        .items
-        .iter()
-        .position(|item| item.value == "Interface")
-        .expect("the menu offers the interface");
-
-    // The menu cycles looks this process can draw, even with their full UIs
-    // installed. Leaving the process out of a menu is /ui's job.
-    for expected in [crate::tui::skin::Skin::Grok, crate::tui::skin::Skin::Codex] {
-        app.picker.as_mut().unwrap().selected = row;
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(crate::tui::skin::active(), expected);
-        let picker = app.picker.as_ref().expect("the menu stays open");
-        assert_eq!(picker.selected, row, "and the cursor stays on the row");
-        assert!(
-            picker.items[row].detail.starts_with(expected.label()),
-            "{}",
-            picker.items[row].detail
-        );
-        assert!(!app.should_quit && app.look.is_none());
-    }
+    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Codex);
 }
 
 /// A turn that is killed rather than allowed to finish leaves four separate
@@ -659,7 +552,8 @@ fn a_drag_copy_leaves_the_transcript_gutter_behind_in_every_skin() {
     // Drag from the screen edge across a notice and a wrapped reply. Each skin
     // puts a different marker or rail in front of the text; none of it, and
     // none of the blank columns under it, belongs in the clipboard.
-    for skin in [crate::tui::skin::Skin::Codex, crate::tui::skin::Skin::Grok] {
+    {
+        let skin = crate::tui::skin::Skin::Codex;
         let _skin = crate::tui::skin::pin(skin);
         let theme = Arc::new(theme::load(skin.companion_theme()).expect("companion theme loads"));
         let _theme = theme::pin(theme);

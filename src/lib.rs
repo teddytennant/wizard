@@ -619,6 +619,11 @@ async fn run_interactive(
     mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
     print_company_announcement();
+    let env = std::env::var(tui::skin::ENV_SKIN).ok();
+    let saved = tui::skin::resolve_name(config.ui.skin.as_deref(), env.as_deref());
+    if let Some(gone) = tui::skin::retired(&saved) {
+        eprintln!("the {gone} look is gone; starting rune");
+    }
     let (mut look, mut args) = startup_look(&config, &cli).unzip();
     let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
@@ -648,11 +653,7 @@ async fn run_interactive(
                     }
                 }
                 Err(err) => {
-                    eprintln!("warning: {err:#}");
-                    eprintln!(
-                        "using the codex look until it is installed: curl -fsSL \
-                         https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash"
-                    );
+                    eprintln!("warning: {err:#}; drawing the codex look instead");
                 }
             }
         }
@@ -737,13 +738,10 @@ fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
         .and_then(tui::skin::Skin::from_key)
 }
 
-/// `skin` when it starts another process. Codex and Grok do only when their
-/// binary is installed; otherwise this process draws them. The others always
-/// do, and a missing binary is the warning in [`run_interactive`].
+/// `skin` when it starts another process; codex is drawn by this one. A missing
+/// binary is the warning in [`run_interactive`].
 fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
-    let skin = skin?;
-    (!skin.in_process() || tui::skin::launch::companion_installed(skin.companion_bin()))
-        .then_some(skin)
+    skin.filter(|skin| !skin.in_process())
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.

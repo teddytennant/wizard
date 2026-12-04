@@ -51,7 +51,6 @@ pub const ENV_COLOR: &str = "WIZARD_COLOR";
 
 const MINIMAL_TOML: &str = include_str!("../../assets/themes/minimal.toml");
 const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
-const GROK_TOML: &str = include_str!("../../assets/themes/grok.toml");
 
 /// The palettes compiled into the binary: one per UI skin, and nothing else.
 ///
@@ -59,11 +58,7 @@ const GROK_TOML: &str = include_str!("../../assets/themes/grok.toml");
 /// longer anything that picks. A skin owns its colors the same way it owns its
 /// frame ([`crate::tui::skin::Skin::companion_theme`]), so these are reachable by
 /// name only so that a skin can name the one it came with.
-const BUILTINS: [(&str, &str); 3] = [
-    ("minimal", MINIMAL_TOML),
-    ("codex", CODEX_TOML),
-    ("grok", GROK_TOML),
-];
+const BUILTINS: [(&str, &str); 2] = [("minimal", MINIMAL_TOML), ("codex", CODEX_TOML)];
 
 // ---------------------------------------------------------------------------
 // Tokens
@@ -1191,8 +1186,8 @@ mod tests {
         // TUI. Asserted on the value `init` would install rather than on the
         // process-wide slot, which every other test thread writes too.
         let depth = ColorDepth::Ansi256;
-        let (theme, warning) = init_theme(crate::tui::skin::Skin::Grok.companion_theme(), depth);
-        assert_eq!(theme.name, "grok");
+        let (theme, warning) = init_theme(crate::tui::skin::Skin::Codex.companion_theme(), depth);
+        assert_eq!(theme.name, "codex");
         assert_eq!(warning, None);
         assert_eq!(theme.depth(), depth, "degraded to what the terminal has");
 

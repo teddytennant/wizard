@@ -556,7 +556,7 @@ pub const QUEUE_SHOWN: usize = 3;
 
 impl App {
     pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
-        let branch = git_branch(&cwd);
+        let branch = tuikit::git::head(&cwd).map_or_else(String::new, |h| h.short());
         App {
             caps,
             cwd,
@@ -1573,7 +1573,7 @@ impl App {
         if stop == StopReason::Cancelled {
             self.flash = None;
         }
-        self.branch = git_branch(&self.cwd);
+        self.branch = tuikit::git::head(&self.cwd).map_or_else(String::new, |h| h.short());
         self.after_turn();
     }
 
@@ -2644,31 +2644,4 @@ pub fn questions(req: &PermissionRequest) -> Vec<Question> {
             }
         })
         .collect()
-}
-
-pub fn git_branch(cwd: &std::path::Path) -> String {
-    let mut dir = Some(cwd);
-    while let Some(d) = dir {
-        let git = d.join(".git");
-        let head = if git.is_dir() {
-            std::fs::read_to_string(git.join("HEAD")).ok()
-        } else if git.is_file() {
-            // a worktree: `gitdir: <path>`
-            std::fs::read_to_string(&git)
-                .ok()
-                .and_then(|s| s.trim().strip_prefix("gitdir: ").map(PathBuf::from))
-                .and_then(|p| std::fs::read_to_string(d.join(p).join("HEAD")).ok())
-        } else {
-            None
-        };
-        if let Some(h) = head {
-            let h = h.trim();
-            return match h.strip_prefix("ref: refs/heads/") {
-                Some(b) => b.to_string(),
-                None => h.chars().take(7).collect(),
-            };
-        }
-        dir = d.parent();
-    }
-    String::new()
 }

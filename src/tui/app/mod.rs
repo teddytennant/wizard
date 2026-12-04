@@ -910,14 +910,6 @@ impl App {
                 on(self.config.ui.vim),
             ),
             (
-                "skin",
-                "Interface".to_string(),
-                format!(
-                    "{}  ·  /ui for a full look",
-                    crate::tui::skin::active().label()
-                ),
-            ),
-            (
                 "web_backend",
                 "Web search backend".to_string(),
                 self.config.web.search_backend.clone(),
@@ -1022,28 +1014,6 @@ impl App {
             }
             "web_backend" => {
                 self.open_web_backend_picker();
-                return None;
-            }
-            // Cycles the in-process looks, drawn here even when their full UI
-            // is installed. Starting another process out of a menu is `/ui`.
-            "skin" => {
-                let active = crate::tui::skin::active();
-                let in_process: Vec<_> = crate::tui::skin::Skin::ALL
-                    .iter()
-                    .copied()
-                    .filter(|skin| skin.in_process())
-                    .collect();
-                let next = in_process[(in_process.iter().position(|s| *s == active).unwrap_or(0)
-                    + 1)
-                    % in_process.len()];
-                let notice = command::wear(self, next);
-                if notice.starts_with("error:") || notice.contains("could not save") {
-                    self.notice(notice);
-                }
-                self.open_settings_picker();
-                if let Some(picker) = self.picker.as_mut() {
-                    picker.selected = selected.min(picker.items.len().saturating_sub(1));
-                }
                 return None;
             }
             "web_allow_local" => self.config.web.allow_local = !self.config.web.allow_local,

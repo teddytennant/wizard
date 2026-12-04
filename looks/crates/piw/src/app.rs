@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use agent_core::commands::split;
 use agent_core::transcript::{Part, Role, Transcript};
 use agent_core::{
-    Backend, BackendHandle, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
-    StopReason, ToolCall, ToolStatus,
+    Backend, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand, StopReason, ToolCall,
+    ToolStatus,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -673,7 +673,7 @@ impl App {
 
     /// The branch shown in the footer; the agent or a `!` command may have switched it.
     pub fn refresh_branch(&mut self) {
-        if let Some(b) = git_branch(&self.opts.cwd) {
+        if let Some(b) = tuikit::git::head(&self.opts.cwd).map(|h| h.name().to_string()) {
             self.branch = Some(b);
         }
     }
@@ -2507,41 +2507,12 @@ pub fn spawn_backend(
     mock: bool,
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         PiMock::spawn(cwd, resume)?
     } else {
         backend_wizard::WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
-}
-
-/// Current git branch, read from `.git/HEAD` walking up from `cwd`.
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            git.join("HEAD")
-        } else if git.is_file() {
-            let s = std::fs::read_to_string(&git).ok()?;
-            PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim()).join("HEAD")
-        } else {
-            continue;
-        };
-        let s = std::fs::read_to_string(head).ok()?;
-        let s = s.trim();
-        return Some(match s.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => "detached".to_string(),
-        });
-    }
-    None
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// Most files the `@` popup indexes.
@@ -2764,7 +2735,7 @@ fn handle(app: &mut App, ev: TermEvent<Msg>) {
         TermEvent::Paste(s) => app.on_paste(&s),
         TermEvent::Resize(w, h) => app.on_resize(w, h),
         TermEvent::FocusGained => {
-            app.branch = git_branch(&app.opts.cwd);
+            app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.name().to_string());
             app.dirty = true;
         }
         TermEvent::FocusLost => {}

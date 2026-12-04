@@ -1,20 +1,19 @@
 //! UI skins: which interface Wizard starts in.
 //!
 //! [`crate::tui::theme`] answers "what color is an accent". This module answers the
-//! other half: which look is on. Seven ship:
+//! other half: which look is on. Five ship:
 //!
 //! - `rune`, Wizard's own look and the default: the conversation above, the
 //!   composer pinned at the bottom; `--inline` writes into the terminal's
 //!   scrollback instead. `wizard`, the name of the house look it replaced,
 //!   means `rune`.
-//! - `codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`, full terminal UIs
-//!   with those layouts.
+//! - `codex`, `grok`, `pi`, `claude`, with those layouts. `grok`, `pi` and `claude`
+//!   are full terminal UIs of their own.
 //!
 //! Each is a `wizard-ui-*` binary next to this one, which `wizard` starts and
-//! `/ui` switches to. This process draws only codex and grok itself: when
-//! their binary is missing, and for any look whose binary cannot start, which
-//! gets codex's frame. The product name inside each is Wizard. The look is the
-//! only thing that differs.
+//! `/ui` switches to. This process draws only codex's frame itself: when
+//! its binary is missing, and for any look whose binary cannot start. The
+//! product name inside each is Wizard. The look is the only thing that differs.
 //!
 //! **What a skin is not.** It does not change what Wizard *is*. The agent, the
 //! session store, and `wizard acp` are the same under every look. A borrowed
@@ -80,27 +79,15 @@ pub enum Skin {
     Codex,
     /// Grok Build's layout, as a full UI.
     Grok,
-    /// OpenCode's layout, as a full UI.
-    Opencode,
     /// Pi's layout, as a full UI.
     Pi,
-    /// jcode's layout, as a full UI.
-    Jcode,
     /// Claude Code's layout, as a full UI.
     Claude,
 }
 
 impl Skin {
     /// Every skin, in the order pickers and listings show them.
-    pub const ALL: [Skin; 7] = [
-        Skin::Rune,
-        Skin::Codex,
-        Skin::Grok,
-        Skin::Opencode,
-        Skin::Pi,
-        Skin::Jcode,
-        Skin::Claude,
-    ];
+    pub const ALL: [Skin; 5] = [Skin::Rune, Skin::Codex, Skin::Grok, Skin::Pi, Skin::Claude];
 
     /// The key written to `[ui] skin` and accepted by `/ui <name>`.
     pub fn key(self) -> &'static str {
@@ -108,9 +95,7 @@ impl Skin {
             Skin::Rune => "rune",
             Skin::Codex => "codex",
             Skin::Grok => "grok",
-            Skin::Opencode => "opencode",
             Skin::Pi => "pi",
-            Skin::Jcode => "jcode",
             Skin::Claude => "claude",
         }
     }
@@ -125,41 +110,27 @@ impl Skin {
         match self {
             Skin::Rune => "wizard's own look (default)",
             Skin::Codex => "the codex layout: >_ banner, › prompts, a bare composer",
-            Skin::Grok => "the grok layout: a colored bar down every block, boxed composer",
-            Skin::Opencode => "the opencode layout, as its own UI (restarts into it)",
+            Skin::Grok => "the grok layout, as its own UI (restarts into it)",
             Skin::Pi => "the pi layout, as its own UI (restarts into it)",
-            Skin::Jcode => "the jcode layout, as its own UI (restarts into it)",
             Skin::Claude => "the claude code layout, as its own UI (restarts into it)",
         }
     }
 
-    /// Binary that replaces this process for the look. Codex and Grok also
-    /// have an in-process frame, so `/ui` only execs when that binary is
-    /// installed; otherwise it wears the look here.
+    /// Binary that replaces this process for the look. Codex has none and is
+    /// drawn in process (its name is never started).
     pub fn companion_bin(self) -> &'static str {
         match self {
             Skin::Rune => "wizard-ui-rune",
             Skin::Codex => "wizard-ui-codex",
             Skin::Grok => "wizard-ui-grok",
-            Skin::Opencode => "wizard-ui-opencode",
             Skin::Pi => "wizard-ui-pi",
-            Skin::Jcode => "wizard-ui-jcode",
             Skin::Claude => "wizard-ui-claude",
         }
     }
 
     /// True when this look can be drawn without leaving the process.
     pub fn in_process(self) -> bool {
-        matches!(self, Skin::Codex | Skin::Grok)
-    }
-
-    /// The frame this process draws for the look: its own for codex and grok,
-    /// codex's for a look whose binary is not there to start.
-    pub fn frame(self) -> Skin {
-        match self {
-            Skin::Grok => Skin::Grok,
-            _ => Skin::Codex,
-        }
+        self == Skin::Codex
     }
 
     /// Parse a skin name. Generous about spelling because the names people
@@ -172,9 +143,9 @@ impl Skin {
             "rune" | "runew" | "inline" | "wizard" | "default" | "house" => Some(Skin::Rune),
             "codex" | "openai" | "openai-codex" => Some(Skin::Codex),
             "grok" | "grok-build" | "grokbuild" | "xai" => Some(Skin::Grok),
-            "opencode" | "open-code" | "openw" => Some(Skin::Opencode),
+            // looks that were removed: the config still loads and opens rune
+            "opencode" | "open-code" | "openw" | "jcode" | "j-code" | "jcodew" => Some(Skin::Rune),
             "pi" | "piw" => Some(Skin::Pi),
-            "jcode" | "j-code" | "jcodew" => Some(Skin::Jcode),
             "claude" | "claude-code" | "claudecode" | "claudew" => Some(Skin::Claude),
             _ => None,
         }
@@ -191,18 +162,27 @@ impl Skin {
     /// likely to have already made deliberately, so this loses to `[ui] theme`
     /// and to `WIZARD_THEME` both.
     pub fn companion_theme(self) -> &'static str {
-        match self.frame() {
-            Skin::Grok => "grok",
-            _ => "codex",
-        }
+        "codex"
     }
 
-    /// The chrome the in-process TUI draws this look's [`Skin::frame`] with.
+    /// The chrome the in-process TUI draws: codex's, for every look.
     pub fn chrome(self) -> &'static Chrome {
-        match self.frame() {
-            Skin::Grok => &GROK,
-            _ => &CODEX,
-        }
+        &CODEX
+    }
+}
+
+/// The look a saved name asked for, if it is one that was removed (`opencode`, `jcode`).
+/// [`Skin::from_key`] opens rune for these, and this is what says so.
+pub fn retired(name: &str) -> Option<&'static str> {
+    match name
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_'], "-")
+        .as_str()
+    {
+        "opencode" | "open-code" | "openw" => Some("opencode"),
+        "jcode" | "j-code" | "jcodew" => Some("jcode"),
+        _ => None,
     }
 }
 
@@ -258,38 +238,6 @@ impl Blocks {
 const fn plain(marker: Marker) -> BlockStyle {
     BlockStyle::plain(marker)
 }
-
-/// A block in Grok Build's column geometry: one column of rail, two of left
-/// padding, two held back at the right. Five columns of chrome in total,
-/// upstream's `block_pad_right` is 2, whatever its own stale doc comment and
-/// `CHROME_WIDTH` constant say.
-const fn barred(
-    glyph: &'static str,
-    token: Token,
-    tint: Option<Tint>,
-    animate: bool,
-) -> BlockStyle {
-    BlockStyle {
-        accent: Some(Accent {
-            glyph,
-            token,
-            animate,
-        }),
-        pad_left: 2,
-        pad_right: 2,
-        pad_y: 0,
-        tint,
-        gap_before: 1,
-        marker: Marker::none(),
-    }
-}
-
-/// The rail glyph. A blank one still *reserves* the column, which is what an
-/// agent message gets: Grok Build gives it no rail at all, and clearing the
-/// column rather than dropping it is what keeps its prose in the same column
-/// as everything else.
-const RAIL: &str = "\u{2503}";
-const NO_RAIL: &str = " ";
 
 /// How a tool call's header reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,48 +303,6 @@ const CODEX: Chrome = Chrome {
     prompt: "› ",
 };
 
-/// xAI Grok Build's chrome.
-///
-/// One idea, applied everywhere: a `┃` bar down the left of every block,
-/// colored by whose block it is, the user's quiet, the agent's accented, a
-/// tool's faint and breathing while it runs. The column geometry is Grok
-/// Build's own (`scrollback/layout.rs`): one column of bar, two of padding,
-/// one held back at the right.
-///
-/// The slabs behind the user and tool blocks are blended against the
-/// terminal's own background rather than declared as colors, so they lift off
-/// a dark theme and settle onto a light one, and vanish entirely when the
-/// background cannot be known, which is the honest answer rather than a guess.
-/// See [`crate::tui::skin::blend`].
-const GROK: Chrome = Chrome {
-    blocks: Blocks {
-        // The prompt band, and the *only* block upstream gives either vertical
-        // padding or a background to: everything else overrides both away.
-        user: BlockStyle {
-            pad_y: 1,
-            ..barred(RAIL, Token::Muted, Some(Tint::Raised), false)
-        },
-        // No rail on an agent message, the column is reserved and left
-        // blank, so the prose lines up with the blocks that do have one.
-        assistant: barred(NO_RAIL, Token::Accent, None, false),
-        // Reasoning is the one that animates both its rail and its bullet.
-        thinking: barred(RAIL, Token::Faint, None, true),
-        tool: barred(RAIL, Token::Faint, None, true),
-        notice: barred(RAIL, Token::Muted, None, false),
-    },
-    // Upstream carries tool status in *color alone*, on the rail and on a `◆`
-    // bullet. Wizard keeps a distinct glyph for failure and only for failure:
-    // the house rule that meaning never rests on hue is what keeps the TUI
-    // readable at 16 colors and under `NO_COLOR`, and "the tool failed" is the
-    // one state where losing that would actually cost the user something.
-    tool_done: "◆",
-    tool_failed: "✗",
-    tool_label: ToolLabel::Ran,
-    tool_output: ("  ", "  "),
-    spinner: &['◐', '◓', '◑', '◒'],
-    prompt: "❯ ",
-};
-
 // ---------------------------------------------------------------------------
 // Resolution
 // ---------------------------------------------------------------------------
@@ -456,10 +362,9 @@ pub fn load(name: &str) -> Result<Skin> {
 /// before the global this just wrote.
 pub fn init(config_choice: Option<&str>) -> (Skin, Option<String>) {
     let env = std::env::var(ENV_SKIN).ok();
-    let (skin, warning) = init_skin(config_choice, env.as_deref());
-    let frame = skin.frame();
-    set_global(frame);
-    (frame, warning)
+    let (_, warning) = init_skin(config_choice, env.as_deref());
+    set_global(Skin::Codex);
+    (Skin::Codex, warning)
 }
 
 /// Testable core of [`init`]: resolve and load, install nothing. Separated for
@@ -581,10 +486,22 @@ mod tests {
         // gave a pinned thread's skin: a test pinned to Codex built an app
         // and installed Codex's palette process-wide.
         let _pin = pin(Skin::Codex);
-        let (skin, warning) = init(Some("grok"));
-        assert_eq!((skin, warning), (Skin::Grok, None));
-        // a look this process does not draw gets codex's frame
-        assert_eq!(init(Some("wizard")), (Skin::Codex, None));
+        // every look gets codex's frame: the others run as their own binaries
+        for name in ["grok", "wizard"] {
+            assert_eq!(init(Some(name)), (Skin::Codex, None), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_config_naming_a_removed_look_still_loads_and_opens_rune() {
+        for gone in ["opencode", "jcode", "OpenCode", "j-code"] {
+            let cfg: crate::config::UiConfig =
+                toml::from_str(&format!("skin = \"{gone}\"")).expect("old config parses");
+            let name = resolve_name(cfg.skin.as_deref(), None);
+            assert_eq!(Skin::from_key(&name), Some(Skin::Rune), "{gone}");
+            assert!(retired(&name).is_some(), "{gone} is announced");
+        }
+        assert_eq!(retired("grok"), None);
     }
 
     #[test]

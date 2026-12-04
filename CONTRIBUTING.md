@@ -28,7 +28,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The full looks (`wizard-ui-*`) are their own Cargo workspace under `looks/`, checked by the `rust-looks` job in `ci.yml`. To try one, run `cargo build --release --manifest-path looks/Cargo.toml` and copy `looks/target/release/openw` to `wizard-ui-opencode` beside `wizard` (`piw`, `codexw`, `grokw`, `jcodew`, `claudew` and `runew` likewise as `wizard-ui-pi` and so on).
+The full looks (`wizard-ui-*`) are their own Cargo workspace under `looks/`, checked by the `rust-looks` job in `ci.yml`. To try one, run `cargo build --release --manifest-path looks/Cargo.toml` and copy `looks/target/release/piw` to `wizard-ui-pi` beside `wizard` (`grokw`, `claudew` and `runew` likewise as `wizard-ui-grok` and so on).
 
 Wizard GUI under `gui/` is its own Cargo workspace with its own CI (`.github/workflows/gui.yml`); see [gui/README.md](gui/README.md) to build it.
 

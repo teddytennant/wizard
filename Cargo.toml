@@ -347,6 +347,7 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-width = "0.2"
+unicode-segmentation = "1"
 # Inline/display `$math$` → readable Unicode for the TUI (no TeX engine).
 unicodeit = "0.2"
 

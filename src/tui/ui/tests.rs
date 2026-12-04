@@ -199,19 +199,19 @@ fn the_highlight_covers_exactly_the_cells_a_copy_takes() {
 
 #[test]
 fn selection_highlight_swaps_painted_backgrounds() {
-    // Grok paints BgBase on every cell and leaves fg Reset. Reverse of
+    // A themed slab paints a background and leaves fg Reset. Reverse of
     // that is terminal-defined and often invisible over SSH.
-    let _pinned = theme::pin(theme::load("grok").expect("grok theme").into());
+    let _pinned = theme::pin(theme::load("codex").expect("codex theme").into());
     let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
     buf.set_string(
         0,
         0,
         "abcd",
-        Style::default().bg(theme::color(Token::BgBase)),
+        Style::default().bg(theme::color(Token::BgRaised)),
     );
     paint_selection(&mut buf, &sel((0, 0), (2, 0)), Rect::new(0, 0, 4, 1), &[]);
     let cell = buf.cell(Position::new(1, 0)).unwrap();
-    assert_eq!(cell.fg, theme::color(Token::BgBase));
+    assert_eq!(cell.fg, theme::color(Token::BgRaised));
     assert_eq!(cell.bg, theme::color(Token::Muted));
     assert!(
         !cell.modifier.contains(Modifier::REVERSED),
@@ -799,7 +799,7 @@ fn every_themed_border_also_takes_the_themes_border_type() {
         .filter(|block| block.contains(".border_style(theme::style(Token::Border))"))
         .collect();
     assert!(
-        themed.len() >= 6,
+        themed.len() >= 3,
         "the scan found only {} themed borders in {} blocks; it has stopped \
          matching this file",
         themed.len(),
@@ -1339,11 +1339,7 @@ fn a_refused_call_reads_as_denied_not_failed() {
     use crate::agent::AgentEvent;
     use crate::tools::ToolOutput;
 
-    for skin in [
-        crate::tui::skin::Skin::Codex,
-        crate::tui::skin::Skin::Codex,
-        crate::tui::skin::Skin::Grok,
-    ] {
+    for skin in [crate::tui::skin::Skin::Codex] {
         let _pinned = crate::tui::skin::pin(skin);
         let mut app = App::new(crate::config::Config::default());
         app.welcome_dismissed = true;
@@ -1849,7 +1845,7 @@ fn laid_out(app: &App) -> u64 {
 #[test]
 fn a_frame_lays_out_only_what_changed() {
     use crate::tui::skin::Skin;
-    for skin in [Skin::Codex, Skin::Grok] {
+    for skin in [Skin::Codex] {
         let _skin = crate::tui::skin::pin(skin);
         let _theme = theme::pin(theme::minimal());
         let fresh = || {
@@ -1901,7 +1897,7 @@ fn a_frame_lays_out_only_what_changed() {
 fn both_frames_draw_the_keys_panel() {
     // Only the house frame drew the overlays, so `?` in codex or grok opened
     // a panel nobody could see.
-    for skin in [crate::tui::skin::Skin::Codex, crate::tui::skin::Skin::Grok] {
+    for skin in [crate::tui::skin::Skin::Codex] {
         let _skin = crate::tui::skin::pin(skin);
         let _pinned = theme::pin(theme::minimal());
         let mut app = App::new(crate::config::Config::default());

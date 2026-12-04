@@ -11,9 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agent_core::transcript::{Part, Role, Transcript};
-use agent_core::{
-    Backend, BackendHandle, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
-};
+use agent_core::{Backend, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use futures_util::FutureExt;
@@ -1086,48 +1084,12 @@ pub fn spawn_backend(
     mock: bool,
     msg_tx: UnboundedSender<Msg>,
 ) -> Result<(UnboundedSender<Request>, tokio::task::JoinHandle<()>)> {
-    let BackendHandle { tx, mut rx } = if mock {
+    let handle = if mock {
         agent_core::mock::MockBackend::spawn(cwd, resume)?
     } else {
         backend_wizard::WizardBackend::spawn(cwd, resume)?
     };
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            if msg_tx.send(Msg::Backend(ev)).is_err() {
-                break;
-            }
-        }
-    });
-    Ok((tx, fwd))
-}
-
-/// Current git branch, read from `.git/HEAD` walking up from `cwd`.
-pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let head = if git.is_dir() {
-            git.join("HEAD")
-        } else if git.is_file() {
-            // a linked worktree: `gitdir: <path>`
-            let t = std::fs::read_to_string(&git).ok()?;
-            let p = t.strip_prefix("gitdir:")?.trim();
-            let p = if std::path::Path::new(p).is_absolute() {
-                PathBuf::from(p)
-            } else {
-                dir.join(p)
-            };
-            p.join("HEAD")
-        } else {
-            continue;
-        };
-        let t = std::fs::read_to_string(head).ok()?;
-        let t = t.trim();
-        return Some(match t.strip_prefix("ref: refs/heads/") {
-            Some(b) => b.to_string(),
-            None => "detached".to_string(),
-        });
-    }
-    None
+    Ok(handle.forward(msg_tx, Msg::Backend))
 }
 
 /// Files and directories under `cwd` for the `@` picker (directories end in `/`).

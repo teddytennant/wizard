@@ -24,7 +24,7 @@ press Ctrl-D, or the timeout fires.
 
 ## Which surface answers
 
-Only the TUI (`wizard`, in the `wizard`, `codex` and `grok` looks) opens a console. Headless
+Only the TUI (`wizard`, in the `wizard` and `codex` looks) opens a console. Headless
 `wizard -p`, the gateway, ACP and the full looks that run over it, and fleet runs give commands
 `/dev/null`. So do subagents everywhere, since nobody is watching their commands, and background
 tasks (`execute` with `run_in_background`).

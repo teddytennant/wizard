@@ -48,43 +48,38 @@ const LOOK: Look = Look {
 ",
 };
 
-enum Parsed {
-    Run(Box<AppOpts>, bool),
-    Exit(String),
-}
+type Parsed = flags::Parsed<(Box<AppOpts>, bool)>;
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    let f = match flags::parse(&LOOK, args)? {
-        flags::Parsed::Run(f) => f,
-        flags::Parsed::Exit(text) => return Ok(Parsed::Exit(text)),
-    };
-    let mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
-    let o = AppOpts {
-        cwd: f.cwd()?,
-        continue_latest: f.continue_latest,
-        pick_session: f.resume_bare,
-        resume: f.resume.clone(),
-        model: f.model.clone(),
-        thinking: f.effort.clone(),
-        // Pi sends each message as its own turn
-        prompts: f.prompt.iter().chain(&f.words).cloned().collect(),
-        theme: f.extra("--theme").map(str::to_string),
-        name: f.name.clone(),
-        mock,
-        state_dir: flags::state_dir("PIW_STATE_DIR", "piw", mock),
-        config_dir: match std::env::var_os("PIW_CONFIG_DIR") {
-            Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
-            _ if mock => None,
-            _ => piw::settings::default_dir(),
-        },
-        verbose: f.has("--verbose"),
-        guard_exe: std::env::current_exe().ok(),
-        ..AppOpts::default()
-    };
-    if let Some(t) = &o.theme {
-        app::check_theme(t)?;
-    }
-    Ok(Parsed::Run(Box::new(o), f.print))
+    flags::parse(&LOOK, args)?.build(|f| {
+        let mock = std::env::var("PIW_BACKEND").is_ok_and(|v| v == "mock");
+        let o = AppOpts {
+            cwd: f.cwd()?,
+            continue_latest: f.continue_latest,
+            pick_session: f.resume_bare,
+            resume: f.resume.clone(),
+            model: f.model.clone(),
+            thinking: f.effort.clone(),
+            // Pi sends each message as its own turn
+            prompts: f.prompt.iter().chain(&f.words).cloned().collect(),
+            theme: f.extra("--theme").map(str::to_string),
+            name: f.name.clone(),
+            mock,
+            state_dir: flags::state_dir("PIW_STATE_DIR", "piw", mock),
+            config_dir: match std::env::var_os("PIW_CONFIG_DIR") {
+                Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
+                _ if mock => None,
+                _ => piw::settings::default_dir(),
+            },
+            verbose: f.has("--verbose"),
+            guard_exe: std::env::current_exe().ok(),
+            ..AppOpts::default()
+        };
+        if let Some(t) = &o.theme {
+            app::check_theme(t)?;
+        }
+        Ok((Box::new(o), f.print))
+    })
 }
 
 /// The answer goes to the terminal as the model wrote it only when it is piped; on a terminal it
@@ -156,7 +151,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
     )?;
     let mut app = App::new(opts, tx, msg_tx.clone());
     app.fwd = Some(fwd);
-    app.branch = app::git_branch(&app.opts.cwd);
+    app.branch = tuikit::git::head(&app.opts.cwd).map(|h| h.name().to_string());
     let cwd = app.opts.cwd.clone();
     let files_tx = msg_tx.clone();
     tokio::task::spawn_blocking(move || {
@@ -240,7 +235,7 @@ fn main() -> ExitCode {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }
     let (opts, print) = match parse_args(std::env::args().skip(1)) {
-        Ok(Parsed::Run(o, p)) => (*o, p),
+        Ok(Parsed::Run((o, p))) => (*o, p),
         Ok(Parsed::Exit(text)) => {
             println!("{text}");
             return ExitCode::SUCCESS;
@@ -285,7 +280,7 @@ mod tests {
 
     #[test]
     fn flags_parse() {
-        let Ok(Parsed::Run(o, print)) = parse_args(args(&[
+        let Ok(Parsed::Run((o, print))) = parse_args(args(&[
             "-c",
             "--model",
             "a/b",
@@ -303,12 +298,12 @@ mod tests {
         assert_eq!(o.theme.as_deref(), Some("light"));
         assert_eq!(o.thinking.as_deref(), Some("high"));
         assert_eq!(o.prompts, ["hello", "world"]);
-        let Ok(Parsed::Run(o, print)) = parse_args(args(&["-p", "--", "- bullet"])) else {
+        let Ok(Parsed::Run((o, print))) = parse_args(args(&["-p", "--", "- bullet"])) else {
             panic!()
         };
         assert!(print);
         assert_eq!(o.prompts, ["- bullet"]);
-        let Ok(Parsed::Run(o, _)) = parse_args(args(&["-r", "--session", "abc"])) else {
+        let Ok(Parsed::Run((o, _))) = parse_args(args(&["-r", "--session", "abc"])) else {
             panic!()
         };
         assert!(o.pick_session);
