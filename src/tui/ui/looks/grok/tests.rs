@@ -2221,3 +2221,34 @@ fn search_scrolls_to_the_match_and_marks_it() {
     assert!(app.find.is_none());
     assert!(shown(&app).2.is_some(), "Enter keeps the match in view");
 }
+
+fn picker_config() -> crate::config::Config {
+    let provider = |name: &str| crate::config::ProviderConfig {
+        name: name.to_string(),
+        kind: crate::config::ProviderKind::OPENAI,
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        model: "m".to_string(),
+        api_key_env: Some(String::new()),
+        ..crate::config::ProviderConfig::default()
+    };
+    crate::config::Config {
+        providers: vec![provider("one"), provider("two")],
+        active_provider: Some("two".to_string()),
+        ..crate::config::Config::default()
+    }
+}
+
+#[test]
+fn the_provider_picker_draws_its_rows_the_add_row_and_the_keys() {
+    let mut app = App::new(picker_config());
+    app.welcome_dismissed = true;
+    app.open_provider_picker();
+    let shown = render(&app, 90, 30).join("\n");
+    for want in ["one", "two", "Add provider", "enter switch", "del remove"] {
+        assert!(shown.contains(want), "{want} is missing:\n{shown}");
+    }
+    // the add row opens the add menu, which draws as a picker too
+    app.open_provider_type_picker();
+    let shown = render(&app, 90, 30).join("\n");
+    assert!(shown.contains("add provider"), "{shown}");
+}

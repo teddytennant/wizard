@@ -3378,4 +3378,53 @@ mod tests {
             "exactly one bare separator line between the two"
         );
     }
+
+    /// The screen of `app` in this skin, one string a row.
+    fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
+        let _pinned = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, app))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn picker_config() -> crate::config::Config {
+        let provider = |name: &str| crate::config::ProviderConfig {
+            name: name.to_string(),
+            kind: crate::config::ProviderKind::OPENAI,
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "m".to_string(),
+            api_key_env: Some(String::new()),
+            ..crate::config::ProviderConfig::default()
+        };
+        crate::config::Config {
+            providers: vec![provider("one"), provider("two")],
+            active_provider: Some("two".to_string()),
+            ..crate::config::Config::default()
+        }
+    }
+
+    #[test]
+    fn the_provider_picker_draws_its_rows_the_add_row_and_the_keys() {
+        let mut app = App::new(picker_config());
+        app.welcome_dismissed = true;
+        app.open_provider_picker();
+        let shown = screen(&app, 90, 30).join("\n");
+        for want in ["one", "two", "Add provider", "enter switch", "del remove"] {
+            assert!(shown.contains(want), "{want} is missing:\n{shown}");
+        }
+        // the add row opens the add menu, which draws as a picker too
+        app.open_provider_type_picker();
+        let shown = screen(&app, 90, 30).join("\n");
+        assert!(shown.contains("add provider"), "{shown}");
+    }
 }
