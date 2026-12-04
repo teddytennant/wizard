@@ -165,7 +165,7 @@ Base64 stays on the `ChatMessage` in history for vision models. A tool's images 
 | `exit_plan` / `interview` | Plan-mode completion and clarifying questions |
 | `evolve` / `publish` | Self-extension and fork-and-distribute |
 
-There is no per-action y/n gate outside plan mode and hooks. Genie is conversational; sovereign/continuous run unattended. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
+Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is conversational; sovereign/continuous run unattended. Plan mode keeps non-read-only tools blocked until `exit_plan` is approved (or omakase auto-approves).
 
 Beyond the built-ins, the registry also serves scripted tools (`~/.wizard/tools/`, default runtime **embedded LuaJIT**) and MCP tools. All three kinds present the same interface to the agent loop.
 
@@ -285,5 +285,5 @@ Back-compat shim: downloads `install.sh` and runs it with `WIZARD_BYOM=1`.
 - Inference goes to the active provider and nowhere else
 - Beyond the active provider, the core makes outbound calls only for things you invoke or configure: native web tools, the messaging gateway, model download at install, deep evolve's source clone, the skills registry (`wizard skills`), `wizard sync pull` from a URL, `wizard update`'s release check, and the mesh's QUIC dials to peers you gave routes for. MCP servers and scripted tools you add can make their own calls; they run with your privileges
 - The `execute` tool runs real shell commands and cannot be confined to the working directory. Treat tool execution as full local access
-- There is no per-action y/n gate outside plan mode and hooks. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
+- Per-action y/n prompts are opt-in ([permissions.md](permissions.md)); by default only plan mode and hooks gate a call. Genie is interactive; sovereign runs one task unattended; continuous is perpetual. Prefer a container or VM for untrusted work. Full threat model in [SECURITY.md](../SECURITY.md)
 - A project's own `.wizard/hooks.toml` loads only after a recorded per-project trust decision (`~/.wizard/trusted_projects`); with no terminal to ask on, it is refused unless `WIZARD_TRUST_PROJECT=1` opts that one process in, and a recorded refusal outranks even that. See [hooks.md](hooks.md#project-trust)

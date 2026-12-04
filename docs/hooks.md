@@ -2,7 +2,7 @@
 
 Hooks are commands (or an HTTP call, a model prompt, an MCP tool) that Wizard runs at fixed points in the agent's lifecycle: before and after every tool call, when a prompt is submitted, when the model stops, around compaction and model switches, and at session boundaries. There are 34 events. They fire in **every mode** (genie TUI, sovereign headless, perpetual `--continuous`, and the gateway) and apply to subagent tool calls too. Use them to enforce policy (block dangerous commands), inject context (project status, time of day), or log activity.
 
-Wizard has no per-call approval prompt for the model's tool calls. Hooks and [permission rules](permissions.md) are the programmable seam where you put guardrails instead. There *is* one prompt about hooks themselves: a project's own hook files need a trust decision before they load, see [Project trust](#project-trust).
+Wizard doesn't ask before the model's tool calls unless you turn [permission prompts](permissions.md) on. Hooks and permission rules are the programmable seam for guardrails. There *is* one prompt about hooks themselves: a project's own hook files need a trust decision before they load, see [Project trust](#project-trust).
 
 Hooks come from two kinds of file. Wizard's own `hooks.toml` is described first. Claude Code's `settings.json` format works too, see [Claude-format hooks](#claude-format-hooks).
 

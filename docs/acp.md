@@ -59,9 +59,8 @@ Per turn, Wizard streams back as it works:
   reports `end_turn`, since ACP has no reason for either.
 
 Cancelling in the editor (`session/cancel`) interrupts the turn cooperatively at
-the next stream or tool boundary. Wizard runs tools without a per-action
-approval prompt, so it does its own file and shell I/O and never has to ask the
-editor for permission.
+the next stream or tool boundary. Wizard does its own file and shell I/O, and
+asks the editor for permission only when [permission prompts](permissions.md) are on.
 
 ## Choosing the model, effort, and mode
 

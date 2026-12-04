@@ -116,7 +116,7 @@ report real `gh`/push failures. Details: `publish` tool.
 
 ## 6. Guardrails
 
-- **Gates stay.** No per-action approval by design. Do not route around deep
+- **Gates stay.** No per-action approval unless the user turns it on. Do not route around deep
   evolve's three gates (build, test suite, smoke test) or plan mode's read-only
   phase. Running Wizard is consent to act, not new authority.
 - **Reversible and logged.** Deep evolve keeps `wizard.prev`; every change and

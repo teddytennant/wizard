@@ -14,7 +14,7 @@ Genie is the interactive, conversational mode. It's eager and creative ("your wi
 ### Behavior
 
 - Full Ratatui interface with chat history and tool output panels
-- Executes all tool calls directly; there is no per-action y/n prompt
+- Executes all tool calls directly; the y/n prompts of [permissions](permissions.md) are off unless you turn them on
 - Temperature: 0.8 (more creative responses)
 - Loop limit: none by default (`max_steps = 0`). A turn runs until the model stops calling tools; Esc interrupts it
 - Best for: collaboration, exploration, incremental changes

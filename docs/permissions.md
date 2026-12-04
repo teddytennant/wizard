@@ -73,7 +73,7 @@ Set with `--permission-mode`, `permissions.mode` in `config.toml`, or `permissio
 
 | Mode | Behavior |
 |------|----------|
-| `default` | Not named: anything no rule objects to runs, which is Wizard's long-standing behavior. Named (`--permission-mode default`, or `permissions.mode` or `defaultMode` set to `default`): Claude Code's. Read-only tools and read-only commands run; file edits, other commands, the web, MCP tools, `run_code` and `Monitor` ask. The todo list, questions to you, subagents and task control never ask. |
+| `default` | Not named: anything no rule objects to runs, which is Wizard's long-standing behavior. Named (`--permission-mode default`, or `permissions.mode` or `defaultMode` set to `default`): Claude Code's. Read-only tools and read-only commands run; file edits, other commands, the web, MCP tools, `run_code`, `Monitor`, `Workflow`, `generate_image`, `computer` and the cron and wake-up tools ask. The todo list, questions to you, subagents and task control never ask. |
 | `acceptEdits` | File edits inside the project run, and so do `touch`, `mkdir`, `rm`, `rmdir`, `mv`, `cp` and `sed` on paths inside it. Edits and those commands on paths outside the project, a `cd` next to a write, and every other command or side effect ask. |
 | `plan` | Starts the session in Wizard's plan mode (the same as `--plan`): read-only tools and read-only commands (`ls`, `pwd`) run, writes are refused with `Cannot write to <path> while in plan mode`, and the plan is put to you with `exit_plan`. After you approve it the session carries on in `default` with Claude's prompts on. |
 | `dontAsk` | Read-only tools and calls an `allow` rule names run. Everything else is refused, without asking. |
