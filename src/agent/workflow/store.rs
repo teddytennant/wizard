@@ -183,7 +183,25 @@ pub fn append_journal(run_id: &str, entry: &JournalEntry) -> Result<()> {
         .create(true)
         .append(true)
         .open(journal_path(run_id)?)?;
-    writeln!(file, "{}", serde_json::to_string(entry)?)?;
+    // One write, so two agents finishing together cannot split each other's line.
+    let mut line = serde_json::to_string(entry)?;
+    line.push('\n');
+    file.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Drop every journal line for call `index` and after, keeping the calls a resumed
+/// run is still answering from.
+pub fn keep_journal_before(run_id: &str, index: u32) -> Result<()> {
+    let path = journal_path(run_id)?;
+    let kept: String = std::fs::read_to_string(&path)?
+        .lines()
+        .filter(|line| serde_json::from_str::<JournalEntry>(line).is_ok_and(|e| e.i < index))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::write(&tmp, kept)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 

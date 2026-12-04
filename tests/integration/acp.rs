@@ -580,6 +580,30 @@ fn acp_a_signed_out_provider_gets_a_session_that_says_what_to_do() {
     assert!(said.contains("/provider add <name> [key]"), "{said}");
 }
 
+/// A prompt that fails is answered with an error. It used to be logged and
+/// dropped, so the editor waited on a request nothing would ever answer.
+#[test]
+fn acp_a_failed_prompt_is_answered_with_an_error() {
+    let home = TempDir::new();
+    let (_server, mut stdin, lines, _session) = new_session_in(&home);
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "session/prompt", "params": {
+        "sessionId": "no-such-session",
+        "prompt": [{"type": "text", "text": "hello"}],
+    }});
+    writeln!(stdin, "{frame}").expect("write request");
+    stdin.flush().expect("flush request");
+    loop {
+        let line = lines
+            .recv_timeout(REPLY_TIMEOUT)
+            .expect("an answer to the prompt");
+        let value: serde_json::Value = serde_json::from_str(&line).expect("a JSON frame");
+        if value["id"] == 7 {
+            assert!(value["error"]["code"].is_i64(), "{value}");
+            break;
+        }
+    }
+}
+
 /// A session that cannot start says why. The client has only the error it is
 /// sent: a bare "Internal error" left Wizard GUI with nothing to show but the
 /// code.

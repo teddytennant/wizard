@@ -15,6 +15,9 @@ struct Mock {
 impl AgentRunner for Mock {
     async fn run(&self, request: AgentRequest) -> Result<AgentOutcome, String> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
+        if request.prompt.contains("slow") {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
         if request.prompt.contains("hang") {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
@@ -316,4 +319,67 @@ async fn a_run_writes_its_board_and_a_stop_file_stops_it() {
     assert_eq!(outcome.status, Status::Stopped);
     let after = board::read(&run.run_id).unwrap();
     assert_eq!(after.agents[1].state, board::AgentState::Stopped);
+}
+
+#[tokio::test]
+async fn a_resumed_run_ignores_the_stop_file_of_the_run_it_resumes() {
+    let ctx = ToolContext::new(std::env::temp_dir());
+    let mock = Arc::new(Mock::default());
+    let run = launched(
+        inline("export const meta = {name: 'slow', description: 'd'}\nawait agent('quick')\nreturn await agent('hang')"),
+        &mock,
+        &ctx,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    board::request_stop(&run.run_id).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), run.done)
+        .await
+        .expect("the stop file ends the run")
+        .unwrap();
+    assert_eq!(outcome.status, Status::Stopped);
+
+    let mut input = inline(
+        "export const meta = {name: 'slow', description: 'd'}\nawait agent('quick')\nreturn await agent('slow')",
+    );
+    input.resume_from_run_id = Some(run.run_id.clone());
+    let again = launched(input, &mock, &ctx).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(10), again.done)
+        .await
+        .expect("finishes")
+        .unwrap();
+    assert_eq!(outcome.status, Status::Completed);
+}
+
+#[tokio::test]
+async fn a_resume_that_dies_early_keeps_the_journal() {
+    let ctx = ToolContext::new(std::env::temp_dir());
+    let mock = Arc::new(Mock::default());
+    let mut input = inline(TWO_AGENTS);
+    input.args = Some(json!({"tag": "x"}));
+    let run = launched(input, &mock, &ctx).await;
+    run.done.await.unwrap();
+    assert_eq!(store::read_journal(&run.run_id).len(), 2);
+
+    let mut input =
+        inline("export const meta = {name: 'boom', description: 'd'}\nthrow new Error('early')");
+    input.resume_from_run_id = Some(run.run_id.clone());
+    let again = launched(input, &mock, &ctx).await;
+    again.done.await.unwrap();
+    assert_eq!(store::read_journal(&run.run_id).len(), 2);
+}
+
+#[tokio::test]
+async fn resume_is_refused_while_another_process_runs_it() {
+    let ctx = ToolContext::new(std::env::temp_dir());
+    let mock = Arc::new(Mock::default());
+    let run = launched(inline(TWO_AGENTS), &mock, &ctx).await;
+    run.done.await.unwrap();
+    // A run record claiming to be running under the parent shell's pid.
+    let mut record = store::load(&run.run_id).unwrap();
+    record.status = Status::Running;
+    record.pid = std::os::unix::process::parent_id();
+    store::write_record(&record).unwrap();
+    let err = resume_state(&run.run_id).unwrap_err();
+    assert!(err.contains("is still running"), "{err}");
 }

@@ -305,8 +305,12 @@ pub async fn run(config: Config) -> Result<()> {
                 cx.spawn(async move {
                     // Never return Err from a spawned task, that tears down the
                     // whole connection. Surface turn failures on the responder.
-                    if let Err(err) = run_prompt(&state, args, &connection, responder).await {
-                        tracing::warn!("acp: prompt task failed: {err}");
+                    match run_prompt(&state, args, &connection).await {
+                        Ok(response) => responder.respond(response)?,
+                        Err(err) => {
+                            tracing::warn!("acp: prompt task failed: {err}");
+                            responder.respond_with_error(err)?
+                        }
                     }
                     Ok(())
                 })?;
@@ -1052,8 +1056,7 @@ async fn run_prompt(
     state: &State,
     args: PromptRequest,
     connection: &ConnectionTo<Client>,
-    responder: Responder<PromptResponse>,
-) -> Result<(), acp::Error> {
+) -> Result<PromptResponse, acp::Error> {
     let session_id = args.session_id.clone();
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let text = prompt_text(&args.prompt);
@@ -1062,7 +1065,7 @@ async fn run_prompt(
     let shell = wizard_flag(args.meta.as_ref(), "shell");
     if !shell && let Some(line) = command::command_line(&text) {
         let save = saves_default(args.meta.as_ref());
-        return run_slash_command(state, &session_id, line, save, connection, responder).await;
+        return run_slash_command(state, &session_id, line, save, connection).await;
     }
 
     // Short borrow of the sessions map: clone out the agent cell and cancel
@@ -1086,7 +1089,7 @@ async fn run_prompt(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(why))),
         ))?;
-        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+        return Ok(PromptResponse::new(StopReason::EndTurn));
     }
     // The user's `/commands` expand here as they do in the terminal and in `-p`, and so do
     // `@file` references; a `/name` nothing runs is answered without a model call.
@@ -1101,7 +1104,7 @@ async fn run_prompt(
                 "Unknown slash command: {name}"
             )))),
         ))?;
-        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+        return Ok(PromptResponse::new(StopReason::EndTurn));
     }
     let prepared = if shell {
         crate::commands::Preprocessed::text_only(text)
@@ -1312,7 +1315,7 @@ async fn run_prompt(
 
     let (result, ()) = tokio::join!(turn, pump);
     let reason = result.map_err(internal)?;
-    responder.respond(PromptResponse::new(stop_reason(
+    Ok(PromptResponse::new(stop_reason(
         reason,
         cancel.is_cancelled(),
     )))
@@ -1331,8 +1334,7 @@ async fn run_slash_command(
     line: &str,
     save: bool,
     connection: &ConnectionTo<Client>,
-    responder: Responder<PromptResponse>,
-) -> Result<(), acp::Error> {
+) -> Result<PromptResponse, acp::Error> {
     let id = session_id.0.to_string();
     let (agent_cell, selection, cwd, session, fusion) = {
         let sessions = state.sessions.lock().await;
@@ -1452,7 +1454,7 @@ async fn run_slash_command(
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
         ))?;
     }
-    responder.respond(PromptResponse::new(StopReason::EndTurn))
+    Ok(PromptResponse::new(StopReason::EndTurn))
 }
 
 /// Map a `DoneReason` (plus whether the user cancelled) to the ACP stop

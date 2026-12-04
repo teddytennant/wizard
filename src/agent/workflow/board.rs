@@ -146,6 +146,12 @@ pub fn request_stop(run_id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn clear_stop(run_id: &str) {
+    if let Ok(path) = stop_path(run_id) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 pub fn stop_requested(run_id: &str) -> bool {
     stop_path(run_id).is_ok_and(|p| p.exists())
 }

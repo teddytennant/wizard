@@ -223,9 +223,14 @@ fn resume_state(id: &str) -> Result<Vec<store::JournalEntry>, String> {
     if !store::valid_run_id(id) {
         return Err(format!("{id:?} is not a workflow run id"));
     }
-    if live::is_live(id) {
-        let task = store::load(id)
-            .ok()
+    let record = store::load(id).ok();
+    // Live in this process, or running in another one that is still there.
+    if live::is_live(id)
+        || record
+            .as_ref()
+            .is_some_and(|r| store::effective_status(r) == "running")
+    {
+        let task = record
             .and_then(|r| r.task_id)
             .map_or(String::new(), |t| format!(" (task {t})"));
         return Err(format!(
@@ -276,9 +281,8 @@ pub async fn launch(deps: Deps, input: &Input, resolved: Resolved) -> Result<Lau
         .add_virtual(format!("workflow {} ({run_id})", meta.name));
     record.task_id = Some(task_id);
     store::create(&record, &resolved.text).map_err(|e| format!("{e:#}"))?;
-    if resume.is_some() {
-        let _ = std::fs::remove_file(store::journal_path(&run_id).map_err(|e| format!("{e:#}"))?);
-    }
+    // A stop asked for in an earlier run of this id must not stop this one.
+    board::clear_stop(&run_id);
     let script_path = match (&resolved.file, &input.script_path) {
         (Some(file), Some(_)) => file.clone(),
         _ => store::script_path(&run_id).map_err(|e| format!("{e:#}"))?,

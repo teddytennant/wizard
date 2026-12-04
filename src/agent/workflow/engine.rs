@@ -326,11 +326,16 @@ impl Engine {
                         row.state = AgentState::Cached;
                         row.outcome = Some(outcome);
                     });
-                    // Kept in the new journal so a second resume still has it.
-                    self.record(&replay);
                     return Pending::Cached(replay.result);
                 }
-                _ => cache.broken = true,
+                _ => {
+                    cache.broken = true;
+                    // The old journal stays until here, so a run that dies before
+                    // reaching its first changed call still resumes from all of it.
+                    if self.persist.load(Ordering::Relaxed) {
+                        let _ = store::keep_journal_before(&self.run_id, index);
+                    }
+                }
             }
         }
         drop(cache);
