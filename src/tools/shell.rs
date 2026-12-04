@@ -1155,6 +1155,7 @@ impl Tool for ExecuteTool {
             Some(secs) => Duration::from_secs(secs).min(MAX_TIMEOUT),
             None => Duration::from_secs(ctx.shell.timeout_secs.max(1)).min(MAX_TIMEOUT),
         };
+        let timeout = crate::llm::warm::cap(timeout);
 
         let mut command = shell::tokio_command_pipefail(&args.command);
         command.current_dir(&ctx.cwd);

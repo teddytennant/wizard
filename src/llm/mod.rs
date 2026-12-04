@@ -20,6 +20,7 @@ pub mod subscription_usage;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod usage;
+pub mod warm;
 pub mod wire;
 pub mod xai_oauth;
 

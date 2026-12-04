@@ -712,7 +712,8 @@ impl Tool for TaskOutputTool {
             _ if args.wait => Some(MAX_WAIT),
             Some(secs) if secs > 0 => Some(Duration::from_secs(secs).min(MAX_WAIT)),
             _ => None,
-        };
+        }
+        .map(crate::llm::warm::cap);
         if let Some(limit) = limit {
             tokio::select! {
                 () = ctx.tasks.wait(args.id) => {}
