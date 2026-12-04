@@ -51,10 +51,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{
-    ConsoleAccess, MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
-};
+use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output};
 use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
 use crate::platform::process::ProcessGroupExt;
 use crate::platform::shell;
@@ -139,7 +136,7 @@ pub(crate) struct Detached {
 /// [`CAPTURE_HEAD_BYTES`] and the most recent [`CAPTURE_TAIL_BYTES`].
 ///
 /// There was no bound at all. The reader appended every 8 KiB chunk into a
-/// `Vec` and the cut to [`MAX_OUTPUT_BYTES`] happened *after* the child
+/// `Vec` and the cut to [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES) happened *after* the child
 /// exited, so `execute({"command": "yes", "timeout_secs": 600})` bought ten
 /// minutes of buffering at pipe speed, tens of gigabytes of resident memory
 /// in the agent's own process, for output nobody would ever read. The
@@ -981,10 +978,15 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
     }
 }
 
-/// Byte cap on one `execute` result. 12 KB under the `lean` token profile
-/// and above, where the rest goes to a spill file the result names; otherwise
-/// the shared [`MAX_OUTPUT_BYTES`]. `execute` is half of all result bytes in
-/// real sessions, and what a model uses from a long log is its head and tail.
+/// Byte cap on one `execute` result, past which the rest goes to a spill file
+/// the result names: 12 KB under the `lean` token profile and above, 16 KB
+/// under `safe`, and the shared [`MAX_OUTPUT_BYTES`](super::MAX_OUTPUT_BYTES)
+/// under `stock`. `execute` is half of all result bytes in real sessions,
+/// every inline byte rides along on each later request, and what a model uses
+/// from a long log or a broad grep is its head and tail. In coding runs most
+/// of the bytes `execute` added came from results between 16 and 30 KB.
+const EXECUTE_CAP: usize = 16_000;
+
 fn execute_cap() -> usize {
     let asked = crate::config::claude_env::bash_output_chars(
         &|n| std::env::var(n).ok(),
@@ -994,10 +996,15 @@ fn execute_cap() -> usize {
     );
     if let Some(chars) = asked {
         chars
-    } else if crate::agent::token_profile::current().lean() {
-        12_000
     } else {
-        MAX_OUTPUT_BYTES
+        let profile = crate::agent::token_profile::current();
+        if profile.lean() {
+            12_000
+        } else if profile.safe() {
+            EXECUTE_CAP
+        } else {
+            super::MAX_OUTPUT_BYTES
+        }
     }
 }
 
@@ -1334,6 +1341,28 @@ mod tests {
             .unwrap();
         assert!(!out.is_error);
         assert_eq!(out.content, "spellbook");
+    }
+
+    /// A 20 KB grep is under the shared 30 KB tool cap but past `execute`'s
+    /// own, so it comes back cut to the head and tail.
+    #[tokio::test]
+    async fn execute_output_past_16_kb_is_cut() {
+        let tmp = TempDir::new();
+        let out = ExecuteTool
+            .execute(
+                json!({ "command": "seq 1 1200 | sed 's/$/ matched line/'" }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert!(out.content.len() > 4_000, "{}", out.content.len());
+        assert!(out.content.len() <= EXECUTE_CAP, "{}", out.content.len());
+        assert!(
+            out.content.ends_with("1200 matched line"),
+            "{}",
+            out.content
+        );
     }
 
     /// The bug this fixes, in the shape it was found in: an `apt-get install`
