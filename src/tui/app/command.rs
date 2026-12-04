@@ -309,17 +309,28 @@ impl CommandContext<'_> {
         }
     }
 
+    /// Hand this TUI's identity to the session the agent is on now: drop the
+    /// old heartbeat, take the new id, and register again. A rebuild reopens
+    /// `app.session_id`, so it has to name the session the agent writes to.
+    fn adopt_session(&mut self, id: String) {
+        crate::agent::session_registry::remove(&self.app.session_id);
+        self.app.session_id = id;
+        crate::agent::session_registry::write(&self.app.session_record());
+    }
+
     /// `/clear`: rotate the session and empty the transcript view.
     fn clear_conversation(&mut self) {
         if self.agent_unavailable("clear") {
             return;
         }
-        if let Some(agent) = self.agent_slot.as_mut()
-            && let Err(err) = agent.clear()
-        {
-            self.app
-                .notice(format!("failed to rotate session: {err:#}"));
-            return;
+        if let Some(agent) = self.agent_slot.as_mut() {
+            if let Err(err) = agent.clear() {
+                self.app
+                    .notice(format!("failed to rotate session: {err:#}"));
+                return;
+            }
+            let id = agent.session().id.clone();
+            self.adopt_session(id);
         }
         self.app.transcript.clear();
         // Drop any prompts queued behind a previous turn, a cleared
@@ -780,12 +791,8 @@ impl CommandContext<'_> {
             .unwrap_or_else(|| resumed_id.clone());
         *self.agent_slot = Some(agent);
 
-        // Hand this session's identity over to the new one: drop the old
-        // heartbeat, adopt the resumed id, and re-register.
-        crate::agent::session_registry::remove(&self.app.session_id);
-        self.app.session_id = resumed_id.clone();
         self.app.session_name = name;
-        crate::agent::session_registry::write(&self.app.session_record());
+        self.adopt_session(resumed_id.clone());
         self.app
             .notice(format!("resumed session {resumed_id} · {turns} turns"));
     }
@@ -2365,5 +2372,22 @@ mod tests {
             "{}",
             rig.last_notice()
         );
+    }
+
+    /// `/clear` swaps the agent onto a new session file but the TUI kept the
+    /// old id: a rebuild after a crash reopened the cleared conversation, and
+    /// `/resume` of the new session said "already in this session" about the
+    /// wrong one.
+    #[tokio::test]
+    async fn clearing_moves_the_tui_to_the_new_session() {
+        let mut rig = Rig::new().await;
+        let old = rig.agent_session();
+
+        rig.ctx().clear_conversation();
+
+        let new = rig.agent_session();
+        assert_ne!(new, old);
+        assert_eq!(rig.app.session_id, new);
+        assert_eq!(rig.app.session_record().id, new);
     }
 }
