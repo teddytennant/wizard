@@ -167,13 +167,10 @@ pub async fn boot(project_root: Option<&Path>) {
 /// runs interpreted under the deadline hook. First-party status is a property
 /// of shipping in the binary, and the binary is [`compiled_in`].
 ///
-/// **The file name picks the backend.** A directory holding `plugin.lua` is a
-/// Lua plugin and one holding `plugin.js` is a JavaScript plugin, which is the
-/// whole of the dispatch, there is no `language =` key in the manifest, and
-/// there should not be, because it would be a second place to say a thing the
-/// directory already says and a place for the two to disagree. A directory
-/// holding both is loaded as Lua and warned about, since which one the author
-/// meant is genuinely unknowable and silently picking is worse than saying so.
+/// **The file name picks the backend.** A directory holding `plugin.lua` is a Lua plugin
+/// and one holding `plugin.js` is a JavaScript plugin; the manifest has no `language =` key
+/// because it would be a second place to say what the directory already says. A directory
+/// holding both is loaded as Lua and warned about.
 async fn load_user_plugins(kernel: &Kernel) {
     let root = kernel.plugin_root().to_path_buf();
     let entries = match std::fs::read_dir(&root) {

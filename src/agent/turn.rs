@@ -16,7 +16,7 @@
 //! What differs between the two is [`Policy`], data, decided by the caller,
 //! read by the loop, and the few operations that need whatever owns the
 //! history, which is [`Host`]. Everything else, including the tool-execution
-//! block ([`Dispatcher::dispatch`]), is the same code running twice. A
+//! block (`Dispatcher::dispatch`), is the same code running twice. A
 //! capability a sub-run does not want is a field on the policy set to `false`
 //! with the reason written next to it, not a branch missing from a second copy
 //! of the body; `steps_do_not_fork` in the tests below is what keeps it that
@@ -498,32 +498,17 @@ impl Policy {
 /// continuous mode.
 pub(super) const RETRY_ATTEMPTS: u32 = 6;
 
-/// How long a completion stream may produce *nothing at all* before the loop
-/// gives up on it and lets the retry ladder open a fresh one.
+/// How long a completion stream may produce *nothing at all* before the loop gives up on
+/// it and lets the retry ladder open a fresh one.
 ///
-/// A run that is wedged and a run that has stopped look identical from the
-/// outside, and the shape that produces the first is an HTTP response whose
-/// body never ends: a proxy that dropped the connection without sending a FIN,
-/// a load balancer that idled the socket out, a local runtime that died with
-/// the socket still open. `stream.next()` on any of those never resolves and
-/// never errors, so the turn parks there for as long as the process lives,
-/// which is exactly what "sovereign mode randomly stops" looks like from a
-/// terminal.
-///
-/// The HTTP layer already answers this for hosted endpoints, a cloud chat
-/// client carries a five-minute `read_timeout` (see
-/// [`client_read_timeout_for`](crate::llm)), and deliberately does not for
-/// local ones, because a large model prefilling a full context on CPU can
-/// legitimately produce nothing for a long time and killing *that* would be
-/// wrong. So this is not a second copy of the socket timeout: it is the only
-/// one a BYOM run has, sitting one layer up where
-/// every provider passes through the same code, including the ones that build
-/// their own HTTP client.
-///
-/// Ten minutes, comfortably above the cloud read timeout so it never
-/// second-guesses it, and above any prefill a local model has any business
-/// taking. A timeout is raised as a transport failure, which is transient, so
-/// the ladder redials rather than ending the run.
+/// A response body that never ends (a proxy that dropped the connection without a FIN, a
+/// load balancer that idled the socket out) makes `stream.next()` neither resolve nor
+/// error, and the turn parks there for as long as the process lives. Hosted clients carry a
+/// five-minute `read_timeout` (see [`client_read_timeout_for`](crate::llm)); local ones
+/// deliberately do not, because a large model prefilling on CPU can be silent for a long
+/// time. So this is the only timeout a BYOM run has, one layer up where every provider
+/// passes through. Ten minutes: above the cloud timeout and any sane prefill. The timeout
+/// is a transport failure, which is transient, so the ladder redials.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What one model call was billed for.
@@ -607,7 +592,7 @@ pub(super) trait Host: Send {
     /// ([`context::Pass::refused`]).
     async fn compact(&mut self, sink: &Sink, refused: Option<u64>);
 
-    /// Run one tool call through [`Dispatcher::dispatch`], the same pipeline
+    /// Run one tool call through `Dispatcher::dispatch`, the same pipeline
     /// for both hosts, under the [`Pipeline`](crate::agent::dispatch) each was built
     /// with.
     async fn dispatch(&mut self, call: &ToolCall, sink: &Sink) -> DispatchOutcome;
@@ -1498,7 +1483,7 @@ async fn nudge_once(
 ///
 /// - **The output-token ceiling.** A per-reply budget the next request gets
 ///   again in full, so the fix is to ask for less in one go:
-///   [`TRUNCATED_TOOL_CALL_NUDGE`], which names concrete ways to be smaller
+///   `TRUNCATED_TOOL_CALL_NUDGE`, which names concrete ways to be smaller
 ///   because a model told only "that was too long" tends to re-emit the same
 ///   call and be cut off at the same byte.
 /// - **The context window.** The history itself no longer fits, and no amount

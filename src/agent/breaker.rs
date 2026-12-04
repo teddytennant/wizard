@@ -1,5 +1,5 @@
 //! Circuit breaker over the model endpoint, consulted by the streaming retry
-//! loop ([`super::Agent::stream_completion_with_retry`]). This is distinct
+//! loop ([`super::retry`]). This is distinct
 //! from the tool-failure breakers in [`crate::agent::dispatch`]: this one watches the
 //! *provider*, not tool execution. Its job is to stop the retry loop from
 //! hammering, or, in continuous mode, retrying *forever*, a provider that is

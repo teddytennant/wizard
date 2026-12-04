@@ -68,7 +68,7 @@ pub(crate) async fn one_shot_http_server(response: &'static str) -> String {
 /// `read_file`, so a name lookup has two answers and picks one.
 ///
 /// **The bytes live on disk**, not in this literal, and they are the same
-/// bytes `tests/recorded_provider.rs` serves over a socket. An inline
+/// bytes `tests/integration/recorded_provider.rs` serves over a socket. An inline
 /// literal asserts what the author believed the wire format was and keeps
 /// asserting it after the provider changes; a fixture at least fails in
 /// one place when it is re-recorded, and cannot drift from the copy the

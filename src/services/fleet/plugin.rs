@@ -26,8 +26,7 @@ impl FleetPlugin {
                 // slot (`Ui`), and every worker it starts has the whole tool
                 // set including the network (`Network`, `Agent`).
                 //
-                // Nothing enforces this, see `native/plugin.rs` for the long
-                // version. `Capability` gates the Lua host bridge, and a
+                // Nothing enforces this. `Capability` gates the Lua host bridge, and a
                 // compiled-in Rust plugin reaches past it into the crate. The
                 // declaration is what a reader consults to find out what a
                 // plugin touches, and one that claims less than it does is a

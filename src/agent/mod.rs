@@ -1639,7 +1639,7 @@ impl Agent {
     ///
     /// Read, specifically. The registry can also kill (`TaskRegistry::kill`),
     /// and this accessor claimed a surface used it for that; none does. The
-    /// only kill paths today are the model's own `kill_task` tool and
+    /// only kill paths today are the model's own `task_kill` tool and
     /// `kill_all` on teardown, so a human cannot stop a backgrounded command
     /// from any surface. That gap is real and is not closed here.
     pub fn task_registry(&self) -> Arc<crate::tools::tasks::TaskRegistry> {
@@ -2109,7 +2109,7 @@ impl Agent {
 
     /// Switch models mid-session (`/model`) without resetting conversation
     /// context. `native_tools` is the new model's tool-calling capability
-    /// (probe with [`OllamaClient::supports_native_tools`]); the system
+    /// (probe with `OllamaClient::supports_native_tools`); the system
     /// prompt is recomposed so the JSON tool protocol section matches.
     pub fn set_model(&mut self, model: String, native_tools: bool) {
         // Hooks hear about the switch but cannot refuse it: this is the one
@@ -2248,7 +2248,7 @@ impl Agent {
     /// Append to history and persist. Injected system messages (background
     /// notes, subagent reports, hook context) persist as flagged system
     /// notes that replay on resume; the system prompt itself is never
-    /// pushed (it lives at history[0] and is recomposed fresh).
+    /// pushed (it lives at history\[0\] and is recomposed fresh).
     fn push(&mut self, message: ChatMessage) {
         let _timed = crate::platform::logging::timing::scope(
             crate::platform::logging::timing::Kind::SessionWrite,
@@ -2430,7 +2430,7 @@ impl Agent {
         self.compact_with(&|_, _| {}, "auto", None).await
     }
 
-    /// [`compact_now`] with a chunk counter. `report(done, total)` runs before
+    /// `compact_now` with a chunk counter. `report(done, total)` runs before
     /// the first summary call and after each chunk, on the task that owns the
     /// agent, so the TUI can fill a bar without polling.
     pub async fn compact_reporting(

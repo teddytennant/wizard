@@ -1,67 +1,19 @@
-//! The scripted half of [`super::compiled_in`]: first-party plugins that ship
-//! inside the binary.
+//! The scripted half of [`super::compiled_in`]: first-party plugins, Lua and JavaScript,
+//! that ship inside the binary. One line per plugin; which engine loads a row is a field
+//! on the row ([`Language`]), so the load order stays one list and the first claim on a
+//! tool name wins by position.
 //!
-//! [`super::compiled_in`] is the one table naming every Rust plugin. This is
-//! the one table naming every *scripted* plugin Wizard ships with, Lua and
-//! JavaScript alike, and the two are deliberately the same shape: one line
-//! per plugin, each behind the cargo feature that owns it, and deleting the
-//! feature deletes the plugin. Which engine loads a row is a field on the row
-//! ([`Language`]) rather than a second table, so the load order stays one list
-//! and the first claim on a tool name still wins by position.
+//! Scripts are `include_str!`d rather than installed under `~/.wizard/plugins`: a test
+//! binary, `cargo install` and a downloaded release never run `install.sh`, so the tool
+//! would exist or not depending on how the binary arrived. And [`PluginSource::FirstParty`]
+//! (no instruction hook, JIT on) claims who wrote the code, which is only true of bytes
+//! in the repository, not of a file anyone can edit.
 //!
-//! # Why `include_str!` and not a directory on disk
-//!
-//! `~/.wizard/plugins/<name>/` already exists and [`super::load_user_plugins`]
-//! already reads it, so the obvious mechanism for shipping a first-party
-//! scripted plugin is for `install.sh` to copy one in there. That was tried on
-//! paper and does not survive three questions.
-//!
-//! **`cargo test` would not have it.** A test binary never runs `install.sh`,
-//! so `git_status` would be absent from every registry a test composes, and
-//! the port would be proven by nothing. Pointing the tests at the developer's
-//! own `~/.wizard/plugins` is worse: the suite would then pass or fail on the
-//! contents of somebody's home directory.
-//!
-//! **`cargo install wizard` would not have it either.** Nor would `nix build`,
-//! nor a `cargo build` from a checkout, nor the release binary anybody
-//! downloads and runs without the installer. A tool that is present or absent
-//! depending on how the binary arrived is not a tool the model can be told
-//! about.
-//!
-//! **And a file on disk cannot be first-party.** [`PluginSource::FirstParty`]
-//! is what turns the instruction hook off and the JIT on, see
-//! `docs/plugins.md` on the async spike, and it is a claim about *who wrote
-//! this code*, which for a file under `~/.wizard` is "whoever last edited it".
-//! Loading a user-writable file unbounded would make the bound a formality:
-//! anything that could drop a plugin in that directory could drop it in this
-//! one. Shipping in the binary is the only place the claim is true, which is
-//! exactly the rule [`super::compiled_in`] already follows for Rust.
-//!
-//! So a first-party scripted plugin is `include_str!`d, both halves of it, and
-//! the bytes the kernel loads are the bytes in the repository.
-//! `~/.wizard/plugins` keeps its meaning: it is where *other people's* plugins
-//! go, and they stay bounded.
-//!
-//! # When they load
-//!
-//! Rust plugins load inside [`super::kernel`]'s `OnceLock`, synchronously,
-//! because their `apply` is a few map inserts. A scripted plugin's is a VM and
-//! a script, and both `load_source` functions are `async`, each spawns the
-//! VM's task and awaits its first answer. There is no synchronous door into
-//! that, and adding one would mean a `block_on` inside a `OnceLock`
-//! initializer that some callers reach from inside a runtime.
-//!
-//! So they load from [`ensure`], which is idempotent and is called from the
-//! two places that need the tools to exist: [`super::boot`], which every
-//! surface goes through, and [`crate::agent::build_tool_registry`], which
-//! every agent-bearing surface *and every test that composes a registry* goes
-//! through. The second is what makes `cargo test` see them without a fixture.
-//!
-//! `mcp serve` and `harness export` compose their own registries and need no
-//! call of their own: both are dispatch arms of `crate::run`, and [`boot`] is
-//! above the chain. Their *tests* do call [`ensure`], and have to, a test
-//! that composed a bundle from a registry the loader had never filled would
-//! agree with itself about a bundle the real export never writes.
+//! They load from [`ensure`], which is idempotent: a scripted plugin's `load_source` is
+//! `async`, so it cannot run inside the kernel's `OnceLock`. [`super::boot`] and
+//! [`crate::agent::build_tool_registry`] call it, which covers every surface and every
+//! test that composes a registry. `mcp serve` and `harness export` are arms of
+//! `crate::run`, so [`boot`] already ran; their tests call [`ensure`] themselves.
 //!
 //! [`boot`]: super::boot
 

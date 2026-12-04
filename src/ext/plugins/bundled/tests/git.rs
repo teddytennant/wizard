@@ -1,6 +1,6 @@
 //! `git_status` and `git_diff`, ported.
 //!
-//! Most of this file is `src/tools/git.rs`'s test module, moved and pointed at
+//! Most of this file is the old `src/tools/git.rs` test module, moved and pointed at
 //! the Lua implementation. That is the point: the port is only worth anything
 //! if the tests that held the Rust tool to its behaviour still pass against
 //! the Lua one, so the assertions are the same assertions, the same porcelain

@@ -1703,7 +1703,7 @@ impl Config {
         self.apply_env_from(|name| std::env::var(name).ok());
     }
 
-    /// Testable core of [`apply_env`]: `lookup` supplies the value of an
+    /// Testable core of `apply_env`: `lookup` supplies the value of an
     /// environment variable, or `None` when unset.
     ///
     /// `WIZARD_MODEL` overrides the legacy `model` field and, when providers

@@ -431,7 +431,7 @@ impl ChatMessage {
     /// images reach the model: a `tool`-role message cannot carry image blocks
     /// on OpenAI, but a user message can on every provider, so the tool result
     /// carries the text and the images follow on a user message (see
-    /// `Agent::dispatch_call`). A non-vision model simply ignores them.
+    /// `turn.rs`). A non-vision model simply ignores them.
     pub fn user_with_images(content: impl Into<String>, images: Vec<Image>) -> Self {
         let mut message = Self::user(content);
         message
@@ -890,7 +890,7 @@ pub struct ChatChunk {
     ///
     /// **This is the seam for an image-generating endpoint.** A provider that
     /// receives image content while streaming (an `image_url` part, a
-    /// `b64_json` payload — see [`wire::decode_sse`] for the working
+    /// `b64_json` payload — see `wire::decode_sse` for the working
     /// example) decodes it into an [`Image`] and emits it here, on the chunk
     /// it arrived in; the chunk may carry images, text, tool calls, or any
     /// combination. The agent loop accumulates them onto the assistant
