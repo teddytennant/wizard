@@ -133,7 +133,10 @@ fn effort(request: &ChatRequest) -> Option<&str> {
 
 fn take(key: u64, messages: &[ChatMessage]) -> Option<(Session, Next)> {
     let mut idle = IDLE.lock().expect("session lock");
-    idle.retain(|session| session.used.elapsed() < IDLE_LIMIT);
+    // A child waiting on tool results stays however long the tools take: a
+    // subagent or a build can run past the limit, and the child is still
+    // waiting on it with a warm cache.
+    idle.retain(|session| !session.pending.is_empty() || session.used.elapsed() < IDLE_LIMIT);
     let (index, next) = idle.iter().enumerate().find_map(|(index, session)| {
         (session.key == key)
             .then(|| session.continues(messages))
@@ -151,13 +154,20 @@ pub fn close_idle() {
     drop(idle);
 }
 
+/// Park `session` for its conversation's next call. Past [`KEPT`], the oldest
+/// child whose turn has ended goes first: one waiting on tool results is
+/// mid-turn and certain to be asked again, while a finished subagent's may
+/// never be. Evicting by age alone dropped the main loop's child whenever
+/// four subagents finished during one of its steps, and its next step then
+/// replayed the whole conversation into a new child uncached.
 fn keep(mut session: Session) {
     session.used = Instant::now();
     let mut idle = IDLE.lock().expect("session lock");
-    if idle.len() == KEPT {
-        idle.remove(0);
-    }
     idle.push(session);
+    while idle.len() > KEPT {
+        let ended = idle.iter().position(|session| session.pending.is_empty());
+        idle.remove(ended.unwrap_or(0));
+    }
 }
 
 impl Session {
@@ -403,6 +413,10 @@ mod tests {
         }
     }
 
+    /// The idle children are one list for the whole process, so tests that
+    /// park children take turns.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     async fn reply(cli: &Cli, messages: &[ChatMessage]) -> (String, ChatChunk) {
         let stream = chat(cli, request(messages.to_vec()), false)
             .await
@@ -418,6 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_child_serves_the_tool_call_its_result_and_the_next_turn() {
+        let _serial = SERIAL.lock().await;
         if std::process::Command::new("curl")
             .arg("--version")
             .output()
@@ -488,6 +503,7 @@ mod tests {
     /// into it uncached.
     #[tokio::test]
     async fn twenty_steps_with_a_new_note_each_keep_one_child() {
+        let _serial = SERIAL.lock().await;
         if std::process::Command::new("curl")
             .arg("--version")
             .output()
@@ -540,6 +556,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rewritten_history_starts_a_new_child_from_the_transcript() {
+        let _serial = SERIAL.lock().await;
         let fake = FakeClaude::signed_in();
         fake.write("call-events", "");
         fake.write("call", "{}");
@@ -562,5 +579,110 @@ mod tests {
         assert_eq!(fake.read("starts").lines().count(), 2);
         let sent = fake.read("stdin");
         assert!(sent.lines().last().expect("a line").contains("[assistant]"));
+    }
+
+    /// The main loop's child waits on a tool result while subagents run and
+    /// finish. Each finished subagent parks its child too, and the main
+    /// loop's, the oldest, used to be the one evicted.
+    #[tokio::test]
+    async fn finished_subagents_do_not_evict_a_child_waiting_on_a_result() {
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let _serial = SERIAL.lock().await;
+        let main = FakeClaude::signed_in();
+        main.write("call-events", CALL_EVENTS);
+        main.write("call", CALL);
+        main.write("events", EVENTS);
+        let main_cli = Cli::find_in(Some(&main.path()), None).expect("the fake");
+        let sub = FakeClaude::signed_in();
+        sub.write("call-events", "");
+        sub.write("call", "{}");
+        sub.write("events", EVENTS);
+        let sub_cli = Cli::find_in(Some(&sub.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("Spawn four workers."),
+        ];
+        let (_, last) = reply(&main_cli, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+        for worker in 0..=KEPT {
+            let task = [
+                ChatMessage::system("You are a worker."),
+                ChatMessage::user(format!("task {worker}")),
+            ];
+            reply(&sub_cli, &task).await;
+        }
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result("toolu_1", "read_file", "done"));
+        let (text, _) = reply(&main_cli, &messages).await;
+
+        assert_eq!(text, "Plinth.");
+        assert_eq!(sub.read("starts").lines().count(), KEPT + 1);
+        assert_eq!(
+            main.read("starts").lines().count(),
+            1,
+            "the main child was replaced"
+        );
+        close_idle();
+    }
+
+    /// A tool that runs past the idle limit (a subagent, a long build) used
+    /// to cost the child waiting on its result, and the next step replayed
+    /// the whole conversation into a new one.
+    #[tokio::test]
+    async fn a_child_waiting_on_a_slow_tool_outlives_the_idle_limit() {
+        if std::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: the fake claude needs curl to reach the bridge");
+            return;
+        }
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", CALL_EVENTS);
+        fake.write("call", CALL);
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("Run the suite."),
+        ];
+        let (_, last) = reply(&cli, &messages).await;
+        let calls = last.message.expect("the tool call").take_tool_calls();
+        // The monotonic clock starts at boot, so a young machine has no
+        // instant that long ago.
+        let Some(long_ago) = Instant::now().checked_sub(IDLE_LIMIT * 2) else {
+            eprintln!("skipped: booted less than half an hour ago");
+            close_idle();
+            return;
+        };
+        for session in IDLE.lock().expect("session lock").iter_mut() {
+            session.used = long_ago;
+        }
+        messages.push(ChatMessage::assistant_turn("Reading.", Vec::new(), calls));
+        messages.push(ChatMessage::tool_result(
+            "toolu_1",
+            "read_file",
+            "all passed",
+        ));
+        let (text, _) = reply(&cli, &messages).await;
+
+        assert_eq!(text, "Plinth.");
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            1,
+            "the waiting child was dropped"
+        );
+        close_idle();
     }
 }
