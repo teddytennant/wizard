@@ -58,6 +58,7 @@ pub fn commands() -> Vec<SlashCommand> {
         name: n.into(),
         description: d.into(),
         input_hint: h.into(),
+        ..Default::default()
     };
     vec![
         c("model", "switch model", "<provider>/<model>"),

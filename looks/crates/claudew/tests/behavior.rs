@@ -243,11 +243,13 @@ fn the_menu_is_wizards_commands_and_the_shared_set() {
         name: "deploy".into(),
         description: "Deploy the project".into(),
         input_hint: String::new(),
+        ..Default::default()
     });
     let advertised = ["model", "compact", "status", "btw"].map(|name| agent_core::SlashCommand {
         name: name.into(),
         description: format!("wizard's {name}"),
         input_hint: String::new(),
+        ..Default::default()
     });
     hn.event(Event::Commands(advertised.to_vec()));
     let names: Vec<&str> = hn.app.commands.iter().map(|c| c.name.as_str()).collect();
@@ -283,6 +285,7 @@ fn help_opens_the_help_panel_listing_the_menu() {
         name: "compact".into(),
         description: "summarize the conversation".into(),
         input_hint: String::new(),
+        ..Default::default()
     }]));
     hn.app.submit("/help".into());
     assert!(hn.sent().is_empty());
@@ -507,6 +510,63 @@ fn exit_is_not_queued_behind_a_turn() {
     hn.type_str("/exit");
     hn.press(KeyCode::Enter);
     assert!(hn.app.quit);
+}
+
+/// What wizard says runs beside a turn is sent at once and owns no turn; a command that changes
+/// the conversation waits in the queue like a message.
+#[test]
+fn a_command_wizard_runs_beside_a_turn_is_not_queued() {
+    let mut hn = harness();
+    for (name, during) in [
+        ("usage", agent_core::DuringTurn::Now),
+        ("compact", agent_core::DuringTurn::Wait),
+    ] {
+        hn.app.commands.push(agent_core::SlashCommand {
+            name: name.into(),
+            during_turn: during,
+            ..Default::default()
+        });
+    }
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.sent();
+    hn.type_str("/usage");
+    hn.press(KeyCode::Enter);
+    assert_eq!(hn.sent(), [Request::Prompt("/usage".into())]);
+    assert!(hn.app.queued.is_empty());
+    assert!(hn.app.busy.is_some(), "the turn is still the turn");
+    hn.type_str("/compact");
+    hn.press(KeyCode::Enter);
+    assert!(hn.sent().is_empty());
+    assert_eq!(hn.app.queued, ["/compact"]);
+}
+
+/// Ctrl+Enter reaches the running turn at its next step and moves its command to the background,
+/// where it used to stop the turn and send the queue after.
+#[test]
+fn send_now_steers_the_turn_instead_of_stopping_it() {
+    let mut hn = harness();
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.sent();
+    wizard_command(&mut hn, "compact");
+    hn.type_str("/compact");
+    hn.press(KeyCode::Enter);
+    hn.type_str("also this");
+    hn.press(KeyCode::Enter);
+    assert_eq!(hn.app.queued, ["/compact", "also this"]);
+    hn.key(KeyCode::Enter, crossterm::event::KeyModifiers::CONTROL);
+    assert_eq!(
+        hn.sent(),
+        [Request::Steer("also this".into()), Request::Background]
+    );
+    assert_eq!(
+        hn.app.queued,
+        ["/compact"],
+        "a command is not for the model to read"
+    );
 }
 
 #[test]
@@ -1181,6 +1241,7 @@ fn wizard_command(hn: &mut Harness, name: &str) {
         name: name.into(),
         description: String::new(),
         input_hint: String::new(),
+        ..Default::default()
     });
 }
 

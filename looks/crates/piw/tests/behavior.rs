@@ -230,6 +230,7 @@ fn wizard_commands_go_to_the_backend_without_a_user_block() {
         name: "mode".into(),
         description: "switch mode".into(),
         input_hint: "<m>".into(),
+        ..Default::default()
     }]));
     h.type_str("/mode sovereign");
     h.press(KeyCode::Esc);
@@ -501,4 +502,24 @@ fn subagents_have_live_rows_above_the_composer() {
     }
     h.event(Event::Subagents(Vec::new()));
     assert!(!h.text().contains("worker ·"));
+}
+
+/// Ctrl+X is Pi's copy, so a terminal that cannot send Ctrl+Enter has Ctrl+S, and only while a
+/// turn runs: idle it must not send what is typed.
+#[test]
+fn ctrl_s_sends_the_queue_now_only_while_a_turn_runs() {
+    let mut h = Harness::new(100, 30);
+    h.type_str("draft");
+    h.ctrl('s');
+    assert!(h.sent().is_empty(), "idle, Ctrl+S sends nothing");
+    h.app.editor.clear();
+    start_turn(&mut h, "go");
+    h.sent();
+    h.type_str("also this");
+    h.press(KeyCode::Enter);
+    h.ctrl('s');
+    assert_eq!(
+        h.sent(),
+        [Request::Steer("also this".into()), Request::Background]
+    );
 }

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use agent_core::{
-    Config, DecideScope, Event, HistoryItem, NoticeLevel, PermissionRequest, Request,
+    Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel, PermissionRequest, Request,
     RewindPreview, SessionInfo, SlashCommand, StopReason, Subagent, Todo, ToolCall,
 };
 use serde_json::{json, Value};
@@ -54,6 +54,8 @@ enum Pending {
     },
     SetConfig,
     Prompt,
+    /// A command that runs while a turn does; see [`Core::request_during_turn`].
+    Command,
     /// Hidden `/status` run after a turn, only to read the usage lines.
     Probe,
     /// Hidden `/rewind`, for a rewind the frontend asked for.
@@ -375,7 +377,9 @@ impl Core {
     pub fn on_request(&mut self, r: Request) -> Vec<Action> {
         match r {
             Request::Prompt(text) | Request::PromptWith { text, .. } => {
-                if !text.trim().is_empty() {
+                if self.turn.is_some() && self.runs_during_turn(&text) {
+                    self.request_during_turn(text);
+                } else if !text.trim().is_empty() {
                     // `wizard acp` never answers a prompt sent while a turn runs,
                     // so hold it until the turn is over.
                     self.queue.push_back((text, false));
@@ -637,6 +641,30 @@ impl Core {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'));
         let path = std::path::Path::new("/").join(word).exists();
         (self.answer_unknown && plain && !path).then(|| word.to_lowercase())
+    }
+
+    /// Whether `text` is a command wizard runs, or records to run at the turn's end, while a turn
+    /// runs, as the commands it advertised say.
+    fn runs_during_turn(&self, text: &str) -> bool {
+        self.command_of(text).is_some()
+            && agent_core::commands::during_turn(&self.commands, text) != DuringTurn::Wait
+    }
+
+    /// Send a command without waiting for the turn: it is answered on its own, with no turn of its
+    /// own in the frontend, and what it says arrives marked as a notice.
+    fn request_during_turn(&mut self, text: String) {
+        let Some(sid) = self.session.clone() else {
+            return;
+        };
+        self.request(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": text}],
+                "_meta": save_default(),
+            }),
+            Pending::Command,
+        );
     }
 
     /// Send `text` as the next prompt; with `shell`, as a command wizard runs for the user,
@@ -964,6 +992,11 @@ impl Core {
                 self.pump();
             }
             Pending::Prompt => self.end_turn(err, &result),
+            Pending::Command => {
+                if let Some(e) = err {
+                    self.notice(NoticeLevel::Error, wire::rpc_error_text(e));
+                }
+            }
             Pending::Rewind => {
                 let Some((job, text)) = self.rewind.take() else {
                     return self.pump();
@@ -1189,6 +1222,15 @@ impl Core {
                     self.prompts.push(text.clone());
                     self.emit(Event::Steered { text, read: true });
                 }
+            }
+            // what a command run during the turn says: not the turn's text
+            "agent_message_chunk"
+                if update
+                    .pointer("/_meta/wizard/command")
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                self.notice(NoticeLevel::Info, chunk_text());
             }
             "agent_message_chunk" => self.on_text(chunk_text()),
             "agent_thought_chunk" if self.probe.is_none() => {

@@ -28,6 +28,21 @@ pub struct SlashCommand {
     pub description: String,
     /// Hint for the argument, e.g. `<provider>/<model>`. Empty when it takes none.
     pub input_hint: String,
+    /// What typing it while a turn runs does; wizard says, from the one table every surface reads.
+    #[serde(default)]
+    pub during_turn: DuringTurn,
+}
+
+/// What a command typed while a turn runs does. It is [`commands::during_turn`] that a look asks.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DuringTurn {
+    /// Touches neither the conversation nor the running model call: sent at once.
+    Now,
+    /// Changes what the agent is built from: sent at once, and wizard runs it when the turn ends.
+    AtEnd,
+    /// A message or a change to the conversation: it waits in the look's queue like a message.
+    #[default]
+    Wait,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

@@ -66,7 +66,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::agent::session::{self, Session};
 use crate::agent::{
-    self, Agent, AgentEvent, CancelHandle, DoneReason, InterviewGate, InterviewQuestion,
+    self, Agent, AgentEvent, AgentView, CancelHandle, DoneReason, InterviewGate, InterviewQuestion,
     PermissionAnswer, PermissionGate, PlanGate, PlanVerdict,
 };
 use crate::config::Config;
@@ -594,6 +594,18 @@ struct SessionEntry {
     /// newest prompt ran on.
     steer: Option<Arc<Inbox>>,
     board: Arc<subagents::Board>,
+    /// What the commands typed during a turn use; see [`Busy`].
+    busy: Busy,
+}
+
+/// What a session keeps for the commands typed while a turn holds its agent.
+#[derive(Default)]
+struct Busy {
+    /// The agent's shared handles as the running turn began, for the commands that only look.
+    view: Option<AgentView>,
+    /// Commands the turn made wait ([`DuringTurn::AtEnd`]), with whether each saves a default,
+    /// run in order when it ends.
+    at_end: Vec<(String, bool)>,
 }
 
 /// The notification a client sends with what the user typed while a turn runs.
@@ -666,6 +678,7 @@ async fn open_session(
             tools_generation: crate::ext::pi::ext::generation(),
             steer: None,
             board: Arc::default(),
+            busy: Busy::default(),
         },
     );
     Ok(NewSessionResponse::new(session_id).config_options(options))
@@ -900,6 +913,7 @@ async fn load_session(
             tools_generation: crate::ext::pi::ext::generation(),
             steer: None,
             board: Arc::default(),
+            busy: Busy::default(),
         },
     );
 
@@ -1176,6 +1190,7 @@ async fn run_prompt(
     inbox.take_user();
     if let Some(entry) = state.sessions.lock().await.get_mut(session_id.0.as_ref()) {
         entry.steer = Some(Arc::clone(&inbox));
+        entry.busy.view = Some(agent.view().with_side(agent.side_question_context()));
     }
     let registry = agent.subagent_registry();
 
@@ -1330,6 +1345,15 @@ async fn run_prompt(
     };
 
     let (result, ()) = tokio::join!(turn, pump);
+    drop(agent);
+    // Typed while the turn ran and changing what the agent is built from: run now.
+    let waiting = match state.sessions.lock().await.get_mut(session_id.0.as_ref()) {
+        Some(entry) => std::mem::take(&mut entry.busy.at_end),
+        None => Vec::new(),
+    };
+    for (line, save) in waiting {
+        run_slash_command(state, &session_id, &line, save, connection).await?;
+    }
     let reason = result.map_err(internal)?;
     Ok(PromptResponse::new(stop_reason(
         reason,
@@ -1363,9 +1387,9 @@ async fn run_slash_command(
             entry.fusion,
         )
     };
-    let mut agent = agent_cell.try_lock().map_err(|_| {
-        acp::Error::invalid_request().data("a turn is running; send commands between turns")
-    })?;
+    let Ok(mut agent) = agent_cell.try_lock() else {
+        return run_during_turn(state, session_id, line, save, connection).await;
+    };
 
     let base = state.config();
     let mut providers_changed = false;
@@ -1474,6 +1498,78 @@ async fn run_slash_command(
         ))?;
     }
     Ok(PromptResponse::new(StopReason::EndTurn))
+}
+
+/// A `/command` typed while a turn holds the agent. The table in [`crate::commands`] says which
+/// run now, on what the turn leaves in the open; which wait for the turn's end, recorded here and
+/// run by the prompt that ends; and which the client holds back like a message, refused here.
+async fn run_during_turn(
+    state: &State,
+    session_id: &SessionId,
+    line: &str,
+    save: bool,
+    connection: &ConnectionTo<Client>,
+) -> Result<PromptResponse, acp::Error> {
+    use crate::commands::{DuringTurn, SlashCommand};
+    let id = session_id.0.to_string();
+    let turn_running =
+        || acp::Error::invalid_request().data("a turn is running; send commands between turns");
+    let say = |text: String| -> Result<PromptResponse, acp::Error> {
+        // Marked, so a client does not take it for part of the answer the turn is writing.
+        let mut meta = Meta::new();
+        meta.insert("wizard".into(), serde_json::json!({ "command": true }));
+        connection.send_notification(SessionNotification::new(
+            session_id.clone(),
+            SessionUpdate::AgentMessageChunk(
+                ContentChunk::new(ContentBlock::from(text)).meta(meta),
+            ),
+        ))?;
+        Ok(PromptResponse::new(StopReason::EndTurn))
+    };
+    let command = match SlashCommand::parse(line) {
+        Some(Ok(command)) => command,
+        Some(Err(message)) => return say(message),
+        None => return Ok(PromptResponse::new(StopReason::EndTurn)),
+    };
+    match crate::commands::during_turn(command.name()) {
+        DuringTurn::Wait => Err(turn_running()),
+        DuringTurn::AtEnd => {
+            let mut sessions = state.sessions.lock().await;
+            let entry = sessions
+                .get_mut(&id)
+                .ok_or_else(acp::Error::invalid_params)?;
+            entry.busy.at_end.push((line.to_string(), save));
+            drop(sessions);
+            say(format!("/{} runs when this turn ends", command.name()))
+        }
+        DuringTurn::Now => {
+            let (view, selection, cwd, session) = {
+                let sessions = state.sessions.lock().await;
+                let entry = sessions.get(&id).ok_or_else(acp::Error::invalid_params)?;
+                let view = entry.busy.view.clone().ok_or_else(turn_running)?;
+                (
+                    view,
+                    entry.selection.clone(),
+                    entry.cwd.clone(),
+                    entry.session.clone(),
+                )
+            };
+            let base = state.config();
+            let mut surface = command::BusySurface {
+                view: &view,
+                config: selection.apply(&base),
+                selection,
+                session,
+                cwd,
+                out: String::new(),
+            };
+            crate::commands::surface::dispatch(command, &mut surface).await;
+            match surface.out.is_empty() {
+                true => Ok(PromptResponse::new(StopReason::EndTurn)),
+                false => say(surface.out),
+            }
+        }
+    }
 }
 
 /// Map a `DoneReason` (plus whether the user cancelled) to the ACP stop

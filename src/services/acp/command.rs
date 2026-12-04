@@ -22,7 +22,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use super::models::{self, Selection};
-use crate::agent::{Agent, RewindCandidate, ultra};
+use crate::agent::session::Session;
+use crate::agent::{Agent, AgentView, RewindCandidate, ultra};
 use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface,
 };
@@ -45,7 +46,11 @@ pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand>
     let mut commands: Vec<AvailableCommand> = crate::commands::available(Surface::Acp)
         .into_iter()
         .map(|row| {
-            let command = AvailableCommand::new(row.name, row.description);
+            // What typing it while a turn runs does, so a client need not know the table.
+            let mut meta = serde_json::Map::new();
+            let during = crate::commands::during_turn(&row.name).key();
+            meta.insert("duringTurn".into(), during.into());
+            let command = AvailableCommand::new(row.name, row.description).meta(meta);
             match row.args.is_empty() {
                 true => command,
                 false => command.input(AvailableCommandInput::Unstructured(
@@ -290,30 +295,13 @@ impl CommandSurface for AcpSurface<'_> {
     }
 
     fn snapshot(&self) -> SessionSnapshot {
-        let provider = self.config.active();
-        let usage = self.agent.usage();
-        let (prompt_tokens, completion_tokens) = usage.session_totals();
-        SessionSnapshot {
-            model: self.agent.model().to_string(),
-            provider_name: provider.name.clone(),
-            provider_kind: provider.kind,
-            provider_base_url: provider.base_url.clone(),
-            mode: self.agent.mode(),
-            effort: self.selection.effort,
-            max_steps: Some(self.config.max_steps),
-            session: Some(self.agent.session().id.clone()),
-            prompt_tokens,
-            completion_tokens,
-            cache_tokens: Some(usage.session_cache_totals()),
-            reasoning_tokens: Some(usage.session_reasoning_tokens()),
-            context_tokens: Some(self.agent.context_tokens()),
-            background_tasks: Some(self.agent.running_tasks()),
-            todos: crate::tools::todo::progress(&self.agent.todos()),
-            plan: self.plan(),
-            ultra: self.agent.ultra().then(|| "on".to_string()),
-            usd_per_mtok_in: provider.usd_per_mtok_in,
-            usd_per_mtok_out: provider.usd_per_mtok_out,
-        }
+        snapshot_of(
+            &self.config,
+            &self.selection,
+            (self.agent.model(), self.agent.mode()),
+            self.agent.session().id.clone(),
+            &self.agent.view(),
+        )
     }
 
     fn plan(&self) -> PlanState {
@@ -609,74 +597,292 @@ impl CommandSurface for AcpSurface<'_> {
         }
     }
 
-    /// `/ui [name]`: the looks, or which one `wizard` starts in. A full look
-    /// is this server's client, so a switch made from inside one lands when
-    /// it quits and the `wizard` that started it reads `[ui] skin` again,
-    /// along with the handoff that carries this session into the next look.
+    /// `/ui [name]`: the looks, or which one `wizard` starts in.
     async fn set_ui(&mut self, name: Option<String>) {
-        let mut config = match Config::load() {
-            Ok(config) => config,
-            Err(err) => return self.say(format!("error: could not read config: {err:#}")),
-        };
-        let saved = config
-            .ui
-            .skin
-            .as_deref()
-            .and_then(crate::tui::skin::Skin::from_key)
-            .unwrap_or_default();
-        let Some(name) = name else {
-            return self.say(crate::tui::skin::listing(saved));
-        };
-        let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
-            return self.say(format!("error: unknown skin '{name}'. /ui lists them."));
-        };
-        if config.ui.skin.is_some() && skin == saved {
-            return self.say(format!("already on the {} look", skin.label()));
-        }
-        config.ui.skin = Some(skin.key().to_string());
-        let session = self.agent.session();
-        let handoff = crate::tui::skin::handoff::Handoff {
-            session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
-            provider: self.selection.provider.clone(),
-            model: self.selection.model.clone(),
-            mode: self.selection.mode,
-            effort: self.selection.effort,
-            plan: self.agent.plan_mode(),
-            omakase: self.agent.omakase(),
-        };
-        if let Err(err) = handoff.save() {
-            tracing::warn!("acp: saving the /ui handoff: {err:#}");
-        }
-        match config.save() {
-            Ok(()) => self.say(format!(
-                "saved [ui] skin = \"{}\". Quit this look to switch now; anywhere else it \
-                 applies the next time wizard starts.",
-                skin.key()
-            )),
-            Err(err) => self.say(format!("error: could not save config: {err:#}")),
-        }
+        let said = switch_ui(
+            name,
+            &self.selection,
+            self.agent.session(),
+            self.agent.plan_mode(),
+            self.agent.omakase(),
+        );
+        self.say(said);
     }
 
     /// No panels here: the panel's contents are the answer.
     async fn toggle_panel(&mut self, panel: Panel) {
-        match panel {
-            Panel::Diff => {
-                let text = match crate::tui::app::git_diff_text(&self.cwd).await {
-                    Ok(text) => super::truncate(&text, ANSWER_CAP),
-                    Err(err) => format!("could not read git diff: {err:#}"),
-                };
-                self.say(format!("```diff\n{}\n```", text.trim_end()));
-            }
-            Panel::Todos => {
-                let todos = self.agent.todos();
-                match todos.is_empty() {
-                    true => self.say("todo list is empty"),
-                    false => self.say(crate::tools::todo::render(&todos)),
-                }
-            }
+        let said = match panel {
+            Panel::Diff => diff_answer(&self.cwd).await,
+            Panel::Todos => todos_answer(&self.agent.todos()),
             // Refused by the table before it gets here.
-            Panel::Dashboard => self.say("'/dashboard' is part of the terminal UI"),
+            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+        };
+        self.say(said);
+    }
+}
+
+/// `/ui [name]`: the looks, or which one `wizard` starts in. A full look is this server's
+/// client, so a switch made from inside one lands when it quits and the `wizard` that started it
+/// reads `[ui] skin` again, along with the handoff that carries this session into the next look.
+fn switch_ui(
+    name: Option<String>,
+    selection: &Selection,
+    session: &Session,
+    plan: bool,
+    omakase: bool,
+) -> String {
+    let mut config = match Config::load() {
+        Ok(config) => config,
+        Err(err) => return format!("error: could not read config: {err:#}"),
+    };
+    let saved = config
+        .ui
+        .skin
+        .as_deref()
+        .and_then(crate::tui::skin::Skin::from_key)
+        .unwrap_or_default();
+    let Some(name) = name else {
+        return crate::tui::skin::listing(saved);
+    };
+    let Some(skin) = crate::tui::skin::Skin::from_key(&name) else {
+        return format!("error: unknown skin '{name}'. /ui lists them.");
+    };
+    if config.ui.skin.is_some() && skin == saved {
+        return format!("already on the {} look", skin.label());
+    }
+    config.ui.skin = Some(skin.key().to_string());
+    let handoff = crate::tui::skin::handoff::Handoff {
+        session: (!super::session_file_unused(session.path())).then(|| session.id.clone()),
+        provider: selection.provider.clone(),
+        model: selection.model.clone(),
+        mode: selection.mode,
+        effort: selection.effort,
+        plan,
+        omakase,
+    };
+    if let Err(err) = handoff.save() {
+        tracing::warn!("acp: saving the /ui handoff: {err:#}");
+    }
+    match config.save() {
+        Ok(()) => format!(
+            "saved [ui] skin = \"{}\". Quit this look to switch now; anywhere else it \
+             applies the next time wizard starts.",
+            skin.key()
+        ),
+        Err(err) => format!("error: could not save config: {err:#}"),
+    }
+}
+
+async fn diff_answer(cwd: &std::path::Path) -> String {
+    let text = match crate::tui::app::git_diff_text(cwd).await {
+        Ok(text) => super::truncate(&text, ANSWER_CAP),
+        Err(err) => format!("could not read git diff: {err:#}"),
+    };
+    format!("```diff\n{}\n```", text.trim_end())
+}
+
+fn todos_answer(todos: &[crate::tools::todo::TodoItem]) -> String {
+    match todos.is_empty() {
+        true => "todo list is empty".to_string(),
+        false => crate::tools::todo::render(todos),
+    }
+}
+
+/// `/status` and `/cost` as this session stands: `(model, mode)` is what its agent runs, `view`
+/// what the turn is doing to it.
+fn snapshot_of(
+    config: &Config,
+    selection: &Selection,
+    (model, mode): (&str, Mode),
+    session: String,
+    view: &AgentView,
+) -> SessionSnapshot {
+    let provider = config.active();
+    let (prompt_tokens, completion_tokens) = view.usage.session_totals();
+    SessionSnapshot {
+        model: model.to_string(),
+        provider_name: provider.name.clone(),
+        provider_kind: provider.kind,
+        provider_base_url: provider.base_url.clone(),
+        mode,
+        effort: selection.effort,
+        max_steps: Some(config.max_steps),
+        session: Some(session),
+        prompt_tokens,
+        completion_tokens,
+        cache_tokens: Some(view.usage.session_cache_totals()),
+        reasoning_tokens: Some(view.usage.session_reasoning_tokens()),
+        context_tokens: Some(view.context_tokens),
+        background_tasks: Some(view.running_tasks()),
+        todos: crate::tools::todo::progress(&view.todos()),
+        plan: PlanState {
+            plan: view.plan,
+            omakase: view.omakase,
+        },
+        ultra: view.ultra.then(|| "on".to_string()),
+        usd_per_mtok_in: provider.usd_per_mtok_in,
+        usd_per_mtok_out: provider.usd_per_mtok_out,
+    }
+}
+
+/// The commands the table lets run while a turn holds the agent, against what the turn leaves in
+/// the open: shared handles, the selection, the files. What would change the agent is
+/// [`DuringTurn::AtEnd`] and never gets here.
+pub(super) struct BusySurface<'a> {
+    pub view: &'a AgentView,
+    pub config: Config,
+    pub selection: Selection,
+    pub session: Session,
+    pub cwd: PathBuf,
+    pub out: String,
+}
+
+impl BusySurface<'_> {
+    fn say(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !self.out.is_empty() {
+            self.out.push_str("\n\n");
         }
+        self.out.push_str(text.trim_end());
+    }
+
+    /// For a verb the table keeps off a running turn. A command not in the table never gets here.
+    fn later(&mut self) {
+        self.say("this runs when the turn ends");
+    }
+}
+
+#[async_trait]
+impl CommandSurface for BusySurface<'_> {
+    fn surface(&self) -> Surface {
+        Surface::Acp
+    }
+
+    fn project_root(&self) -> PathBuf {
+        self.cwd.clone()
+    }
+
+    fn notice(&mut self, text: String) {
+        self.say(text);
+    }
+
+    fn error(&mut self, message: String) {
+        self.say(message);
+    }
+
+    fn snapshot(&self) -> SessionSnapshot {
+        snapshot_of(
+            &self.config,
+            &self.selection,
+            (&self.selection.model, self.selection.mode),
+            self.session.id.clone(),
+            self.view,
+        )
+    }
+
+    fn plan(&self) -> PlanState {
+        PlanState {
+            plan: self.view.plan,
+            omakase: self.view.omakase,
+        }
+    }
+
+    fn background_tasks(&self) -> Result<Vec<Task>, String> {
+        Ok(self.view.tasks())
+    }
+
+    fn rewind_candidates(&self) -> Vec<RewindCandidate> {
+        Vec::new()
+    }
+
+    async fn set_model(&mut self, _tag: String) {
+        self.later();
+    }
+
+    async fn set_mode(&mut self, _mode: Mode) -> bool {
+        self.later();
+        false
+    }
+
+    async fn set_effort(&mut self, _effort: Option<ReasoningEffort>) -> bool {
+        self.later();
+        false
+    }
+
+    async fn set_plan(&mut self, _plan: PlanState) -> bool {
+        self.later();
+        false
+    }
+
+    async fn compact(&mut self) {
+        self.later();
+    }
+
+    async fn reload(&mut self) {
+        self.later();
+    }
+
+    async fn rewind(&mut self, _turn: u64) {
+        self.later();
+    }
+
+    /// Answers from the conversation as the turn found it.
+    async fn btw(&mut self, question: String) {
+        let Some(side) = &self.view.side else {
+            return self.later();
+        };
+        match side.ask(&question).await {
+            Ok(answer) => self.say(answer),
+            Err(err) => self.say(format!("/btw failed: {err:#}")),
+        }
+    }
+
+    async fn fork(&mut self, _task: String) {
+        self.later();
+    }
+
+    async fn start_goal(&mut self, _goal: String) -> bool {
+        false
+    }
+
+    async fn evolve(&mut self, _deep: bool, _description: String) {
+        self.later();
+    }
+
+    async fn publish(&mut self, _branch: Option<String>) {
+        self.later();
+    }
+
+    async fn toggle_fusion(&mut self) {
+        self.later();
+    }
+
+    async fn toggle_ultra(&mut self) {
+        self.later();
+    }
+
+    async fn server(&mut self, _action: ServerAction) {
+        self.later();
+    }
+
+    async fn toggle_panel(&mut self, panel: Panel) {
+        let said = match panel {
+            Panel::Diff => diff_answer(&self.cwd).await,
+            Panel::Todos => todos_answer(&self.view.todos()),
+            Panel::Dashboard => "'/dashboard' is part of the terminal UI".to_string(),
+        };
+        self.say(said);
+    }
+
+    async fn set_ui(&mut self, name: Option<String>) {
+        let said = switch_ui(
+            name,
+            &self.selection,
+            &self.session,
+            self.view.plan,
+            self.view.omakase,
+        );
+        self.say(said);
     }
 }
 

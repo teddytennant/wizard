@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use agent_core::commands::split;
 use agent_core::transcript::{Part, Role, Transcript};
 use agent_core::{
-    Backend, Config, Event, NoticeLevel, Request, SessionInfo, SlashCommand, StopReason, ToolCall,
-    ToolStatus,
+    Backend, Config, DuringTurn, Event, NoticeLevel, Request, SessionInfo, SlashCommand,
+    StopReason, ToolCall, ToolStatus,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -1211,10 +1211,11 @@ impl App {
             self.follow_end();
             return;
         }
-        // compacting and reloading mid-turn would show what has not started: they wait their turn
-        if self.is_wizard_command(&text)
-            && !(self.busy() && matches!(split(&text), Some(("compact" | "reload", _))))
-        {
+        // wizard's table says which commands run beside a turn; the others wait their turn, so
+        // compacting, say, does not show what has not started
+        let waits = self.busy()
+            && agent_core::commands::during_turn(&self.backend_cmds, &text) == DuringTurn::Wait;
+        if self.is_wizard_command(&text) && !waits {
             self.send_command(text);
             self.follow_end();
             return;
@@ -1262,10 +1263,15 @@ impl App {
     /// waits on moves to the background so that the next step comes at once.
     fn send_now(&mut self) {
         self.submit();
-        if !self.busy() || self.queue.is_empty() {
+        if !self.busy() {
             return;
         }
-        let text = std::mem::take(&mut self.queue)
+        let messages =
+            agent_core::commands::take_messages(&self.backend_cmds, &mut self.queue, |q| &q.text);
+        if messages.is_empty() {
+            return;
+        }
+        let text = messages
             .into_iter()
             .map(|q| q.text)
             .collect::<Vec<_>>()
@@ -2045,6 +2051,11 @@ impl App {
                 }
             }
             Action::SendNow => self.send_now(),
+            Action::SendQueued => {
+                if self.busy() {
+                    self.send_now();
+                }
+            }
             Action::Background => {
                 if self.busy() {
                     self.send(Request::Background);

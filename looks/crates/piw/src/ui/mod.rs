@@ -308,8 +308,9 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
         let key = app.keymap.display(crate::keys::Action::Dequeue);
         out.push(Line::from(span(
             format!(
-                " ↳ {key} to edit all queued messages, {} to send now",
-                app.keymap.display(crate::keys::Action::SendNow)
+                " ↳ {key} to edit all queued messages, {} or {} to send now",
+                app.keymap.display(crate::keys::Action::SendNow),
+                app.keymap.display(crate::keys::Action::SendQueued)
             ),
             dim,
         )));

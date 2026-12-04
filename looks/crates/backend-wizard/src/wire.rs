@@ -1,8 +1,8 @@
 //! Pure helpers that turn ACP JSON into `agent-core` values. No I/O, no state.
 
 use agent_core::{
-    Config, FileDiff, ModelOption, NoticeLevel, SessionInfo, SlashCommand, StopReason, Todo,
-    TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
+    Config, DuringTurn, FileDiff, ModelOption, NoticeLevel, SessionInfo, SlashCommand, StopReason,
+    Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
 };
 use serde_json::Value;
 
@@ -90,6 +90,11 @@ pub fn parse_commands(update: &Value) -> Vec<SlashCommand> {
                         .get("input")
                         .map(|i| str_of(i, "hint").to_string())
                         .unwrap_or_default(),
+                    during_turn: match c.pointer("/_meta/duringTurn").and_then(Value::as_str) {
+                        Some("now") => DuringTurn::Now,
+                        Some("at_end") => DuringTurn::AtEnd,
+                        _ => DuringTurn::Wait,
+                    },
                 })
                 .filter(|c| !c.name.is_empty())
                 .collect()

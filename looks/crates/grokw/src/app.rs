@@ -810,6 +810,16 @@ impl App {
         self.dirty = true;
     }
 
+    /// A message for the running turn: it reads it at the top of its next step, without stopping.
+    pub fn steer(&mut self, text: String) {
+        self.tr.push_user(&text);
+        self.view.on_send(self.tr.messages.len());
+        self.history
+            .push(agent_core::commands::for_history(&text).to_string());
+        self.send(Request::Steer(text));
+        self.dirty = true;
+    }
+
     /// Enter on a non-empty composer.
     pub fn submit(&mut self) {
         let text = self.ed.submit();

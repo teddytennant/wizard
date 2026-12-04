@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agent_core::{
-    Config, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
+    Config, DuringTurn, Event, HistoryItem, NoticeLevel, PermissionRequest, Request, RewindPreview,
     SessionInfo, SlashCommand, StopReason, Todo, TodoStatus, ToolCall, ToolKind, ToolStatus, Usage,
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -1721,9 +1721,8 @@ impl App {
         let text = text.trim_end().to_string();
         if text.trim().is_empty() {
             // an empty Enter while something is queued sends it now, cutting in
-            if self.turn.is_some() && !self.queue.is_empty() {
-                let next = self.queue.remove(0);
-                self.steer(next);
+            if self.turn.is_some() {
+                self.steer_queue();
             }
             return;
         }
@@ -1734,6 +1733,15 @@ impl App {
             return;
         }
         if is_command(&text) && self.local_command(&text) {
+            return;
+        }
+        // wizard's table says which commands run beside a turn; its answer comes as a notice
+        let beside = self.turn.is_some()
+            && is_command(&text)
+            && agent_core::commands::during_turn(&self.commands, &text) != DuringTurn::Wait;
+        if beside {
+            self.echo_user(&text);
+            self.send(Request::Prompt(text));
             return;
         }
         self.send_or_queue(text);
@@ -1757,10 +1765,7 @@ impl App {
         if self.turn.is_none() {
             return;
         }
-        if !self.queue.is_empty() {
-            let all = std::mem::take(&mut self.queue).join("\n\n");
-            self.steer(all);
-        }
+        self.steer_queue();
         self.background();
     }
 
@@ -1768,6 +1773,14 @@ impl App {
     pub fn background(&mut self) {
         self.send(Request::Background);
         self.flash("moving the running command to the background");
+    }
+
+    /// The queued messages reach the running turn at its next step; queued commands stay.
+    fn steer_queue(&mut self) {
+        let messages = agent_core::commands::take_messages(&self.commands, &mut self.queue, |q| q);
+        if !messages.is_empty() {
+            self.steer(messages.join("\n\n"));
+        }
     }
 
     pub fn steer(&mut self, text: String) {

@@ -4,7 +4,7 @@
 
 use agent_core::commands::{help_text, menu, resolve, Command, Shared};
 use agent_core::transcript::{Part, Role};
-use agent_core::{Request, SlashCommand};
+use agent_core::{DuringTurn, Request, SlashCommand};
 
 use crate::app::App;
 use crate::ui::composer::PopupItem;
@@ -356,7 +356,9 @@ fn say(app: &mut App, msg: &str) {
 /// Wizard's own command, sent without echoing it as a user message.
 fn forward(app: &mut App, text: String) {
     app.enter_session();
-    if app.busy() {
+    // wizard's table says which commands run beside a turn; the rest wait in the queue
+    let waits = agent_core::commands::during_turn(&app.commands, &text) == DuringTurn::Wait;
+    if app.busy() && waits {
         app.queue.push(text);
         return;
     }

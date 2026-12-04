@@ -178,6 +178,7 @@ fn the_menu_shows_the_first_five_rows_claude_code_does() {
                 name: c.name.clone(),
                 description: c.description.clone(),
                 input_hint: String::new(),
+                ..Default::default()
             })
             .collect();
         hn.type_str(&format!("/{query}"));

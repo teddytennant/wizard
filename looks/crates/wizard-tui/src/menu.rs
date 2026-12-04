@@ -422,11 +422,13 @@ mod tests {
                 name: "model".into(),
                 description: "switch".into(),
                 input_hint: "<m>".into(),
+                ..Default::default()
             },
             SlashCommand {
                 name: "compact".into(),
                 description: "summarize".into(),
                 input_hint: String::new(),
+                ..Default::default()
             },
         ];
         let mut l = List::slash(&cmds, &[("quit", "leave")]);
@@ -440,11 +442,13 @@ mod tests {
                 name: "model".into(),
                 description: String::new(),
                 input_hint: String::new(),
+                ..Default::default()
             },
             SlashCommand {
                 name: "mode".into(),
                 description: String::new(),
                 input_hint: String::new(),
+                ..Default::default()
             },
         ];
         let mut l = List::slash(&cmds, &[]);

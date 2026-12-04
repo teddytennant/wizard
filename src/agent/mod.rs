@@ -82,6 +82,50 @@ pub struct SideQuestionContext {
     pub reasoning_effort: Option<String>,
 }
 
+/// What the commands that only look need of an [`Agent`] while a turn holds it: shared handles,
+/// not the agent. Take one whenever the agent is in hand and keep it for the turn.
+#[derive(Clone)]
+pub struct AgentView {
+    pub usage: Arc<crate::llm::usage::UsageTracker>,
+    pub tasks: Arc<crate::tools::tasks::TaskRegistry>,
+    pub todos: Arc<std::sync::Mutex<crate::tools::todo::TodoList>>,
+    pub plan: bool,
+    pub omakase: bool,
+    pub ultra: bool,
+    /// The prompt size the provider last reported, or an estimate of the history when it has not.
+    pub context_tokens: u64,
+    /// The conversation a `/btw` answers from, as it was when the turn began. Copying the
+    /// history is not free, so only a view kept across a turn carries it ([`Self::with_side`]).
+    pub side: Option<SideQuestionContext>,
+}
+
+impl AgentView {
+    pub fn with_side(self, side: SideQuestionContext) -> Self {
+        Self {
+            side: Some(side),
+            ..self
+        }
+    }
+
+    pub fn tasks(&self) -> Vec<crate::tools::tasks::Task> {
+        self.tasks.list()
+    }
+
+    pub fn running_tasks(&self) -> usize {
+        self.tasks()
+            .iter()
+            .filter(|task| !task.status.is_finished())
+            .count()
+    }
+
+    pub fn todos(&self) -> Vec<crate::tools::todo::TodoItem> {
+        self.todos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Everything a `/fork` side quest needs, owned so it can spawn without
 /// borrowing the live [`Agent`]. Surfaces snapshot this before parking the
 /// agent in a turn task so a fork can still fire mid-turn, same pattern as
@@ -1762,6 +1806,20 @@ impl Agent {
     /// Active model tag (what the next completion will call).
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// The handles the looking commands use while a turn holds this agent.
+    pub fn view(&self) -> AgentView {
+        AgentView {
+            usage: Arc::clone(&self.usage),
+            tasks: Arc::clone(&self.ctx.tasks),
+            todos: Arc::clone(&self.ctx.todos),
+            plan: self.plan_mode(),
+            omakase: self.omakase(),
+            ultra: self.ultra(),
+            context_tokens: self.context_tokens(),
+            side: None,
+        }
     }
 
     /// Snapshot of everything a [`SideQuestionContext`] needs to answer a

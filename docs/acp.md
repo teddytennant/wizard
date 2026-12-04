@@ -200,8 +200,15 @@ dropped, so a client that got no `user_message_chunk` for it sends it again as
 a prompt.
 
 A `_wizard/background` notification, `{"sessionId": "…"}`, is the user's Ctrl+B: every
-foreground `execute` the turn is waiting on becomes a background task (see
-[tasks](tasks.md#ctrlb)) and the turn goes on. With no command running it is ignored.
+foreground `execute` and subagent the turn is waiting on becomes a background task (see
+[tasks](tasks.md#ctrlb)) and the turn goes on. With nothing running it is ignored.
+
+Each advertised command carries `_meta.duringTurn`: what a `/command` prompt sent while a turn runs
+does. `now` runs at once on what the turn leaves in the open (usage, status, `/btw`, `/diff`) and is
+answered with the turn still going; `at_end` is answered with a line saying it runs when the turn
+ends, and runs then, before that turn's `session/prompt` is answered; `wait` is refused with
+"a turn is running", for the client to queue. What a command said during a turn comes as an
+`agent_message_chunk` with `_meta.wizard.command` true, so it is not taken for the turn's text.
 
 A `session/prompt` no longer waits for background subagents: it is answered
 when the main agent's turn ends.

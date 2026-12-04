@@ -53,6 +53,43 @@ fn prompt_during_a_turn_waits_for_it() {
     assert_eq!((starts, ends), (2, 1));
 }
 
+/// A command wizard says runs beside a turn goes out at once and gets no turn of its own; what it
+/// says arrives as a notice and not as the running turn's text. A command it does not say that of
+/// waits like a message.
+#[test]
+fn a_command_that_runs_beside_a_turn_is_sent_at_once() {
+    let mut run = ready();
+    run.inbound(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"usage","description":"d","_meta":{"duringTurn":"now"}},
+            {"name":"compact","description":"d","_meta":{"duringTurn":"wait"}}]}}}),
+    );
+    run.request(Request::Prompt("work".into()));
+    drain(&mut run);
+    run.request(Request::Prompt("/usage".into()));
+    run.request(Request::Prompt("/compact".into()));
+    assert_eq!(prompt_texts(&run), ["work", "/usage"]);
+    let id = last_id(&run, "session/prompt");
+    run.line(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"5 tokens"},
+        "_meta":{"wizard":{"command":true}}}}}),
+    );
+    run.line(&json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+    let evs = drain(&mut run);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::Notice { text, .. } if text == "5 tokens")),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, Event::TextDelta(_) | Event::TurnEnd(_))),
+        "{evs:?}"
+    );
+}
+
 fn prompt_texts(run: &common::Run) -> Vec<String> {
     run.sent
         .iter()

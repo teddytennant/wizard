@@ -1039,6 +1039,17 @@ pub enum DuringTurn {
     Wait,
 }
 
+impl DuringTurn {
+    /// The word a client reads in `_meta.duringTurn` of an advertised command.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::AtEnd => "at_end",
+            Self::Wait => "wait",
+        }
+    }
+}
+
 /// [`DuringTurn`] of every command in [`COMMANDS`], and nothing else. One place for every surface.
 #[rustfmt::skip]
 const DURING_TURN: &[(&str, DuringTurn)] = &{

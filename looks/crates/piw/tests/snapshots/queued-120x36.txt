@@ -27,7 +27,7 @@
 
  Steering: steer this
  Follow-up: follow up
- ↳ Alt+Up to edit all queued messages, Ctrl+Enter to send now
+ ↳ Alt+Up to edit all queued messages, Ctrl+Enter or Ctrl+S to send now
 
 ── ⠋ Working ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 

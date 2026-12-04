@@ -7,7 +7,7 @@
 //! short list of a look's own visual extras (`/theme`). Anything else typed as `/name` goes to
 //! wizard as typed, which runs it or says it does not know it.
 
-use crate::SlashCommand;
+use crate::{DuringTurn, SlashCommand};
 
 /// Answered by the look, the same way in every look: name, argument hint, description. The
 /// descriptions are wizard's own.
@@ -103,6 +103,40 @@ pub fn resolve<'a>(name: &'a str, extras: &[SlashCommand]) -> Command<'a> {
     }
 }
 
+/// What typing `text` while a turn runs does, as the commands wizard advertised say. A message,
+/// a command wizard did not list (the user's own, a skill) and every command wizard keeps for
+/// the queue are [`DuringTurn::Wait`]. The look's own words (`/help`, `/exit`) are the look's.
+pub fn during_turn(advertised: &[SlashCommand], text: &str) -> DuringTurn {
+    let Some(word) = text
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+    else {
+        return DuringTurn::Wait;
+    };
+    advertised
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(word))
+        .map_or(DuringTurn::Wait, |c| c.during_turn)
+}
+
+/// Take the messages out of a look's `queue` for a steer, and leave the commands in it. Wizard
+/// runs a line that starts with one of its commands as a command, which it does at the turn's
+/// end or beside the turn and never as something for the model to read. `text` is how a queued
+/// item reads.
+pub fn take_messages<T>(
+    advertised: &[SlashCommand],
+    queue: &mut Vec<T>,
+    text: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let (commands, messages) = std::mem::take(queue).into_iter().partition(|item| {
+        let line = text(item);
+        split(line).is_some_and(|(name, _)| advertised.iter().any(|c| c.name == name))
+    });
+    *queue = commands;
+    messages
+}
+
 /// A look's extras from `(name, hint, description)` rows.
 pub fn extras(rows: &[(&str, &str, &str)]) -> Vec<SlashCommand> {
     rows.iter()
@@ -110,6 +144,7 @@ pub fn extras(rows: &[(&str, &str, &str)]) -> Vec<SlashCommand> {
             name: (*name).into(),
             description: (*description).into(),
             input_hint: (*hint).into(),
+            ..SlashCommand::default()
         })
         .collect()
 }
@@ -180,6 +215,7 @@ mod tests {
             name: name.into(),
             description: description.into(),
             input_hint: String::new(),
+            ..Default::default()
         }
     }
 
@@ -227,5 +263,33 @@ mod tests {
             text,
             "/model [tag]  pick or switch the model\n/clear        clear the conversation"
         );
+    }
+
+    #[test]
+    fn a_typed_line_waits_unless_wizard_said_it_runs_beside_a_turn() {
+        let mut usage = cmd("usage", "");
+        usage.during_turn = DuringTurn::Now;
+        let mut effort = cmd("effort", "");
+        effort.during_turn = DuringTurn::AtEnd;
+        let advertised = [usage, effort, cmd("compact", "")];
+        let of = |text: &str| during_turn(&advertised, text);
+        assert_eq!(of("/usage"), DuringTurn::Now);
+        assert_eq!(of("  /Effort high"), DuringTurn::AtEnd);
+        assert_eq!(of("/compact"), DuringTurn::Wait);
+        assert_eq!(of("/deploy now"), DuringTurn::Wait);
+        assert_eq!(of("usage"), DuringTurn::Wait);
+    }
+
+    #[test]
+    fn a_steer_takes_the_messages_and_leaves_the_commands() {
+        let advertised = [cmd("compact", "")];
+        let mut queue = vec![
+            "/compact".to_string(),
+            "also this".into(),
+            "/etc/hosts is wrong".into(),
+        ];
+        let taken = take_messages(&advertised, &mut queue, |q| q);
+        assert_eq!(taken, ["also this", "/etc/hosts is wrong"]);
+        assert_eq!(queue, ["/compact"]);
     }
 }

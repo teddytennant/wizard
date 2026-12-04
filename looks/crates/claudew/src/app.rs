@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::term::Terminal;
 use agent_core::{
-    place_diff, Backend, Config, DecideScope, Event, HistoryItem, NoticeLevel, PermissionRequest,
-    Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind, ToolStatus, Usage,
+    place_diff, Backend, Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel,
+    PermissionRequest, Request, SessionInfo, SlashCommand, StopReason, Todo, ToolCall, ToolKind,
+    ToolStatus, Usage,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -585,6 +586,7 @@ impl App {
                     name: name.clone(),
                     description,
                     input_hint: String::new(),
+                    ..Default::default()
                 });
             }
             if !self.custom.contains(&name) {
@@ -1218,7 +1220,10 @@ impl App {
                 self.rewind_answer = Some(text);
             }
             // the answer to /btw goes in its panel
-            Event::Notice { text, .. } if self.btw_turn => {
+            Event::Notice { text, .. }
+                if self.btw_turn
+                    || matches!(&self.dialog, Some(Dialog::Btw { answer: None, .. })) =>
+            {
                 if let Some(Dialog::Btw { answer, .. }) = &mut self.dialog {
                     *answer = Some(text);
                 }
@@ -1467,7 +1472,10 @@ impl App {
         // panels the look opens itself (help and the pickers) need no wizard mode
         let local = matches!(name.as_str(), "help" | "resume")
             || (matches!(name.as_str(), "model" | "mode" | "rewind" | "effort") && arg.is_empty());
-        if self.busy.is_some() || (self.modes_pending() && !local) {
+        // a message, or a command that changes the conversation, waits for the turn; the rest
+        // (wizard's table says which) run beside it
+        let waits = agent_core::commands::during_turn(&self.commands, &text) == DuringTurn::Wait;
+        if (self.busy.is_some() && waits) || (self.modes_pending() && !local) {
             let queued = crate::paste::prompt_with_images(&text, &self.pastes);
             self.pastes.clear();
             self.queued.push(queued);
@@ -1489,7 +1497,8 @@ impl App {
                     answer: None,
                     scroll: 0,
                 });
-                self.btw_turn = true;
+                // beside a running turn it is answered as a notice and owns no turn
+                self.btw_turn = self.busy.is_none();
                 self.send(Request::Prompt(text));
                 return;
             }
@@ -1644,6 +1653,11 @@ impl App {
             text: shown,
             bash: false,
         });
+        // beside a running turn: its answer arrives as a notice, and it owns no turn
+        if self.busy.is_some() {
+            self.send(Request::Prompt(sent));
+            return;
+        }
         self.turns += 1;
         // the user's own commands are prompts for the model once wizard expands them
         self.command_turn = !name.is_empty() && !self.custom.contains(&name);
@@ -1875,20 +1889,14 @@ impl App {
             KeyCode::Char('g') if ctrl => self.edit_request = true,
             KeyCode::Char('s') if ctrl && chord => {
                 self.chord = false;
-                if self.busy.is_some() && !self.queued.is_empty() {
-                    self.send(Request::Cancel);
-                }
+                self.send_now();
             }
             // the command the turn waits on keeps running as a background task; ctrl+x ctrl+b
             // is the same for tmux, which takes the first ctrl+b
             KeyCode::Char('b') if ctrl && self.busy.is_some() => self.send(Request::Background),
             KeyCode::Char('x') if ctrl => self.chord = true,
             // ctrl+enter, where the terminal reports it, sends the queue now too
-            KeyCode::Enter if ctrl && !self.queued.is_empty() => {
-                if self.busy.is_some() {
-                    self.send(Request::Cancel);
-                }
-            }
+            KeyCode::Enter if ctrl && self.busy.is_some() => self.send_now(),
             KeyCode::Char('s') if ctrl => self.toggle_stash(),
             KeyCode::Char('p') if alt => self.open_model(),
             KeyCode::BackTab => self.cycle_mode(),
@@ -2027,6 +2035,28 @@ impl App {
     fn insert_newline(&mut self) {
         self.editor.insert_newline();
         self.refresh_menu();
+    }
+
+    /// ctrl+enter: what is typed and what is queued reach the running turn at its next step, and
+    /// the command the turn waits on moves to the background so that step comes at once.
+    pub(crate) fn send_now(&mut self) {
+        if self.busy.is_none() {
+            return;
+        }
+        if !self.editor.text().trim().is_empty() {
+            self.enter();
+        }
+        let messages = agent_core::commands::take_messages(&self.commands, &mut self.queued, |q| q);
+        if messages.is_empty() {
+            return;
+        }
+        let all = messages.join("\n\n");
+        self.blocks.push(Block::User {
+            text: all.clone(),
+            bash: false,
+        });
+        self.send(Request::Steer(all));
+        self.send(Request::Background);
     }
 
     fn enter(&mut self) {

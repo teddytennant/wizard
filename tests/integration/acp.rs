@@ -1329,6 +1329,69 @@ fn acp_background_moves_the_running_command_to_a_task() {
     );
 }
 
+/// What typing a command while a turn runs does is the table's: `/status` answers at once with the
+/// turn still going, `/effort` is held until the turn ends, `/compact` is for the client to queue.
+#[test]
+fn acp_commands_typed_during_a_turn_follow_the_table() {
+    let mut acp = AcpSession::start("during-turn");
+    let advertised = acp.update("available_commands_update");
+    let during = |name: &str| {
+        advertised["availableCommands"]
+            .as_array()
+            .and_then(|all| all.iter().find(|c| c["name"] == name))
+            .map(|c| c["_meta"]["duringTurn"].clone())
+    };
+    assert_eq!(during("status"), Some(serde_json::json!("now")));
+    assert_eq!(during("effort"), Some(serde_json::json!("at_end")));
+    assert_eq!(during("compact"), Some(serde_json::json!("wait")));
+
+    let session = acp.session_id.clone();
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": session,
+        "prompt": [{"type": "text", "text": "echo before; sleep 120"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{frame}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+
+    let ask = |acp: &mut AcpSession, id: u64, text: &str| {
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": {
+            "sessionId": acp.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }});
+        writeln!(acp.stdin, "{frame}").expect("write command");
+    };
+    let reply = |acp: &AcpSession, id: u64| loop {
+        let value = acp.next_frame("a command beside the turn");
+        if value["id"] == id {
+            return value;
+        }
+    };
+    ask(&mut acp, 901, "/status");
+    let status = reply(&acp, 901);
+    assert_eq!(status["result"]["stopReason"], "end_turn", "{status}");
+    ask(&mut acp, 902, "/compact");
+    let compact = reply(&acp, 902);
+    assert!(compact["error"].is_object(), "{compact}");
+    ask(&mut acp, 903, "/effort high");
+    let held = reply(&acp, 903);
+    assert_eq!(held["result"]["stopReason"], "end_turn", "{held}");
+
+    // the turn ends, and then the held command runs
+    let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": session}});
+    writeln!(acp.stdin, "{press}").expect("write notification");
+    let mut said = String::new();
+    loop {
+        let value = acp.next_frame("the turn's end");
+        if value["id"] == 900 {
+            break;
+        }
+        said.push_str(&value["params"]["update"].to_string());
+    }
+    assert!(said.contains("reasoning effort: high"), "{said}");
+}
+
 /// A pi extension's `sendUserMessage` reaches a client that opted in as `_wizard/message`, and
 /// one that did not never hears of it.
 #[test]
