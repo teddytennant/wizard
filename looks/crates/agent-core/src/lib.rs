@@ -16,6 +16,7 @@ pub mod quiet;
 pub mod status;
 pub mod subagents;
 pub mod transcript;
+pub mod turn_keys;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -417,6 +418,9 @@ pub enum Request {
     /// running it is a `Prompt`. Backends without such a mechanism treat it as `Cancel`
     /// followed by `Prompt`.
     Steer(String),
+    /// Move the foreground commands the running turn waits on to background tasks (Ctrl+B), and
+    /// let the turn go on. Backends without background tasks ignore it.
+    Background,
     /// `!cmd`: run this command as the user's own, through the backend's permission rules,
     /// and keep it and its output in the conversation for the model's next turn. Shown like a
     /// tool call, and queued like a prompt while a turn runs.

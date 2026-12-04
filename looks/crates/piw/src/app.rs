@@ -1258,6 +1258,25 @@ impl App {
         self.send(Request::Prompt(sent));
     }
 
+    /// ctrl+enter: the draft and everything queued reach the running turn now, and a command it
+    /// waits on moves to the background so that the next step comes at once.
+    fn send_now(&mut self) {
+        self.submit();
+        if !self.busy() || self.queue.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.queue)
+            .into_iter()
+            .map(|q| q.text)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.transcript.push_user(&text);
+        self.sync_items();
+        self.follow_end();
+        self.send(Request::Steer(text));
+        self.send(Request::Background);
+    }
+
     fn flush_queue(&mut self) {
         if self.queue.is_empty() || self.busy() {
             return;
@@ -2023,6 +2042,13 @@ impl App {
                     self.submit_as(true);
                 } else {
                     self.submit();
+                }
+            }
+            Action::SendNow => self.send_now(),
+            Action::Background => {
+                if self.busy() {
+                    self.send(Request::Background);
+                    self.status("Moving the running command to the background".into());
                 }
             }
             Action::Dequeue => {

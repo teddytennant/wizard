@@ -1299,6 +1299,36 @@ fn acp_a_shell_prompt_runs_the_command_through_wizard() {
     assert!(sent.contains("bang-42"), "{sent}");
 }
 
+/// Ctrl+B in a look sends `_wizard/background`: the command the turn is waiting on becomes a
+/// background task and the prompt is answered while it still runs.
+#[test]
+fn acp_background_moves_the_running_command_to_a_task() {
+    let mut acp = AcpSession::start("background");
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 900, "method": "session/prompt", "params": {
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "echo before; sleep 120"}],
+        "_meta": {"wizard": {"shell": true}},
+    }});
+    writeln!(acp.stdin, "{frame}").expect("write prompt");
+    assert_eq!(acp.update("tool_call")["kind"], "execute");
+    let press = serde_json::json!({"jsonrpc": "2.0", "method": "_wizard/background",
+        "params": {"sessionId": acp.session_id}});
+    writeln!(acp.stdin, "{press}").expect("write notification");
+    let mut result = String::new();
+    loop {
+        let value = acp.next_frame("the backgrounded command");
+        if value["id"] == 900 {
+            assert_eq!(value["result"]["stopReason"], "end_turn", "{value}");
+            break;
+        }
+        result.push_str(&value["params"]["update"].to_string());
+    }
+    assert!(
+        result.contains("moved it to the background (ctrl+b)"),
+        "{result}"
+    );
+}
+
 /// A pi extension's `sendUserMessage` reaches a client that opted in as `_wizard/message`, and
 /// one that did not never hears of it.
 #[test]

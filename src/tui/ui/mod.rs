@@ -921,6 +921,30 @@ fn tool_card_lines(
     tick: u64,
     width: usize,
 ) -> Vec<Line<'static>> {
+    let mut lines = card_lines(tool, collapsed, tick, width);
+    lines.extend(background_hint(tool));
+    lines
+}
+
+/// Claude Code's hint under a foreground command that has run long enough to want it.
+pub(super) fn background_hint(tool: &ToolItem) -> Option<Line<'static>> {
+    let waiting = matches!(tool.name.as_str(), "execute" | "bash" | "shell")
+        && tool.output.is_none()
+        && tool.args.get("run_in_background").and_then(|v| v.as_bool()) != Some(true)
+        && tool
+            .timing
+            .elapsed()
+            .is_some_and(|took| took >= std::time::Duration::from_secs(2));
+    waiting.then(|| {
+        let key = crate::tui::mux::rewrite("ctrl+b");
+        Line::from(Span::styled(
+            format!("  ({key} to run in background)"),
+            dim(),
+        ))
+    })
+}
+
+fn card_lines(tool: &ToolItem, collapsed: bool, tick: u64, width: usize) -> Vec<Line<'static>> {
     const MAX_OUTPUT_LINES: usize = 200;
     // What a folded command or edit still shows: where its output starts, the
     // top of its diff. Any other folded card is its header alone.

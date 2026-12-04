@@ -25,7 +25,8 @@
 //! the user typed: the agent reads it at the top of its next step, without
 //! stopping what is running, and it comes back as a `user_message_chunk` at
 //! the point it was read. A turn that ends first runs it as one more turn
-//! inside the same `session/prompt`.
+//! inside the same `session/prompt`. [`BACKGROUND_METHOD`] (`{"sessionId"}`) moves the foreground
+//! commands the turn is waiting on to background tasks.
 //!
 //! ACP 2.0's request handlers run inside the connection's dispatch loop, so a
 //! long `session/prompt` is spawned off the loop (see [`ConnectionTo::spawn`])
@@ -336,14 +337,22 @@ pub async fn run(config: Config) -> Result<()> {
         .on_receive_notification(
             async move |message: UntypedMessage, _cx: ConnectionTo<Client>| {
                 // Anything else a client made up is ignored, as ACP asks.
+                let id = message.params.get("sessionId").and_then(Value::as_str);
                 if message.method == STEER_METHOD {
                     let text = message.params.get("text").and_then(Value::as_str);
-                    let id = message.params.get("sessionId").and_then(Value::as_str);
                     let sessions = steer_state.sessions.lock().await;
                     let steer = id.and_then(|id| sessions.get(id)?.steer.as_ref());
                     if let (Some(text), Some(inbox)) = (text, steer) {
                         inbox.push(FROM_USER, text);
                     }
+                } else if message.method == BACKGROUND_METHOD
+                    && let Some(entry) = steer_state
+                        .sessions
+                        .lock()
+                        .await
+                        .get(id.unwrap_or_default())
+                {
+                    entry.cancel.background();
                 }
                 Ok(())
             },
@@ -589,6 +598,9 @@ struct SessionEntry {
 
 /// The notification a client sends with what the user typed while a turn runs.
 const STEER_METHOD: &str = "_wizard/steer";
+/// The notification (`{"sessionId"}`) for the user's Ctrl+B: every foreground command the turn is
+/// waiting on becomes a background task, and the turn goes on.
+const BACKGROUND_METHOD: &str = "_wizard/background";
 /// What a pi extension's `sendUserMessage` is sent as: the client takes the text as a message
 /// the user typed, queued behind a running turn as in the terminal.
 const MESSAGE_METHOD: &str = "_wizard/message";

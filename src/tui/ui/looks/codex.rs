@@ -1136,6 +1136,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
             Span::styled("(no output)", dim()),
         ]));
     }
+    lines.extend(crate::tui::ui::background_hint(tool));
     lines
 }
 

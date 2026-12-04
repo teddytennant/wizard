@@ -276,7 +276,10 @@ fn session_key(app: &mut App, key: KeyEvent) {
         return;
     }
     if ctrl(&key, 'b') {
-        app.toast("Backgrounding a running command is not supported by wizard");
+        if app.busy() {
+            app.send(Request::Background);
+            app.toast("Moving the running command to the background");
+        }
         return;
     }
     // a dropdown or the history panel owns the page keys

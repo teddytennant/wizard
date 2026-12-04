@@ -371,6 +371,7 @@ pub struct App {
     pub pending: Option<Pending>,
     /// Prompts typed while a turn runs, sent in order when it ends.
     pub queue: Vec<String>,
+    pub turn_keys: agent_core::turn_keys::TurnKeys,
     pub editor: Editor,
     pub vim: crate::vim::VimState,
     /// Wizard's config, where `/vim` is kept. `None` keeps it nowhere.
@@ -574,6 +575,7 @@ impl App {
             usage: Usage::default(),
             pending: None,
             queue: Vec::new(),
+            turn_keys: Default::default(),
             editor: Editor::new(),
             vim: Default::default(),
             vim_config: None,
@@ -1744,6 +1746,28 @@ impl App {
         } else {
             self.start_prompt(text);
         }
+    }
+
+    /// ctrl+enter: the draft joins the queue and all of it reaches the running turn now, and a
+    /// command the turn waits on moves to the background so that the next step comes at once.
+    pub fn send_now(&mut self, text: String) {
+        if !text.trim().is_empty() {
+            self.submit(text);
+        }
+        if self.turn.is_none() {
+            return;
+        }
+        if !self.queue.is_empty() {
+            let all = std::mem::take(&mut self.queue).join("\n\n");
+            self.steer(all);
+        }
+        self.background();
+    }
+
+    /// ctrl+b: the command the turn waits on keeps running as a background task.
+    pub fn background(&mut self) {
+        self.send(Request::Background);
+        self.flash("moving the running command to the background");
     }
 
     pub fn steer(&mut self, text: String) {
