@@ -35,6 +35,13 @@ pub trait LlmProvider: Send + Sync {
         false
     }
 
+    /// Whether a conversation's tools are fixed when it starts, so a tool
+    /// added later costs the conversation its cache. Such a provider is
+    /// offered every tool from the first request instead of deferring some.
+    fn fixed_tools(&self) -> bool {
+        false
+    }
+
     /// Start a streaming chat completion, yielding
     /// [`ChatChunk`](crate::llm::ChatChunk)s until one with `done == true`.
     async fn chat_stream(

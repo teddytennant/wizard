@@ -8,14 +8,9 @@
 //! rest. No user message is sent, so it runs no turn and costs no tokens.
 //! Wizard never sees the sign-in.
 
-#[cfg(any(not(test), unix))]
-use std::process::Stdio;
-
 use serde_json::Value;
 #[cfg(any(not(test), unix))]
 use serde_json::json;
-#[cfg(any(not(test), unix))]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[cfg(any(not(test), unix))]
 use super::Cli;
@@ -70,53 +65,14 @@ fn unread(reason: String) -> Subscription {
 /// it asks about the subscription and bills nothing.
 #[cfg(any(not(test), unix))]
 async fn fetch(cli: &Cli) -> Result<Value, String> {
-    let mut command = tokio::process::Command::new(&cli.program);
-    command
-        .args(["-p", "--input-format", "stream-json"])
-        .args(["--output-format", "stream-json", "--verbose"])
-        .args(["--tools", "", "--strict-mcp-config"])
-        .args(["--setting-sources", "", "--disable-slash-commands"])
-        .arg("--no-session-persistence");
-    let mut child = super::child_env(&mut command, true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| format!("starting {}: {err}", cli.program.display()))?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("claude has no stdin or stdout".to_string());
-    };
     // `skip_behaviors` leaves out a scan of every local session, which takes
     // seconds and is not read here.
-    for (id, request) in [
-        ("init", json!({"subtype": "initialize"})),
-        (
-            "usage",
-            json!({"subtype": "get_usage", "skip_behaviors": true}),
-        ),
-    ] {
-        let line = json!({"type": "control_request", "request_id": id, "request": request});
-        stdin
-            .write_all(format!("{line}\n").as_bytes())
-            .await
-            .map_err(|_| "Claude Code closed its input".to_string())?;
+    let ask = json!({"subtype": "get_usage", "skip_behaviors": true});
+    let reply = super::control(cli, None, true, ask).await?;
+    if reply["subtype"] != "success" {
+        return Err("this Claude Code does not report usage; run `claude update`".to_string());
     }
-    let mut lines = BufReader::new(stdout).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(event) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let reply = &event["response"];
-        if event["type"] != "control_response" || reply["request_id"] != "usage" {
-            continue;
-        }
-        if reply["subtype"] != "success" {
-            return Err("this Claude Code does not report usage; run `claude update`".to_string());
-        }
-        return Ok(reply["response"].clone());
-    }
-    Err("Claude Code exited without reporting usage".to_string())
+    Ok(reply["response"].clone())
 }
 
 /// The block from what Claude Code said. `plan` is the subscription type the
@@ -332,7 +288,7 @@ mod tests {
         let fake = FakeClaude::signed_in();
         let reply = json!({"type": "control_response", "response": {
             "subtype": "success",
-            "request_id": "usage",
+            "request_id": "ask",
             "response": {"subscription_type": "max", "rate_limits": body()},
         }});
         fake.write(
@@ -360,7 +316,7 @@ mod tests {
         let fake = FakeClaude::signed_in();
         fake.write(
             "usage",
-            r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage"}}"#,
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"ask"}}"#,
         );
         let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
         let err = fetch(&cli).await.expect_err("no usage");

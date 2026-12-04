@@ -19,6 +19,8 @@
 
 #[cfg(all(feature = "provider-ollama", feature = "acp"))]
 mod acp;
+#[cfg(all(target_os = "linux", feature = "provider-claude-code"))]
+mod claude_children;
 mod claude_settings;
 mod claude_subcommands;
 mod cli;

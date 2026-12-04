@@ -619,6 +619,9 @@ pub(super) trait Host: Send {
     /// failure breaker counts a tool once per response.
     fn begin_step(&mut self) {}
 
+    /// The window this step was measured against.
+    fn note_window(&self, _window: Option<u32>) {}
+
     /// The model finished and the run is about to end. A `Stop` hook may ask
     /// for more: `Some(feedback)` becomes the next instruction.
     async fn stop_feedback(
@@ -1373,13 +1376,15 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 
 /// How full the next call's prompt is, from the numbers this run has.
 async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
+    let window = context::effective_window(
+        host.client().context_window(&policy.model).await,
+        policy.max_context_tokens,
+    );
+    host.note_window(window);
     context::measure(
         host.history(),
         host.last_prompt(),
-        context::effective_window(
-            host.client().context_window(&policy.model).await,
-            policy.max_context_tokens,
-        ),
+        window,
         policy.byte_threshold,
     )
 }
@@ -1599,15 +1604,26 @@ async fn recover_overflow(
     )))
 }
 
-/// The request one step sends.
+/// The request one step sends, with where the run works opening its first
+/// user message ([`super::prompts::working_directory_note`]).
 pub(super) fn request(
     history: &[ChatMessage],
     tools: Vec<ToolSpec>,
     policy: &Policy,
+    cwd: &std::path::Path,
 ) -> ChatRequest {
+    let mut messages = history.to_vec();
+    if let Some(first) = messages
+        .iter_mut()
+        .find(|message| message.role != Role::System)
+        && first.role == Role::User
+    {
+        let note = super::prompts::working_directory_note(cwd);
+        first.content.insert(0, ContentBlock::text(note));
+    }
     ChatRequest {
         model: policy.model.clone(),
-        messages: history.to_vec(),
+        messages,
         tools: if policy.native_tools {
             tools
         } else {
@@ -1637,7 +1653,7 @@ pub(super) async fn completion(
     policy: &Policy,
     sink: &Sink,
 ) -> Result<retry::Climbed<Streamed>> {
-    let request = request(host.history(), host.tool_specs(), policy);
+    let request = request(host.history(), host.tool_specs(), policy, &host.ctx().cwd);
     let ladder = retry::Ladder {
         breaker: &policy.breaker,
         budget: policy.retry_budget,
@@ -2063,6 +2079,13 @@ pub(super) struct TurnHost<'a> {
 impl Host for TurnHost<'_> {
     fn client(&self) -> &Arc<dyn LlmProvider> {
         &self.agent.client
+    }
+
+    fn note_window(&self, window: Option<u32>) {
+        let window = window.unwrap_or(0);
+        self.agent
+            .context_window
+            .store(window, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn ctx(&self) -> &ToolContext {
@@ -3309,6 +3332,112 @@ mod tests {
                 .all(|message| !message.text().starts_with(CONTEXT_PRESSURE_HEADING)),
             "the note is ephemeral"
         );
+    }
+
+    /// Each request of a run repeats the one before it byte for byte, on every
+    /// wire, up to where that request's per-step notes began. A provider
+    /// caches by prefix, so anything that moved there would be billed again
+    /// in full on every step.
+    #[cfg(feature = "provider-anthropic")]
+    #[tokio::test]
+    async fn every_step_repeats_the_last_request_up_to_its_notes() {
+        const STEPS: u64 = 8;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Reported prompts in the elevated band and growing, so a pressure
+        // note with a new number rides every step, beside the clock.
+        let mut responses: Vec<Vec<ChatChunk>> = (0..STEPS)
+            .map(|step| {
+                let mut call = ChatMessage::assistant(format!("step {step}"));
+                call.push_tool_call(ToolCall::new("execute", json!({ "command": "ls" })));
+                if step % 3 == 0 {
+                    call.push_tool_call(ToolCall::new("execute", json!({ "command": "pwd" })));
+                }
+                vec![ChatChunk {
+                    prompt_eval_count: Some(110_000 + step * 2_000),
+                    done_reason: Some("tool_calls".to_string()),
+                    ..final_chunk(call)
+                }]
+            })
+            .collect();
+        responses.push(vec![final_chunk(ChatMessage::assistant("done"))]);
+        let provider = Arc::new(ScriptedProvider::with_window(responses, 200_000));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(BlobTool(64)));
+        let mut agent = test_agent(dir.path(), Arc::clone(&provider), registry);
+        agent.set_time_budget(Some(TimeBudget::new(
+            Instant::now(),
+            Duration::from_secs(3600),
+            budget::DEFAULT_WRAP_UP_AT,
+            budget::DEFAULT_FINISH_AT,
+        )));
+        let (tx, _rx) = mpsc::channel(256);
+        agent.run_turn("go", tx).await.expect("turn ok");
+
+        let requests = provider.requests();
+        assert_eq!(requests.len() as u64, STEPS + 1);
+        let anthropic = crate::llm::providers::anthropic::AnthropicProvider::new(
+            "http://127.0.0.1:9",
+            "claude-sonnet-5-5",
+            "",
+        );
+        let openai = crate::llm::wire::OpenAiProvider::new("http://127.0.0.1:9/v1", "grok-4.7", "")
+            .with_prompt_cache_key(crate::llm::wire::prompt_cache_key);
+        // A breakpoint marker moves to the newest message by design and is
+        // not part of what the provider matches.
+        let bodies = |request: &ChatRequest| {
+            let mut bodies = [
+                ("anthropic", anthropic.build_request_body(request)),
+                ("openai", openai.build_request_body(request)),
+            ];
+            bodies
+                .iter_mut()
+                .for_each(|(_, body)| strip_cache_control(body));
+            bodies
+        };
+        let notes = |request: &ChatRequest| {
+            let is_note = |message: &&ChatMessage| {
+                let text = message.text();
+                message.role == Role::User
+                    && (text.starts_with(CONTEXT_PRESSURE_HEADING)
+                        || text.starts_with(budget::TIME_BUDGET_HEADING))
+            };
+            request.messages.iter().rev().take_while(is_note).count()
+        };
+        assert_eq!(notes(&requests[STEPS as usize]), 2, "pressure and clock");
+        for (step, pair) in requests.windows(2).enumerate() {
+            let notes = notes(&pair[0]);
+            assert!(notes > 0, "step {step} carries the clock");
+            for ((wire, mut before), (_, mut after)) in
+                bodies(&pair[0]).into_iter().zip(bodies(&pair[1]))
+            {
+                let before_messages = before["messages"].take();
+                let after_messages = after["messages"].take();
+                assert_eq!(
+                    before, after,
+                    "{wire}: step {step} changed the request head"
+                );
+                let kept = before_messages.as_array().expect("messages").len() - notes;
+                for index in 0..kept {
+                    assert_eq!(
+                        before_messages[index].to_string(),
+                        after_messages[index].to_string(),
+                        "{wire}: step {step} moved message {index} of the cached prefix"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "provider-anthropic")]
+    fn strip_cache_control(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("cache_control");
+                map.values_mut().for_each(strip_cache_control);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip_cache_control),
+            _ => {}
+        }
     }
 
     /// A run with no deadline is the run it always was: no time note anywhere

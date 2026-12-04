@@ -1875,6 +1875,8 @@ fn the_status_line_names_the_model_mode_meter_and_branch() {
     std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/feature-x\n").unwrap();
     let mut app = App::new(crate::config::Config::default());
     app.project_root = dir.path().to_path_buf();
+    // The window the agent measured against.
+    app.context_window = Some(std::sync::Arc::new(200_000.into()));
     let rows = render(&app);
     let status = rows.last().unwrap();
     assert!(status.contains("feature-x"), "{status}");
@@ -1903,7 +1905,7 @@ fn the_status_line_names_the_model_mode_meter_and_branch() {
     app.status.context_tokens = 42_000;
     app.status.prompt_tokens = 42_000;
     app.status.completion_tokens = 800;
-    app.config.max_context_tokens = 128_000;
+    app.context_window = Some(std::sync::Arc::new(128_000.into()));
     app.config.providers.push(crate::config::ProviderConfig {
         name: "openai".to_string(),
         kind: crate::config::ProviderKind::OPENAI,

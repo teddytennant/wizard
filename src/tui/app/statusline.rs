@@ -55,7 +55,7 @@ impl App {
             output_tokens: self.status.completion_tokens,
             cached_tokens: 0,
             context_tokens: self.status.context_tokens,
-            window: self.config.max_context_tokens as u64,
+            window: self.context_window(),
             cost_usd: 0.0,
             duration_ms: 0,
             vim_mode: self.vim.label(),

@@ -223,6 +223,7 @@ pub async fn run_tui(
     // The rail kills background subagents through this, so it must be reachable
     // while a turn holds the agent, hence a cloned Arc, not the agent itself.
     app.subagents = agent_slot.as_ref().map(|agent| agent.subagent_registry());
+    app.context_window = agent_slot.as_ref().map(|agent| agent.context_window());
     if resumed && let Some(agent) = agent_slot.as_ref() {
         app.load_transcript(&agent.session().entries().unwrap_or_default());
     }
@@ -964,6 +965,7 @@ impl Session {
             // A rebuild brings a fresh tool context, so the old registry
             // handle is dead, re-point the rail at the live one.
             self.app.subagents = Some(agent.subagent_registry());
+            self.app.context_window = Some(agent.context_window());
             // After /compact the history shrank: refresh the context
             // meter to the post-compact estimate (last_prompt was cleared
             // so context_tokens() falls back to a char/4 estimate of the
@@ -1627,6 +1629,7 @@ fn maybe_review_completion(app: &mut App, agent: &Agent, events: &EventLoop) {
             agent.effects().saturating_sub(app.review_effects_mark),
             app.review_rounds,
             None,
+            agent.ends_checked(),
         )
         .is_err()
     {

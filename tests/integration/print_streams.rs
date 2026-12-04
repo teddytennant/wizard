@@ -278,7 +278,6 @@ fn text_said_before_a_tool_call_is_progress_not_the_answer() {
         format!(
             "{}hmm, a shell\nLet me look around.\n→ execute {{\"command\":\"echo hi\"}}\n← execute [ok]\n\
              [turn done: Completed]\n\
-             ~ review: no verdict, so the claim of done was not checked\n\
              [run finished: Completed — 200 prompt + 20 completion tokens]\n",
             banner(&mock, "say bash")
         ),
@@ -629,7 +628,8 @@ fn timing_shows_where_the_time_went_and_never_what_was_said() {
         Reply::ToolCall {
             thinking: "thought-mark-2e9a",
             text: "said-mark-a40e",
-            command: "echo arg-mark-88d2",
+            // A write, so the run did not end on a check and is reviewed.
+            command: "echo arg-mark-88d2 > out.txt",
         },
         Reply::Text("finished"),
     ]);

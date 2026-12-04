@@ -872,6 +872,9 @@ pub enum ReviewSkip {
     /// The answer already says what it did not verify (see
     /// [`admits_unverified`]), so it is not a claim of done to catch out.
     Unverified,
+    /// A short run whose last effect was a check that passed (see
+    /// [`ends_checked`]): the evidence a review would read is in the record.
+    Checked,
 }
 
 impl ReviewSkip {
@@ -883,6 +886,7 @@ impl ReviewSkip {
             Self::RoundsSpent => "the completion review has already had its round",
             Self::NoTimeLeft => "the run's time limit is too close",
             Self::Unverified => "the answer says what it did not verify",
+            Self::Checked => "the run ended on a check that passed",
         }
     }
 }
@@ -891,12 +895,16 @@ impl ReviewSkip {
 ///
 /// Pure, and the whole decision: every caller asks this one function so the
 /// skip rules cannot drift between surfaces.
+///
+/// `checked` is [`ends_checked`] for the run: a run shorter than
+/// [`REVIEW_LONG_EFFECTS`] that ended on a passing check is not reviewed.
 pub fn plan_review(
     enabled: bool,
     report: &str,
     effects: u64,
     rounds_used: u32,
     secs_left: Option<u64>,
+    checked: bool,
 ) -> Result<(), ReviewSkip> {
     if !enabled {
         return Err(ReviewSkip::Disabled);
@@ -910,10 +918,68 @@ pub fn plan_review(
     if admits_unverified(report) {
         return Err(ReviewSkip::Unverified);
     }
+    if checked && effects < REVIEW_LONG_EFFECTS {
+        return Err(ReviewSkip::Checked);
+    }
     if secs_left.is_some_and(|left| left < REVIEW_MIN_SECS) {
         return Err(ReviewSkip::NoTimeLeft);
     }
     Ok(())
+}
+
+/// Effects at which a run is reviewed whatever it ended on: past this a
+/// passing last command vouches for too little of what the run did.
+pub const REVIEW_LONG_EFFECTS: u64 = 40;
+
+/// Whether the run's last effect was a check that passed: a command run in
+/// the foreground that succeeded and sent no output into a file.
+///
+/// The claim of done then sits right after its own evidence, which is what a
+/// reviewer would read and run again. A write after the check, a check that
+/// failed, a command still running in the background, or a run that never
+/// checked at all leaves something to catch, so those are still reviewed. A
+/// command that writes without a redirect (`sed -i`, a script) passes for a
+/// check here; a short run is the only kind this lets through.
+pub fn ends_checked(history: &[ChatMessage], access: impl Fn(&str) -> Option<ToolAccess>) -> bool {
+    let results: HashMap<&str, &ToolResultBlock> = history
+        .iter()
+        .flat_map(ChatMessage::tool_results)
+        .map(|result| (result.tool_use_id.as_str(), result))
+        .collect();
+    let last = history
+        .iter()
+        .flat_map(ChatMessage::tool_calls)
+        .filter(|call| {
+            matches!(
+                access(&call.function.name),
+                Some(ToolAccess::Edit | ToolAccess::Execute)
+            )
+        })
+        .last();
+    let Some(call) = last else {
+        return false;
+    };
+    let args = &call.function.arguments;
+    let passed = results
+        .get(call.id.as_str())
+        .is_some_and(|result| result.is_error != Some(true));
+    let command = args.get("command").and_then(Value::as_str);
+    let background = args.get("run_in_background").and_then(Value::as_bool) == Some(true);
+    access(&call.function.name) == Some(ToolAccess::Execute)
+        && passed
+        && !background
+        && command.is_some_and(|command| !writes_a_file(command))
+}
+
+/// Whether `command` sends output into a file: a `>` or `>>` aimed at
+/// anything but another descriptor or `/dev/null`, or a `tee`.
+fn writes_a_file(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.contains(&"tee")
+        || command.match_indices('>').any(|(at, _)| {
+            let target = command[at..].trim_start_matches('>').trim_start();
+            !(target.starts_with('&') || target.starts_with("/dev/null"))
+        })
 }
 
 /// How an answer says it did not check its own work, lowercased.
@@ -992,7 +1058,7 @@ mod tests {
         ] {
             assert!(admits_unverified(unverified), "{unverified}");
             assert_eq!(
-                plan_review(true, unverified, 3, 0, None),
+                plan_review(true, unverified, 3, 0, None, false),
                 Err(ReviewSkip::Unverified)
             );
         }
@@ -1003,7 +1069,7 @@ mod tests {
             "Done; I never ran into the race again in 50 runs.",
         ] {
             assert!(!admits_unverified(verified), "{verified}");
-            assert_eq!(plan_review(true, verified, 3, 0, None), Ok(()));
+            assert_eq!(plan_review(true, verified, 3, 0, None, false), Ok(()));
         }
     }
 
@@ -1499,17 +1565,79 @@ mod tests {
     #[test]
     fn a_turn_that_wrote_nothing_and_ran_nothing_is_not_reviewed() {
         assert_eq!(
-            plan_review(true, "", 0, 0, None),
+            plan_review(true, "", 0, 0, None, false),
             Err(ReviewSkip::NothingHappened)
         );
-        assert_eq!(plan_review(true, "", 1, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 1, 0, None, false), Ok(()));
+    }
+
+    /// A run that ended on a check that passed has its evidence in the record;
+    /// any other last effect leaves something for the reviewer to catch.
+    #[test]
+    fn a_run_ends_checked_only_on_a_passing_foreground_command_that_wrote_nothing() {
+        use crate::llm::ToolCall;
+        use serde_json::json;
+        let ends_on = |calls: &[(ToolCall, bool)]| {
+            let mut history = vec![ChatMessage::user("make ./check.sh pass")];
+            for (call, failed) in calls {
+                history.push(ChatMessage::assistant_turn("", vec![], vec![call.clone()]));
+                history.push(answered(call, "out", *failed));
+            }
+            ends_checked(&history, access)
+        };
+        let run = |command: &str| ToolCall::new("execute", json!({"command": command}));
+        let write = ToolCall::new("write_file", json!({"path": "a", "content": "b"}));
+        let read = ToolCall::new("read_file", json!({"path": "a"}));
+
+        assert!(ends_on(&[
+            (write.clone(), false),
+            (run("./check.sh"), false)
+        ]));
+        assert!(ends_on(&[
+            (run("cargo test 2>&1 | tail -5"), false),
+            (read, false)
+        ]));
+        assert!(ends_on(&[(run("make check >/dev/null"), false)]));
+
+        assert!(!ends_on(&[]), "never checked");
+        assert!(!ends_on(&[(run("./check.sh"), true)]), "the check failed");
+        assert!(
+            !ends_on(&[(run("./check.sh"), false), (write, false)]),
+            "written after"
+        );
+        assert!(
+            !ends_on(&[
+                (run("./check.sh"), false),
+                (run("printf x > config.json"), false)
+            ]),
+            "a redirect after the check is a write"
+        );
+        assert!(!ends_on(&[(run("echo done >> log.txt"), false)]));
+        assert!(!ends_on(&[(run("make | tee build.log"), false)]));
+        let background = ToolCall::new(
+            "execute",
+            json!({"command": "./check.sh", "run_in_background": true}),
+        );
+        assert!(!ends_on(&[(background, false)]), "still running");
+    }
+
+    #[test]
+    fn a_short_run_that_ended_checked_is_not_reviewed_and_a_long_one_is() {
+        assert_eq!(
+            plan_review(true, "", 5, 0, None, true),
+            Err(ReviewSkip::Checked)
+        );
+        assert_eq!(
+            plan_review(true, "", REVIEW_LONG_EFFECTS, 0, None, true),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_claim_is_reviewed_once() {
-        assert_eq!(plan_review(true, "", 5, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 5, 0, None, false), Ok(()));
         assert_eq!(
-            plan_review(true, "", 5, REVIEW_MAX_ROUNDS, None),
+            plan_review(true, "", 5, REVIEW_MAX_ROUNDS, None, false),
             Err(ReviewSkip::RoundsSpent)
         );
     }
@@ -1517,12 +1645,15 @@ mod tests {
     #[test]
     fn the_review_does_not_start_on_the_last_seconds_of_a_run() {
         assert_eq!(
-            plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS - 1)),
+            plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS - 1), false),
             Err(ReviewSkip::NoTimeLeft)
         );
-        assert_eq!(plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS)), Ok(()));
+        assert_eq!(
+            plan_review(true, "", 5, 0, Some(REVIEW_MIN_SECS), false),
+            Ok(())
+        );
         // A run with no `--max-hours` has no last seconds.
-        assert_eq!(plan_review(true, "", 5, 0, None), Ok(()));
+        assert_eq!(plan_review(true, "", 5, 0, None, false), Ok(()));
     }
 
     #[test]
@@ -1537,7 +1668,7 @@ mod tests {
     #[test]
     fn off_is_off_whatever_else_is_true() {
         assert_eq!(
-            plan_review(false, "", 99, 0, None),
+            plan_review(false, "", 99, 0, None, false),
             Err(ReviewSkip::Disabled)
         );
     }

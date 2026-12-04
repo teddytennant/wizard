@@ -1696,6 +1696,7 @@ fn wizards_own_state_survives_wearing_someone_elses_chrome() {
     app.status.busy = true;
     app.status.background_subagents = 1;
     app.status.context_tokens = 8_500;
+    app.context_window = Some(std::sync::Arc::new(150_000.into()));
     app.plan_mode = true;
     app.handle_agent_event(AgentEvent::SubagentRunStarted {
         run: 1,
@@ -1792,6 +1793,15 @@ fn the_status_bar_chips_plan_and_mcp_in_grok_builds_order() {
     app.mcp_connecting = true;
     app.status.background_tasks = 2;
     app.status.context_tokens = 8_500;
+    let unmeasured: String = status_chip_spans(&app)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        unmeasured.contains("8.5K") && !unmeasured.contains("8.5K /"),
+        "no window until the agent has measured one: {unmeasured}"
+    );
+    app.context_window = Some(std::sync::Arc::new(150_000.into()));
     let spans = status_chip_spans(&app);
     let rendered: String = spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(rendered.contains(&format!("{DIAMOND} 2")), "{rendered}");

@@ -829,6 +829,10 @@ fn subagent_note(task: &crate::tools::subagent_tasks::SubagentTaskResult) -> Str
 /// the tool dispatcher, and session persistence.
 pub struct Agent {
     client: Arc<dyn LlmProvider>,
+    /// The window the last step measured against, `0` until one has: the
+    /// provider's, capped by `max_context_tokens`. Shared out so a surface
+    /// can show it while a turn holds the agent.
+    context_window: Arc<std::sync::atomic::AtomicU32>,
     /// Circuit breaker over the model endpoint (see [`breaker`]): bounds the
     /// streaming retry loop when a provider is down instead of retrying it
     /// forever, and recovers on its own. Reset on a provider switch.
@@ -1114,6 +1118,9 @@ impl Agent {
         )));
         crate::tools::compat::install(&mut registry, Arc::clone(&plan_mode));
         apply_tool_deferral(&mut registry, None);
+        if let Some(deferral) = registry.deferral() {
+            deferral.suspend(client.fixed_tools());
+        }
 
         // The agent's token counters, shared into the tool context so a
         // subagent's model calls bill the parent (see `ToolContext::usage`).
@@ -1154,6 +1161,7 @@ impl Agent {
 
         let mut agent = Self {
             client,
+            context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
             model,
             dispatcher: Dispatcher::new(
@@ -1471,6 +1479,7 @@ impl Agent {
     pub fn clear(&mut self) -> Result<()> {
         self.ctx.tasks.kill_all();
         self.ctx.subagents.kill_all();
+        crate::llm::providers::close_idle_children();
         self.ctx.tasks = Arc::new(crate::tools::tasks::TaskRegistry::new());
         self.ctx.subagents = Arc::new(crate::tools::subagent_tasks::SubagentTaskRegistry::new());
         self.ctx.todos = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1608,6 +1617,9 @@ impl Agent {
             &mut registry,
             self.dispatcher.registry().deferral().cloned(),
         );
+        if let Some(deferral) = registry.deferral() {
+            deferral.suspend(self.client.fixed_tools());
+        }
         // Stash `run_code` if this registry has one, and keep the old stash if
         // it does not: a registry built without code mode legitimately omits it,
         // and forgetting it there would mean `/model` back to a native-tool
@@ -1777,6 +1789,15 @@ impl Agent {
         self.dispatcher.effects()
     }
 
+    /// Whether the run's last effect was a check that passed (see
+    /// [`critic::ends_checked`]).
+    pub fn ends_checked(&self) -> bool {
+        let registry = self.dispatcher.registry();
+        critic::ends_checked(self.history(), |name| {
+            registry.get(name).map(|tool| tool.access())
+        })
+    }
+
     /// Snapshot for running the critic or the completion review without
     /// borrowing the agent. Pass `events` to stream the run's panes to a
     /// surface, or `None` for a silent run whose only output is the returned
@@ -1808,6 +1829,11 @@ impl Agent {
     /// The caller must also rebuild the tool registry against the new client
     /// ([`build_tool_registry`]), or subagents keep spawning on the old one.
     pub fn set_client(&mut self, client: Arc<dyn LlmProvider>, native_tools: bool) {
+        // In chat mode the registry with the deferral is the stashed one.
+        let stashed = self.chat_stash.as_ref().and_then(ToolRegistry::deferral);
+        if let Some(deferral) = self.dispatcher.registry().deferral().or(stashed) {
+            deferral.suspend(client.fixed_tools());
+        }
         self.client = client;
         self.native_tools = native_tools;
         // A new endpoint starts with a clean breaker, don't inherit the old
@@ -1824,6 +1850,11 @@ impl Agent {
     /// flight, which is exactly when you want to kill a runaway subagent.
     pub fn subagent_registry(&self) -> Arc<crate::tools::subagent_tasks::SubagentTaskRegistry> {
         Arc::clone(&self.ctx.subagents)
+    }
+
+    /// The window the context meter reads; see the field.
+    pub fn context_window(&self) -> Arc<std::sync::atomic::AtomicU32> {
+        Arc::clone(&self.context_window)
     }
 
     /// Redirect (or disable) the per-turn usage JSONL log. Defaults to

@@ -489,6 +489,7 @@ fn install_shutdown_signals(agent: &Agent) {
                     _ = hup.recv() => libc::SIGHUP,
                 };
                 if SHUTDOWN.swap(true, Ordering::SeqCst) {
+                    crate::llm::providers::close_idle_children();
                     std::process::exit(128 + signo);
                 }
                 SIGNAL.store(signo, Ordering::SeqCst);
@@ -1125,6 +1126,7 @@ impl Run {
                 self.agent.effects().saturating_sub(failed_at),
                 0,
                 secs_left(self.deadline),
+                false,
             )
             .is_ok()
             {
@@ -1152,6 +1154,7 @@ impl Run {
                 self.agent.effects().saturating_sub(self.effects_mark),
                 self.review_rounds,
                 secs_left(self.deadline),
+                self.agent.ends_checked(),
             ) {
                 Err(skip)
                     if skip != critic::ReviewSkip::Unverified

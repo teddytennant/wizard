@@ -185,7 +185,7 @@ impl AnthropicProvider {
     }
 
     /// Translate a native [`ChatRequest`] into a Messages API request body.
-    fn build_request_body(&self, request: &ChatRequest) -> Value {
+    pub(crate) fn build_request_body(&self, request: &ChatRequest) -> Value {
         let (system, mut messages) = build_messages(&request.messages);
         let max_tokens = crate::llm::anthropic_max_output_tokens(&request.model);
         let reasoning = reasoning_config(&request.model, request.options.as_ref(), max_tokens);

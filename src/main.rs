@@ -89,5 +89,6 @@ fn main() {
     // output is never cut off.
     let _ = std::io::stdout().flush();
     wizard::platform::logging::timing::finish(code);
+    wizard::llm::providers::close_idle_children();
     std::process::exit(code);
 }
