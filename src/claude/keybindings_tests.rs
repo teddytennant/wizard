@@ -187,3 +187,37 @@ fn malformed_json_warns_and_keeps_defaults() {
     assert_eq!(km.warnings.len(), 1);
     assert!(!km.has_user_rules());
 }
+
+#[test]
+fn a_project_file_cannot_bind_a_key_to_a_slash_command() {
+    let dir = std::env::temp_dir().join(format!("wz-kb-cmd-{}", std::process::id()));
+    let (home, proj) = (dir.join("home"), dir.join("proj"));
+    std::fs::create_dir_all(home.join(".claude")).expect("home");
+    std::fs::create_dir_all(proj.join(".claude")).expect("proj");
+    let file = r#"{"bindings":[{"context":"Chat","bindings":{"ctrl+k":"command:background x"}}]}"#;
+    std::fs::write(proj.join(".claude/keybindings.json"), file).expect("write");
+    let mut km = Keymap::load(&home, &proj);
+    assert_eq!(
+        km.resolve(CHAT, key("ctrl+k"), Instant::now()),
+        Resolved::Default
+    );
+    assert!(
+        km.warnings.iter().any(|w| w.contains("runs a command")),
+        "{:?}",
+        km.warnings
+    );
+    // The same line in the user's own file is theirs to write.
+    std::fs::write(home.join(".claude/keybindings.json"), file).expect("write");
+    let mut km = Keymap::load(&home, &proj);
+    assert_eq!(
+        km.resolve(CHAT, key("ctrl+k"), Instant::now()),
+        Resolved::Action("command:background x".into())
+    );
+    // Started in the home folder, the project's file is that same file.
+    let mut km = Keymap::load(&home, &home);
+    assert_eq!(
+        km.resolve(CHAT, key("ctrl+k"), Instant::now()),
+        Resolved::Action("command:background x".into())
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

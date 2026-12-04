@@ -196,7 +196,8 @@ impl Tool for CronCreateTool {
             max_hours: Some(RUN_HOURS),
             enabled: true,
             once: !recurring,
-            expires_at: Some(Utc::now() + ChronoDuration::days(MAX_AGE_DAYS)),
+            // Only a recurring job ages out; a one-shot waits for its date.
+            expires_at: recurring.then(|| Utc::now() + ChronoDuration::days(MAX_AGE_DAYS)),
         };
         let Some(next) = next_fire(&entry) else {
             return Ok(invalid(
@@ -587,6 +588,7 @@ mod tests {
         assert!(out.content.contains("fire once then auto-delete"));
         let stored = schedule::load_schedule(&dir.path().join("schedule.toml")).unwrap();
         assert!(stored.entries[0].once);
+        assert_eq!(stored.entries[0].expires_at, None);
         assert!(
             list.execute(json!({}), &ctx)
                 .await

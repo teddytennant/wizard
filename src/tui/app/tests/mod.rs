@@ -5475,3 +5475,89 @@ async fn esc_stops_a_waiting_sign_in() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.input, "");
 }
+
+fn record(
+    id: &str,
+    state: crate::agent::session_registry::SessionState,
+    pid: u32,
+) -> crate::agent::session_registry::SessionRecord {
+    crate::agent::session_registry::SessionRecord {
+        id: id.into(),
+        name: id.into(),
+        cwd: "/".into(),
+        model: "m".into(),
+        mode: "genie".into(),
+        state,
+        activity: String::new(),
+        pid,
+        started_unix: 0,
+        updated_unix: 0,
+    }
+}
+
+#[test]
+fn stopping_a_finished_dashboard_row_leaves_the_reused_pid_alone() {
+    use crate::agent::session_registry::SessionState;
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let mut app = app();
+    app.sessions = vec![record("done-1", SessionState::Completed, bystander.id())];
+    app.dashboard_selected = 0;
+    app.stop_selected_session();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let alive = bystander.try_wait().unwrap().is_none();
+    let _ = bystander.kill();
+    assert!(alive, "a finished row's stale pid was signalled");
+}
+
+#[test]
+fn the_dashboard_selection_follows_its_session_when_the_list_reorders() {
+    use crate::agent::session_registry::SessionState;
+    let mut app = app();
+    app.sessions = vec![
+        record("a", SessionState::Working, 2),
+        record("b", SessionState::Working, 3),
+    ];
+    app.dashboard_selected = 1;
+    app.adopt_sessions(vec![
+        record("b", SessionState::Working, 3),
+        record("a", SessionState::Working, 2),
+    ]);
+    assert_eq!(app.sessions[app.dashboard_selected].id, "b");
+}
+
+#[test]
+fn an_interrupted_turn_takes_its_plan_review_with_it() {
+    let mut app = app();
+    let _rx = open_review(&mut app, "# the plan");
+    app.handle_agent_event(AgentEvent::Done {
+        reason: DoneReason::Stopped,
+    });
+    assert!(app.plan_review.is_none(), "the review outlived its turn");
+}
+
+#[test]
+fn a_paste_goes_to_the_modal_that_is_open_not_the_composer_behind_it() {
+    let mut app = app();
+    let _rx = open_review(&mut app, "# the plan");
+    press(&mut app, KeyCode::Char('n'));
+    app.handle_event(Event::Paste("too vague\nadd tests".into()))
+        .unwrap();
+    assert_eq!(
+        app.plan_review.as_ref().unwrap().feedback.as_deref(),
+        Some("too vague add tests")
+    );
+    assert!(
+        app.input.is_empty(),
+        "the paste reached the hidden composer"
+    );
+
+    let mut app = self::app();
+    app.show_dashboard = true;
+    app.handle_event(Event::Paste("fix the build".into()))
+        .unwrap();
+    assert_eq!(app.dashboard_input, "fix the build");
+    assert!(app.input.is_empty());
+}

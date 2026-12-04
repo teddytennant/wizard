@@ -1816,6 +1816,14 @@ impl App {
         }
     }
 
+    /// A question the turn asked is moot once the turn is over (an interrupt
+    /// resolves its gate as cancelled), and a modal left open would eat keys.
+    fn drop_modals(&mut self) {
+        self.permission_prompts.clear();
+        self.plan_review = None;
+        self.interview = None;
+    }
+
     /// Put the UI back to an idle, usable state after a turn ended without
     /// ever saying so.
     ///
@@ -1841,7 +1849,7 @@ impl App {
         self.transcript.commit();
         self.fail_running_panes(why);
         self.close_stale_console();
-        self.permission_prompts.clear();
+        self.drop_modals();
         self.status.busy = false;
         self.status.step = 0;
         self.turn_started = None;
@@ -1959,8 +1967,20 @@ impl App {
     /// in range. Cheap (a few small files); safe to poll. The peek panel is
     /// refreshed separately on a slower cadence, see [`App::refresh_peek`].
     pub fn refresh_sessions(&mut self) {
-        self.sessions = session_registry::list();
-        if self.dashboard_selected >= self.sessions.len() {
+        self.adopt_sessions(session_registry::list());
+    }
+
+    /// Show `list`, keeping the selection on the same session when the list
+    /// re-sorts under it (the order moves with state and heartbeat time).
+    fn adopt_sessions(&mut self, list: Vec<session_registry::SessionRecord>) {
+        let selected = self
+            .sessions
+            .get(self.dashboard_selected)
+            .map(|s| s.id.clone());
+        self.sessions = list;
+        if let Some(at) = selected.and_then(|id| self.sessions.iter().position(|s| s.id == id)) {
+            self.dashboard_selected = at;
+        } else if self.dashboard_selected >= self.sessions.len() {
             self.dashboard_selected = self.sessions.len().saturating_sub(1);
         }
     }
@@ -2023,6 +2043,14 @@ impl App {
             return;
         }
         let (id, name, pid) = (session.id.clone(), session.name.clone(), session.pid as i32);
+        // A finished row keeps its old pid for a day, and the system may have given it
+        // to something else. Nothing runs behind it, so only the row goes.
+        if session.state.is_terminal() || pid <= 1 {
+            session_registry::remove(&id);
+            self.notice(format!("removed session: {name}"));
+            self.refresh_sessions();
+            return;
+        }
         // Signal the whole group (dispatched sessions are group leaders, so
         // their tool subprocesses die too); fall back to the bare pid.
         unsafe {
@@ -2682,9 +2710,10 @@ impl App {
                 Ok(None)
             }
             Event::Paste(text) => {
-                match self.permission_prompts.first_mut() {
-                    Some(prompt) => prompt.paste(&text),
-                    None => self.handle_paste(&text),
+                if let Some(prompt) = self.permission_prompts.first_mut() {
+                    prompt.paste(&text);
+                } else if !self.paste_into_modal(&text) {
+                    self.handle_paste(&text);
                 }
                 Ok(None)
             }
@@ -4192,6 +4221,28 @@ impl App {
 
     /// Handle a bracketed paste: stage image file paths / data-URL images as
     /// attachments, otherwise insert the text into the composer.
+    /// A paste while a modal is open goes to the modal's own line, or nowhere:
+    /// never into the composer hidden behind it. False when no modal is open.
+    fn paste_into_modal(&mut self, text: &str) -> bool {
+        let line: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if let Some(review) = self.plan_review.as_mut() {
+            if let Some(feedback) = review.feedback.as_mut() {
+                feedback.push_str(&line);
+            }
+        } else if let Some(interview) = self.interview.as_mut() {
+            interview.input.push_str(&line);
+        } else if self.show_dashboard {
+            self.dashboard_input.push_str(&line);
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn handle_paste(&mut self, text: &str) {
         // Terminals send a pasted line break as CR, the Enter key, inside
         // the paste brackets as well (tmux, xterm and iTerm2 all do).
@@ -4796,7 +4847,7 @@ impl App {
                 // at a dead child is a composer whose Enter key does nothing,
                 // which is the bug, not the fix.
                 self.close_stale_console();
-                self.permission_prompts.clear();
+                self.drop_modals();
                 match reason {
                     DoneReason::Completed => {}
                     DoneReason::MaxSteps => self.notice(format!(

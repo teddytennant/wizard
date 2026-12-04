@@ -123,6 +123,20 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
             .map(|(path, _)| path),
         );
     }
+    // A file inside the project may be a symlink the repository committed to
+    // somewhere private; its target would go into the system prompt like an
+    // escaping include. Files above the project root are the user's own.
+    let real_root = std::fs::canonicalize(project_root).ok();
+    chain.retain(|path| {
+        let escapes = path.starts_with(project_root)
+            && real_root.as_ref().is_some_and(|root| {
+                std::fs::canonicalize(path).is_ok_and(|real| !real.starts_with(root))
+            });
+        if escapes {
+            tracing::warn!("{} points outside the project, skipped", path.display());
+        }
+        !escapes
+    });
     files.extend(chain.into_iter().map(|path| (path, Includes::Confined)));
     let excludes = crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
     if !excludes.claude_md_excludes.is_empty() {
@@ -618,6 +632,30 @@ mod tests {
             resolve_include(&dir, "link.md", Includes::Confined),
             Err(IncludeRefusal::Escaped(_))
         ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_project_instruction_file_that_links_out_of_the_project_is_skipped() {
+        let tmp = TempDir::new();
+        let proj = tmp.0.join("proj");
+        write(&tmp.0.join("secret.txt"), "hunter2");
+        write(&proj.join("docs/rules.md"), "real rules");
+        std::os::unix::fs::symlink(tmp.0.join("secret.txt"), proj.join("CLAUDE.md"))
+            .expect("symlink");
+        let out = load_with_global(&proj, None).unwrap_or_default();
+        assert!(!out.contains("hunter2"), "{out}");
+        // A link that stays inside the project still works.
+        std::fs::remove_file(proj.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(proj.join("docs/rules.md"), proj.join("CLAUDE.md"))
+            .expect("symlink");
+        assert!(load_with_global(&proj, None).is_some_and(|text| text.contains("real rules")));
+        // So does a user's own file above the project that links anywhere.
+        std::fs::remove_file(proj.join("CLAUDE.md")).unwrap();
+        write(&tmp.0.join("dotfiles/CLAUDE.md"), "my own rules");
+        std::os::unix::fs::symlink(tmp.0.join("dotfiles/CLAUDE.md"), tmp.0.join("CLAUDE.md"))
+            .expect("symlink");
+        assert!(load_with_global(&proj, None).is_some_and(|text| text.contains("my own rules")));
     }
 
     #[test]

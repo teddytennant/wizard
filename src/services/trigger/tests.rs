@@ -95,6 +95,11 @@ fn a_one_shot_becomes_a_once_entry_at_that_local_minute() {
         .unwrap();
     let file = schedule::load_schedule(&tmp.path().join("schedule.toml")).unwrap();
     assert!(file.entries[0].once);
+    // A missed minute is dropped, not fired a year later.
+    assert_eq!(
+        file.entries[0].expires_at.map(|e| e.timestamp()),
+        Some((at + chrono::Duration::minutes(2)).timestamp())
+    );
     assert_eq!(file.entries[0].cron.split_whitespace().count(), 5);
     assert!(Triggers::next_run(&t).is_some());
 }

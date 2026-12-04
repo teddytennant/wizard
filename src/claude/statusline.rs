@@ -40,9 +40,11 @@ pub struct Cfg {
 }
 
 /// The `statusLine` of the settings files, the last file that names one.
+/// `~/.wizard/settings.json` is where `/statusline` writes, so it comes first.
 pub fn load(home: &Path, project: &Path) -> Option<Cfg> {
     let mut found = None;
     for file in [
+        home.join(".wizard/settings.json"),
         home.join(".claude/settings.json"),
         project.join(".claude/settings.json"),
         project.join(".claude/settings.local.json"),
@@ -434,6 +436,20 @@ mod tests {
             rows,
             session_id: "sid".into(),
         }
+    }
+
+    #[test]
+    fn the_file_slash_statusline_writes_is_read() {
+        let dir = std::env::temp_dir().join(format!("wz-sl-wizard-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".wizard")).unwrap();
+        std::fs::write(
+            dir.join(".wizard/settings.json"),
+            r#"{"statusLine":{"type":"command","command":"echo hi"}}"#,
+        )
+        .unwrap();
+        let cfg = load(&dir, &dir.join("no-project")).expect("a statusLine");
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(cfg.command, "echo hi");
     }
 
     #[test]

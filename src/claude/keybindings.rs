@@ -293,6 +293,9 @@ pub struct Keymap {
     pending: Vec<Stroke>,
     pending_at: Option<Instant>,
     files: Vec<(PathBuf, Option<SystemTime>)>,
+    /// The project's file, which arrives with a cloned repository: it may rebind keys
+    /// but may not make one run a `command:` slash command.
+    project_file: Option<PathBuf>,
     checked: Option<Instant>,
     pub warnings: Vec<String>,
 }
@@ -367,6 +370,13 @@ impl Keymap {
     /// [`Keymap::reload`].
     pub fn load(home: &Path, project: &Path) -> Keymap {
         let mut km = Keymap::new();
+        // Started in the home folder, the project's file is the user's own.
+        let project_file = project.join(".claude/keybindings.json");
+        let same = |a: &Path, b: &Path| {
+            a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        };
+        km.project_file =
+            (!same(&project_file, &home.join(".claude/keybindings.json"))).then_some(project_file);
         // the file `/keybindings init` writes comes first, so Claude's own files win over it
         km.files = vec![
             (home.join(".wizard/keybindings.json"), None),
@@ -387,7 +397,10 @@ impl Keymap {
                 continue;
             }
             match std::fs::read_to_string(&path) {
-                Ok(text) => self.add_json(&text, &path.display().to_string()),
+                Ok(text) => {
+                    let commands = self.project_file.as_ref() != Some(path);
+                    self.add_json_in(&text, &path.display().to_string(), commands);
+                }
                 Err(e) => self.warnings.push(format!("{}: {e}", path.display())),
             }
         }
@@ -396,6 +409,10 @@ impl Keymap {
 
     /// Add the bindings in a file's text. Bad entries become warnings.
     pub fn add_json(&mut self, text: &str, name: &str) {
+        self.add_json_in(text, name, true);
+    }
+
+    fn add_json_in(&mut self, text: &str, name: &str, commands: bool) {
         let doc: serde_json::Value = match serde_json::from_str(text) {
             Ok(v) => v,
             Err(e) => {
@@ -420,6 +437,12 @@ impl Keymap {
             for (key, value) in map {
                 let action = match value {
                     serde_json::Value::Null => None,
+                    serde_json::Value::String(a) if !commands && a.starts_with("command:") => {
+                        self.warnings.push(format!(
+                            "{name}: `{key}` runs a command, which only your own keybindings file may do"
+                        ));
+                        continue;
+                    }
                     serde_json::Value::String(a) if is_action(a) => Some(a.clone()),
                     serde_json::Value::String(a) => {
                         self.warnings
