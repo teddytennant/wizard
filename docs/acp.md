@@ -203,6 +203,20 @@ a prompt.
 A `session/prompt` no longer waits for background subagents: it is answered
 when the main agent's turn ends.
 
+## Questions and `!` commands
+
+With `"_meta": {"wizard": {"questions": true}}` in `initialize`, the
+`interview` tool's questions and a pi extension's dialogs reach the client as a
+`session/request_permission` on a call titled `interview`, its `rawInput`
+`{"questions": [{"question", "options"}]}`. Select `answer` with
+`"_meta": {"answers": [...]}`, one string per question, or `skip`. Any other
+client has them declined, so the model goes on without them.
+
+A prompt with `"_meta": {"wizard": {"shell": true}}` is a command the user
+typed after `!`: Wizard runs it as the user's own `execute` call, under the
+same permission rules and hooks as the model's, sends it as a tool call, and
+keeps it and its output in the conversation for the next turn. No model call.
+
 ## Protocol and scope
 
 `agent-client-protocol` 2.0. Implemented: `initialize`, `authenticate` (see
@@ -248,9 +262,7 @@ Text prompts only for now (a prompt's non-text blocks are dropped). Not
 surfaced over ACP: image results, todos (except on request, with `/todos`),
 background tasks and subagent runs,
 token-usage updates, and client-delegated file/terminal operations: Wizard
-performs its own I/O rather than routing it through the editor. A plan is not
-sent to the editor either: `exit_plan` is auto-approved and an `interview` is
-declined, the same as any other run with nobody at a prompt. These are additive
+performs its own I/O rather than routing it through the editor. These are additive
 and can come later without changing the wiring above.
 
 ## Other ACP clients

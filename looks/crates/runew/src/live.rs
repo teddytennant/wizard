@@ -125,6 +125,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     if !hide {
         cursor = Some((base + cr, cc));
     }
+    bottom.extend(app.statusline_rows());
     bottom.push(footer(app));
     if app.pending.is_some() {
         // with room for it, a row of the conversation and a blank one stay above the question

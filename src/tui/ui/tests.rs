@@ -1915,3 +1915,68 @@ fn both_frames_draw_the_keys_panel() {
         );
     }
 }
+
+#[test]
+fn search_scrolls_to_the_match_and_steps_between_matches() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
+    let _pinned = theme::pin(theme::minimal());
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    let long: Vec<String> = (1..=60)
+        .map(|i| format!("Paragraph {i} of a long answer."))
+        .collect();
+    app.transcript.assistant(long.join("\n\n"));
+    app.transcript.assistant(long.join("\n\n"));
+    let key = |app: &mut App, code: KeyCode, modifiers: KeyModifiers| {
+        app.handle_key(KeyEvent::new(code, modifiers))
+            .expect("key handled");
+    };
+    let shown = |app: &App| {
+        let (rows, buffer) = screen_at(app, 100, 30);
+        let row = rows.iter().position(|row| row.contains("Paragraph 7 "));
+        (rows, buffer, row)
+    };
+    assert_eq!(shown(&app).2, None, "the view starts at the tail");
+
+    key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    for c in "paragraph 7 ".chars() {
+        key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    let (rows, buffer, row) = shown(&app);
+    let row = row.expect("the newest match is on screen");
+    assert!(rows.iter().any(|row| row.contains("1 of 2")), "{rows:#?}");
+    let col = rows[row].find("Paragraph 7 ").expect("match") as u16;
+    let lit = |x: u16| {
+        buffer
+            .cell(Position::new(x, row as u16))
+            .unwrap()
+            .modifier
+            .contains(Modifier::REVERSED)
+    };
+    assert!(
+        (col..col + 12).all(lit),
+        "the match is marked: {}",
+        rows[row]
+    );
+    assert!(!lit(col + 12), "and only the match");
+
+    key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    let (rows, _, older) = shown(&app);
+    assert!(rows.iter().any(|row| row.contains("2 of 2")), "{rows:#?}");
+    assert!(older.is_some(), "the older match is on screen");
+    key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert!(shown(&app).0.iter().any(|row| row.contains("2 of 2")));
+
+    // Esc goes back to where the search started; Enter stays at the match.
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&app).2, None);
+    key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    for c in "Paragraph 7 ".chars() {
+        key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    shown(&app);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.find.is_none());
+    assert!(shown(&app).2.is_some(), "Enter keeps the match in view");
+}

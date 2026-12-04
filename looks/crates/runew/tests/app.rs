@@ -3117,3 +3117,36 @@ fn a_provider_is_removed_on_a_second_delete() {
     answered(&mut app, "removed down");
     assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
 }
+
+#[test]
+fn the_status_line_command_draws_above_the_footer() {
+    let dir = std::env::temp_dir().join(format!("runew-statusline-{}", std::process::id()));
+    let (home, project) = (dir.join("home"), dir.join("project"));
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"statusLine": {"type": "command", "command": "printf 'on %s\n' \"$(cat | head -c 1)\""}}"#,
+    )
+    .unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let mut app = App::new(Caps::from_lookup(&|_| None), project, tx);
+    app.cols = 80;
+    app.load_status_line(&home);
+    let began = std::time::Instant::now();
+    while app
+        .statusline_rows()
+        .iter()
+        .all(|l| !l.text().contains("on {"))
+    {
+        app.statusline_tick();
+        assert!(began.elapsed().as_secs() < 10, "the command never drew");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (rows, ..) = runew::live::build(&mut app);
+    let text: Vec<String> = rows.iter().map(|l| l.text()).collect();
+    let line = text.iter().position(|r| r.contains("on {")).expect("drawn");
+    assert_eq!(text[line], "  on {", "indented by two: {text:#?}");
+    assert!(line + 1 < text.len(), "the footer is under it: {text:#?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

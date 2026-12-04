@@ -285,7 +285,7 @@ impl Core {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
                 "clientInfo": {"name": "openw", "version": env!("CARGO_PKG_VERSION")},
-                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true}},
+                "_meta": {"wizard": {"unknownCommands": self.answer_unknown, "subagents": true, "questions": true}},
             }),
             Pending::Initialize,
         );
@@ -494,7 +494,23 @@ impl Core {
                     self.rewind_run(turn);
                 }
             }
-            Request::Answer { .. } => {}
+            // `_meta.answers`, one per question in the order they were asked
+            Request::Answer { id, answers } => {
+                if let Some((rpc, options)) = self.asks.remove(&id) {
+                    let pick = options
+                        .iter()
+                        .find(|o| str_of(o, "kind").starts_with("allow"))
+                        .map(|o| str_of(o, "optionId").to_string());
+                    let answers: Vec<&str> = answers.iter().map(|(_, a)| a.as_str()).collect();
+                    let result = json!({
+                        "outcome": {"outcome": "selected", "optionId": pick},
+                        "_meta": {"answers": answers},
+                    });
+                    self.out.push(Action::Send(
+                        json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
+                    ));
+                }
+            }
         }
         self.take()
     }

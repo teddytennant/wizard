@@ -963,3 +963,24 @@ fn a_setting_changed_mid_turn_is_made_before_the_next_message() {
         |e: &Event| matches!(e, Event::Notice { text, .. } if text.contains("no such mode"));
     assert!(evs.iter().any(refused), "{evs:?}");
 }
+
+#[test]
+fn interview_questions_are_answered_with_the_answers() {
+    let mut run = ready();
+    run.line(&json!({"jsonrpc":"2.0","id":31,"method":"session/request_permission","params":{"sessionId":"s1",
+        "toolCall":{"toolCallId":"call-7","title":"interview","kind":"other",
+            "rawInput":{"questions":[{"question":"Which database?","options":["sqlite","postgres"]}]}},
+        "options":[{"optionId":"answer","name":"Answer","kind":"allow_once"},{"optionId":"skip","name":"Skip","kind":"reject_once"}]}}));
+    let Some(Event::Permission(req)) = run.events.last() else {
+        panic!("{:?}", run.events)
+    };
+    assert_eq!((req.id.as_str(), req.tool.as_str()), ("31", "interview"));
+    run.request(Request::Answer {
+        id: "31".into(),
+        answers: vec![("Which database?".into(), "postgres".into())],
+    });
+    let r = run.sent.last().unwrap();
+    assert_eq!(r["id"], 31);
+    assert_eq!(r["result"]["outcome"]["optionId"], "answer");
+    assert_eq!(r["result"]["_meta"]["answers"], json!(["postgres"]));
+}

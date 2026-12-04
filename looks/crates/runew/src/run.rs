@@ -373,6 +373,7 @@ pub async fn run(
             }
             dirty = true;
         }
+        dirty |= app.statusline_tick();
         if dirty {
             continue;
         }
@@ -384,10 +385,15 @@ pub async fn run(
         let wait = if app.animating() || edge != 0 {
             Some(app.frame())
         } else {
-            [app.progress_due(), app.pop_due(), app.hold_due()]
-                .into_iter()
-                .flatten()
-                .min()
+            [
+                app.progress_due(),
+                app.pop_due(),
+                app.hold_due(),
+                app.statusline_due(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
         };
         let first = match wait {
             Some(d) => tokio::select! {

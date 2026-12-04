@@ -409,6 +409,11 @@ pub struct App {
     /// The session's usage when the turn now paying out started.
     turn_usage_before: Option<Usage>,
     pub version: String,
+    /// Claude Code's `statusLine`: its command and the rows it printed last.
+    pub status_line: crate::statusline_run::State,
+    pub(crate) statusline_seen_last: crate::statusline::Seen,
+    /// The home its settings were read from.
+    pub(crate) status_home: Option<PathBuf>,
     pub progress: Progress,
     header_done: bool,
     pub last_block: Block,
@@ -594,6 +599,9 @@ impl App {
             fatal: None,
             history_file: None,
             spoken: false,
+            status_line: Default::default(),
+            statusline_seen_last: Default::default(),
+            status_home: None,
             plan: false,
             switch_to: None,
             seq: 0,

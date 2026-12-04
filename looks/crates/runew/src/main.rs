@@ -166,6 +166,7 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
             let on = runew::modal::starts_on(&config, &home, &o.cwd);
             app.vim.set_enabled(on);
             app.vim_config = Some(config);
+            app.load_status_line(&home);
         }
     }
     if let Some(m) = &o.model {

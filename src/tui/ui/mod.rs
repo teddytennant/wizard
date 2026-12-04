@@ -157,6 +157,69 @@ pub(super) fn draw_panels(frame: &mut Frame, app: &App, body: Rect) {
     }
 }
 
+/// Where an open Ctrl-F search puts a transcript of `total` laid out lines in
+/// a view `height` rows tall: the line of the match it is on, and the first
+/// line shown, which puts that match a third of the way down. Records the
+/// count for the find bar. `None` with no search or no match.
+pub(super) fn find_in(app: &App, lines: &[Line], height: usize) -> Option<(usize, usize)> {
+    let query = app.find.as_deref().filter(|query| !query.is_empty())?;
+    let query = query.to_lowercase();
+    let hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            text.to_lowercase().contains(&query)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let last = hits.len().checked_sub(1);
+    let found = last.map(|last| {
+        let nth = app.overlay_index.min(last);
+        let line = hits[last - nth];
+        let max_scroll = lines.len().saturating_sub(height);
+        let start = line.saturating_sub(height / 3).min(max_scroll);
+        let found = crate::tui::app::Found {
+            nth,
+            total: hits.len(),
+            scroll: start.min(u16::MAX as usize) as u16,
+        };
+        (line, start, found)
+    });
+    app.transcript.found.set(found.map(|(_, _, found)| found));
+    found.map(|(line, start, _)| (line, start))
+}
+
+/// Mark every match of the open search in screen row `row`, as a selection is.
+pub(super) fn paint_found(buf: &mut Buffer, row: Rect, app: &App) {
+    let Some(query) = app.find.as_deref().filter(|query| !query.is_empty()) else {
+        return;
+    };
+    let query = query.to_lowercase();
+    let symbols: Vec<String> = (row.x..row.right())
+        .map(|x| {
+            buf.cell(Position::new(x, row.y))
+                .map_or(String::new(), |cell| cell.symbol().to_lowercase())
+        })
+        .collect();
+    let text = symbols.concat();
+    for (at, _) in text.match_indices(&query) {
+        let mut offset = 0;
+        for (x, symbol) in (row.x..).zip(&symbols) {
+            if (at..at + query.len()).contains(&offset)
+                && let Some(cell) = buf.cell_mut(Position::new(x, row.y))
+            {
+                highlight_cell(cell);
+            }
+            offset += symbol.len();
+        }
+    }
+}
+
 /// Paint the drag-selection overlay onto a finished frame.
 ///
 /// Codex cells are `Reset` on `Reset`: reverse video is the highlight, same

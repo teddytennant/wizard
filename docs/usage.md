@@ -110,8 +110,12 @@ once you have answered, and typing on brings it back at once. It is never sent a
 time you take is not counted in the turn's clock. While a plan is scrolled out of view, the first
 key goes back to it and answers nothing. With several questions, `←` and `→` move between them,
 what you type is added to what you ticked, and your answers are listed for review before Enter
-sends them. Wizard's own `interview` questions do not reach rune yet: Wizard tells the model you
-dismissed them, and rune shows each one and says it was not shown to you.
+sends them. Wizard's `interview` questions and a pi extension's dialogs (`ctx.ui.select`,
+`ctx.ui.confirm`) are asked the same way.
+
+**Status line.** Claude Code's `statusLine` setting (`/statusline <command>`, or `statusLine` in
+`~/.claude/settings.json` or the project's) runs its command with the session as JSON on stdin and
+shows what it prints above the footer, up to four rows, in its own colours.
 
 **Status row.** While a turn runs, a row under the conversation shows a moon (`◐◓◑◒`), a word
 rolled for the turn, the clock and an estimate of the tokens so far (`~1.2k tokens`). The moon
