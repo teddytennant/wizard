@@ -37,13 +37,14 @@ they lift off a dark terminal and settle onto a light one. Wizard takes the back
 ## Slash commands in the full looks
 
 Every full look has the same `/` menu: what `wizard acp` advertises (the built-in commands, your
-own commands and the skills), plus eight the look answers itself because they need its pickers,
+own commands and the skills), plus nine the look answers itself because they need its pickers,
 its process or its screen:
 
 | Command | What it does |
 |---------|--------------|
 | `/clear`, `/exit`, `/quit`, `/help` | As in the TUI |
 | `/model [tag]`, `/resume [id]` | As in the TUI, with the look's own picker |
+| `/provider` | Bare, the look's own list of providers: Enter switches, Del twice removes, the last row adds one. `/provider add`, `use` and `remove` go to Wizard as typed |
 | `/export [file]` | Write the conversation as markdown, to `wizard-<session>.md` in the project when no file is named, and never over a file that exists |
 | `/settings` | The look's settings (grok's settings window, pi's settings menu), or a line saying it has none |
 

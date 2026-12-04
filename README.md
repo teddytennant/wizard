@@ -33,7 +33,9 @@ The first run asks for a provider: an API key (xAI, OpenAI, Anthropic, Gemini, D
 
 Coming from Claude Code: `CLAUDE.md`, skills, subagents, MCP servers in `~/.claude.json`, Claude-format hooks, permission rules and plugins are read as they are, the tools answer to Claude's names (`Read`, `Bash`, `Agent`, ...), and `wizard resume --claude` continues a Claude Code conversation. [Claude Code parity](docs/claude-code-parity.md) lists every tool, flag, command and setting.
 
-Tools run with your privileges and there is no sandbox. Read [SECURITY.md](SECURITY.md) before an unattended run.
+Pi packages and extensions install with `wizard plugin pi install` and run as they are ([Pi packages](docs/pi-plugins.md)).
+
+Tools run with your privileges, there is no sandbox, and nothing asks before a tool runs unless you turn prompts on with `--permission-mode default` ([Permissions](docs/permissions.md)). Read [SECURITY.md](SECURITY.md) before an unattended run.
 
 ## Documentation
 
