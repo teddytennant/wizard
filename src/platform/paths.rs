@@ -14,11 +14,9 @@
 //! working when that split lands; a caller that writes `wizard_dir().join(..)`
 //! for everything does not.
 //!
-//! The root itself is [`crate::config::Config::wizard_dir`] rather than
-//! anything computed here. `WIZARD_HOME`, the first-call-wins pin, and the
-//! redirect that keeps `cargo test` off the developer's real state all have to
-//! have exactly one owner, and that owner is `config`. What this module
-//! extracts is the *shape* of the tree, not its root.
+//! The root, `WIZARD_HOME`, the first-call-wins pin and the redirect that keeps
+//! `cargo test` off the developer's real state all live here, so that
+//! [`state_dir`] has exactly one owner.
 //!
 //! ## What has not moved yet
 //!
@@ -32,19 +30,73 @@
 //! description of how the tree currently calls them.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::config::Config;
+/// Relocates `~/.wizard` for this process: set from `WIZARD_HOME`, or by
+/// [`use_wizard_dir`], which the test suite calls, so that a test exercising
+/// something that persists config writes to a temp directory instead of the
+/// developer's real config file. A process-wide pin, because every path into
+/// the state tree has to agree on it and tests share one process.
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Root of Wizard's own state: `~/.wizard`, or wherever `WIZARD_HOME` points.
+/// Point this process at `dir` instead of `~/.wizard`. First call wins, so
+/// parallel tests all land in the same temp dir.
+pub fn use_wizard_dir(dir: PathBuf) {
+    let _ = STATE_DIR.set(dir);
+}
+
+/// Send this test binary's `~/.wizard` to a temp directory of its own.
+#[cfg(test)]
+fn use_temp_wizard_dir() {
+    if STATE_DIR.get().is_some() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("wizard-test-home-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    use_wizard_dir(dir);
+}
+
+/// Root of Wizard's own state: `~/.wizard`, or wherever `WIZARD_HOME` or
+/// [`use_wizard_dir`] points.
 pub fn state_dir() -> Result<PathBuf> {
-    Config::wizard_dir()
+    // Under `cfg(test)` every path into `~/.wizard` lands in a temp dir, which
+    // keeps the suite off the developer's real config.
+    #[cfg(test)]
+    use_temp_wizard_dir();
+    if let Some(dir) = STATE_DIR.get() {
+        return Ok(dir.clone());
+    }
+    if let Some(dir) = std::env::var_os("WIZARD_HOME").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = dirs::home_dir().context("could not determine home directory")?;
+    Ok(home.join(".wizard"))
 }
 
 /// `~/.wizard/logs`: debug traces and session JSONLs.
 pub fn logs_dir() -> Result<PathBuf> {
-    Config::logs_dir()
+    Ok(state_dir()?.join("logs"))
+}
+
+/// Create the state tree (sessions, tools, skills, logs) if it does not exist
+/// yet, each directory private. Idempotent.
+pub fn ensure_state_tree() -> Result<()> {
+    let root = state_dir()?;
+    for dir in [
+        root.clone(),
+        root.join("sessions"),
+        root.join("tools"),
+        root.join("skills"),
+        root.join("subagents"),
+        root.join("memory"),
+        root.join("logs"),
+        root.join("running"),
+    ] {
+        crate::platform::secrets::create_private_dir(&dir)?;
+    }
+    Ok(())
 }
 
 /// The shared system temp directory (`/tmp`, `%TEMP%`).

@@ -33,7 +33,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 
-use crate::config::Config;
+use crate::platform::paths;
 
 pub mod timing;
 
@@ -73,7 +73,7 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 ///
 /// The file itself is not created here. See [`SessionLog::file`].
 pub fn init() -> Option<PathBuf> {
-    let path = Config::logs_dir()
+    let path = paths::logs_dir()
         .ok()?
         .join(format!("{}.jsonl", session_stem()));
     let sink = Sink::new(path.clone());
@@ -339,7 +339,7 @@ impl Sink {
     /// actually creates the directory.
     ///
     /// The flag is swapped *before* `ensure` runs, not after. `ensure` reaches
-    /// `Config::ensure_dirs`, which logs a warning when it cannot chmod the
+    /// `paths::ensure_state_tree`, which logs a warning when it cannot chmod the
     /// tree (exFAT, a CIFS/NFS mount, WSL DrvFs, a `~/.wizard` some `sudo
     /// wizard` left owned by root), and that warning comes straight back into
     /// this sink. Finding the flag already set is what stops it recursing;
@@ -494,22 +494,22 @@ impl SessionLog {
 ///
 /// This is often the call that brings `~/.wizard` itself into existence: the
 /// subcommands that dispatch before `Config::load` (`wizard mcp-serve`,
-/// `wizard usage`, `wizard harness`) never run `Config::ensure_dirs`, and any
+/// `wizard usage`, `wizard harness`) never run `paths::ensure_state_tree`, and any
 /// of them can emit the first warning of a fresh install. A bare
 /// `create_dir_all` would create `~/.wizard` and `~/.wizard/logs` at the
 /// process umask, world-readable on a stock distro, and a session log carries
 /// prompts, tool output, and error detail. So the real logs directory goes
-/// through `Config::ensure_dirs`, the one place that knows the whole tree is
+/// through `paths::ensure_state_tree`, the one place that knows the whole tree is
 /// 0700 (and which tightens a tree an older release left loose).
 ///
 /// That path is *not* silent, which is why only [`Sink::prepare_dir`] may call
-/// this: `Config::ensure_dirs` warns through `tracing` when it cannot chmod a
+/// this: `paths::ensure_state_tree` warns through `tracing` when it cannot chmod a
 /// directory (which is the documented, supported case on exFAT, CIFS/NFS and
 /// WSL DrvFs), and that event comes back into this sink. It is harmless with
 /// no lock held and a hang with one, so this function must never be reached
 /// from under [`Sink::lock`].
 fn ensure_log_dir(dir: &Path) -> std::io::Result<()> {
-    if Config::logs_dir().is_ok_and(|logs| logs == dir) && Config::ensure_dirs().is_ok() {
+    if paths::logs_dir().is_ok_and(|logs| logs == dir) && paths::ensure_state_tree().is_ok() {
         return Ok(());
     }
     // Either the sink was relocated (the tests) or the private tree could not
@@ -816,7 +816,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let sink = Sink::new(dir.path().join("logs").join("session.jsonl"));
 
-        // Building the directory goes through `Config::ensure_dirs`, which
+        // Building the directory goes through `paths::ensure_state_tree`, which
         // emits a `tracing::warn!` when it cannot chmod the tree, and on a
         // `WIZARD_HOME` that lives on exFAT, a CIFS/NFS mount or WSL DrvFs it
         // cannot. That warning comes straight back into this sink, through
@@ -1189,7 +1189,7 @@ mod tests {
         );
 
         // The child's `~/.wizard` is a temp directory of its own (see
-        // `config::use_temp_wizard_dir`); nothing else will clean it up.
+        // `paths::use_temp_wizard_dir`); nothing else will clean it up.
         if let Some(home) = path.parent().and_then(Path::parent) {
             let _ = std::fs::remove_dir_all(home);
         }

@@ -558,9 +558,9 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
 
         SlashCommand::Model(None) => choose(surface, Chooser::Model, spec).await,
         SlashCommand::Model(Some(tag)) => {
-            let settings = crate::config::claude::load(
+            let settings = crate::claude::settings::load(
                 &surface.project_root(),
-                crate::config::claude::Trust::Refused,
+                crate::claude::settings::Trust::Refused,
             );
             let tag = settings.resolve_model(&tag);
             match settings.refuse_model(&tag) {

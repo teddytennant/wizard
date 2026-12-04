@@ -606,8 +606,8 @@ fn the_summary_says_when_the_mode_asks() {
     );
 }
 
-fn claude_file_settings() -> crate::config::claude::ClaudeSettings {
-    let mut settings = crate::config::claude::ClaudeSettings::default();
+fn claude_file_settings() -> crate::claude::settings::ClaudeSettings {
+    let mut settings = crate::claude::settings::ClaudeSettings::default();
     let root = Path::new("/proj");
     settings.deny = vec![
         Rule::parse("Bash(rm:*)", root)
@@ -637,7 +637,7 @@ fn a_flag_a_wizard_config_or_a_wizard_settings_file_turns_them_on() {
     config.run_permissions.deny = vec!["Bash(rm:*)".to_string()];
     let policy = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert!(is_deny(&run(&policy, "rm -rf build")));
@@ -646,7 +646,7 @@ fn a_flag_a_wizard_config_or_a_wizard_settings_file_turns_them_on() {
     config.permissions.mode = Some(PermissionMode::DontAsk);
     let policy = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert!(is_deny(&run(&policy, "cargo build")));
@@ -657,9 +657,9 @@ fn a_flag_a_wizard_config_or_a_wizard_settings_file_turns_them_on() {
     assert!(is_deny(&run(&policy, "rm -rf build")));
 }
 
-fn settings_with_policy(json: serde_json::Value) -> crate::config::claude::ClaudeSettings {
-    let mut settings = crate::config::claude::ClaudeSettings::default();
-    crate::config::claude_policy::merge(&mut settings.policy, &json, false, true);
+fn settings_with_policy(json: serde_json::Value) -> crate::claude::settings::ClaudeSettings {
+    let mut settings = crate::claude::settings::ClaudeSettings::default();
+    crate::claude::policy::merge(&mut settings.policy, &json, false, true);
     settings
 }
 
@@ -704,7 +704,7 @@ fn additional_directories_widen_accept_edits() {
     let outside = json!({"path": "/data/out.txt"});
     let before = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert!(matches!(
@@ -725,7 +725,7 @@ fn additional_directories_widen_accept_edits() {
     config.run_add_dirs = vec!["/more".into()];
     let flagged = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert_eq!(
@@ -749,7 +749,7 @@ fn disable_bypass_downgrades_a_named_bypass_to_default() {
     ));
     let free = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert_eq!(free.mode, PermissionMode::BypassPermissions);
@@ -763,11 +763,11 @@ fn managed_only_rules_ignore_allowed_tools() {
     config.run_permissions.allow = vec!["Bash(cargo build:*)".to_string()];
     let allowed = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert_eq!(run(&allowed, "cargo build"), Decision::Allow);
-    let mut managed = crate::config::claude::ClaudeSettings::default();
+    let mut managed = crate::claude::settings::ClaudeSettings::default();
     managed.policy.managed_permissions_only = true;
     let narrowed = build(&config, &managed, root);
     assert!(is_deny(&run(&narrowed, "cargo build")));
@@ -830,7 +830,7 @@ fn naming_auto_turns_on_the_policy_and_claude_s_refusal_text() {
     config.run_permissions.mode = Some(PermissionMode::Auto);
     let built = build(
         &config,
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert_eq!(built.mode, PermissionMode::Auto);
@@ -839,7 +839,7 @@ fn naming_auto_turns_on_the_policy_and_claude_s_refusal_text() {
     assert!(built.summary().contains("model call judges"));
     let unnamed = build(
         &crate::config::Config::default(),
-        &crate::config::claude::ClaudeSettings::default(),
+        &crate::claude::settings::ClaudeSettings::default(),
         root,
     );
     assert!(unnamed.is_inert(), "without the opt-in nothing is checked");

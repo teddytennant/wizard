@@ -21,7 +21,7 @@
 //!   list to "anyone".
 //! - **Prompt into the void.** It is interactive, so with no terminal it
 //!   refuses and says what to do instead, in the same terms as
-//!   [`crate::platform::trust`]. A piped or supervised invocation must not block on a
+//!   [`crate::claude::trust`]. A piped or supervised invocation must not block on a
 //!   question or take a stray byte for consent.
 //!
 //! The token itself is a secret with one destination: `credentials.toml` at
@@ -33,10 +33,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::claude::trust::Console;
 use super::telegram::{ChatSighting, Telegram};
 use crate::config::Config;
 use crate::platform::credentials::GATEWAY_TOKEN;
-use crate::platform::trust::Console;
 
 /// How long discovery waits for the operator to send a message before giving
 /// up. Long enough to switch to a phone and type something, short enough that
@@ -45,7 +45,7 @@ const DISCOVERY_WAIT: Duration = Duration::from_secs(180);
 
 /// Whether a blocking question may be put on this terminal.
 ///
-/// Same rule, and the same reasoning, as [`crate::platform::trust::Console`] and
+/// Same rule, and the same reasoning, as [`crate::claude::trust::Console`] and
 /// `wizard skills install`: this command owns the terminal for the length of
 /// the call, no raw mode, no alternate screen, no other reader on stdin,
 /// but only when there *is* one. Piped into a script, or run from a unit, a
@@ -765,7 +765,7 @@ mod tests {
     /// instead. It must not hang on a `read_line` that will never return, and
     /// it must not treat whatever byte is on a pipe as consent to allow-list
     /// a chat id, which is why the gate takes a declared [`Console`] rather
-    /// than probing, exactly as [`crate::platform::trust`] does.
+    /// than probing, exactly as [`crate::claude::trust`] does.
     #[test]
     fn with_no_terminal_it_refuses_and_names_the_manual_route() {
         require_console(Console::Owned).expect("an owned terminal may be asked");

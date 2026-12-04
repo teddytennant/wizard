@@ -19,6 +19,7 @@ mod bench;
 pub mod bundled;
 pub mod host;
 pub mod inventory;
+pub mod providers;
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -36,22 +37,15 @@ use crate::tools::registry::ToolRegistry;
 /// (`wizard acp`, `fleet`, `gateway`, `mcp-serve`) are called directly from
 /// [`crate::run`]; their plugins only carry a manifest for `wizard builtins`.
 fn compiled_in() -> Vec<Arc<dyn Plugin>> {
-    vec![
+    let mut plugins: Vec<Arc<dyn Plugin>> = vec![
         Arc::new(crate::services::acp::AcpPlugin::new()),
-        Arc::new(crate::llm::providers::anthropic::AnthropicPlugin::new()),
-        Arc::new(crate::llm::providers::chatgpt::ChatGptPlugin::new()),
-        Arc::new(crate::llm::providers::claude_code::ClaudeCodePlugin::new()),
-        Arc::new(crate::llm::providers::cloudflare::CloudflarePlugin::new()),
-        Arc::new(crate::llm::providers::cursor::CursorPlugin::new()),
         Arc::new(crate::services::fleet::FleetPlugin::new()),
         Arc::new(crate::services::gateway::plugin::GatewayPlugin::new()),
-        Arc::new(crate::llm::providers::llamacpp::LlamaCppPlugin::new()),
         Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()),
-        Arc::new(crate::llm::providers::ollama::OllamaPlugin::new()),
-        Arc::new(crate::llm::providers::openai::OpenAiPlugin::new()),
-        Arc::new(crate::llm::providers::xai::XaiPlugin::new()),
         Arc::new(crate::tools::web::WebPlugin::new()),
-    ]
+    ];
+    plugins.extend(providers::all());
+    plugins
 }
 
 static KERNEL: OnceLock<Kernel> = OnceLock::new();

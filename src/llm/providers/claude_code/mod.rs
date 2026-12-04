@@ -19,6 +19,7 @@
 //! instead: see [`encode`].
 
 mod bridge;
+pub mod cloudroute;
 pub mod limits;
 mod session;
 
@@ -41,7 +42,6 @@ use tokio::process::{Child, ChildStdout};
 use tokio::task::JoinHandle;
 
 use crate::config::ProviderConfig;
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
@@ -121,7 +121,7 @@ impl Cli {
     /// route as signed in (`authMethod: third_party`) only when it sees them.
     fn command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
-        crate::claude::cloudroute::apply_std(&mut command);
+        crate::llm::providers::claude_code::cloudroute::apply_std(&mut command);
         command
     }
 
@@ -490,7 +490,7 @@ fn offered(models: &Value) -> Option<Vec<String>> {
 ///
 /// The Bedrock, Vertex and Foundry variables the shell exported pass through
 /// untouched, and the ones `/setup-bedrock` and `/setup-vertex` saved to
-/// `~/.wizard/settings.json` are added (see [`crate::claude::cloudroute`]).
+/// `~/.wizard/settings.json` are added (see [`crate::llm::providers::claude_code::cloudroute`]).
 /// Message caching for runs with no person between turns (`wizard -p`).
 ///
 /// On a subscription Claude Code writes every cache entry for an hour, which
@@ -538,7 +538,7 @@ fn message_cache(
 }
 
 fn child_env(command: &mut tokio::process::Command, keyless: bool) -> &mut tokio::process::Command {
-    crate::claude::cloudroute::apply(command);
+    crate::llm::providers::claude_code::cloudroute::apply(command);
     let (ttl, short) = message_cache(SHORT_CACHE.load(Ordering::Relaxed), |name| {
         std::env::var(name).ok()
     });
@@ -751,41 +751,6 @@ pub fn descriptor() -> ProviderDescriptor {
             }))
         },
     )
-}
-
-pub struct ClaudeCodePlugin {
-    manifest: PluginManifest,
-}
-
-impl ClaudeCodePlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "claude-code".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Claude on a subscription, through Claude Code".to_string(),
-                capabilities: vec![Capability::Process],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for ClaudeCodePlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for ClaudeCodePlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 /// A directory to search for `claude`, for tests: `tests/fixtures/fake-claude`
@@ -1123,7 +1088,7 @@ mod tests {
             .expect("stream starts");
         let err = stream.next().await.expect("an item").expect_err("fails");
         assert!(err.to_string().contains("claude auth login"), "{err}");
-        assert!(!crate::agent::error_is_transient(&err));
+        assert!(!crate::llm::error_is_transient(&err));
     }
 
     #[test]
@@ -1132,7 +1097,7 @@ mod tests {
             let event = json!({"is_error": true, "result": "No", "api_error_status": status});
             let err = turn_error(&event);
             assert!(err.to_string().contains("Claude Code: No"), "{err}");
-            crate::agent::error_is_transient(&err)
+            crate::llm::error_is_transient(&err)
         };
         assert!(!transient(json!(401)));
         for status in [json!(429), json!(529), Value::Null] {

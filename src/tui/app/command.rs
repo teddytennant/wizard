@@ -1273,7 +1273,7 @@ impl CommandContext<'_> {
     }
 
     /// Toggle `/fusion`: swap the active client to a
-    /// [`FusionProvider`](crate::llm::fusion) (panel debate → synthesizer) when
+    /// [`FusionProvider`](crate::agent::fusion) (panel debate → synthesizer) when
     /// off, or back to the underlying single provider when on. Like a provider
     /// switch, this rebuilds the agent over the same session.
     ///
@@ -1349,7 +1349,7 @@ impl CommandContext<'_> {
         let Some(fusion) = self.app.config.effective_fusion() else {
             return Ok(Vec::new());
         };
-        crate::llm::fusion::panel_seats(&fusion, &self.app.config.providers)
+        crate::agent::fusion::panel_seats(&fusion, &self.app.config.providers)
             .map_err(|err| format!("{err:#}"))
     }
 

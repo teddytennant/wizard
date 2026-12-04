@@ -4,7 +4,7 @@
 //!
 //! Hooks are declared in `~/.wizard/hooks.toml` and
 //! `<project>/.wizard/hooks.toml` (project hooks run after global ones, and
-//! only once the project is trusted, see [`crate::platform::trust`]) and
+//! only once the project is trusted, see [`crate::claude::trust`]) and
 //! receive a JSON payload on stdin. Exit 0 continues, depending on the
 //! event, stdout may rewrite tool arguments or append extra context. Exit 2
 //! blocks, with stderr as the reason. Any other exit code, a timeout, or a
@@ -30,7 +30,7 @@ use std::sync::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::claude::{self, ClaudeSettings};
+use crate::claude::settings::{self as claude, ClaudeSettings};
 use crate::config::{Config, Mode};
 
 /// Wall-clock budget for one hook when `timeout_secs` is not set.
@@ -99,11 +99,11 @@ pub fn parse(raw: &str) -> Result<Vec<HookDef>, toml::de::Error> {
 /// TUI owns the terminal in raw mode and a blocking stdin read would freeze
 /// it, so an undecided project is refused rather than asked about. The
 /// question is settled once, earlier, by the surface that still owns its
-/// terminal (`crate::platform::trust::preflight`).
+/// terminal (`crate::claude::trust::preflight`).
 pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
     load_specs_with(
         project_root,
-        crate::platform::trust::env_trust(),
+        crate::claude::trust::env_trust(),
         &log_refusal,
     )
 }
@@ -120,7 +120,7 @@ pub fn load_specs(project_root: &Path) -> (Vec<HookSpec>, ClaudeSettings) {
 /// of the project it is working in, and what runs must be what was approved.
 ///
 /// The console declaration is hard-coded to
-/// [`crate::platform::trust::Console::Unavailable`] and not a parameter, because there is
+/// [`crate::claude::trust::Console::Unavailable`] and not a parameter, because there is
 /// no caller for which it could be anything else: this is the funnel every
 /// surface shares, including the mid-turn rebuilds that run underneath a live
 /// TUI. `env_trusted` *is* a parameter so a test can say which side of the
@@ -143,15 +143,15 @@ fn load_specs_with(
         }
         Err(err) => tracing::warn!("could not resolve ~/.wizard for hooks: {err}"),
     }
-    let gate = crate::platform::trust::gate_with_console_env(
+    let gate = crate::claude::trust::gate_with_console_env(
         project_root,
-        crate::platform::trust::Console::Unavailable,
+        crate::claude::trust::Console::Unavailable,
         env_trusted,
     );
     let settings = match &gate {
-        crate::platform::trust::Gate::Allowed(surface) => {
-            if let Some(raw) = surface.contents_of(crate::platform::trust::PROJECT_HOOKS_FILE) {
-                let label = project_root.join(crate::platform::trust::PROJECT_HOOKS_FILE);
+        crate::claude::trust::Gate::Allowed(surface) => {
+            if let Some(raw) = surface.contents_of(crate::claude::trust::PROJECT_HOOKS_FILE) {
+                let label = project_root.join(crate::claude::trust::PROJECT_HOOKS_FILE);
                 let label = label.display().to_string();
                 match std::str::from_utf8(raw) {
                     Ok(text) => match spec::parse_toml(text, &label) {
@@ -163,7 +163,7 @@ fn load_specs_with(
             }
             claude::load(project_root, claude::Trust::Approved(surface))
         }
-        crate::platform::trust::Gate::Refused(why) => {
+        crate::claude::trust::Gate::Refused(why) => {
             report(why);
             claude::load(project_root, claude::Trust::Refused)
         }
@@ -237,6 +237,24 @@ pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
     });
 }
 
+/// `WorktreeCreate` for a worktree just added at `dest`.
+pub fn worktree_created(dest: &Path) {
+    emit_detached(
+        event::HookEvent::WorktreeCreate,
+        None,
+        serde_json::json!({ "name": dest.file_name().map(|n| n.to_string_lossy().into_owned()), "worktree_path": dest }),
+    );
+}
+
+/// `WorktreeRemove` for the worktree at `path`, sent before it goes.
+pub fn worktree_removing(path: &Path) {
+    emit_detached(
+        event::HookEvent::WorktreeRemove,
+        None,
+        serde_json::json!({ "worktree_path": path }),
+    );
+}
+
 /// Where a trust refusal goes from *here*. One seam, one destination: the log.
 ///
 /// The refusal used to be written to stderr as well, on the theory that a log
@@ -251,9 +269,9 @@ pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
 /// A log line is not a notification, so it is not the only thing that happens:
 /// each surface says it once, itself, where its user is actually looking. The
 /// TUI settles the question before it takes the terminal
-/// (`crate::platform::trust::preflight`) and puts any refusal in the transcript; the
+/// (`crate::claude::trust::preflight`) and puts any refusal in the transcript; the
 /// headless runner prints it before the spinner starts; the gateway and the
-/// GUI call `crate::platform::trust::unattended_refusal` and put it in the operator's
+/// GUI call `crate::claude::trust::unattended_refusal` and put it in the operator's
 /// journal and the task's own stream. This is the per-rebuild trace underneath
 /// all of that.
 fn log_refusal(why: &str) {
@@ -565,7 +583,7 @@ mod tests {
     /// from a unit test. The `source` label is the one `load_specs_with`
     /// stamps on the project file.
     fn own_hooks(root: &Path, loaded: (Vec<HookSpec>, ClaudeSettings)) -> Vec<HookSpec> {
-        let label = root.join(crate::platform::trust::PROJECT_HOOKS_FILE);
+        let label = root.join(crate::claude::trust::PROJECT_HOOKS_FILE);
         let label = label.display().to_string();
         let (specs, _) = loaded;
         specs
@@ -595,7 +613,7 @@ mod tests {
     #[tokio::test]
     async fn an_untrusted_projects_session_start_hook_never_runs() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
+        crate::claude::trust::record(&root, crate::claude::trust::Decision::Deny)
             .expect("record the refusal");
 
         // `load_specs`, the production entry point: a recorded refusal
@@ -619,7 +637,7 @@ mod tests {
     #[tokio::test]
     async fn a_trusted_projects_session_start_hook_still_runs() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
+        crate::claude::trust::record(&root, crate::claude::trust::Decision::Trust)
             .expect("record the approval");
 
         let defs = load_decided(&root);
@@ -644,14 +662,14 @@ mod tests {
         let (root, sentinel) = project_with_session_start_hook();
         assert!(
             matches!(
-                crate::platform::trust::answer_for_test(&root, true),
-                crate::platform::trust::Gate::Allowed(_)
+                crate::claude::trust::answer_for_test(&root, true),
+                crate::claude::trust::Gate::Allowed(_)
             ),
             "answering yes allows"
         );
         assert_eq!(
-            crate::platform::trust::status(&root),
-            crate::platform::trust::Status::Trusted
+            crate::claude::trust::status(&root),
+            crate::claude::trust::Status::Trusted
         );
 
         let defs = load_decided(&root);
@@ -672,12 +690,12 @@ mod tests {
         // recorded, and it is a decision rather than a re-ask.
         let (root, sentinel) = project_with_session_start_hook();
         assert!(matches!(
-            crate::platform::trust::answer_for_test(&root, false),
-            crate::platform::trust::Gate::Refused(_)
+            crate::claude::trust::answer_for_test(&root, false),
+            crate::claude::trust::Gate::Refused(_)
         ));
         assert_eq!(
-            crate::platform::trust::status(&root),
-            crate::platform::trust::Status::Denied
+            crate::claude::trust::status(&root),
+            crate::claude::trust::Status::Denied
         );
 
         let defs = load_decided(&root);
@@ -692,7 +710,7 @@ mod tests {
     #[test]
     fn a_refused_project_contributes_no_hooks_on_any_rebuild() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::platform::trust::record(&root, crate::platform::trust::Decision::Deny)
+        crate::claude::trust::record(&root, crate::claude::trust::Decision::Deny)
             .expect("record the refusal");
 
         // `load_specs` runs again on every agent rebuild (`/model`, a provider
@@ -767,8 +785,8 @@ mod tests {
         engine.session_start(Mode::default(), None).await;
         assert!(!sentinel.exists());
         assert_eq!(
-            crate::platform::trust::status(&root),
-            crate::platform::trust::Status::Unknown,
+            crate::claude::trust::status(&root),
+            crate::claude::trust::Status::Unknown,
             "the unattended refusal is not recorded as the user's answer"
         );
 
@@ -778,7 +796,7 @@ mod tests {
     #[tokio::test]
     async fn editing_the_hooks_file_revokes_the_old_approval() {
         let (root, sentinel) = project_with_session_start_hook();
-        crate::platform::trust::record(&root, crate::platform::trust::Decision::Trust)
+        crate::claude::trust::record(&root, crate::claude::trust::Decision::Trust)
             .expect("record the approval");
         assert_eq!(load_decided(&root).len(), 1, "approved as it stands");
 

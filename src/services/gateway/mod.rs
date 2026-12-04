@@ -514,12 +514,12 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
 
     // The gateway has no console at all: it is a daemon whose only user is on
     // the other end of a chat. So it declares nothing (`build_headless_agent`
-    // below loads hooks through `crate::platform::trust::Console::Unavailable`) and an
+    // below loads hooks through `crate::claude::trust::Console::Unavailable`) and an
     // undecided project's hooks simply do not run. Say so once, out loud,
     // rather than leaving the operator to discover that `session_start` never
     // fired: this goes to stdout and to the log, which under systemd is the
     // same journal the refusals themselves land in.
-    if let Some(why) = crate::platform::trust::unattended_refusal(project_root) {
+    if let Some(why) = crate::claude::trust::unattended_refusal(project_root) {
         println!("wizard: {why}");
         tracing::warn!("{why}");
     }

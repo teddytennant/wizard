@@ -66,7 +66,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::OnceCell;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::OpenAiProvider;
@@ -280,66 +279,6 @@ pub fn descriptor() -> ProviderDescriptor {
         wait.finish(outcome.is_ok());
         outcome
     })
-}
-
-/// llama.cpp as a kernel plugin.
-///
-/// Two registrations. The provider descriptor is `kind = "llamacpp"`, and its
-/// `with_local_server` flag is what tells `/server` that this backend has a
-/// process worth acting on. The [`crate::llm::server::LOCAL_SERVER`] service is that
-/// process: spawn, probe, stop, and the on-demand install underneath. They are
-/// registered together because they are the same backend, which is the whole
-/// argument in this file's module docs.
-///
-/// A build without this feature is a Wizard with no default local
-/// backend: `Config::active` still synthesizes a llama.cpp entry when
-/// nothing is configured, and that entry now resolves to the named error
-/// instead of a client. That is the honest outcome, and it is why this
-/// feature is on by default.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct LlamaCppPlugin {
-    manifest: PluginManifest,
-}
-
-impl LlamaCppPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "llamacpp".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Local llama.cpp llama-server".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for LlamaCppPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for LlamaCppPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        ctx.provide(
-            crate::llm::server::LOCAL_SERVER,
-            crate::ext::kernel::Service::native(crate::llm::server::LocalServerHandle::new(
-                server::LlamaCppServer,
-            )),
-        );
-        Ok(())
-    }
 }
 
 #[cfg(test)]

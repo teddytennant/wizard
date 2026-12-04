@@ -55,8 +55,11 @@ pub fn run_helper(command: &str, timeout: Duration) -> Option<String> {
 /// exists, as [`crate::claude::flags::ClaudeFlags::publish`] does.
 pub unsafe fn export() -> Option<String> {
     let root = std::env::current_dir().ok()?;
-    let helper = super::claude::load(&root, super::claude::Trust::Refused).api_key_helper?;
-    let var = super::Config::load().ok()?.active().key_env_name()?;
+    let helper = super::settings::load(&root, super::settings::Trust::Refused).api_key_helper?;
+    let var = crate::config::Config::load()
+        .ok()?
+        .active()
+        .key_env_name()?;
     if std::env::var_os(&var).is_some_and(|value| !value.is_empty()) {
         return None;
     }

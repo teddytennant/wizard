@@ -4,7 +4,7 @@
 //! a permission scope covers.
 //!
 //! [`merge`] reads one settings document into [`PolicyKeys`]; the loader in
-//! [`super::claude`] calls it for every layer. The keys only ever make Wizard
+//! [`super::settings`] calls it for every layer. The keys only ever make Wizard
 //! stricter or name more of what the user already trusts, so an untrusted
 //! project may set the list ones too; `additionalDirectories` is the exception
 //! because it widens a scope.

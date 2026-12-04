@@ -28,7 +28,6 @@
 
 pub mod openrouter;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::wire::{OpenAiProvider, endpoint_takes_a_cache_key, prompt_cache_key};
 use crate::llm::{
@@ -132,62 +131,6 @@ impl LlmProvider for Routed {
 
     fn label(&self) -> String {
         self.chat.label()
-    }
-}
-
-/// The OpenAI-compatible family as a kernel plugin.
-///
-/// Two kinds, one plugin, because they are one endpoint shape with two
-/// sets of defaults: `openrouter` is `openai` with a fixed base URL and
-/// two attribution headers. Splitting them would give the smaller half a
-/// cargo feature whose whole content is a `with_headers` call, and would
-/// leave a build that had `openrouter` but not the `openai` kind that
-/// vLLM, LM Studio, DeepSeek and every `compat.rs` preset are configured
-/// as, a combination nobody wants and everybody would have to test.
-///
-/// The wire machinery itself is [`crate::llm::wire`] and stays in core:
-/// five backends build on it, so it is infrastructure rather than this
-/// plugin's property. What is left here is the one field that really is
-/// OpenAI's, `prompt_cache_key`, which no other endpoint on this wire
-/// implements.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct OpenAiPlugin {
-    manifest: PluginManifest,
-}
-
-impl OpenAiPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "openai".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "OpenAI-compatible Chat Completions, and OpenRouter".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for OpenAiPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for OpenAiPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        ctx.provider(openrouter::descriptor())?;
-        Ok(())
     }
 }
 

@@ -1127,6 +1127,7 @@ async fn setup_slot(
 ) -> Result<Slot> {
     let dest = dirs.worktrees().join(index.to_string());
     if dest.exists() {
+        crate::ext::hooks::worktree_removing(&dest);
         git::worktree_remove(root, &dest).await;
         let _ = std::fs::remove_dir_all(&dest);
     }
@@ -1135,6 +1136,7 @@ async fn setup_slot(
     git::worktree_add_cow(root, &dest, "HEAD")
         .await
         .with_context(|| format!("creating worktree for worker {index}"))?;
+    crate::ext::hooks::worktree_created(&dest);
     let base = format!("fleet/{index}-{mission_slug}");
     let branch = match create_branch(&dest, &base).await {
         Ok(()) => base,
@@ -1459,6 +1461,7 @@ async fn run_fleet(n: usize, mission: String) -> Result<i32> {
 
     // 5. Teardown: worktrees go, branches stay.
     for slot in &slots {
+        crate::ext::hooks::worktree_removing(&slot.worktree);
         git::worktree_remove(&root, &slot.worktree).await;
     }
     let _ = std::fs::remove_file(dirs.stop_path());

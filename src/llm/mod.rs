@@ -6,7 +6,6 @@
 pub mod claude_names;
 pub mod compat;
 mod error;
-pub mod fusion;
 mod http;
 mod message;
 pub mod oauth_callback;

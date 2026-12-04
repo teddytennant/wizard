@@ -137,7 +137,7 @@ fn unpack(dir: &Path, gz: &[u8], id: &str) -> Result<PathBuf> {
 
 /// Where the embedded app is unpacked: `~/.wizard/gui`.
 fn unpack_dir() -> Result<PathBuf> {
-    Ok(crate::config::Config::wizard_dir()?.join("gui"))
+    Ok(crate::platform::paths::state_dir()?.join("gui"))
 }
 
 /// How to start the app here: the copy this binary carries, unpacked, or else

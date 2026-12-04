@@ -19,11 +19,8 @@ mod prompt;
 mod rule;
 mod shell;
 
-use std::path::PathBuf;
-use std::str::FromStr;
-
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
 
 pub use persist::{persist_allow, settings_local_path};
 pub use prompt::{Offer, Scope, denial, offer, rejection};
@@ -32,70 +29,7 @@ pub use rule::{Rule, absolutize};
 use crate::ext::hooks::toolmap::{self, ToolClass};
 use crate::tools::ToolAccess;
 
-/// How strictly tool calls are checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum PermissionMode {
-    /// Wizard's usual behavior: calls no rule objects to run.
-    #[default]
-    #[serde(rename = "default")]
-    Default,
-    /// File edits run; other side effects need an allow rule.
-    #[serde(rename = "acceptEdits")]
-    AcceptEdits,
-    /// Read-only tools only.
-    #[serde(rename = "plan")]
-    Plan,
-    /// Only read-only tools and calls an allow rule names; nothing is asked.
-    #[serde(rename = "dontAsk")]
-    DontAsk,
-    /// Nothing is checked except deny and ask rules.
-    #[serde(rename = "bypassPermissions")]
-    BypassPermissions,
-    /// Every call `default` would ask about is judged by a short model call
-    /// instead (see [`judge`]); a judge that cannot answer asks.
-    #[serde(rename = "auto")]
-    Auto,
-}
-
-impl PermissionMode {
-    /// The spelling Claude Code uses in `settings.json` and hook payloads.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PermissionMode::Default => "default",
-            PermissionMode::AcceptEdits => "acceptEdits",
-            PermissionMode::Plan => "plan",
-            PermissionMode::DontAsk => "dontAsk",
-            PermissionMode::BypassPermissions => "bypassPermissions",
-            PermissionMode::Auto => "auto",
-        }
-    }
-}
-
-impl FromStr for PermissionMode {
-    type Err = String;
-
-    /// Accepts `acceptEdits`, `accept-edits` and `accept_edits` alike.
-    fn from_str(text: &str) -> Result<Self, String> {
-        let key: String = text
-            .chars()
-            .filter(|c| !matches!(c, '-' | '_'))
-            .collect::<String>()
-            .to_ascii_lowercase();
-        Ok(match key.as_str() {
-            "default" | "manual" => PermissionMode::Default,
-            "acceptedits" => PermissionMode::AcceptEdits,
-            "plan" => PermissionMode::Plan,
-            "dontask" => PermissionMode::DontAsk,
-            "bypasspermissions" | "bypass" => PermissionMode::BypassPermissions,
-            "auto" => PermissionMode::Auto,
-            _ => {
-                return Err(format!(
-                    "unknown permission mode `{text}` (default, acceptEdits, plan, dontAsk, bypassPermissions, auto)"
-                ));
-            }
-        })
-    }
-}
+pub use crate::config::PermissionMode;
 
 impl std::fmt::Display for PermissionMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -413,7 +347,7 @@ mod workflow_tests;
 /// from, so merging is concatenation.
 pub fn build(
     config: &crate::config::Config,
-    settings: &crate::config::claude::ClaudeSettings,
+    settings: &crate::claude::settings::ClaudeSettings,
     cwd: &std::path::Path,
 ) -> Policy {
     let mut policy = Policy::new(cwd.to_path_buf());
@@ -491,7 +425,7 @@ pub fn build(
 /// `config.toml`, or a permissions block in one of Wizard's own settings files.
 pub fn opted_in(
     config: &crate::config::Config,
-    settings: &crate::config::claude::ClaudeSettings,
+    settings: &crate::claude::settings::ClaudeSettings,
 ) -> bool {
     let run = &config.run_permissions;
     let own = &config.permissions;
@@ -509,7 +443,7 @@ pub fn opted_in(
 /// `sandbox.filesystem.denyRead`, `denyWrite` and `network.deniedDomains` of
 /// an enabled sandbox, as deny rules. Wizard has no process sandbox, so a
 /// shell command is not covered; the file tools and `web_fetch` are.
-fn sandbox_rules(keys: &crate::config::claude_policy::PolicyKeys) -> Vec<String> {
+fn sandbox_rules(keys: &crate::claude::policy::PolicyKeys) -> Vec<String> {
     // Rule paths anchor `//` at the filesystem root and `/` at the project.
     let path = |raw: &String| {
         if raw.starts_with('/') {
@@ -540,7 +474,7 @@ fn sandbox_rules(keys: &crate::config::claude_policy::PolicyKeys) -> Vec<String>
 /// and `additionalDirectories`.
 fn scope_dirs(
     config: &crate::config::Config,
-    settings: &crate::config::claude::ClaudeSettings,
+    settings: &crate::claude::settings::ClaudeSettings,
     cwd: &std::path::Path,
 ) -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();

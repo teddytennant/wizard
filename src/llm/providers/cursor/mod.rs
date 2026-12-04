@@ -42,7 +42,6 @@ use tokio::task::JoinHandle;
 
 use self::bridge::{Bridge, Call};
 use crate::config::ProviderConfig;
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
@@ -638,41 +637,6 @@ pub fn descriptor() -> ProviderDescriptor {
             }))
         },
     )
-}
-
-pub struct CursorPlugin {
-    manifest: PluginManifest,
-}
-
-impl CursorPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "cursor".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Cursor models on a subscription, through cursor-agent".to_string(),
-                capabilities: vec![Capability::Process],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for CursorPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for CursorPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 /// A directory to search for `cursor-agent`, for tests: `tests/fixtures/fake-cursor`

@@ -117,7 +117,7 @@ impl MemoryStore {
     /// directory.
     pub fn open(project_root: &Path) -> Result<Self> {
         let settings =
-            crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
+            crate::claude::settings::load(project_root, crate::claude::settings::Trust::Refused);
         Self::open_with(project_root, settings.auto_memory_dir.as_deref())
     }
 
@@ -126,7 +126,7 @@ impl MemoryStore {
     /// turns both off, while `/memory` still works for the user.
     pub fn open_auto(project_root: &Path) -> Result<Self> {
         let settings =
-            crate::config::claude::load(project_root, crate::config::claude::Trust::Refused);
+            crate::claude::settings::load(project_root, crate::claude::settings::Trust::Refused);
         let env_off = crate::config::claude_env::truthy(
             &|name: &str| std::env::var(name).ok(),
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",

@@ -403,7 +403,7 @@ pub struct App {
     /// The permission mode Shift+Tab's ask stop replaced, put back when the
     /// cycle moves on. `None` while the stop is off.
     pub ask_restore: Option<(crate::agent::permissions::PermissionMode, bool)>,
-    /// Whether the active client is a [`FusionProvider`](crate::llm::fusion)
+    /// Whether the active client is a [`FusionProvider`](crate::agent::fusion)
     /// (`/fusion` toggled on). Drives the loud status-bar indicator and lets
     /// `/fusion` toggle back to the underlying single provider.
     pub fusion_active: bool,

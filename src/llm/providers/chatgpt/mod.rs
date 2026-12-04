@@ -43,7 +43,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::{
     CacheTokens, ChatChunk, ChatMessage, ChatRequest, ChatStream, ContentBlock, FunctionCall,
@@ -93,7 +92,7 @@ impl ChatgptTokens {
     ///
     /// "Not signed in" is a permanent 401 rather than a bare message: no
     /// backoff produces a token file that is not there, and an untyped error
-    /// takes [`error_is_transient`](crate::agent::error_is_transient)'s
+    /// takes [`error_is_transient`](crate::llm::error_is_transient)'s
     /// permissive fallback, which spends the whole retry ladder and a
     /// circuit-breaker trip before showing the user the one line that helps.
     fn ensure_loaded(&self, cache: &mut TokenCache) -> Result<StoredTokens> {
@@ -1115,56 +1114,6 @@ fn build_final<S>(state: &mut SseState<S>) -> ChatChunk {
     }
 }
 
-/// ChatGPT as a kernel plugin.
-///
-/// Transport and sign-in in one plugin, unlike xAI, because nothing outside
-/// it reads the ChatGPT token store: no tool authenticates against
-/// OpenAI's non-chat APIs with it, so the store has exactly one consumer
-/// and belongs with it. The loopback redirect the browser comes back on
-/// is shared with xAI's sign-in and stays in [`crate::llm::oauth_callback`].
-///
-/// A build without this feature has no `--login chatgpt` and no
-/// `kind = \"chatgptoauth\"`, and says so at both.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct ChatGptPlugin {
-    manifest: PluginManifest,
-}
-
-impl ChatGptPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "chatgpt".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "ChatGPT subscription via account sign-in".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for ChatGptPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for ChatGptPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(oauth::descriptor())?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1947,7 +1896,7 @@ mod tests {
         while let Some(chunk) = out.next().await {
             if let Err(err) = chunk {
                 overflow = crate::llm::error_is_context_overflow(&err);
-                assert!(!crate::agent::error_is_transient(&err), "{err:#}");
+                assert!(!crate::llm::error_is_transient(&err), "{err:#}");
             }
         }
         assert!(overflow);

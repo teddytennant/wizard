@@ -11,14 +11,27 @@
 //! recursive: improvements merged back into the source become the next
 //! export's baseline.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use crate::agent::prompts::SOVEREIGN_SYSTEM_PROMPT;
 use crate::agent::subagent;
-use crate::cli::HarnessCmd;
 use crate::tools::registry::ToolRegistry;
+
+/// `wizard harness` subcommands. Self-contained: no config load,
+/// no onboarding, no LLM.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum HarnessCmd {
+    /// Write the compiled harness defaults into `dir` as a bundle:
+    /// `system_prompt.md`, `tool_descriptions/<tool>.md`,
+    /// `skills/<name>/SKILL.md`, `subagents/<name>.toml`, plus a generated
+    /// `HARNESS.md` describing each component.
+    Export {
+        /// Target directory (created if missing; existing files overwritten).
+        dir: PathBuf,
+    },
+}
 
 /// Dispatch a `wizard harness` subcommand.
 pub fn run(cmd: HarnessCmd) -> Result<()> {

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use super::Skin;
 use super::handoff::{self, Handoff};
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
-use crate::platform::trust::{self, Gate};
+use crate::claude::trust::{self, Gate};
 
 /// Env vars the full UIs read to find the wizard binary they should spawn as
 /// `wizard acp`. Set all of them so a renamed binary still finds this one.
@@ -73,7 +73,7 @@ pub async fn run(
 /// they run the command through `sh -c`, so what they run is what the trust gate
 /// approved, read once here, and `None` for a project it has not approved.
 fn project_status_line(project: &Path) -> Option<String> {
-    use crate::config::claude::{Trust, load};
+    use crate::claude::settings::{Trust, load};
     let Gate::Allowed(surface) = trust::gate(project) else {
         return None;
     };

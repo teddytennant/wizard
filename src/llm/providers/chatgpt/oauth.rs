@@ -322,7 +322,7 @@ pub struct RevokedGrant {
 /// Every failure here is typed, because this runs on the way into a model call
 /// and whatever it raises is what the agent's retry ladder has to classify. An
 /// untyped error lands on
-/// [`error_is_transient`](crate::agent::error_is_transient)'s permissive
+/// [`error_is_transient`](crate::llm::error_is_transient)'s permissive
 /// fallback and is retried, which is the wrong answer for exactly the one case
 /// that matters: [`RevokedGrant`] is permanent, and retrying it burns the
 /// backoff ladder and a circuit-breaker trip before the user is finally shown

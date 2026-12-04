@@ -415,12 +415,7 @@ pub fn append(path: &Path, record: &UsageRecord) -> Result<()> {
         .with_context(|| format!("appending to {}", path.display()))
 }
 
-/// Current time as unix seconds.
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
+pub use crate::platform::clock::unix_now;
 
 /// Estimated cost in USD for the given token totals, when at least one rate
 /// (`usd_per_mtok_in` / `usd_per_mtok_out`, dollars per million tokens) is

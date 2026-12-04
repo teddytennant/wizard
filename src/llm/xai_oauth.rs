@@ -747,7 +747,7 @@ struct TokenCache {
 /// This is the whole point of the function. A refresh runs on the way into
 /// every model call, so whatever it raises is what the agent sees, and an
 /// untyped `anyhow` error reaches
-/// [`error_is_transient`](crate::agent::error_is_transient)'s permissive
+/// [`error_is_transient`](crate::llm::error_is_transient)'s permissive
 /// fallback and is retried, including the one case that must never be
 /// retried, a grant the user has to sign in again to replace. Naming a status
 /// makes each outcome say what it is: `None` for a transport failure that a

@@ -217,35 +217,8 @@ pub struct ClaudeFlags {
     pub agent: Option<String>,
 }
 
-/// Environment variables the flags publish; read by the loaders.
-pub mod env {
-    pub const APPEND_SYSTEM_PROMPT: &str = "WIZARD_APPEND_SYSTEM_PROMPT";
-    pub const SYSTEM_PROMPT_FILE: &str = "WIZARD_SYSTEM_PROMPT";
-    pub const BARE: &str = "WIZARD_BARE";
-    pub const SAFE_MODE: &str = "WIZARD_SAFE_MODE";
-    pub const NO_SLASH_COMMANDS: &str = "WIZARD_NO_SLASH_COMMANDS";
-    pub const PLUGIN_DIRS: &str = "WIZARD_PLUGIN_DIRS";
-    pub const MCP_CONFIG: &str = "WIZARD_MCP_CONFIG";
-    pub const STRICT_MCP: &str = "WIZARD_STRICT_MCP_CONFIG";
-    pub const EXTRA_AGENTS: &str = "WIZARD_EXTRA_AGENTS";
-    /// The file `--settings` names, or a private copy of its JSON text.
-    pub const SETTINGS_FILE: &str = "WIZARD_SETTINGS_FILE";
-    /// Set by `--no-session-persistence`.
-    pub const EPHEMERAL_SESSION: &str = "WIZARD_EPHEMERAL_SESSION";
-    /// The setting sources `--setting-sources` keeps, comma separated.
-    pub const SETTING_SOURCES: &str = "WIZARD_SETTING_SOURCES";
-    /// The beta names `--betas` lists, for the `anthropic-beta` header.
-    pub const BETAS: &str = "WIZARD_BETAS";
-    /// The MCP tool `--permission-prompt-tool` names.
-    pub const PERMISSION_PROMPT_TOOL: &str = "WIZARD_PERMISSION_PROMPT_TOOL";
-    /// The built-in tools `--tools` leaves available, one per [`SEP`]. Set but
-    /// empty means none.
-    pub const TOOLS: &str = "WIZARD_TOOLS";
-}
-
-/// Separator between values in the list-valued variables. A control
-/// character, because JSON strings and paths can hold anything else.
-pub const SEP: char = '\u{1f}';
+pub use crate::config::flag_env as env;
+pub use crate::config::flag_env::SEP;
 
 impl ClaudeFlags {
     /// The words after the flags, as one prompt.
@@ -287,7 +260,7 @@ impl ClaudeFlags {
         let from_settings = std::env::current_dir()
             .ok()
             .and_then(|root| {
-                crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+                crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
                     .fallback_model
             })
             .filter(|_| self.print || !std::io::stdout().is_terminal());
@@ -475,7 +448,7 @@ impl ClaudeFlags {
         if let Some(list) = self.tool_filter() {
             flag(env::TOOLS, list.join(&SEP.to_string()).into());
         }
-        published.extend(unsafe { crate::config::key_helper::export() });
+        published.extend(unsafe { crate::claude::key_helper::export() });
         crate::platform::shell::hide_env(published);
         for (name, value) in
             crate::config::claude_env::publish(&|name: &str| std::env::var(name).ok())
@@ -485,7 +458,9 @@ impl ClaudeFlags {
             }
         }
         let from_settings = std::env::current_dir()
-            .map(|root| crate::config::claude::load(&root, crate::config::claude::Trust::Refused))
+            .map(|root| {
+                crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
+            })
             .unwrap_or_default();
         if from_settings.reduced_motion == Some(true)
             && std::env::var_os("WIZARD_REDUCED_MOTION").is_none()
@@ -514,7 +489,9 @@ impl ClaudeFlags {
         let get = |name: &str| std::env::var(name).ok();
         crate::config::claude_env::apply(config, &get);
         let mut settings = std::env::current_dir()
-            .map(|root| crate::config::claude::load(&root, crate::config::claude::Trust::Refused))
+            .map(|root| {
+                crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
+            })
             .unwrap_or_default();
         for (alias, model) in crate::config::claude_env::model_aliases(&get) {
             settings.model_overrides.entry(alias).or_insert(model);
@@ -526,7 +503,11 @@ impl ClaudeFlags {
                 None => set_model(config, &model),
             }
         }
-        crate::config::fast::init(&settings, &get);
+        crate::config::fast::set(crate::config::fast::starts_on(
+            settings.fast_mode,
+            settings.fast_mode_per_session_opt_in,
+            crate::config::claude_env::truthy(&get, "CLAUDE_CODE_DISABLE_FAST_MODE"),
+        ));
         if let Some(pricing) = &settings.model_pricing {
             crate::llm::usage::set_contract(crate::llm::usage::Contract::parse(pricing));
         }
@@ -571,7 +552,7 @@ impl ClaudeFlags {
 /// `agent` from the Claude-format settings, for the runs that gave no `--agent`.
 fn settings_agent() -> Option<String> {
     let root = std::env::current_dir().ok()?;
-    crate::config::claude::load(&root, crate::config::claude::Trust::Refused).agent
+    crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused).agent
 }
 
 /// Point the active provider at `model` for this run.

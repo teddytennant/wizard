@@ -49,9 +49,9 @@ pub async fn run<S: CommandSurface + Send + ?Sized>(name: &str, args: &str, surf
         "desktop" => desktop(args, &surface.project_root()),
         "mobile" => Ok(mobile()),
         "setup-bedrock" => {
-            crate::claude::usersettings::path().and_then(|p| setup_bedrock(&p, args))
+            crate::config::usersettings::path().and_then(|p| setup_bedrock(&p, args))
         }
-        "setup-vertex" => crate::claude::usersettings::path().and_then(|p| setup_vertex(&p, args)),
+        "setup-vertex" => crate::config::usersettings::path().and_then(|p| setup_vertex(&p, args)),
         other => Err(format!("'/{other}' is not a cloud-equivalent command")),
     };
     match outcome {
@@ -447,11 +447,11 @@ const VERTEX_NAMES: &[&str] = &[
 ];
 
 fn route_verdict(file: &Path) -> String {
-    let block = crate::claude::usersettings::load_at(file.to_path_buf())
+    let block = crate::config::usersettings::load_at(file.to_path_buf())
         .ok()
-        .and_then(|(_, v)| crate::claude::usersettings::env_of(&v))
+        .and_then(|(_, v)| crate::config::usersettings::env_of(&v))
         .unwrap_or_default();
-    match crate::claude::cloudroute::route_with(&block) {
+    match crate::llm::providers::claude_code::cloudroute::route_with(&block) {
         None => "no cloud route is on".into(),
         Some(r) if r.missing.is_empty() => {
             format!(
@@ -475,7 +475,7 @@ const HOW_TO_USE: &str = "It applies to the Claude Code provider: `wizard --prov
 fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
         let path =
-            crate::claude::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
+            crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], BEDROCK_NAMES)?;
         return Ok(format!(
             "Bedrock route removed from {}. {}",
             path.display(),
@@ -527,7 +527,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::claude::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::config::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Bedrock route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),
@@ -543,7 +543,7 @@ fn setup_bedrock(file: &Path, args: &str) -> Result<String, String> {
 fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if args == "off" {
         let path =
-            crate::claude::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
+            crate::config::usersettings::merge_env_at(file.to_path_buf(), &[], VERTEX_NAMES)?;
         return Ok(format!(
             "Vertex route removed from {}. {}",
             path.display(),
@@ -596,7 +596,7 @@ fn setup_vertex(file: &Path, args: &str) -> Result<String, String> {
     if let Some(model) = named.get("model") {
         pairs.push(("ANTHROPIC_MODEL", model.clone()));
     }
-    let path = crate::claude::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
+    let path = crate::config::usersettings::merge_env_at(file.to_path_buf(), &pairs, &[])?;
     Ok(format!(
         "Vertex route saved to {} ({}). Now: {}. {HOW_TO_USE}",
         path.display(),

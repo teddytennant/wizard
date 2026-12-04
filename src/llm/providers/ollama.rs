@@ -38,7 +38,6 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{ChatChunk, ChatOptions, ChatRequest, ChatStream, ProviderError};
@@ -737,7 +736,7 @@ struct ErrorLine {
 /// Type an in-band `{"error": ...}` line so the retry ladder can classify it.
 ///
 /// This used to be a bare `bail!`, which put an untyped `anyhow` on the wire.
-/// [`crate::agent::error_is_transient`] *defaults* an error it does not
+/// [`crate::llm::error_is_transient`] *defaults* an error it does not
 /// recognize to transient, the right default, since ending a run over an
 /// unfamiliar error is worse than retrying one, so every mid-stream Ollama
 /// error was retried regardless of what it said. That was survivable while the
@@ -897,54 +896,6 @@ pub fn descriptor() -> ProviderDescriptor {
         wait.finish(outcome.is_ok());
         outcome
     })
-}
-
-/// Ollama as a kernel plugin.
-///
-/// The readiness hook is the interesting half: `prepare` pulls a missing
-/// model before the first health probe, reporting bytes through
-/// [`crate::platform::progress::ByteProgress`] and only when
-/// [`crate::platform::host::local_port`] says the server is on this machine.
-/// Both are core, and this plugin is the reason they are, see the module
-/// docs.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it.
-pub struct OllamaPlugin {
-    manifest: PluginManifest,
-}
-
-impl OllamaPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "ollama".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Local Ollama, native /api/chat".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for OllamaPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for OllamaPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1307,7 +1258,7 @@ mod tests {
         // continuous run now *waits out* anything it is told is transient.
         let missing = classify_stream_error("model 'qwen3.6:27b' not found, try pulling it first");
         assert!(
-            !crate::agent::error_is_transient(&missing),
+            !crate::llm::error_is_transient(&missing),
             "a missing model must not be waited on: {missing:#}"
         );
         assert!(missing.downcast_ref::<OllamaError>().is_some());
@@ -1315,7 +1266,7 @@ mod tests {
         // Anything else stays retryable, but as a typed transport failure
         // rather than an unrecognized error that merely defaults that way.
         let busy = classify_stream_error("server busy, try again");
-        assert!(crate::agent::error_is_transient(&busy), "{busy:#}");
+        assert!(crate::llm::error_is_transient(&busy), "{busy:#}");
         assert!(
             busy.downcast_ref::<ProviderError>().is_some(),
             "the classification must be deliberate, not a fall-through: {busy:#}"

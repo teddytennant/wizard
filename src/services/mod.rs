@@ -5,7 +5,6 @@
 pub mod acp;
 pub mod fleet;
 pub mod gateway;
-pub mod minihttp;
 pub mod schedule;
 pub mod sync;
 pub mod teleport;

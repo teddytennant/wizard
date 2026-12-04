@@ -9,6 +9,7 @@
 use clap::Parser;
 
 use super::*;
+use crate::cli::Cli;
 
 fn cli(args: &[&str]) -> Cli {
     Cli::try_parse_from(std::iter::once("wizard").chain(args.iter().copied())).expect("valid args")

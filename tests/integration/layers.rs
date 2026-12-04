@@ -2,10 +2,9 @@
 //! scan: a lower layer may not name a higher one.
 //!
 //! The scan reads each file's production code (comments and the trailing
-//! `#[cfg(test)] mod` are skipped) for `crate::<module>` paths. `KNOWN` is
-//! the debt from before the rule existed. A new upward import fails the test;
-//! fixing an old one fails it too, until its line is deleted, so the list only
-//! shrinks.
+//! `#[cfg(test)] mod` are skipped) for `crate::<module>` paths. `KNOWN` lists
+//! the upward imports that stay, each with its reason. A new one fails the
+//! test; fixing an old one fails it too, until its line is deleted.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,119 +12,31 @@ use std::path::{Path, PathBuf};
 /// Lowest first. Modules on the same rung may use each other.
 const LAYERS: &[&[&str]] = &[
     &["platform"],
-    &["config"],
-    &["llm"],
-    &["tools"],
-    &["agent", "ext", "services"],
-    &["tui", "headless", "cli", "commands", "claude"],
+    &["config", "llm"],
+    &[
+        "tools", "agent", "ext", "claude", "cli", "commands", "services",
+    ],
+    &["tui", "headless"],
 ];
 
-/// (file under `src/`, higher module it names).
+/// (file under `src/`, higher module it names), each with the reason it stays.
 const KNOWN: &[(&str, &str)] = &[
-    ("agent/advisor/mod.rs", "claude"),
-    ("agent/dispatch.rs", "commands"),
-    ("agent/gates.rs", "cli"),
-    ("agent/instructions.rs", "claude"),
-    ("agent/memory.rs", "commands"),
-    ("agent/mod.rs", "claude"),
-    ("agent/session.rs", "claude"),
-    ("agent/session_registry.rs", "claude"),
-    ("agent/skills/mod.rs", "claude"),
-    ("agent/subagent.rs", "claude"),
-    ("agent/turing.rs", "commands"),
-    ("config/claude.rs", "agent"),
-    ("config/claude.rs", "claude"),
-    ("config/claude.rs", "ext"),
-    ("config/claude_env.rs", "claude"),
-    ("config/claude_policy.rs", "ext"),
+    // Slash commands and `wizard doctor` touch the terminal UI they run in:
+    // the voice recorder, the composer's event channel, the colour depth.
+    ("commands/cloud.rs", "tui"),
+    ("commands/doctor.rs", "tui"),
+    ("commands/surface.rs", "tui"),
+    // `Config::save` tells the hook engine the config changed. The engine is
+    // process-wide state `ext` owns; no caller of `save` holds a handle on it.
     ("config/defaults.rs", "ext"),
-    ("config/mod.rs", "agent"),
-    ("config/mod.rs", "cli"),
     ("config/mod.rs", "ext"),
-    ("config/mod.rs", "llm"),
-    ("config/mod.rs", "tools"),
-    ("config/providers.rs", "llm"),
-    ("ext/evolve/history.rs", "cli"),
-    ("ext/evolve/mod.rs", "cli"),
-    ("ext/harness.rs", "cli"),
-    ("ext/hooks/engine.rs", "claude"),
-    ("ext/hooks/mod.rs", "claude"),
-    ("ext/kernel/ctx.rs", "commands"),
-    ("ext/kernel/host_api.rs", "commands"),
-    ("ext/kernel/mod.rs", "commands"),
-    ("ext/pi/ext.rs", "commands"),
-    ("ext/pi/layout.rs", "commands"),
-    ("ext/plugins/inventory.rs", "cli"),
-    ("ext/registry.rs", "cli"),
-    ("llm/fusion.rs", "agent"),
-    ("llm/providers/anthropic.rs", "ext"),
-    ("llm/providers/chatgpt/mod.rs", "ext"),
-    ("llm/providers/claude_code/mod.rs", "agent"),
-    ("llm/providers/claude_code/mod.rs", "claude"),
-    ("llm/providers/claude_code/mod.rs", "ext"),
-    ("llm/providers/cloudflare.rs", "ext"),
-    ("llm/providers/cursor/mod.rs", "ext"),
-    ("llm/providers/llamacpp/mod.rs", "ext"),
-    ("llm/providers/ollama.rs", "ext"),
-    ("llm/providers/openai/mod.rs", "ext"),
-    ("llm/providers/tool_bridge.rs", "services"),
-    ("llm/providers/xai.rs", "ext"),
+    // A provider kind resolves through the plugin kernel, which loads the
+    // built-in providers on first lookup, so the registry has to ask for it.
     ("llm/registry.rs", "ext"),
     ("llm/server.rs", "ext"),
-    ("platform/credentials.rs", "config"),
-    ("platform/desktop_app.rs", "config"),
-    ("platform/git.rs", "ext"),
-    ("platform/logging.rs", "config"),
-    ("platform/paths.rs", "config"),
-    ("platform/trust.rs", "claude"),
-    ("platform/trust.rs", "config"),
-    ("platform/update.rs", "config"),
-    ("platform/update.rs", "llm"),
-    ("services/acp/command.rs", "commands"),
+    // The ACP `/skin` and `/diff` commands are the TUI's own, answered over ACP.
     ("services/acp/command.rs", "tui"),
-    ("services/acp/mod.rs", "commands"),
     ("services/acp/mod.rs", "tui"),
-    ("services/fleet/mod.rs", "cli"),
-    ("services/gateway/command.rs", "commands"),
-    ("services/gateway/mod.rs", "cli"),
-    ("services/gateway/mod.rs", "commands"),
-    ("services/schedule.rs", "cli"),
-    ("services/sync.rs", "cli"),
-    ("tools/advisor.rs", "agent"),
-    ("tools/artifact.rs", "claude"),
-    ("tools/code.rs", "agent"),
-    ("tools/code.rs", "ext"),
-    ("tools/command.rs", "agent"),
-    ("tools/command.rs", "commands"),
-    ("tools/compat/board.rs", "agent"),
-    ("tools/compat/cron.rs", "services"),
-    ("tools/compat/delivery.rs", "agent"),
-    ("tools/compat/mod.rs", "agent"),
-    ("tools/compat/monitor.rs", "agent"),
-    ("tools/compat/session.rs", "agent"),
-    ("tools/compat/skill.rs", "agent"),
-    ("tools/computer/command.rs", "cli"),
-    ("tools/evolve.rs", "ext"),
-    ("tools/interview.rs", "agent"),
-    ("tools/lua.rs", "agent"),
-    ("tools/lua.rs", "ext"),
-    ("tools/manual.rs", "agent"),
-    ("tools/memory.rs", "agent"),
-    ("tools/mod.rs", "agent"),
-    ("tools/mod.rs", "commands"),
-    ("tools/plan.rs", "agent"),
-    ("tools/registry.rs", "claude"),
-    ("tools/registry.rs", "ext"),
-    ("tools/shell.rs", "agent"),
-    ("tools/subagent_tasks.rs", "agent"),
-    ("tools/tasks.rs", "agent"),
-    ("tools/todo.rs", "agent"),
-    ("tools/trigger.rs", "services"),
-    ("tools/turing.rs", "agent"),
-    ("tools/turing.rs", "commands"),
-    ("tools/web.rs", "ext"),
-    ("tools/workflow.rs", "agent"),
-    ("tools/workflow.rs", "ext"),
 ];
 
 fn rung(module: &str) -> Option<usize> {

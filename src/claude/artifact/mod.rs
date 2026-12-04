@@ -137,7 +137,7 @@ impl Artifacts {
         }
         let path = if let Some(rest) = url.strip_prefix("file://") {
             let rest =
-                crate::services::minihttp::decode_path(rest).unwrap_or_else(|| rest.to_string());
+                crate::platform::minihttp::decode_path(rest).unwrap_or_else(|| rest.to_string());
             match Path::new(&rest).strip_prefix(&self.root) {
                 Ok(inside) => inside.to_string_lossy().into_owned(),
                 Err(_) => return Err(format!("{url} is not inside {}", self.root.display())),
@@ -147,7 +147,7 @@ impl Artifacts {
             .or_else(|| url.strip_prefix("https://"))
         {
             let path = rest.split_once('/').map_or("", |(_, p)| p);
-            crate::services::minihttp::decode_path(path).unwrap_or_else(|| path.to_string())
+            crate::platform::minihttp::decode_path(path).unwrap_or_else(|| path.to_string())
         } else {
             url.to_string()
         };

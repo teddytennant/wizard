@@ -442,6 +442,45 @@ impl LlmProvider for FusionProvider {
     }
 }
 
+impl Config {
+    /// Build a [`FusionProvider`] from a
+    /// specific fusion config (used by `/fusion config` before persisting).
+    pub fn build_fusion_from(&self, fusion: &FusionConfig) -> Result<FusionProvider> {
+        let find = |name: &str| -> Result<&ProviderConfig> {
+            self.providers
+                .iter()
+                .find(|p| p.name == name)
+                .with_context(|| format!("fusion references unknown provider '{name}'"))
+        };
+
+        let mut panel = Vec::new();
+        for name in &fusion.panel {
+            let pc = find(name)?;
+            panel.push(PanelMember {
+                name: pc.name.clone(),
+                provider: pc.build()?,
+                model: pc.model.clone(),
+            });
+        }
+
+        let synth_pc = find(&fusion.synthesizer)?;
+        let synthesizer = synth_pc.build()?;
+
+        let label = format!(
+            "fusion: {} \u{00d7}{}",
+            fusion.panel.join("+"),
+            fusion.rounds
+        );
+        FusionProvider::new(
+            panel,
+            synthesizer,
+            synth_pc.model.clone(),
+            fusion.rounds,
+            label,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

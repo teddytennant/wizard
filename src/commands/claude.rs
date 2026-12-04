@@ -489,8 +489,8 @@ fn mcp_report(root: &Path) -> String {
             out.push_str(&line(server, source));
         }
     }
-    let why = match crate::platform::trust::status(root) {
-        crate::platform::trust::Status::Denied => {
+    let why = match crate::claude::trust::status(root) {
+        crate::claude::trust::Status::Denied => {
             "off: you said no to this project. `wizard mcp reset-project-choices` asks again"
         }
         _ => "off until approved: start wizard here and it asks, showing what would run",

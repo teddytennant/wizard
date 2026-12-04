@@ -81,7 +81,6 @@ use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ext::kernel::{Capability, Ctx, Plugin, PluginManifest};
 use crate::llm::provider::LlmProvider;
 use crate::llm::registry::{Credentials, ProviderDescriptor, ProviderKind};
 use crate::llm::{
@@ -1390,53 +1389,6 @@ pub fn descriptor() -> ProviderDescriptor {
             )))
         },
     )
-}
-
-/// Anthropic as a kernel plugin.
-///
-/// Two methods and no state, which is the shape a provider plugin has: a
-/// [`ProviderDescriptor`] is *how to build a client from a config*, so the
-/// plugin registers the recipe and the clients themselves are built later, one
-/// per configured provider entry, by `ProviderConfig::build`.
-///
-/// `network` is declared because that is what this plugin does, even though
-/// the capability set only gates the Lua host bridge today. A manifest that
-/// under-declares is the failure mode worth avoiding: the grant prompt is
-/// generated from it, and a Rust plugin that quietly opens sockets while
-/// declaring nothing teaches users the prompt is decorative.
-pub struct AnthropicPlugin {
-    manifest: PluginManifest,
-}
-
-impl AnthropicPlugin {
-    pub fn new() -> Self {
-        Self {
-            manifest: PluginManifest {
-                name: "anthropic".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: "Anthropic Messages API".to_string(),
-                capabilities: vec![Capability::Network],
-                ..Default::default()
-            },
-        }
-    }
-}
-
-impl Default for AnthropicPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Plugin for AnthropicPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    fn apply(&self, ctx: &mut Ctx) -> anyhow::Result<()> {
-        ctx.provider(descriptor())?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

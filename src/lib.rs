@@ -11,18 +11,24 @@
 //! below it, never one above:
 //!
 //! ```text
-//! tui  headless  cli  commands  claude    front ends
-//! agent  ext  services                     the loop and what plugs into it
-//! tools
-//! llm
-//! config
-//! platform                                 files, processes, logging, secrets
+//! tui  headless                                          front ends
+//! tools  agent  ext  claude  cli  commands  services     the loop and what drives it
+//! config  llm                                            settings, the providers
+//! platform                                               files, processes, secrets
 //! ```
+//!
+//! Rungs hold more than one module where the edges between them run both
+//! ways and are not accidents. `config` holds provider settings that
+//! `llm` builds from, and `llm` reads `config` back. `agent` runs `tools`,
+//! and `tools` such as `task`, `plan` and `workflow` start agents; the slash
+//! commands, the scheduler and the `claude` compat layer read and drive the
+//! same session state. `ext` plugs into all of them. Splitting those apart
+//! would put a trait at every crossing for the sake of a cleaner diagram.
 //!
 //! A front end hands the layers below it values (a theme name, a progress
 //! sink); a lower layer never reaches up to ask. `tests/integration/layers.rs`
-//! scans the source and fails on a new upward `crate::` path. Its `KNOWN` list
-//! is the debt from before the rule, and only gets shorter.
+//! scans the source and fails on a new upward `crate::` path; its `KNOWN` list
+//! holds the few that remain, each with the reason.
 
 pub mod agent;
 pub mod claude;
@@ -248,7 +254,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.evolve {
-        return ext::evolve::run_cli(config, cli).await.map(|()| 0);
+        return ext::evolve::run_cli(config, cli.prompt.as_deref(), cli.deep)
+            .await
+            .map(|()| 0);
     }
 
     // `wizard --gateway` is a flag rather than a subcommand for historical
@@ -718,7 +726,7 @@ fn print_company_announcement() {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as usize);
@@ -733,7 +741,7 @@ fn prune_old_sessions(keep: Option<&str>) {
     let Ok(root) = std::env::current_dir() else {
         return;
     };
-    let settings = config::claude::load(&root, config::claude::Trust::Refused);
+    let settings = claude::settings::load(&root, claude::settings::Trust::Refused);
     if let (Some(days), Ok(dir)) = (settings.cleanup_period_days, config::Config::sessions_dir()) {
         let removed = claude::session_flags::prune(&dir, days, keep);
         if removed > 0 {

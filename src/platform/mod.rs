@@ -44,7 +44,7 @@
 //! [`host`], re-exported here so `crate::platform::is_termux()` keeps working.
 //!
 //! Beside the OS seams it holds the machine-level services: [`update`],
-//! [`doctor`], [`logging`], per-project [`trust`], [`credentials`], the
+//! [`doctor`], [`logging`], [`credentials`], the
 //! [`hardware`] probe, [`git`] helpers and the [`desktop_app`] launcher.
 //!
 //! ## The rule
@@ -87,6 +87,7 @@
 //! path, which Windows spells `OsStrExt::encode_wide` over UTF-16 and is a
 //! genuinely different conversion.
 
+pub mod clock;
 pub mod credentials;
 pub mod desktop_app;
 pub mod exe_swap;
@@ -95,6 +96,7 @@ pub mod hardware;
 pub mod host;
 pub mod lockfile;
 pub mod logging;
+pub mod minihttp;
 pub mod paths;
 pub mod process;
 pub mod progress;
@@ -104,7 +106,6 @@ pub mod shell;
 pub mod stdio;
 pub(crate) mod text;
 pub mod toolchain;
-pub mod trust;
 pub mod update;
 
 pub use host::{is_nixos, is_termux, termux_prebuilt_hint};

@@ -510,7 +510,7 @@ pub(crate) async fn probe_all(store: &Store) -> Vec<Row> {
         .collect();
     let trusted = crate::claude::dir::mcp::project_trusted(&store.project);
     let refused =
-        crate::platform::trust::status(&store.project) == crate::platform::trust::Status::Denied;
+        crate::claude::trust::status(&store.project) == crate::claude::trust::Status::Denied;
     let approvals = std::sync::Arc::new(Approvals::read(&store.project));
     let mut tasks = tokio::task::JoinSet::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -574,7 +574,7 @@ async fn get(store: &Store, name: &str) -> Result<i32> {
     println!("{name}:");
     println!("  Scope: {}", entry.origin.describe());
     let refused =
-        crate::platform::trust::status(&store.project) == crate::platform::trust::Status::Denied;
+        crate::claude::trust::status(&store.project) == crate::claude::trust::Status::Denied;
     println!("  Status: {}", state.line(refused));
     match &state {
         Health::Failed(why) => println!("  Issue: {why}"),
@@ -705,7 +705,7 @@ pub async fn run(cmd: McpCmd) -> Result<i32> {
         }
         McpCmd::ResetProjectChoices => {
             let root = std::env::current_dir()?;
-            let was = crate::platform::trust::forget(&root)?;
+            let was = crate::claude::trust::forget(&root)?;
             println!(
                 "{}",
                 if was {

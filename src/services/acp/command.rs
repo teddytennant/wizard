@@ -164,7 +164,7 @@ impl AcpSurface<'_> {
         let Some(fusion) = self.config.effective_fusion() else {
             return Ok(Vec::new());
         };
-        crate::llm::fusion::panel_seats(&fusion, &self.config.providers)
+        crate::agent::fusion::panel_seats(&fusion, &self.config.providers)
     }
 
     fn build_ultra(&self) -> Result<ultra::UltraEngine> {

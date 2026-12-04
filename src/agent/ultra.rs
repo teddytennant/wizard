@@ -34,7 +34,7 @@
 //! `/ultra` is [`UltraEngine`] here: N lenses, judged, seated on the parent's
 //! own client unless `/fusion` is also on, in which case the roster is dealt
 //! across the panel's providers instead. `/fusion` is
-//! [`FusionProvider`](crate::llm::fusion::FusionProvider): N providers,
+//! [`FusionProvider`](crate::agent::fusion::FusionProvider): N providers,
 //! debating, wrapped as an [`LlmProvider`] so the agent loop never learns about
 //! it. Both names still work, and both mean what they always did.
 //!
@@ -71,11 +71,7 @@ use crate::tools::{ToolAccess, ToolContext, registry::ToolRegistry};
 use super::subagent::{self, SpawnOptions, SubagentConfig, SubagentResult, SubagentStop};
 use super::{AgentEvent, CancelHandle, breaker, cancelled, emit};
 
-/// Lenses a fresh `[ultra]` runs. Deliberately three, not five: the pre-phase
-/// is `lenses × candidate_max_steps` model calls before the main agent emits
-/// its first token, and `edge-cases`/`architect` earn their keep only on gnarly
-/// work, add them with `/ultra config`.
-pub const DEFAULT_LENSES: &[&str] = &["implementer", "skeptic", "minimalist"];
+pub use crate::config::DEFAULT_LENSES;
 
 /// Ceiling on candidates. Past this the pre-phase dominates the turn's cost and
 /// latency, and the drafts start repeating each other.
@@ -1197,7 +1193,7 @@ pub struct UltraEngine {
     ///
     /// Non-empty is what `/ultra` and `/fusion` being on together *is*: the
     /// surface fills this from the fusion panel (see
-    /// [`crate::llm::fusion::panel_seats`]), so three lenses over a two-provider
+    /// [`crate::agent::fusion::panel_seats`]), so three lenses over a two-provider
     /// panel is three runs on two providers. Left empty while the active client
     /// is a fused one, every candidate would re-run the whole panel debate,
     /// which is the cost the two modes used to refuse each other over.
@@ -1738,7 +1734,7 @@ fn ceil_boundary(text: &str, index: usize) -> usize {
 
 /// The system message injected into the turn. The council's two front ends
 /// render their guidance differently, which is why this is not shared with
-/// [`crate::llm::fusion`]'s: the actor there is a model that was told nothing
+/// [`crate::agent::fusion`]'s: the actor there is a model that was told nothing
 /// about tools, while the actor here has them, so this one names the *agents*,
 /// says they had real tools and could not write, marks the drafts that ran out
 /// of budget, and puts the verdict last so it reads as the standing
@@ -1814,6 +1810,20 @@ fn build_ultra_guidance(
         }
     }
     out
+}
+
+impl crate::config::Config {
+    /// Build the `/ultra` engine from the effective config.
+    pub fn build_ultra(&self) -> Result<UltraEngine> {
+        self.build_ultra_from(&self.effective_ultra())
+    }
+
+    /// Build the engine from a specific config, used by `/ultra config` to
+    /// validate a selection *before* persisting it, and by `restore_ultra` to
+    /// re-arm a rebuilt agent.
+    pub fn build_ultra_from(&self, ultra: &UltraConfig) -> Result<UltraEngine> {
+        UltraEngine::build(ultra, &crate::config::Config::subagents_dir()?)
+    }
 }
 
 #[cfg(test)]

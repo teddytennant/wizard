@@ -793,7 +793,7 @@ async fn check_claude_code() -> Check {
 /// and what it still lacks. Nothing is called: it reads the environment, the
 /// `env` block of `~/.wizard/settings.json` and the credential files' presence.
 fn check_cloud_route() -> Check {
-    match crate::claude::cloudroute::current_route() {
+    match crate::llm::providers::claude_code::cloudroute::current_route() {
         None => Check::skip(
             "cloud route",
             "none set; Claude Code uses its own sign-in (/setup-bedrock or /setup-vertex routes it through AWS or Google)",
@@ -870,9 +870,9 @@ fn check_hooks(project_root: &Path) -> Vec<Check> {
             }
         }
     }
-    let refused = match crate::platform::trust::gate(project_root) {
-        crate::platform::trust::Gate::Refused(why) => Some(why),
-        crate::platform::trust::Gate::Allowed(_) => None,
+    let refused = match crate::claude::trust::gate(project_root) {
+        crate::claude::trust::Gate::Refused(why) => Some(why),
+        crate::claude::trust::Gate::Allowed(_) => None,
     };
     checks.push(hooks_summary(
         &crate::ext::hooks::load_specs(project_root).0,
@@ -931,7 +931,9 @@ pub async fn run_checks(project_root: &Path) -> Vec<Check> {
             let claude_configured = providers
                 .iter()
                 .any(|p| p.kind == crate::llm::registry::ProviderKind::CLAUDE_CODE);
-            if claude_configured || crate::claude::cloudroute::current_route().is_some() {
+            if claude_configured
+                || crate::llm::providers::claude_code::cloudroute::current_route().is_some()
+            {
                 checks.push(check_cloud_route());
             }
             checks.extend(check_gateway(&config));

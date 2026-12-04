@@ -148,7 +148,7 @@ impl GatewaySurface<'_, '_> {
         let Some(fusion) = config.effective_fusion() else {
             return Ok(Vec::new());
         };
-        crate::llm::fusion::panel_seats(&fusion, &config.providers)
+        crate::agent::fusion::panel_seats(&fusion, &config.providers)
     }
 
     /// Re-deal a live `/ultra` roster across the seats the session now offers.

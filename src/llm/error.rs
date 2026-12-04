@@ -153,7 +153,7 @@ impl ProviderError {
     /// miss, a read timeout and a stream that ended mid-response all arrive
     /// without a status, and every one of them is a retry away from working.
     /// An untyped error would be classified by
-    /// [`crate::agent::error_is_transient`]'s permissive fallback and get the
+    /// [`crate::llm::error_is_transient`]'s permissive fallback and get the
     /// same answer, but only by accident; the type is what makes it a
     /// decision.
     pub fn is_transient(&self) -> bool {
@@ -307,3 +307,19 @@ impl Unreadable {
         )))
     }
 }
+/// Whether an LLM error is worth retrying after backoff. Typed provider
+/// errors classify themselves; unknown errors (mid-stream drops surface as
+/// plain `anyhow` context chains) stay transient for robustness.
+pub fn error_is_transient(err: &anyhow::Error) -> bool {
+    // One downcast, not one per backend. Every provider puts a
+    // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
+    // wraps its own error type under one deliberately, and the two
+    // classifications are the same predicate over the same statuses, so the
+    // second arm this used to carry could never be reached, and adding one per
+    // plugin is exactly the thing a plugin boundary exists to stop.
+    if let Some(provider) = err.downcast_ref::<ProviderError>() {
+        return provider.is_transient();
+    }
+    true
+}
+

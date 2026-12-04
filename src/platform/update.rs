@@ -67,12 +67,64 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, UpdateConfig};
-use crate::llm::usage::unix_now;
+use crate::platform::clock::unix_now;
 use crate::platform::exe_swap;
 use crate::platform::paths;
 use crate::platform::text::hex_lower;
 use crate::platform::toolchain;
+
+/// Self-update settings (`[update]` in `config.toml`); see `wizard update`.
+/// The passive startup check is a courtesy notice by default and never
+/// installs anything unless `auto` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Print a one-line notice at startup when a newer release exists
+    /// (default true). Purely informational, no download.
+    #[serde(default = "default_update_notify")]
+    pub notify: bool,
+    /// Download and swap in a newer release on startup, in the background
+    /// (default false). Never hot-swaps the running process, the new binary
+    /// takes effect on the next launch.
+    #[serde(default = "default_update_auto")]
+    pub auto: bool,
+    /// GitHub `owner/repo` for the passive startup check and auto-update
+    /// (default `teddytennant/wizard`). `wizard update` always uses the
+    /// default repo.
+    #[serde(default = "default_update_repo")]
+    pub repo: String,
+    /// Hours between startup checks (default 24); a cache under
+    /// `~/.wizard/update-check.json` throttles network calls to this cadence.
+    #[serde(default = "default_update_interval_hours")]
+    pub interval_hours: u64,
+}
+
+fn default_update_notify() -> bool {
+    true
+}
+
+fn default_update_auto() -> bool {
+    false
+}
+
+fn default_update_repo() -> String {
+    "teddytennant/wizard".to_string()
+}
+
+fn default_update_interval_hours() -> u64 {
+    24
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            notify: default_update_notify(),
+            auto: default_update_auto(),
+            repo: default_update_repo(),
+            interval_hours: default_update_interval_hours(),
+        }
+    }
+}
 
 /// GitHub repo serving Wizard releases. `[update].repo` overrides this for the
 /// passive startup check and auto-update only; `wizard update` always uses it.
@@ -1730,7 +1782,7 @@ struct UpdateCache {
 }
 
 fn cache_path() -> Result<PathBuf> {
-    Ok(Config::wizard_dir()?.join("update-check.json"))
+    Ok(crate::platform::paths::state_dir()?.join("update-check.json"))
 }
 
 fn read_cache() -> Option<UpdateCache> {
@@ -2627,7 +2679,7 @@ cccc3333  wizard-aarch64-apple-darwin.tar.gz
         // never drift back to the shared temp dir: on the escalation path the
         // staged file is the argument to `sudo install`.
         let dir = staging_dir().expect("staging dir");
-        let wizard_dir = Config::wizard_dir().expect("wizard dir");
+        let wizard_dir = crate::platform::paths::state_dir().expect("wizard dir");
         // Under the state tree wherever that tree is, rather than "not
         // `/tmp`": the suite redirects `~/.wizard` into a temp dir of its own,
         // so the shape is what can be asserted here, and it is the shape that

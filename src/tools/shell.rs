@@ -56,12 +56,7 @@ use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
 use crate::platform::process::ProcessGroupExt;
 use crate::platform::shell;
 
-/// Default `execute` foreground budget, in seconds, the value
-/// [`ShellConfig`](crate::config::ShellConfig) defaults to, kept here so the
-/// tool's own description cannot drift from it.
-///
-/// Short because reaching it is a handover, not a kill: see [`OnTimeout`].
-pub const DEFAULT_FOREGROUND_SECS: u64 = 120;
+pub use crate::config::DEFAULT_FOREGROUND_SECS;
 
 /// Default budget for a command whose caller names none.
 ///

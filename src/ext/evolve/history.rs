@@ -15,6 +15,23 @@ use crate::ext::mcp::McpConfig;
 use crate::platform::exe_swap;
 use crate::tools::scripted::ScriptManifest;
 
+/// `wizard evolve` subcommands. Self-contained: they read
+/// `~/.wizard/evolution.jsonl` and touch the recorded artifacts directly,
+/// no config load, no LLM.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum EvolveCmd {
+    /// List recorded evolutions, most recent first (#1 is the newest).
+    List,
+
+    /// Undo evolution #N from `wizard evolve list`: delete the files a
+    /// runtime evolution created, or restore the `.prev` binary for a deep
+    /// one. Refuses when the artifacts are already gone.
+    Undo {
+        /// Entry number as shown by `wizard evolve list`.
+        n: usize,
+    },
+}
+
 /// Character cap on the failure detail stored in the evolution log, so one
 /// pathological run cannot bloat `evolution.jsonl`.
 const MAX_FAILURE_CHARS: usize = 8_000;
@@ -124,11 +141,11 @@ pub(super) fn append(path: &Path, record: &impl Serialize) -> Result<()> {
 /// CLI entry point for `wizard evolve list|undo`: inspect and roll back the
 /// evolution history in `~/.wizard/evolution.jsonl`. Self-contained, no
 /// config load, no LLM.
-pub fn run_history_cli(cmd: crate::cli::EvolveCmd) -> Result<i32> {
+pub fn run_history_cli(cmd: EvolveCmd) -> Result<i32> {
     let path = Config::evolution_log_path()?;
     match cmd {
-        crate::cli::EvolveCmd::List => list_events(&path),
-        crate::cli::EvolveCmd::Undo { n } => undo_event(&path, n),
+        EvolveCmd::List => list_events(&path),
+        EvolveCmd::Undo { n } => undo_event(&path, n),
     }
 }
 

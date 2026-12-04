@@ -6,7 +6,14 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
-use crate::config::Mode;
+use crate::config::{Config, Mode};
+pub use crate::ext::evolve::EvolveCmd;
+pub use crate::ext::harness::HarnessCmd;
+pub use crate::ext::plugins::inventory::PluginCmd;
+pub use crate::ext::registry::SkillsCmd;
+pub use crate::tools::computer::command::{
+    ComputerBackendArg, ComputerCmd, ComputerDriverArg, ComputerVmCmd,
+};
 
 /// `--max-hours` value parser: a time limit the rest of the program can
 /// actually turn into a `Duration`.
@@ -117,7 +124,7 @@ pub struct Cli {
     /// object, `stream-json` emits one JSON object per line as events
     /// arrive. Ignored by the TUI and the gateway.
     #[arg(long, value_enum, default_value_t)]
-    pub output_format: crate::headless::output::OutputFormat,
+    pub output_format: OutputFormat,
 
     /// Project root override (defaults to the current directory).
     #[arg(long)]
@@ -257,7 +264,7 @@ impl Cli {
         if self.bg {
             ignored.push("--bg");
         }
-        if self.output_format != crate::headless::output::OutputFormat::Text {
+        if self.output_format != OutputFormat::Text {
             ignored.push("--output-format");
         }
         if self.resume {
@@ -705,197 +712,23 @@ pub enum Command {
     Ultrareview(StubArgs),
 }
 
+/// `--output-format` values for headless (`-p`) runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable streaming output (the default).
+    #[default]
+    Text,
+    /// One final JSON object summarizing the whole run.
+    Json,
+    /// One JSON object per line as events arrive (JSONL).
+    StreamJson,
+}
+
 /// Everything after a stubbed subcommand, unparsed.
 #[derive(Debug, Clone, clap::Args)]
 pub struct StubArgs {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     pub rest: Vec<String>,
-}
-
-/// `wizard computer` subcommands.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum ComputerCmd {
-    /// What this system is, which backends can drive it, and what is
-    /// configured. The default.
-    Status,
-
-    /// Detect the system, pick a backend with you, check that it works, and
-    /// turn computer use on. Where Wizard has no built-in driver for the
-    /// desktop, offers to have the agent write one.
-    Setup {
-        /// Skip the question and use this backend.
-        #[arg(long, value_enum)]
-        backend: Option<ComputerBackendArg>,
-        /// Answer yes to every question (install tools, generate a driver).
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
-
-    /// Take a screenshot and nudge the pointer by one pixel and back, through
-    /// the configured backend or the one named. Changes nothing else.
-    Check {
-        #[arg(long, value_enum)]
-        backend: Option<ComputerBackendArg>,
-        /// For the host backend: the built-in driver or the generated one.
-        #[arg(long, value_enum)]
-        driver: Option<ComputerDriverArg>,
-        /// Also write the screenshot here.
-        #[arg(long)]
-        save: Option<std::path::PathBuf>,
-    },
-
-    /// Start, stop or inspect the VM the `vm` backend drives.
-    Vm {
-        #[command(subcommand)]
-        cmd: ComputerVmCmd,
-    },
-
-    /// Turn computer use off. A running VM keeps running until `vm down`.
-    Disable,
-}
-
-/// `wizard computer vm` subcommands.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum ComputerVmCmd {
-    /// Build the image if needed, start the container, and wait for VNC.
-    Up {
-        /// Rebuild the image even if it exists.
-        #[arg(long)]
-        rebuild: bool,
-    },
-    /// Stop and remove the container.
-    Down,
-    /// Whether the container runs and VNC answers.
-    Status,
-}
-
-/// `--backend` for `wizard computer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum ComputerBackendArg {
-    Host,
-    Vm,
-}
-
-/// `--driver` for `wizard computer check`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum ComputerDriverArg {
-    Native,
-    Scripted,
-}
-
-/// `wizard builtins` subcommands.
-///
-/// Four verbs over one question, "what is in this binary", split by who is
-/// asking. `list` and `show` are for somebody holding a build they did not
-/// make; `missing` and `profiles` are for somebody about to make one.
-///
-/// `--json` is per-verb rather than a top-level flag because clap puts a
-/// top-level flag *before* the subcommand (`wizard builtins --json list`), which
-/// is the wrong way round for something people will type from memory.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum PluginCmd {
-    /// One row per plugin the kernel loaded: backend, source, and what it
-    /// registered. The default when no verb is given.
-    List {
-        /// Emit JSON instead of a table.
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// One plugin in full: version, backend, the capabilities it declared and
-    /// what each one grants, and every tool, command, provider and entrypoint
-    /// it registered. Exits 1 if this build does not have it.
-    Show {
-        /// The plugin's name, as `wizard builtins list` prints it.
-        name: String,
-        /// Emit JSON instead of a report.
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-/// `wizard skills` subcommands. Self-contained like `sync`: they read the
-/// published index (cached under ~/.wizard/registry, so search keeps working
-/// offline) and write only under ~/.wizard/skills and ~/.wizard/tools.
-///
-/// Installing a tool is running its author's code, so the trust decision is
-/// part of this surface rather than a detail behind it.
-/// [`crate::ext::registry::decide_trust`] refuses an entry that declares
-/// capabilities unless a human said yes to the exact author, version,
-/// checksum and capability list that
-/// [`crate::ext::registry::grant_prompt`] prints, and the entry then runs
-/// under [`crate::tools::lua::Stdlib::Full`] rather than the sandbox.
-/// `--grant-full-stdlib` is that yes, given up front; it is spelled out
-/// rather than called `--yes` because a flag in somebody's shell history has
-/// to say what it accepted, and it still prints the grant so what was handed
-/// over is on the screen and not only in the flag.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum SkillsCmd {
-    /// Search the published index, best match first. Every term has to match
-    /// something (name, tag, author or description), so extra terms narrow
-    /// rather than widen. Works offline against the cached index.
-    Search {
-        /// Terms to match.
-        #[arg(required = true, num_args = 1..)]
-        query: Vec<String>,
-
-        /// Only skills: markdown listed in the system-prompt index; the body
-        /// is read from disk when the skill matches.
-        #[arg(long, conflicts_with = "tools")]
-        skills: bool,
-
-        /// Only tools: LuaJIT scripts the model can call.
-        #[arg(long)]
-        tools: bool,
-    },
-
-    /// Install one entry by name, after verifying its published checksum.
-    ///
-    /// Refuses rather than guessing when a name is published as both a skill
-    /// and a tool; say which with `--skills` or `--tools`. Refuses a name that
-    /// a built-in tool or bundled skill already has, and never overwrites
-    /// something you wrote yourself.
-    Install {
-        /// Entry name as published (`wizard skills search <name>` shows it).
-        name: String,
-
-        /// Resolve the name as a skill.
-        #[arg(long, conflicts_with = "tools")]
-        skills: bool,
-
-        /// Resolve the name as a tool.
-        #[arg(long)]
-        tools: bool,
-
-        /// Accept, before being asked, that this entry's author may run code
-        /// on this machine with your privileges under the full LuaJIT
-        /// standard library (os.execute, io.open, os.getenv). Only entries
-        /// whose manifest declares capabilities are affected; everything else
-        /// installs sandboxed either way. The grant is all or nothing and is
-        /// still printed in full.
-        #[arg(long)]
-        grant_full_stdlib: bool,
-    },
-
-    /// Bring registry installs up to the published version. A new version is
-    /// never taken silently when the name changed hands or when the install
-    /// holds a full-stdlib grant: those are reported and left alone. Exits
-    /// non-zero only when an update genuinely failed.
-    Update {
-        /// Only this entry. Default: everything installed from the registry.
-        name: Option<String>,
-
-        /// Re-grant the full LuaJIT standard library for entries that need
-        /// one, without being asked per entry. Same meaning, and same
-        /// consequences, as on `install`.
-        #[arg(long)]
-        grant_full_stdlib: bool,
-    },
-
-    /// List what is installed from the registry: author, version, and which
-    /// standard library each entry runs under. Read from the receipts beside
-    /// the installs themselves, so deleting an install deletes its record.
-    List,
 }
 
 /// `wizard plugins` subcommands. `--json` prints one object per call with
@@ -993,23 +826,6 @@ pub enum SyncCmd {
     Key,
 }
 
-/// `wizard evolve` subcommands. Self-contained: they read
-/// `~/.wizard/evolution.jsonl` and touch the recorded artifacts directly,
-/// no config load, no LLM.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum EvolveCmd {
-    /// List recorded evolutions, most recent first (#1 is the newest).
-    List,
-
-    /// Undo evolution #N from `wizard evolve list`: delete the files a
-    /// runtime evolution created, or restore the `.prev` binary for a deep
-    /// one. Refuses when the artifacts are already gone.
-    Undo {
-        /// Entry number as shown by `wizard evolve list`.
-        n: usize,
-    },
-}
-
 /// `wizard gateway` subcommands: one gateway-specific verb plus the shared
 /// service verbs.
 ///
@@ -1040,20 +856,6 @@ pub struct McpServeCmd {
     /// Also advertise agent-authored scripted tools from ~/.wizard/tools/.
     #[arg(long)]
     pub scripted: bool,
-}
-
-/// `wizard harness` subcommands. Self-contained: no config load,
-/// no onboarding, no LLM.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum HarnessCmd {
-    /// Write the compiled harness defaults into `dir` as a bundle:
-    /// `system_prompt.md`, `tool_descriptions/<tool>.md`,
-    /// `skills/<name>/SKILL.md`, `subagents/<name>.toml`, plus a generated
-    /// `HARNESS.md` describing each component.
-    Export {
-        /// Target directory (created if missing; existing files overwritten).
-        dir: PathBuf,
-    },
 }
 
 /// `wizard fleet` subcommands. `run` loads config (the coordinator drives a
@@ -1303,6 +1105,85 @@ fn from_matches(matches: &clap::ArgMatches) -> Cli {
     Cli::from_arg_matches(matches).expect("clap accepted these arguments")
 }
 
+impl Config {
+    /// Apply CLI flag overrides on top of file/env config for this run.
+    /// CLI mode wins; sovereign mode raises a capped `max_steps` to its floor
+    /// (an unlimited budget stays unlimited).
+    pub fn apply_cli(&mut self, cli: &Cli) {
+        if let Some(mode) = cli.mode {
+            self.mode = mode;
+        }
+        if cli.continuous {
+            self.mode = Mode::Sovereign;
+            self.continuous = true;
+        }
+        if cli.plan {
+            self.plan_first = true;
+        }
+        if cli.omakase {
+            self.omakase = true;
+        }
+        if cli.timing {
+            self.timing = true;
+        }
+        // Either flag settles the question for this run; clap makes them
+        // mutually exclusive, so neither can be reached through the other.
+        if cli.completion_review {
+            self.completion_review = Some(true);
+        }
+        if cli.no_completion_review {
+            self.completion_review = Some(false);
+        }
+        // Omakase is a flavor of plan mode, so it implies `plan_first`, and it
+        // implies it however it was asked for. Doing this after the flag rather
+        // than inside it makes `omakase = true` in config.toml, with no
+        // `--omakase` and no `--plan`, mean the same thing as the flag: every
+        // surface that starts a session in plan mode from `plan_first` starts
+        // this one in plan mode too.
+        if self.omakase {
+            self.plan_first = true;
+        }
+        self.max_steps = self.max_steps.for_mode(self.mode);
+        self.apply_permission_flags(cli);
+        // Claude Code's `--model`, `--effort` and `--max-turns`: after the mode
+        // floor, so a deliberately small `--max-turns` stays small.
+        cli.claude.apply_to(self);
+    }
+
+    /// `--permission-mode`, `--allowedTools` and `--disallowedTools`, and a
+    /// `plan` default mode from any settings layer. Plan mode is Wizard's own
+    /// read-only-then-approve loop, so it becomes `plan_first` and not a rule.
+    pub(crate) fn apply_permission_flags(&mut self, cli: &Cli) {
+        let split = |values: &[String]| -> Vec<String> {
+            values
+                .iter()
+                .flat_map(|v| crate::config::split_rules(v))
+                .collect()
+        };
+        self.run_permissions.allow = split(&cli.allowed_tools);
+        self.run_permissions.deny = split(&cli.disallowed_tools);
+        self.run_add_dirs = cli.claude.add_dir.clone();
+        let flag_mode = cli.permission_mode.or(cli
+            .claude
+            .dangerously_skip_permissions
+            .then_some(crate::agent::permissions::PermissionMode::BypassPermissions));
+        self.run_permissions.mode = flag_mode;
+        let mut mode = flag_mode.or(self.permissions.mode);
+        if mode.is_none()
+            && let Ok(root) = std::env::current_dir()
+        {
+            let settings =
+                crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused);
+            if settings.permissions_opt_in {
+                mode = settings.default_mode;
+            }
+        }
+        if mode == Some(crate::agent::permissions::PermissionMode::Plan) {
+            self.plan_first = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
@@ -1349,10 +1230,7 @@ mod tests {
         assert_eq!(cli.loop_limit, None);
         assert!(cli.gate.is_empty());
         assert!(!cli.continuous);
-        assert_eq!(
-            cli.output_format,
-            crate::headless::output::OutputFormat::Text
-        );
+        assert_eq!(cli.output_format, OutputFormat::Text);
         assert_eq!(cli.cwd, None);
         assert!(!cli.resume);
         assert!(!cli.onboard);
@@ -1498,7 +1376,6 @@ mod tests {
 
     #[test]
     fn output_format_parses_all_values() {
-        use crate::headless::output::OutputFormat;
         for (raw, expected) in [
             ("text", OutputFormat::Text),
             ("json", OutputFormat::Json),

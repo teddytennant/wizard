@@ -463,9 +463,9 @@ fn marketplace_roots() -> Vec<PathBuf> {
 }
 
 /// The Claude-format settings for the directory Wizard was started in.
-fn settings() -> crate::config::claude::ClaudeSettings {
+fn settings() -> crate::claude::settings::ClaudeSettings {
     let root = std::env::current_dir().unwrap_or_default();
-    crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+    crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
 }
 
 fn find_marketplace(name: &str) -> Option<PathBuf> {
@@ -582,9 +582,7 @@ pub fn marketplace_list() -> String {
         }
     }
     let keys = settings().policy;
-    for (name, source) in
-        crate::config::claude_policy::extra_marketplace_sources(&keys.marketplaces)
-    {
+    for (name, source) in crate::claude::policy::extra_marketplace_sources(&keys.marketplaces) {
         if !lines
             .iter()
             .any(|line| line.starts_with(&format!("{name}  ")))
@@ -691,14 +689,13 @@ fn with_trust_message(report: String) -> String {
 /// first use so `name@marketplace` works without a separate `marketplace add`.
 fn add_known_marketplace(market: &str) -> Result<PathBuf, String> {
     let settings = settings();
-    let source =
-        crate::config::claude_policy::extra_marketplace_sources(&settings.policy.marketplaces)
-            .into_iter()
-            .find(|(name, _)| name == market)
-            .map(|(_, source)| source)
-            .ok_or_else(|| {
-                format!("no marketplace '{market}'; /plugin marketplace add <source> first")
-            })?;
+    let source = crate::claude::policy::extra_marketplace_sources(&settings.policy.marketplaces)
+        .into_iter()
+        .find(|(name, _)| name == market)
+        .map(|(_, source)| source)
+        .ok_or_else(|| {
+            format!("no marketplace '{market}'; /plugin marketplace add <source> first")
+        })?;
     marketplace_add(&source)?;
     find_marketplace(market).ok_or_else(|| {
         format!("settings name {source} as '{market}', but it is called something else")

@@ -15,6 +15,7 @@ pub mod decisions;
 pub mod dispatch;
 pub mod drafts;
 mod event;
+pub mod fusion;
 pub mod gates;
 pub mod images;
 pub mod instructions;
@@ -724,21 +725,7 @@ pub(crate) async fn absorb_images(
     kept
 }
 
-/// Whether an LLM error is worth retrying after backoff. Typed provider
-/// errors classify themselves; unknown errors (mid-stream drops surface as
-/// plain `anyhow` context chains) stay transient for robustness.
-pub(crate) fn error_is_transient(err: &anyhow::Error) -> bool {
-    // One downcast, not one per backend. Every provider puts a
-    // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
-    // wraps its own error type under one deliberately, and the two
-    // classifications are the same predicate over the same statuses, so the
-    // second arm this used to carry could never be reached, and adding one per
-    // plugin is exactly the thing a plugin boundary exists to stop.
-    if let Some(provider) = err.downcast_ref::<crate::llm::ProviderError>() {
-        return provider.is_transient();
-    }
-    true
-}
+pub(crate) use crate::llm::error_is_transient;
 
 /// Cooperative cancellation handle for a running turn. Cloneable and
 /// thread-safe: the surface keeps a clone (see [`Agent::cancel_handle`]) and
@@ -2784,7 +2771,7 @@ pub fn load_skills() -> Vec<Skill> {
         Vec::new()
     });
     match std::env::current_dir() {
-        Ok(root) => crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+        Ok(root) => crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
             .apply_skill_overrides(skills),
         Err(_) => skills,
     }
@@ -2950,7 +2937,8 @@ pub async fn assemble_agent(
 /// a tool away.
 fn workflows_disabled_in_settings() -> bool {
     std::env::current_dir().is_ok_and(|root| {
-        let settings = crate::config::claude::load(&root, crate::config::claude::Trust::Refused);
+        let settings =
+            crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused);
         settings.disable_workflows == Some(true) || settings.enable_workflows == Some(false)
     })
 }
@@ -2961,7 +2949,7 @@ fn workflows_disabled_in_settings() -> bool {
 /// anything.
 fn workflow_size_guideline() -> Option<String> {
     let setting = std::env::current_dir().ok().and_then(|root| {
-        crate::config::claude::load(&root, crate::config::claude::Trust::Refused)
+        crate::claude::settings::load(&root, crate::claude::settings::Trust::Refused)
             .workflow_size_guideline
     });
     crate::tools::workflow::size_guideline(setting.as_deref())
