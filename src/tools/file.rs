@@ -23,6 +23,32 @@ const MAX_READ_LINES: usize = 2_000;
 /// Maximum number of entries `list_files` returns.
 const MAX_LIST_ENTRIES: usize = 500;
 
+/// Write `bytes` to `path` without ever leaving the file half-written.
+///
+/// A plain `fs::write` truncates first, so a kill or a full disk mid-write
+/// loses what the user had. An existing regular file is instead replaced by a
+/// scratch file in the same directory and a rename, keeping its mode and
+/// following a symlink to the file it points at. Read-only files, new files
+/// and directories that will not take a scratch file go through plain
+/// `fs::write`, so what used to fail or succeed still does.
+pub(crate) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Ok(target) = tokio::fs::canonicalize(path).await
+        && let Ok(meta) = tokio::fs::metadata(&target).await
+        && meta.is_file()
+        && !meta.permissions().readonly()
+    {
+        let data = bytes.to_vec();
+        let replaced = tokio::task::spawn_blocking(move || {
+            crate::platform::secrets::write_atomic_as(&target, &data, meta.permissions())
+        })
+        .await;
+        if matches!(replaced, Ok(Ok(()))) {
+            return Ok(());
+        }
+    }
+    tokio::fs::write(path, bytes).await
+}
+
 /// Cap on directory entries visited during a manual `list_files` walk, so a
 /// glob over a huge tree cannot spin forever.
 const MAX_WALK_VISITS: usize = 100_000;
@@ -447,7 +473,7 @@ impl Tool for WriteFileTool {
         }
 
         let existed = path.exists();
-        if let Err(err) = tokio::fs::write(&path, &args.content).await {
+        if let Err(err) = write_file_atomic(&path, args.content.as_bytes()).await {
             return Ok(ToolOutput::error(format!(
                 "failed to write {}: {err}",
                 path.display()
@@ -519,7 +545,7 @@ impl Tool for EditFileTool {
             Ok(edit) => edit,
             Err(answer) => return answer,
         };
-        if let Err(err) = tokio::fs::write(&edit.path, &edit.updated).await {
+        if let Err(err) = write_file_atomic(&edit.path, edit.updated.as_bytes()).await {
             return Ok(ToolOutput::error(format!(
                 "failed to write {}: {err}",
                 edit.path.display()
@@ -1017,6 +1043,39 @@ mod tests {
             std::fs::read_to_string(tmp.0.join("a/b/c.txt")).unwrap(),
             "hi"
         );
+    }
+
+    /// Overwriting goes through a scratch file and a rename, so a reader never
+    /// sees a truncated file; the mode survives, a symlink stays a symlink,
+    /// and no scratch file is left behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn overwriting_replaces_the_file_whole_and_keeps_its_mode_and_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new();
+        let real = tmp.0.join("real.sh");
+        std::fs::write(&real, "old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&real, tmp.0.join("link.sh")).unwrap();
+
+        let out = WriteFileTool
+            .execute(json!({ "path": "link.sh", "content": "new" }), &tmp.ctx())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert!(tmp.0.join("link.sh").is_symlink());
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let mut names: Vec<_> = std::fs::read_dir(&tmp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["link.sh", "real.sh"]);
     }
 
     /// The answer for an edit that cannot apply is known without running it,
