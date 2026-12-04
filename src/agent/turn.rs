@@ -619,6 +619,9 @@ pub(super) trait Host: Send {
     /// failure breaker counts a tool once per response.
     fn begin_step(&mut self) {}
 
+    /// The window this step was measured against.
+    fn note_window(&self, _window: Option<u32>) {}
+
     /// The model finished and the run is about to end. A `Stop` hook may ask
     /// for more: `Some(feedback)` becomes the next instruction.
     async fn stop_feedback(
@@ -1373,13 +1376,15 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 
 /// How full the next call's prompt is, from the numbers this run has.
 async fn measure(host: &impl Host, policy: &Policy) -> super::ContextPressure {
+    let window = context::effective_window(
+        host.client().context_window(&policy.model).await,
+        policy.max_context_tokens,
+    );
+    host.note_window(window);
     context::measure(
         host.history(),
         host.last_prompt(),
-        context::effective_window(
-            host.client().context_window(&policy.model).await,
-            policy.max_context_tokens,
-        ),
+        window,
         policy.byte_threshold,
     )
 }
@@ -2063,6 +2068,13 @@ pub(super) struct TurnHost<'a> {
 impl Host for TurnHost<'_> {
     fn client(&self) -> &Arc<dyn LlmProvider> {
         &self.agent.client
+    }
+
+    fn note_window(&self, window: Option<u32>) {
+        let window = window.unwrap_or(0);
+        self.agent
+            .context_window
+            .store(window, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn ctx(&self) -> &ToolContext {
@@ -3330,7 +3342,7 @@ mod tests {
                     call.push_tool_call(ToolCall::new("execute", json!({ "command": "pwd" })));
                 }
                 vec![ChatChunk {
-                    prompt_eval_count: Some(80_000 + step * 2_000),
+                    prompt_eval_count: Some(110_000 + step * 2_000),
                     done_reason: Some("tool_calls".to_string()),
                     ..final_chunk(call)
                 }]

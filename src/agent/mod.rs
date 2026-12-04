@@ -829,6 +829,10 @@ fn subagent_note(task: &crate::tools::subagent_tasks::SubagentTaskResult) -> Str
 /// the tool dispatcher, and session persistence.
 pub struct Agent {
     client: Arc<dyn LlmProvider>,
+    /// The window the last step measured against, `0` until one has: the
+    /// provider's, capped by `max_context_tokens`. Shared out so a surface
+    /// can show it while a turn holds the agent.
+    context_window: Arc<std::sync::atomic::AtomicU32>,
     /// Circuit breaker over the model endpoint (see [`breaker`]): bounds the
     /// streaming retry loop when a provider is down instead of retrying it
     /// forever, and recovers on its own. Reset on a provider switch.
@@ -1154,6 +1158,7 @@ impl Agent {
 
         let mut agent = Self {
             client,
+            context_window: Arc::default(),
             llm_breaker: breaker::LlmBreaker::new(),
             model,
             dispatcher: Dispatcher::new(
@@ -1824,6 +1829,11 @@ impl Agent {
     /// flight, which is exactly when you want to kill a runaway subagent.
     pub fn subagent_registry(&self) -> Arc<crate::tools::subagent_tasks::SubagentTaskRegistry> {
         Arc::clone(&self.ctx.subagents)
+    }
+
+    /// The window the context meter reads; see the field.
+    pub fn context_window(&self) -> Arc<std::sync::atomic::AtomicU32> {
+        Arc::clone(&self.context_window)
     }
 
     /// Redirect (or disable) the per-turn usage JSONL log. Defaults to

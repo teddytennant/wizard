@@ -2413,6 +2413,35 @@ async fn context_pressure_bands_follow_window_fill() {
 }
 
 #[tokio::test]
+async fn pressure_follows_the_models_window_unless_a_cap_is_set() {
+    let provider = ScriptedProvider::with_context_window(vec![], 1_000_000);
+    let tmp = TempDir::new();
+    let mut agent = test_agent_with(
+        &tmp,
+        provider,
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    agent.usage.record(Some(300_000), Some(1));
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(1_000_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Ok,
+        "30% of the model's window"
+    );
+
+    agent.config.max_context_tokens = 200_000;
+    let pressure = agent.context_pressure().await;
+    assert_eq!(pressure.window, Some(200_000));
+    assert_eq!(
+        pressure.level,
+        PressureLevel::Critical,
+        "a cap the user set still counts"
+    );
+}
+
+#[tokio::test]
 async fn byte_threshold_never_trips_critical_when_window_is_known() {
     // Regression: with a large known window, the byte proxy (sized for
     // unknown-window setups) used to force `critical` at a few percent of

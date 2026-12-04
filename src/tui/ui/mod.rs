@@ -2247,7 +2247,7 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
     // reported prompt size, or a post-compact / post-clear estimate. Not the
     // session-lifetime sum (that double-counts multi-step history and stays
     // inflated after /clear).
-    let window = app.config.max_context_tokens as u64;
+    let window = app.context_window();
     if window > 0 {
         spans.push(sep());
         spans.push(Span::styled(

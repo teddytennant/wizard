@@ -270,6 +270,8 @@ pub struct App {
     /// Background-subagent registry, so the rail can kill a detached run even
     /// while a turn holds the agent. `None` until the agent is built.
     pub subagents: Option<Arc<crate::tools::subagent_tasks::SubagentTaskRegistry>>,
+    /// The window the agent last measured against, by the same route.
+    pub context_window: Option<Arc<std::sync::atomic::AtomicU32>>,
     /// Background-shell-task registry, for the same reason and by the same
     /// route: `/bashes` has to answer while a turn holds the agent, which is
     /// the only time somebody asks it. `None` until the agent is built.
@@ -625,6 +627,18 @@ fn mix_seed(mut x: u64) -> u64 {
 }
 
 impl App {
+    /// The context window the meter counts against: what the agent last
+    /// measured, or the configured cap before it has measured anything.
+    pub fn context_window(&self) -> u64 {
+        let measured = self.context_window.as_ref().map_or(0, |window| {
+            window.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        match measured {
+            0 => u64::from(self.config.max_context_tokens),
+            window => u64::from(window),
+        }
+    }
+
     pub fn new(config: Config) -> Self {
         // Install the active skin and theme before anything can draw. Both
         // resolve config > environment > default, and `[ui] skin` / `[ui]
@@ -676,6 +690,7 @@ impl App {
             show_dashboard: false,
             panes: Vec::new(),
             subagents: None,
+            context_window: None,
             tasks: None,
             rail_focus: None,
             attached: None,

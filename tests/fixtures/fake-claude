@@ -16,18 +16,20 @@ case "$1 $2" in
 *)
     printf '%s\n' "$@" >"$here/args"
     env >"$here/env"
-    mcp=
+    mcp= control=
     while [ $# -gt 0 ]; do
         [ "$1" = --system-prompt-file ] && cp "$2" "$here/system"
         [ "$1" = --mcp-config ] && mcp=$2
+        [ "$1" = --setting-sources ] && control=1
         shift
     done
-    if [ -e "$here/usage" ]; then
-        # Control requests: answered with the input still open, as claude does.
+    if [ -n "$control" ] && [ -z "$mcp" ]; then
+        # Control requests: answered with the input still open, as claude
+        # does, from `usage` when there is one.
         IFS= read -r init
         IFS= read -r ask
         printf '%s\n%s\n' "$init" "$ask" >"$here/stdin"
-        cat "$here/usage"
+        [ -e "$here/usage" ] && cat "$here/usage"
         exit
     fi
     if [ -z "$mcp" ]; then
