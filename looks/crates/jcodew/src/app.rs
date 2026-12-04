@@ -170,6 +170,8 @@ pub struct App {
     /// Wizard's permission requests, on the notification row. jcode asks nothing of its own
     /// to copy; it owns the keyboard while one is up.
     pub asks: agent_core::ask::Asks,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     /// What a rarely used chord just did, or that a chord does nothing.
     pub hotkey_note: Option<(String, Duration)>,
     pub hotkey_uses: HashMap<String, u32>,
@@ -225,6 +227,7 @@ impl App {
             cleared_at: None,
             notice: None,
             asks: Default::default(),
+            providers: Default::default(),
             hotkey_note: None,
             hotkey_uses: crate::hotkeys::load(opts.state_dir.as_deref()),
             unknown_notes: HashMap::new(),
@@ -361,6 +364,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         match &ev {
             Event::Ready { config, .. } => {
                 let first = !self.ready;
@@ -537,6 +543,26 @@ impl App {
         if let Some(Overlay::Sessions { loading, sel }) = self.overlay.as_mut() {
             *loading = false;
             *sel = (*sel).min(self.sessions.len().saturating_sub(1));
+        }
+    }
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    pub fn open_providers(&mut self) {
+        if self.busy() {
+            return self.set_notice("Providers open when the turn ends");
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    pub fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
         }
     }
 

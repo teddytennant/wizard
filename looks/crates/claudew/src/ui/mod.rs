@@ -20,6 +20,19 @@ use crate::text::{blit, put, Row};
 /// would be, so the cell is part of the picture: a screenshot shows it, and so does a test.
 pub fn draw(buf: &mut Buffer, app: &mut App) {
     draw_screen(buf, app);
+    if app.providers.showing() {
+        let th = &app.theme;
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Bottom,
+            plain: th.fg(th.text),
+            dim: th.dim(),
+            title: th.fg(th.brand),
+            selected: th.fg(th.suggestion),
+        };
+        let area = buf.area;
+        app.providers.render(buf, area, &palette);
+        app.cursor = None;
+    }
     if let Some((x, y)) = app.cursor {
         if x < buf.area.width && y < buf.area.height {
             // the placeholder's first letter under the cursor is not dim

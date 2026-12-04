@@ -210,6 +210,8 @@ pub struct App {
     /// Wizard's permission requests, one line over the foot of the transcript. Grok asks
     /// nothing of its own to copy; it owns the keyboard while one is up.
     pub asks: agent_core::ask::Asks,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub esc_armed: Option<Duration>,
     pub modal: Option<Modal>,
     pub compact_mode: bool,
@@ -303,6 +305,7 @@ impl App {
             banner: None,
             pending: None,
             asks: Default::default(),
+            providers: Default::default(),
             esc_armed: None,
             modal: None,
             compact_mode: false,
@@ -337,6 +340,26 @@ impl App {
     }
 
     // ---- small queries ------------------------------------------------------------------
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    pub fn open_providers(&mut self) {
+        if self.busy() {
+            return self.note("Providers open when the turn ends.");
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    pub fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
+        }
+    }
 
     pub fn busy(&self) -> bool {
         self.tr.busy
@@ -600,6 +623,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         match &ev {
             Event::Ready { config, .. } => {
                 let first = !self.ready;
@@ -800,7 +826,7 @@ impl App {
 
     pub fn dispatch(&mut self, text: String) {
         if let Some((name, args)) = agent_core::commands::split(&text) {
-            if crate::commands::is_known(self, name) {
+            if crate::commands::is_known(self, name) || agent_core::provider_flow::opens(&text) {
                 crate::commands::run(self, name, args);
                 return;
             }

@@ -10,14 +10,15 @@ use tuikit::dialog::SelectDialog;
 use tuikit::select::{SelectItem, SelectState};
 use tuikit::Theme;
 
-use super::connect::{self, PROVIDERS};
 use super::list::{Act, ListDialog, ListEvent};
 use super::{Ctx, Dialog, Effect, Nav, Outcome};
+use crate::keys::Action;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
     Model(String),
-    Provider(usize),
+    /// Open the provider picker.
+    Connect,
 }
 
 pub struct ModelDialog {
@@ -89,13 +90,11 @@ fn build(
         }
     }
     if models.is_empty() {
-        for (i, p) in PROVIDERS.iter().enumerate().take(6) {
-            v.push(
-                SelectItem::new(Pick::Provider(i), p.title)
-                    .description(p.description)
-                    .group("Popular providers"),
-            );
-        }
+        v.push(
+            SelectItem::new(Pick::Connect, "Connect a provider")
+                .description("(add one, then pick a model)")
+                .group("Providers"),
+        );
     }
     v
 }
@@ -176,15 +175,11 @@ impl ModelDialog {
                         effects,
                     }
                 }
-                Pick::Provider(p) => Outcome {
-                    nav: Nav::Replace(connect::instructions(&PROVIDERS[p])),
-                    effects: Vec::new(),
-                },
+                Pick::Connect => Outcome::close_with(vec![Effect::Run(Action::Connect)]),
             },
-            ListEvent::Action("provider", _) => Outcome {
-                nav: Nav::Replace(connect::open()),
-                effects: Vec::new(),
-            },
+            ListEvent::Action("provider", _) => {
+                Outcome::close_with(vec![Effect::Run(Action::Connect)])
+            }
             ListEvent::Action("favorite", i) => {
                 if let Pick::Model(id) = self.list.items()[i].value.clone() {
                     match self.favorites.iter().position(|f| *f == id) {
@@ -340,11 +335,9 @@ mod tests {
     }
 
     #[test]
-    fn no_models_lists_how_to_connect() {
+    fn no_models_offers_the_provider_picker() {
         let v = build(&[], "", &[], &[], true);
-        assert!(v
-            .iter()
-            .all(|i| i.group.as_deref() == Some("Popular providers")));
-        assert!(!v.is_empty());
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].value, Pick::Connect);
     }
 }

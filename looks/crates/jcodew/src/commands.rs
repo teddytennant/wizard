@@ -235,6 +235,9 @@ pub fn run_local(app: &mut App, name: &str, args: &str) -> bool {
             }
         }
         Command::Shared(Shared::Settings) => app.system(shared::NO_SETTINGS),
+        Command::Wizard if agent_core::provider_flow::opens(&format!("/{name} {args}")) => {
+            app.open_providers()
+        }
         Command::Wizard => return false,
     }
     app.dirty = true;

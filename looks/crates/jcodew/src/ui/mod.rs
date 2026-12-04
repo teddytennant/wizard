@@ -277,6 +277,17 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     } else if let Some(list) = input::suggestions_active(app) {
         input::draw_suggestions(buf, composer, screen, app, &list);
     }
+    if app.providers.showing() {
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Bottom,
+            plain: Style::new(),
+            dim: Style::new().fg(theme::dim()),
+            title: Style::new().fg(theme::accent()),
+            selected: Style::new().fg(theme::selected()),
+        };
+        app.providers.render(buf, screen, &palette);
+        app.cursor = None;
+    }
 }
 
 #[cfg(test)]

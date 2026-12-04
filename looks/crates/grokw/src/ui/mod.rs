@@ -237,6 +237,18 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     if app.screen == Screen::Session && app.view.nav.viewer.is_some() {
         transcript_viewer::draw(buf, app, &lay);
     }
+    if app.providers.showing() {
+        let t = &app.theme;
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Centre,
+            plain: Style::new().fg(t.text_primary).bg(t.bg_light),
+            dim: Style::new().fg(t.gray).bg(t.bg_light),
+            title: Style::new().fg(t.accent_user).bg(t.bg_light),
+            selected: Style::new().fg(t.text_primary).bg(t.bg_highlight),
+        };
+        app.providers.render(buf, area, &palette);
+        app.cursor = None;
+    }
     // a toast belongs to the screen behind a window, which covers it
     footer::draw_toast(buf, app, &lay);
     if app.screen == Screen::Home {

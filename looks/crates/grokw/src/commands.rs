@@ -394,6 +394,10 @@ pub fn run(app: &mut App, name: &str, args: &str) {
             app.ed.set_text("/effort ");
             app.enter_session();
         }
+        Command::Wizard if agent_core::provider_flow::opens(&format!("/{name} {args}")) => {
+            app.enter_session();
+            app.open_providers();
+        }
         Command::Wizard if args.is_empty() => forward(app, format!("/{name}")),
         Command::Wizard => forward(app, format!("/{name} {args}")),
     }

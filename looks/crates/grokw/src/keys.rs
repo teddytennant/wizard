@@ -35,6 +35,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.dirty = true;
+    if app.providers.key(key) {
+        return app.pump_providers();
+    }
     if app.asks.open() {
         if let Some(answer) = tuikit::ask::key(&mut app.asks, &key) {
             app.send(answer);
@@ -1039,6 +1042,9 @@ fn vim_key(app: &mut App, key: KeyEvent) -> bool {
 
 pub fn on_paste(app: &mut App, text: &str) {
     app.dirty = true;
+    if app.providers.paste(text) {
+        return;
+    }
     if app.asks.open() {
         app.asks.paste();
         return;

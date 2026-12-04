@@ -29,6 +29,7 @@ use crate::term::InlineTerminal;
 use crate::ui::bottom_pane::{BottomPane, PaneEvent};
 use crate::ui::composer::PLACEHOLDERS;
 use crate::ui::history_cells::{ChatLog, ErrorCell, InfoCell, UserCell};
+use crate::ui::pickers::providers;
 use crate::ui::session_header::{DEFAULT_TIP, SessionHeaderCell, SessionInfoCell, TooltipCell};
 use crate::ui::transcript_view::TranscriptView;
 use crate::ui::{AppAction, BoxedCell, HistoryCell, Overlay, OverlayResult};
@@ -173,6 +174,9 @@ pub struct App<W: Write> {
     /// A `/rewind <turn>` is in flight: its answer is read, not shown, and the session is
     /// loaded again once the turn ends.
     pub rewind: Option<RewindFlow>,
+    /// The provider picker, `/provider`, and whether its view is the one in the bottom pane.
+    pub providers: crate::ui::pickers::providers::Shared,
+    pub providers_view: bool,
     /// Text for the composer once the session replay is on screen (a rewound prompt).
     pub prefill_after_load: Option<String>,
     /// `/raw`: history is written as plain source text the terminal wraps itself.
@@ -287,6 +291,8 @@ impl<W: Write> App<W> {
             git_read: None,
             theme_warning,
             rewind: None,
+            providers: Default::default(),
+            providers_view: false,
             prefill_after_load: None,
             raw_output: false,
             image_sends: Vec::new(),
@@ -395,6 +401,9 @@ impl<W: Write> App<W> {
     // ---- backend events -----------------------------------------------------------------------
 
     pub fn on_backend(&mut self, ev: Event) {
+        if providers::lock(&self.providers).event(&ev) {
+            return self.pump_providers();
+        }
         self.export.apply(&ev);
         self.log.set_context(self.screen.width, &self.opts.cwd);
         if let (Event::Notice { text, .. }, Some(flow)) = (&ev, self.rewind.as_mut()) {
@@ -1103,6 +1112,7 @@ impl<W: Write> App<W> {
                 let _ = self.tx.send(Request::SetMode(m));
             }
             AppAction::ChangeModel { model, effort } => self.change_model(model, effort),
+            AppAction::ProviderPump => self.pump_providers(),
             AppAction::StartFresh => self.start_fresh(),
             AppAction::Decide {
                 id,

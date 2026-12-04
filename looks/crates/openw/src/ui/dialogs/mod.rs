@@ -6,7 +6,6 @@
 pub mod agents;
 pub mod ask;
 pub mod clock;
-pub mod connect;
 pub mod debug;
 pub mod export;
 pub mod help;

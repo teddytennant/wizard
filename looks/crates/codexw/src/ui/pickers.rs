@@ -8,6 +8,7 @@
 pub mod keymap;
 pub mod multi_select;
 pub mod names;
+pub mod providers;
 pub mod resume;
 pub mod selection;
 pub mod theme;

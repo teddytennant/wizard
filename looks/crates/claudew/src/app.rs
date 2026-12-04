@@ -321,6 +321,8 @@ pub struct App {
     pub menu: Menu,
     pub shortcuts: bool,
     pub dialog: Option<Dialog>,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub detail: bool,
     /// Rows the transcript is scrolled up from its end.
     pub scroll: usize,
@@ -483,6 +485,7 @@ impl App {
             menu: Menu::None,
             shortcuts: false,
             dialog: None,
+            providers: Default::default(),
             detail: false,
             scroll: 0,
             hint: None,
@@ -912,6 +915,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         self.export.apply(&ev);
         match ev {
             Event::Ready { session_id, config } => {
@@ -1394,6 +1400,23 @@ impl App {
     // ---- prompts ------------------------------------------------------------------------
 
     /// Send `text` as the user typed it: a local command, a shell line or a prompt.
+    /// Open the provider picker.
+    pub fn open_providers(&mut self) {
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
+        }
+    }
+
     pub fn submit(&mut self, text: String) {
         let text = text.trim_end().to_string();
         if text.is_empty() {
@@ -1428,6 +1451,13 @@ impl App {
                 level: NoticeLevel::Error,
                 text: "Not sent: there is no session to send it to.".into(),
             });
+            return;
+        }
+        if agent_core::provider_flow::opens(&text) {
+            match self.busy {
+                Some(_) => self.output("Providers open when the turn ends.", String::new()),
+                None => self.open_providers(),
+            }
             return;
         }
         // a turn running, or a mode change not yet confirmed: the prompt waits for it, so it
@@ -1775,6 +1805,9 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -3116,6 +3149,9 @@ impl App {
     }
 
     pub fn on_paste(&mut self, s: &str) {
+        if self.providers.paste(s) {
+            return;
+        }
         if self.dialog.is_some() || self.detail {
             return;
         }

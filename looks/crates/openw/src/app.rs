@@ -482,6 +482,8 @@ pub struct App {
     initial_prompt: Option<String>,
     silent_notices: u32,
     undo: Option<Undo>,
+    /// The provider picker, `/provider` and the connect row.
+    pub providers: tuikit::provider_picker::Picker,
     shell_seq: u32,
     /// The `!cmd` that is running, if any.
     shell: Option<ShellJob>,
@@ -596,6 +598,7 @@ impl App {
             last_anim: Instant::now(),
             silent_notices: 0,
             undo: None,
+            providers: Default::default(),
             shell_seq: 0,
             shell: None,
             files_cut_told: false,
@@ -906,6 +909,9 @@ impl App {
     }
 
     pub fn on_event(&mut self, ev: Event) {
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         if self.undo_intercepts(&ev) {
             return;
         }
@@ -1311,6 +1317,9 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
         let now = Instant::now();
         if !self.dialogs.is_open() {
             if let Some(_t) = self.leader_at.take() {
@@ -1563,6 +1572,9 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
+        if self.providers.paste(text) {
+            return;
+        }
         if let (Some(a), false) = (self.asks.front_mut(), self.dialogs.is_open()) {
             if self.quiet.allows() {
                 a.handle_paste(text);
@@ -1834,6 +1846,9 @@ impl App {
         match resolve(name, &self.extras) {
             Cmd::Wizard => match name {
                 "compact" => true,
+                "provider" | "providers" => {
+                    agent_core::provider_flow::opens(&format!("/{name} {args}"))
+                }
                 "effort" => args.is_empty() && !self.config.efforts.is_empty(),
                 "mode" => args.is_empty(),
                 _ => false,
@@ -1885,10 +1900,31 @@ impl App {
             (Cmd::Extra("copy"), _) => self.run_action(Action::CopyLast),
             (_, _) => match name {
                 "compact" => self.compact(args),
+                "provider" | "providers" => self.run_action(Action::Connect),
                 "effort" => self.run_action(Action::Variants),
                 "mode" => self.run_action(Action::Agents),
                 _ => {}
             },
+        }
+    }
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    fn open_providers(&mut self) {
+        if self.transcript.busy {
+            return self.toast(Variant::Error, "Providers open when the turn ends");
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
         }
     }
 
@@ -2257,7 +2293,7 @@ impl App {
                 let ctx = self.dialog_ctx();
                 self.dialogs.push(dialogs::mcp::open(&ctx));
             }
-            Action::Connect => self.dialogs.push(dialogs::connect::open()),
+            Action::Connect => self.open_providers(),
             Action::Diff => {
                 // there is no viewer; say what happens instead of leaving a bare `/diff` bubble
                 self.toast(

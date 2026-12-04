@@ -233,6 +233,17 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     if let Some(s) = &app.search {
         s.draw(buf, w);
     }
+    if app.providers.showing() {
+        let selected = th.fg(Tok::Text).patch(th.bg(Tok::SelectedBg));
+        let palette = tuikit::provider_picker::Palette {
+            place: tuikit::provider_picker::Place::Bottom,
+            plain: th.fg(Tok::Text),
+            dim: th.fg(Tok::Dim),
+            title: th.fg(Tok::Accent),
+            selected,
+        };
+        app.providers.render(buf, area, &palette);
+    }
     let _ = Rect::default();
 }
 

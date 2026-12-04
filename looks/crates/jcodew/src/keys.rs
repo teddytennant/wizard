@@ -194,6 +194,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.dirty = true;
+    if app.providers.key(key) {
+        return app.pump_providers();
+    }
     if app.asks.open() {
         if let Some(answer) = tuikit::ask::key(&mut app.asks, &key) {
             app.send(answer);
@@ -406,6 +409,9 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
 /// Short pastes go in as typed; five lines or more stay text too, since wizard takes the
 /// prompt as one string either way.
 pub fn on_paste(app: &mut App, text: &str) {
+    if app.providers.paste(text) {
+        return;
+    }
     if app.asks.open() {
         app.asks.paste();
         return;

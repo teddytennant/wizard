@@ -364,6 +364,8 @@ pub struct App {
     pub editor: EditorState,
     pub autocomplete: Autocomplete,
     pub dock: Dock,
+    /// The provider picker, `/provider`.
+    pub providers: tuikit::provider_picker::Picker,
     pub queue: Vec<Queued>,
     pub scroll: Scroll,
     /// `toolOutputExpanded`.
@@ -469,6 +471,7 @@ impl App {
             editor,
             autocomplete,
             dock: Dock::Editor,
+            providers: Default::default(),
             queue: Vec::new(),
             scroll: Scroll::default(),
             expanded: false,
@@ -537,6 +540,26 @@ impl App {
             home: self.home.clone(),
             clock: self.clock(),
             version: self.config.version().to_string(),
+        }
+    }
+
+    /// Open the provider picker, unless a turn is running: its command would queue behind it.
+    pub fn open_providers(&mut self) {
+        if self.busy() {
+            return self.error("Providers open when the turn ends.".into());
+        }
+        self.providers.open();
+        self.pump_providers();
+    }
+
+    /// Send what the picker asks wizard, and show what wizard said when it closed.
+    fn pump_providers(&mut self) {
+        let out = self.providers.drain();
+        for line in out.prompts {
+            self.send(Request::Prompt(line));
+        }
+        if let Some(said) = out.said {
+            self.on_event(tuikit::provider_picker::Picker::notice(said));
         }
     }
 
@@ -895,6 +918,9 @@ impl App {
 
     pub fn on_event(&mut self, ev: Event) {
         self.dirty = true;
+        if self.providers.event(&ev) {
+            return self.pump_providers();
+        }
         match &ev {
             Event::Ready { config, session_id } => {
                 if self.default_model.is_none() && !config.model.is_empty() {
@@ -1753,6 +1779,9 @@ impl App {
             return;
         }
         self.dirty = true;
+        if self.providers.key(key) {
+            return self.pump_providers();
+        }
         if self.asks.open() {
             if let Some(answer) = tuikit::ask::key(&mut self.asks, &key) {
                 self.send(answer);
@@ -2086,6 +2115,9 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) {
         self.dirty = true;
+        if self.providers.paste(text) {
+            return;
+        }
         if self.asks.open() {
             self.asks.paste();
             return;

@@ -105,6 +105,8 @@ pub type BoxedCell = Box<dyn HistoryCell>;
 /// What a bottom-pane view or an overlay asks the app to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppAction {
+    /// The provider picker has something to send wizard.
+    ProviderPump,
     /// Pick a model by backend id (`provider/name`).
     SetModel(String),
     SetEffort(String),
