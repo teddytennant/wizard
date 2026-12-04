@@ -7,7 +7,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::line_utils::{line_text, line_to_static, prefix_lines};
+use crate::line_utils::{line_to_static, prefix_lines};
 use crate::style::shimmer_spans;
 use crate::ui::HistoryCell;
 use crate::ui::exec_cell::TOOL_CALL_MAX_LINES;
@@ -355,9 +355,4 @@ pub fn split_mcp_name(name: &str) -> Option<(String, String)> {
     let rest = name.strip_prefix("mcp__").unwrap_or(name);
     let (server, tool) = rest.split_once("__")?;
     (!server.is_empty() && !tool.is_empty()).then(|| (server.to_string(), tool.to_string()))
-}
-
-#[allow(dead_code)]
-fn plain(l: &Line<'_>) -> String {
-    line_text(l)
 }

@@ -24,7 +24,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use tuikit::term::{Event as TermEvent, EventPump};
 
 use crate::commands::Outcome;
-use crate::style::{Palette, palette};
 use crate::term::InlineTerminal;
 use crate::ui::bottom_pane::{BottomPane, PaneEvent};
 use crate::ui::composer::PLACEHOLDERS;
@@ -1747,10 +1746,4 @@ pub async fn run<W: Write + Send>(app: &mut App<W>, mut pump: EventPump<Msg>) ->
         }
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-fn _palette_used(p: Palette) -> Palette {
-    let _ = palette();
-    p
 }

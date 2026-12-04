@@ -5,9 +5,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use agent_core::{
-    Config, Event, ModelOption, NoticeLevel, Request, StopReason, ToolCall, ToolKind, ToolStatus,
-};
+use agent_core::{Config, Event, NoticeLevel, Request, StopReason, ToolCall, ToolKind, ToolStatus};
 use common::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 use openw::app::{AppOpts, Route};
@@ -519,6 +517,3 @@ fn f2_notice_level_is_untouched_by_the_drop() {
     });
     h.text();
 }
-
-#[allow(dead_code)]
-fn unused(_: ModelOption) {}

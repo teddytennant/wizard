@@ -24,7 +24,6 @@
 pub mod bus;
 pub mod ctx;
 pub(crate) mod host_api;
-#[cfg(feature = "plugin-js")]
 pub mod js;
 pub mod lifecycle;
 pub mod lua;
@@ -49,7 +48,7 @@ pub use lifecycle::{DisposalReport, Effect, Ledger, LoadedPlugin, PluginId, Plug
 pub use manifest::{Capability, CapabilitySet, PluginManifest, PluginSource};
 pub use services::{Service, ServiceRef, ServiceRegistry};
 
-/// A Rust plugin, compiled in behind a cargo feature named after it. State
+/// A Rust plugin, compiled into the binary. State
 /// lives in the implementor; anything the kernel must undo goes through the
 /// [`Ctx`]. `apply` takes `&self` so a reload applies the same value again.
 pub trait Plugin: Send + Sync {
@@ -526,7 +525,6 @@ impl Kernel {
     /// The sibling of [`Kernel::load_lua`], down to the argument list, because
     /// the two backends are peers: what changes is the file extension and the
     /// engine behind it, and nothing a plugin can observe through [`Ctx`].
-    #[cfg(feature = "plugin-js")]
     pub async fn load_js(&self, dir: &Path, source: PluginSource) -> Result<PluginId, KernelError> {
         vm::load_dir::<js::JsEngine>(self, dir, source, None, None).await
     }
@@ -737,6 +735,7 @@ impl Kernel {
     }
 
     /// Unload everything, newest first.
+    #[cfg(test)]
     pub async fn unload_all(&self) -> Vec<DisposalReport> {
         let mut reports = Vec::new();
         loop {
@@ -1016,6 +1015,7 @@ pub struct PluginReport {
 
 impl PluginReport {
     /// Registrations of every kind, which is what a one-line listing counts.
+    #[cfg(test)]
     pub fn registration_count(&self) -> usize {
         self.tools.len()
             + self.commands.len()

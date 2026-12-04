@@ -8,12 +8,10 @@
 //! Both things in this process that talk to a model in a cycle run [`run`]: the
 //! user's turn ([`Agent::run_turn`]) and every delegated sub-run
 //! ([`subagent::spawn`](super::subagent::spawn) — `spawn_subagent`, `/fork`,
-//! and each of `/ultra`'s candidates and judges). There used to be two loops,
-//! and the second one was the first one as it had been some months earlier: no
-//! compaction, no circuit breaker, no deadline, no way to interrupt it. Each of
-//! those was found and fixed once, in the parent, and then found again in the
-//! sub-loop, and a council fans N sub-runs out per turn, so every one of them
-//! was worth N.
+//! and each of `/ultra`'s candidates and judges). A second loop would drift
+//! from the first: compaction, the circuit breaker, the deadline and
+//! interruption would each need fixing twice, and a council fans N sub-runs
+//! out per turn.
 //!
 //! What differs between the two is [`Policy`], data, decided by the caller,
 //! read by the loop, and the few operations that need whatever owns the
@@ -894,8 +892,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             // Long before the window is full, and for free: the oldest tool
             // results stop being sent whole. A compaction pass does this too,
             // but it waits for a trigger a working session mostly never
-            // reaches, so until now every `cargo test` run and every file read
-            // whole rode along in the prompt for the rest of the session. This
+            // reaches, and every `cargo test` run and file read would
+            // otherwise ride along in the prompt whole. This
             // rewrites nothing unless it reclaims enough to pay for the cached
             // prefix it costs, so a step with nothing worth cutting is a scan
             // and no change at all.
@@ -3395,7 +3393,6 @@ mod tests {
     /// wire, up to where that request's per-step notes began. A provider
     /// caches by prefix, so anything that moved there would be billed again
     /// in full on every step.
-    #[cfg(feature = "provider-anthropic")]
     #[tokio::test]
     async fn every_step_repeats_the_last_request_up_to_its_notes() {
         const STEPS: u64 = 8;
@@ -3485,7 +3482,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "provider-anthropic")]
     fn strip_cache_control(value: &mut Value) {
         match value {
             Value::Object(map) => {

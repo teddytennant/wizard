@@ -198,11 +198,13 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    #[cfg(test)]
     pub fn is_vetoed(&self) -> bool {
         self.veto.is_some()
     }
 
     /// The veto reason, for a caller that only needs to turn it into a message.
+    #[cfg(test)]
     pub fn veto_reason(&self) -> Option<&str> {
         self.veto.as_ref().map(|veto| veto.reason.as_str())
     }

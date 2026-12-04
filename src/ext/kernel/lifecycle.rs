@@ -155,6 +155,7 @@ impl Ledger {
         &self.children
     }
 
+    #[cfg(test)]
     pub fn effect_count(&self) -> usize {
         self.effects.len()
     }
