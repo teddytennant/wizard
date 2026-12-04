@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,9 +37,14 @@ impl Home {
     /// `wizard` with `args`, drawing codex in process: no `wizard-ui-*` on
     /// `PATH`, so an installed look cannot answer for it.
     fn command(&self, args: &[&str]) -> Command {
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_wizard")), args)
+    }
+
+    /// The same, for a copy of `wizard` somewhere else.
+    fn command_of(&self, wizard: &Path, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::env::split_paths(&path).filter(|dir| !dir.join("wizard-ui-codex").exists());
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wizard"));
+        let mut command = Command::new(wizard);
         command
             .args(args)
             .env_clear()
@@ -205,7 +210,12 @@ fn a_signal_to_wizard_reaches_the_look_it_started() {
             text.replace("skin = \"codex\"", "skin = \"wizard\""),
         )
         .expect("config");
-        let mut command = home.command(&[]);
+        // wizard looks beside itself first, and a build of `looks/` into this target dir
+        // leaves a real `wizard-tui` next to it; a copy of wizard beside the fake look
+        // is the one that finds the fake.
+        let wizard = looks.join("wizard");
+        std::fs::copy(env!("CARGO_BIN_EXE_wizard"), &wizard).expect("copy wizard");
+        let mut command = home.command_of(&wizard, &[]);
         let path = std::env::var_os("PATH").expect("PATH");
         let mut dirs = vec![looks];
         dirs.extend(std::env::split_paths(&path));
