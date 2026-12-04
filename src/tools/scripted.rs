@@ -59,7 +59,7 @@ pub struct ScriptManifest {
     #[serde(default)]
     pub runtime: Option<String>,
     /// JSON Schema for the arguments object. For external interpreters the
-    /// arguments are passed as a single JSON string in argv[1]; for LuaJIT
+    /// arguments are passed as a single JSON string in argv\[1\]; for LuaJIT
     /// they arrive as the global `args` table.
     #[serde(default = "ScriptManifest::default_parameters")]
     pub parameters: Value,

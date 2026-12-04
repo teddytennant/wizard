@@ -38,7 +38,7 @@
 //! `crate::platform::is_termux()` works.
 //!
 //! Beside the OS seams it holds the machine-level services: [`update`],
-//! [`doctor`], [`logging`], [`credentials`], the
+//! `doctor`, [`logging`], [`credentials`], the
 //! [`hardware`] probe, [`git`] helpers and the [`desktop_app`] launcher.
 //!
 //! ## The rule

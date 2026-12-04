@@ -597,7 +597,7 @@ async fn materialize_image(
 /// Separate from the client that talks to the configured generation endpoint,
 /// and for one reason: the endpoint is the user's own configuration, while the
 /// URL in its response is attacker-influenced text that this process is about
-/// to fetch. So it gets [`http::no_redirect_client_builder`], which turns
+/// to fetch. So it gets `http::no_redirect_client_builder`, which turns
 /// reqwest's automatic follow-10 off; the chain is walked by hand instead so
 /// every hop is SSRF-checked.
 fn download_client() -> Result<reqwest::Client, reqwest::Error> {
@@ -605,7 +605,7 @@ fn download_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 /// Download image bytes from a temporary generation URL. SSRF-guarded: https
-/// only, and the full [`http::check_url`] check, which resolves DNS, on the
+/// only, and the full `http::check_url` check, which resolves DNS, on the
 /// URL and on every redirect it leads through.
 ///
 /// Resolving matters: matching local names and literal private IPs is not

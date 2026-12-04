@@ -178,7 +178,7 @@ impl ServiceSpec {
     /// Everything that must be true before a unit is rendered from this spec.
     ///
     /// The secret check is the load-bearing one and is why this is a separate
-    /// function rather than a few asserts inside [`for_surface`]: a caller
+    /// function rather than a few asserts inside `for_surface`: a caller
     /// that builds a spec by hand (a test, a future surface) goes through the
     /// same gate.
     pub fn validate(&self) -> Result<()> {

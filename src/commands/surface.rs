@@ -421,7 +421,7 @@ pub trait CommandSurface {
     /// `/resume-claude <id>`: import a Claude Code conversation and continue
     /// it here. `id` is a Claude Code session id, or a unique prefix of one.
     ///
-    /// Not a variant of [`Surface::resume`]: this one reads
+    /// Not a variant of `Surface::resume`: this one reads
     /// `~/.claude/projects/` (never writing there), converts the conversation
     /// with [`crate::claude::resume::import`], and resumes the **new** Wizard
     /// session that produces.

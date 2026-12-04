@@ -132,7 +132,7 @@ enum Pipeline {
     ///
     /// - **No plan-mode gate.** A run spawned while planning was already
     ///   narrowed to the read-only tools before it started
-    ///   ([`SpawnOptions::read_only`](crate::agent::subagent::SpawnOptions::read_only)),
+    ///   (`SpawnOptions::read_only`),
     ///   so there is nothing left for the gate to block, and it has no
     ///   `exit_plan` to reach even if there were.
     /// - **No failure breakers.** Neither the identical-failure breaker nor

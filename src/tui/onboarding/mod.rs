@@ -51,7 +51,7 @@ pub struct Answers {
     /// Env var that overrides the stored API key (cloud providers only).
     pub api_key_env: Option<String>,
     /// A pasted provider API key, stored under [`Self::provider_name`] in
-    /// `~/.wizard/credentials.toml` (0600) by [`run_blocking`] after the pure
+    /// `~/.wizard/credentials.toml` (0600) by `run_blocking` after the pure
     /// config mapping, exactly like [`Self::web_search_api_key`]. It never
     /// reaches `config.toml`.
     pub provider_api_key: Option<String>,
@@ -78,15 +78,15 @@ pub struct Answers {
     /// `"exa"`, `"serper"`, or `"xai"`).
     pub web_search_backend: String,
     /// A pasted API key for the chosen web-search backend, stored under the
-    /// backend name in `~/.wizard/credentials.toml` by [`run_blocking`] after
+    /// backend name in `~/.wizard/credentials.toml` by `run_blocking` after
     /// the pure config mapping (so [`Answers::into_config`] stays pure).
     pub web_search_api_key: Option<String>,
     /// Pasted Telegram bot token (Telegram gateway only). Stored under
-    /// `telegram` in `~/.wizard/credentials.toml` by [`run_blocking`] after the
+    /// `telegram` in `~/.wizard/credentials.toml` by `run_blocking` after the
     /// pure config mapping, same pattern as [`Self::web_search_api_key`].
     pub gateway_bot_token: Option<String>,
     /// Artifacts to import from an existing Claude Code install, if any. The
-    /// actual import (file writes + spinner verbs) runs in [`run_blocking`]
+    /// actual import (file writes + spinner verbs) runs in `run_blocking`
     /// after [`Answers::into_config`], so this is consumed there rather than in
     /// the pure config mapping.
     pub claude_import: Option<ImportSelection>,
@@ -1049,7 +1049,7 @@ struct ProviderAnswers {
     model: String,
     api_key_env: Option<String>,
     /// The key the user pasted, if any. Stored in credentials.toml (0600) by
-    /// [`run_blocking`], never written to config.toml.
+    /// `run_blocking`, never written to config.toml.
     api_key: Option<String>,
     gguf_path: Option<String>,
 }

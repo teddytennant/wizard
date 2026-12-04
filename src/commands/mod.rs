@@ -189,7 +189,7 @@ pub enum SlashCommand {
     /// `pi`, `claude`), or wear one. `None` lists; `Some` switches. A full
     /// look restarts into `wizard-ui-*` (`wizard-tui` for `wizard`); `codex` stays in this process.
     ///
-    /// Separate from [`Self::Theme`] because they are separate settings: a
+    /// Separate from `Self::Theme` because they are separate settings: a
     /// skin is the shape of the chrome, a theme is its palette, and wanting
     /// Codex's layout in `ember`'s colors is a reasonable thing to want.
     Ui(Option<String>),

@@ -218,7 +218,7 @@ pub fn available() -> Vec<&'static str> {
 /// called "": both fall through, which is what blanking a setting means.
 ///
 /// An *unknown* name is not the same as a blank one and does not fall through
-/// here, [`init`] loads it, fails, and reports the typo, because silently
+/// here, `init` loads it, fails, and reports the typo, because silently
 /// running the default is how a misspelled setting goes unnoticed for weeks.
 pub fn resolve_name(config: Option<&str>, env: Option<&str>) -> String {
     let pick = |value: Option<&str>| {

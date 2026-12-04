@@ -96,7 +96,7 @@ enum SessionLine {
 
 /// One parsed session line, publicly enumerable in file order, the GUI's
 /// transcript replay needs messages *and* turn markers interleaved, which
-/// [`Session::load_messages`] discards. See [`Session::entries`].
+/// `Session::load_messages` discards. See [`Session::entries`].
 #[derive(Debug, Clone)]
 pub enum SessionEntry {
     Header(SessionHeader),
@@ -109,8 +109,8 @@ const MARKER_PROMPT_CHARS: usize = 120;
 
 /// Read the last `n` message lines of session `id` for the dashboard peek
 /// panel, as `(role, text)` pairs in file order. Only the tail of the file is
-/// read (bounded by [`PEEK_TAIL_BYTES`]) so a huge transcript stays cheap to
-/// poll, and each message's text is clipped to [`PEEK_MSG_CHARS`]. Best-effort:
+/// read (bounded by `PEEK_TAIL_BYTES`) so a huge transcript stays cheap to
+/// poll, and each message's text is clipped to `PEEK_MSG_CHARS`. Best-effort:
 /// any error (no such session, unreadable, corrupt) yields an empty vec.
 pub fn peek(id: &str, n: usize) -> Vec<(String, String)> {
     use std::io::{Read, Seek, SeekFrom};

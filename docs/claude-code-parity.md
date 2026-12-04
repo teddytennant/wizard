@@ -323,7 +323,7 @@ the subcommand.
 Read from the same layers as hooks and permissions: `~/.claude/settings.json`, `~/.wizard/settings.json`, the
 project's `.claude/settings.json`, `.wizard/settings.json`, `.claude/settings.local.json` and
 `.wizard/settings.local.json`, `--settings`, then `/etc/claude-code/managed-settings.json` and
-`/etc/wizard/managed-settings.json` (`src/config/claude.rs`, `src/config/claude_policy.rs`). A project file that carries `hooks`, `env`, `statusLine`, `apiKeyHelper`,
+`/etc/wizard/managed-settings.json` (`src/claude/settings.rs`, `src/claude/policy.rs`). A project file that carries `hooks`, `env`, `statusLine`, `apiKeyHelper`,
 `awsAuthRefresh`, `awsCredentialExport` or `otelHeadersHelper` waits for the project to be trusted.
 
 | Key | What Wizard does |

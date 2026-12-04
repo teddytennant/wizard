@@ -16,7 +16,7 @@
 //!   makes is written here.
 //! - **`src/tools/image.rs`** — `generate_image` downloads a provider-named URL
 //!   to the user's disk and needs the same walk with a stricter hop rule
-//!   ([`HopScheme::HttpsOnly`]).
+//!   (`HopScheme::HttpsOnly`).
 //! - **`src/tools/web.rs`**, the tools.
 //!
 //! Putting any of it in the plugin would mean the other two lost their guard

@@ -128,7 +128,7 @@ impl ChatgptTokens {
     /// refresh is not an optimization: OpenAI rotates the refresh token, so a
     /// burst of parallel subagents meeting one expiry would queue N refreshes
     /// here, each spending a grant the previous one had just superseded, and
-    /// the first to be judged stale comes back as a [`RevokedGrant`], which
+    /// the first to be judged stale comes back as a `RevokedGrant`, which
     /// *deletes the token file* and signs the user out of a session that was
     /// perfectly valid.
     ///

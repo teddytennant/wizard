@@ -40,7 +40,7 @@
 //! runs it, then print what that thing said.
 //!
 //! Every word about llama.cpp comes back from the plugin. That is the rule
-//! [`crate::tui::app::tee`] follows, for the same reason: core printing
+//! `crate::tui::app::tee` follows, for the same reason: core printing
 //! "llama-server at …: ready" would be core knowing what is on the other end of
 //! this lookup, and the second backend to register one would make the sentence
 //! wrong. The sentences core does own name no server at all.
@@ -103,7 +103,7 @@ pub trait LocalServer: Send + Sync {
     /// Owned arguments rather than borrows because the returned future outlives
     /// the call on every surface that backgrounds it, and a boxed future
     /// borrowing its arguments needs a lifetime the service registry cannot
-    /// express. Same trade [`crate::tui::app::tee::TeeFactory`] makes.
+    /// express. Same trade `crate::tui::app::tee::TeeFactory` makes.
     async fn start(
         &self,
         provider: ProviderConfig,

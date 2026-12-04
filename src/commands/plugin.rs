@@ -173,7 +173,7 @@ impl PluginCommand {
     ///
     /// `only(&[])` is a command available nowhere, which is a plugin bug rather
     /// than a thing to defend against, it is registered, it shows up in
-    /// [`names`], and it is refused wherever it is typed.
+    /// `names`, and it is refused wherever it is typed.
     pub fn only(mut self, surfaces: &[Surface]) -> Self {
         self.tui = surfaces.contains(&Surface::Tui);
         self.gui = surfaces.contains(&Surface::Gui);
@@ -243,7 +243,7 @@ const PARSE_ALIASES: &[&str] = &["q", "providers"];
 
 /// The process-wide registry every unknown `/word` resolves against.
 ///
-/// `BTreeMap` so [`all`] and [`names`] come out in a stable order: a palette
+/// `BTreeMap` so [`all`] and `names` come out in a stable order: a palette
 /// that reordered itself between keystrokes because a `HashMap` rehashed would
 /// be a real bug, and sorting on every read is worse.
 static REGISTERED: LazyLock<RwLock<BTreeMap<String, PluginCommand>>> =

@@ -462,7 +462,7 @@ impl LlmProvider for OllamaClient {
 /// rebuilt, because Ollama's native endpoint is the one backend that is *not*
 /// block-structured. It wants a flat string `content`, a sibling `tool_calls`
 /// array, and a sibling array of bare base64 image strings (it sniffs the
-/// media type itself), where Wizard carries [`ContentBlock`]s.
+/// media type itself), where Wizard carries `ContentBlock`s.
 ///
 /// Images on an *assistant* message, ones the model generated, are named in
 /// its text instead: an assistant turn is not image input, and a vision model

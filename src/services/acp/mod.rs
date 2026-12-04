@@ -31,8 +31,8 @@
 //! ACP 2.0's request handlers run inside the connection's dispatch loop, so a
 //! long `session/prompt` is spawned off the loop (see [`ConnectionTo::spawn`])
 //! so `session/cancel` can still be delivered mid-turn. Wizard runs tools
-//! without a per-action approval gate; the one thing it asks about is a
-//! finished plan (`exit_plan` in plan mode), which goes to the client as
+//! without a per-action approval gate unless the mode asks for one. A finished
+//! plan (`exit_plan` in plan mode) and a gated tool call go to the client as
 //! `session/request_permission`. It advertises no client-side capabilities and
 //! does its own file and shell I/O.
 //!
@@ -603,7 +603,7 @@ struct SessionEntry {
 struct Busy {
     /// The agent's shared handles as the running turn began, for the commands that only look.
     view: Option<AgentView>,
-    /// Commands the turn made wait ([`DuringTurn::AtEnd`]), with whether each saves a default,
+    /// Commands the turn made wait (`DuringTurn::AtEnd`), with whether each saves a default,
     /// run in order when it ends.
     at_end: Vec<(String, bool)>,
 }
@@ -2144,8 +2144,7 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
 /// The ACP server, as a plugin.
 ///
 /// The registration sits at the bottom of this file rather than in a
-/// `plugin.rs` beside it. This file is one screen of scrolling and its
-/// contract is the last thing in it, which is where a reader looks.
+/// `plugin.rs` beside it, which is where a reader looks.
 pub struct AcpPlugin {
     manifest: PluginManifest,
 }
@@ -2161,12 +2160,11 @@ impl AcpPlugin {
                     .to_string(),
                 // Everything a headless agent can do, because that is what a
                 // `session/new` builds, and this surface runs its tools with
-                // no per-action approval gate, so the editor never sees a
-                // permission prompt and the process does its own file and
-                // shell I/O. `Ui` is the transcript: every agent event becomes
+                // no per-action approval gate by default, so the process does its
+                // own file and shell I/O. `Ui` is the transcript: every agent event becomes
                 // a `session/update` the editor paints.
                 //
-                // Declared, not enforced; see `native/plugin.rs`.
+                // Declared, not enforced.
                 capabilities: vec![
                     Capability::Filesystem,
                     Capability::Process,

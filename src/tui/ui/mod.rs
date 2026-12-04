@@ -502,7 +502,7 @@ pub(super) fn mode_span(mode: Mode) -> Span<'static> {
 /// runs every turn through a panel of models, ultra fans the active one out over
 /// N drafting candidates, and both are sticky, so neither is left running
 /// unnoticed. Ultra also gets its own `ULTRA ×N` chip in
-/// [`draw_status_bar`](self::draw_status_bar), because unlike fusion it does not
+/// `draw_status_bar`, because unlike fusion it does not
 /// change the model string this label renders.
 pub(super) fn model_span(app: &App) -> Span<'static> {
     if app.fusion_active || app.ultra.is_some() {
@@ -615,7 +615,7 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
 ///
 /// Shared by the main transcript and by a subagent's pane, which is what makes
 /// an attached pane render identically to the main chat, images included.
-/// `width` is the body column tables may fill (see [`transcript_stack`]).
+/// `width` is the body column tables may fill (see `transcript_stack`).
 fn items_stack(
     view: &TranscriptView,
     app: &App,
@@ -1883,7 +1883,7 @@ pub(super) fn wrap_lines(text: Text<'static>, width: usize) -> Vec<Line<'static>
 /// Hanging indent (in display columns) for wrapped continuations of `line`:
 /// its leading spaces plus one optional short gutter mark, at most two
 /// columns of non-alphanumeric glyphs followed by a space, e.g. `❯ `, `· `,
-/// `✓ `, `  • `, `▌ `. This is how [`gutter_block`], tool cards, notices,
+/// `✓ `, `  • `, `▌ `. This is how `gutter_block`, tool cards, notices,
 /// and markdown bullets communicate their text column, so continuation
 /// lines stay aligned under it. Lines without such a prefix wrap to
 /// column 0.

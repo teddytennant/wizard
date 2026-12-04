@@ -213,6 +213,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Docs
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+
   rust-test:
     name: Rust suite
     runs-on: ubuntu-latest

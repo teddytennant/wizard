@@ -103,7 +103,7 @@ All providers implement the `LlmProvider` trait (`llm/provider.rs`: health, mode
 - `llm/providers/anthropic.rs`, `llm/providers/ollama.rs`, `llm/providers/xai.rs`, `llm/providers/cloudflare.rs`
 - `llm/providers/chatgpt/`: ChatGPT subscription through the Codex backend
 - `llm/providers/claude_code/`, `llm/providers/cursor/`: Claude and Cursor subscriptions, driven through their own CLIs
-- `llm/fusion.rs`: the `/fusion` panel as one `LlmProvider`
+- `agent/fusion.rs`: the `/fusion` panel as one `LlmProvider`
 
 Streaming tokens, native tool calls, and a prompt-based JSON fallback when the model lacks native tools all live behind the same trait.
 

@@ -746,6 +746,8 @@ pub enum PluginsCmd {
     Inspect {
         /// An npm name, npm:<name>[@version], git:<host>/<owner>/<repo>[@ref],
         /// a git URL, or a local directory.
+        #[allow(rustdoc::broken_intra_doc_links)]
+        // clap prints this comment as the help text
         spec: String,
         #[arg(long)]
         json: bool,
@@ -755,6 +757,8 @@ pub enum PluginsCmd {
     Install {
         /// An npm name, npm:<name>[@version], git:<host>/<owner>/<repo>[@ref],
         /// a git URL, or a local directory.
+        #[allow(rustdoc::broken_intra_doc_links)]
+        // clap prints this comment as the help text
         spec: String,
         /// Which harness gets it.
         #[arg(long = "for", value_enum, default_value = "wizard")]
@@ -1005,7 +1009,7 @@ const SHORT_FLAGS: &[(&str, &str)] = &[
     ("max_hours", "Time limit for a sovereign run"),
 ];
 
-/// [`command`] cut down for `-h`: the lines in [`SHORT_COMMANDS`] and
+/// `command` cut down for `-h`: the lines in [`SHORT_COMMANDS`] and
 /// [`SHORT_FLAGS`], each on one line, and a pointer to `--help`.
 fn short_command() -> clap::Command {
     let help_of = |table: &'static [(&str, &str)], key: &str| {

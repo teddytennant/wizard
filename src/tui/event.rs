@@ -41,7 +41,7 @@ pub enum Event {
     /// Event from the running agent turn.
     Agent(AgentEvent),
     /// Out-of-band notice from a background task (`/evolve`, `/reload`),
-    /// rendered as a [`crate::tui::app::TranscriptEntry::Notice`].
+    /// rendered as a `crate::tui::app::TranscriptEntry::Notice`.
     Notice(String),
     /// The background MCP connect and pi extension start (spawned at startup so
     /// the first paint isn't blocked on slow stdio servers or Node) finished.
@@ -67,7 +67,7 @@ pub enum Event {
     /// A pi extension's message or dialog for the user.
     Pi(crate::ext::pi::ext::ToUser),
     /// A background agent rebuild (model switch, crash recovery) finished.
-    /// Carries the agent back to the main loop's slot (boxed: an [`Agent`]
+    /// Carries the agent back to the main loop's slot (boxed: an `Agent`
     /// is large next to the input variants).
     AgentRebuilt(Box<crate::tui::app::AgentRebuild>),
     /// One chunk of a `/compact` pass finished. `done`/`total` are chunks;

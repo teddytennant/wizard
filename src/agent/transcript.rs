@@ -10,7 +10,7 @@
 //! [`TranscriptModel`] is the one answer. It has two entry points and they are
 //! deliberately the only two:
 //!
-//! - [`TranscriptModel::seed`] folds a stored session ([`SessionEntry`]) into
+//! - `TranscriptModel::seed` folds a stored session ([`SessionEntry`]) into
 //!   items. This is replay: `--resume` in the TUI, `GET /api/tasks/{id}` in the
 //!   GUI.
 //! - [`TranscriptModel::apply`] folds one live [`AgentEvent`] into the same
@@ -684,7 +684,7 @@ impl TranscriptModel {
 
     /// Fold one stored message into the conversation. One stored message is
     /// one change group, so a replay driven message-at-a-time (rather than
-    /// through [`TranscriptModel::seed`], which reports one `Reset` for the
+    /// through `TranscriptModel::seed`, which reports one `Reset` for the
     /// whole file) still reports usable per-message changes.
     pub fn fold_message(&mut self, message: &ChatMessage) {
         self.group();

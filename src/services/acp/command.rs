@@ -2,10 +2,10 @@
 //! `available_commands_update`, and the [`CommandSurface`] a `/command` prompt
 //! is dispatched through.
 //!
-//! The same [`dispatch`] the terminal and the gateway run, so `/effort high`
+//! The same `dispatch` the terminal and the gateway run, so `/effort high`
 //! means one thing everywhere. This file supplies the verbs for one ACP
 //! session: its agent, its [`Selection`], and a string to answer with. What
-//! the client cannot use is [`Execution::Unavailable`] in the `acp` column of
+//! the client cannot use is `Execution::Unavailable` in the `acp` column of
 //! [`crate::commands::COMMANDS`] and refused by name before it reaches a verb.
 //!
 //! A model switch is recorded here rather than applied: the session's agent is
@@ -727,7 +727,7 @@ fn snapshot_of(
 
 /// The commands the table lets run while a turn holds the agent, against what the turn leaves in
 /// the open: shared handles, the selection, the files. What would change the agent is
-/// [`DuringTurn::AtEnd`] and never gets here.
+/// `DuringTurn::AtEnd` and never gets here.
 pub(super) struct BusySurface<'a> {
     pub view: &'a AgentView,
     pub config: Config,

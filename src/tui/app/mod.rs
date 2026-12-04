@@ -230,7 +230,6 @@ pub struct App {
     pub vim: VimState,
     /// The bindings from `keybindings.json` (empty until `load_claude_input`).
     pub keymap: Keymap,
-    /// Claude's `statusLine`: a user command whose output is drawn under the composer.
     /// The conversation, its uncommitted streaming tail, this screen's fold
     /// flags and its scroll position. One [`crate::agent::transcript::TranscriptModel`]
     /// and no copy of it: see [`transcript`].
@@ -1712,7 +1711,7 @@ impl App {
         self.retire_finished_panes();
     }
 
-    /// Scroll the pane at `index` by `delta` lines, per [`scroll_step`].
+    /// Scroll the pane at `index` by `delta` lines, per `scroll_step`.
     fn scroll_pane(&mut self, index: usize, delta: i16) {
         if let Some(pane) = self.panes.get_mut(index) {
             pane.transcript.scroll_by(delta);
@@ -1737,7 +1736,7 @@ impl App {
         }
     }
 
-    /// Scroll the main transcript by `delta` lines, per [`scroll_step`].
+    /// Scroll the main transcript by `delta` lines, per `scroll_step`.
     fn scroll_transcript(&mut self, delta: i16) {
         self.transcript.scroll_by(delta);
     }

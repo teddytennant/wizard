@@ -2,7 +2,7 @@
 //! arrive.
 //!
 //! It is a background task in the same registry `execute` uses
-//! ([`TaskRegistry::spawn_monitor`]), so `task_output`, `task_kill` and
+//! (`TaskRegistry::spawn_monitor`), so `task_output`, `task_kill` and
 //! `TaskStop` already manage it, and a finished one is reported the usual way.
 //! What it adds is the line events: the agent drains them into history at the
 //! top of every step, as it does a finished task, so they arrive between model
