@@ -344,7 +344,7 @@ pub struct App {
     /// Where the left button went down, so a release on the same cell is a click.
     press: Option<(u16, u16)>,
     /// Transcript text selected with the mouse.
-    pub sel: crate::select::Selection,
+    pub sel: tuikit::selection::Selection,
     /// Bumped when a click changes what the cached rows hold.
     block_gen: u64,
     pub settings: Settings,
@@ -2206,7 +2206,12 @@ impl App {
         let limit = (w as usize).saturating_sub(cx.out_pad as usize);
         let chunks = self.transcript_chunks(&cx);
         let first = self.sel.first_row();
-        self.sel.text(chunks.window(first, usize::MAX), limit)
+        self.sel.text(
+            chunks
+                .window(first, usize::MAX)
+                .map(tuikit::selection::plain),
+            limit,
+        )
     }
 
     /// A left click on screen row `row`: the block under it flips, if it has a result to show or
@@ -2566,32 +2571,6 @@ pub fn list_files(cwd: &std::path::Path) -> Vec<String> {
     tuikit::git::project_files(cwd, MAX_FILES)
 }
 
-fn osc52_copy(text: &str) {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let b = text.as_bytes();
-    let mut out = String::new();
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 {
-            T[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            T[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    let mut o = std::io::stdout();
-    let _ = write!(o, "\x1b]52;c;{out}\x07");
-    let _ = o.flush();
-}
-
 fn draw_frame(terminal: &mut Terminal, app: &mut App) -> std::io::Result<()> {
     use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
     let mut out = std::io::stdout();
@@ -2700,7 +2679,7 @@ pub async fn run(
                     *terminal = guard.terminal()?;
                 }
                 Deferred::QueryColors => query_colors(),
-                Deferred::Copy(t) => osc52_copy(&t),
+                Deferred::Copy(t) => tuikit::selection::copy(&t),
             }
             app.dirty = true;
         }

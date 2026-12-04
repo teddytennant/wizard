@@ -8,6 +8,7 @@
 //! - [`markdown`], [`syntax`]: Markdown to styled lines with highlighted code, streaming cache
 //! - [`diff`]: unified and split diffs from texts or a patch
 //! - [`editor`]: multi-line input model with readline keys, undo and history
+//! - [`selection`]: mouse selection over a wrapped transcript and the OSC 52 copy
 //! - [`select`], [`dialog`], [`fuzzy`]: filterable lists and the modal frame
 //! - [`toast`], [`spinner`], [`scroll`], [`border`]: small widgets
 //! - [`width`], [`ansi`], [`paint`]: text measurement, SGR parsing, safe drawing
@@ -36,6 +37,7 @@ pub mod provider_picker;
 pub mod pump;
 pub mod scroll;
 pub mod select;
+pub mod selection;
 pub mod spinner;
 pub mod status;
 pub mod syntax;
