@@ -2124,6 +2124,8 @@ fn mode_label(app: &App) -> Option<String> {
         Some("Omakase mode".to_string())
     } else if app.plan_mode {
         Some("Plan mode".to_string())
+    } else if app.asking {
+        Some("Ask mode".to_string())
     } else {
         None
     }

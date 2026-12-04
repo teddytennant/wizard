@@ -239,6 +239,26 @@ fn selection_highlight_swaps_painted_backgrounds() {
     );
 }
 
+/// Shift+Tab's ask stop is named on the status line of every skin the core
+/// draws.
+#[test]
+fn the_ask_stop_is_named_on_the_status_line() {
+    for (skin, word) in [
+        (crate::tui::skin::Skin::Wizard, "· ASK ·"),
+        (crate::tui::skin::Skin::Codex, "Ask mode"),
+        (crate::tui::skin::Skin::Grok, "· ask"),
+    ] {
+        let _pinned = crate::tui::skin::pin(skin);
+        let mut app = App::new(crate::config::Config::default());
+        app.welcome_dismissed = true;
+        let off = frame_text(&app);
+        assert!(!off.contains(word), "{skin:?}\n{off}");
+        app.asking = true;
+        let on = frame_text(&app);
+        assert!(on.contains(word), "{skin:?}\n{on}");
+    }
+}
+
 #[test]
 fn indeterminate_bar_fills_width_and_animates() {
     let a = flat(&indeterminate_bar(20, 0));

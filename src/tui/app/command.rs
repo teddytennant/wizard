@@ -542,18 +542,41 @@ impl CommandContext<'_> {
         true
     }
 
-    /// Shift+Tab. Genie walks genie → plan → omakase → genie. Sovereign and
-    /// chat are `/mode`'s, and this does not leave them.
+    /// Shift+Tab. Genie walks genie → ask → plan → omakase → genie. The ask
+    /// stop is skipped when the session's own permission mode already asks.
+    /// Sovereign and chat are `/mode`'s, and this does not leave them.
     pub(crate) fn cycle_mode(&mut self) {
         if self.app.mode() != crate::config::Mode::Genie {
             return;
         }
-        let next = PlanState {
+        let plan = PlanState {
             plan: self.app.plan_mode,
             omakase: self.app.omakase,
+        };
+        if plan == PlanState::default() && !self.app.asking {
+            self.set_ask_first(true);
+        } else if self.apply_plan(plan.cycled()) {
+            self.set_ask_first(false);
         }
-        .cycled();
-        self.apply_plan(next);
+    }
+
+    /// The ask stop: edits and commands ask first, as in Claude Code's
+    /// `default` mode. Off puts back the mode it replaced.
+    fn set_ask_first(&mut self, on: bool) {
+        if self.agent_unavailable("change mode") {
+            return;
+        }
+        let Some(agent) = self.agent_slot.as_ref() else {
+            return;
+        };
+        if on {
+            self.app.ask_restore = Some(agent.hooks().ask_first());
+        } else if let Some(was) = self.app.ask_restore.take() {
+            agent.hooks().restore_mode(was);
+        } else {
+            return;
+        }
+        self.app.asking = on;
     }
 
     /// `/rewind`: open the turn picker (newest first). Each row shows the
@@ -680,6 +703,7 @@ impl CommandContext<'_> {
         if self.app.plan_mode {
             agent.set_plan_mode(true);
         }
+        self.app.attend(&agent);
         restore_ultra(self.app, &mut agent);
         // Replay the reopened conversation into the transcript view.
         let entries = agent.session().entries().unwrap_or_default();
@@ -1174,6 +1198,7 @@ impl CommandContext<'_> {
                 if self.app.plan_mode {
                     agent.set_plan_mode(true);
                 }
+                self.app.attend(&agent);
                 if let Some(old) = self.agent_slot.as_ref() {
                     agent.usage().carry_session(old.usage());
                 }

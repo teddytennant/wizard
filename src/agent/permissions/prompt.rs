@@ -41,7 +41,8 @@ pub enum Scope {
     /// rule, and added to the rules in force.
     Project,
     /// This session only. For file edits this switches to `acceptEdits`; for
-    /// anything else it adds an allow rule that is not written down.
+    /// anything else (a destructive command) it adds an allow rule that is
+    /// not written down.
     Session,
 }
 
@@ -66,31 +67,32 @@ pub fn offer(tool: &str, args: &Value, cwd: &Path) -> Option<Offer> {
             if parts.unparseable {
                 return None;
             }
-            let mut prefixes: Vec<String> = Vec::new();
+            let mut patterns: Vec<String> = Vec::new();
             for sub in &parts.commands {
                 if shell::is_read_only(sub) {
                     continue;
                 }
-                let prefix = command_prefix(sub)?;
-                if !prefixes.contains(&prefix) {
-                    prefixes.push(prefix);
+                let pattern = command_pattern(sub)?;
+                if !patterns.contains(&pattern) {
+                    patterns.push(pattern);
                 }
             }
-            if prefixes.is_empty() {
+            if patterns.is_empty() {
                 return None;
             }
+            // A yes to a destructive command is not written down: it lasts
+            // the session.
+            let (scope, lasts) = match parts.commands.iter().any(|sub| shell::is_destructive(sub)) {
+                true => (Scope::Session, "during this session".to_string()),
+                false => (Scope::Project, format!("in {}", cwd.display())),
+            };
             Some(Offer {
                 label: format!(
-                    "Yes, and don't ask again for {} commands in {}",
-                    prefixes
-                        .iter()
-                        .map(|p| format!("{p}:*"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    cwd.display()
+                    "Yes, and don't ask again for {} commands {lasts}",
+                    patterns.join(", "),
                 ),
-                rules: prefixes.iter().map(|p| format!("Bash({p}:*)")).collect(),
-                scope: Scope::Project,
+                rules: patterns.iter().map(|p| format!("Bash({p})")).collect(),
+                scope,
             })
         }
         ToolClass::Edit => Some(Offer {
@@ -138,10 +140,14 @@ pub fn saved_workflow(args: &Value) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// The part of one command a "don't ask again" rule should cover: the
-/// program, plus its subcommand for the tools that have them
-/// (`git commit`, `npm run`, `cargo test`).
-fn command_prefix(sub: &str) -> Option<String> {
+/// What a "don't ask again" rule for one command should cover: the program,
+/// plus its subcommand for the tools that have them (`git commit:*`,
+/// `npm run:*`, `cargo test:*`). A destructive command gets itself and
+/// nothing wider: a yes to `rm -rf build` must not be a yes to `rm -rf ~`.
+fn command_pattern(sub: &str) -> Option<String> {
+    if shell::is_destructive(sub) {
+        return (!sub.contains(['(', ')'])).then(|| sub.to_string());
+    }
     let stripped = shell::strip_prefixes(sub);
     let mut words = stripped.split_whitespace();
     let program = words.next()?;
@@ -156,9 +162,9 @@ fn command_prefix(sub: &str) -> Option<String> {
         && !next.starts_with('-')
         && next.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
-        return Some(format!("{program} {next}"));
+        return Some(format!("{program} {next}:*"));
     }
-    Some(program.to_string())
+    Some(format!("{program}:*"))
 }
 
 /// What the model reads when the person said no, with what they typed.

@@ -2226,6 +2226,9 @@ pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggesti
     } else if app.plan_mode {
         spans.push(sep());
         spans.push(Span::styled("PLAN", accent().bold()));
+    } else if app.asking {
+        spans.push(sep());
+        spans.push(Span::styled("ASK", accent().bold()));
     }
     // Ultra is the one sticky mode that changes neither the model string nor the
     // mode word, so it needs a chip of its own, and the chip is the candidate

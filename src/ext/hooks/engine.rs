@@ -191,6 +191,9 @@ pub struct HookEngine {
     appended: Mutex<HashSet<(&'static str, String)>>,
     backend: Mutex<Option<Arc<dyn HookBackend>>>,
     policy: RwLock<Policy>,
+    /// A person is at this surface to answer a confirm. See
+    /// [`Self::set_attended`].
+    attended: std::sync::atomic::AtomicBool,
     /// What the user last asked for, which auto mode's judge measures a call
     /// against.
     request: Mutex<String>,
@@ -255,6 +258,7 @@ impl HookEngine {
         Self {
             hooks,
             policy: RwLock::new(Policy::new(cwd.clone())),
+            attended: std::sync::atomic::AtomicBool::new(false),
             cwd,
             session_id: Mutex::new(session_id),
             appended: Mutex::new(HashSet::new()),
@@ -334,6 +338,32 @@ impl HookEngine {
     /// Change only the permission mode (`--permission-mode`, Shift+Tab).
     pub fn set_mode(&self, mode: crate::agent::permissions::PermissionMode) {
         self.policy.write().unwrap().mode = mode;
+    }
+
+    /// Say that a person is at this surface, so a destructive command can be
+    /// confirmed with them. The terminal UI and ACP say so. Left unsaid (a
+    /// headless run, the gateway, a fleet run), nothing is asked that was not
+    /// asked before, and no turn waits on a question its surface never shows.
+    pub fn set_attended(&self) {
+        self.attended
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Ask before edits and commands, as Claude Code's `default` mode does
+    /// (Shift+Tab's ask stop). Returns what it replaced, for
+    /// [`Self::restore_mode`].
+    pub fn ask_first(&self) -> (crate::agent::permissions::PermissionMode, bool) {
+        let mut policy = self.policy.write().unwrap();
+        let was = (policy.mode, policy.claude_defaults);
+        policy.mode = crate::agent::permissions::PermissionMode::Default;
+        policy.claude_defaults = true;
+        was
+    }
+
+    /// Put back the mode [`Self::ask_first`] replaced.
+    pub fn restore_mode(&self, was: (crate::agent::permissions::PermissionMode, bool)) {
+        let mut policy = self.policy.write().unwrap();
+        (policy.mode, policy.claude_defaults) = was;
     }
 
     pub(crate) fn session_id(&self) -> String {
@@ -480,6 +510,15 @@ impl HookEngine {
 
         let policy = self.policy();
         let mut decision = policy.check(tool, access, &args);
+        // Wizard's own default confirms a destructive command with the person
+        // at the screen. A surface that never said someone is there runs it,
+        // as it always has, and so does a sovereign run: it has a screen and
+        // nobody watching it.
+        let confirm = matches!(decision, Decision::Confirm(_));
+        let attended = self.attended.load(std::sync::atomic::Ordering::Relaxed);
+        if confirm && (mode == Mode::Sovereign || !attended) {
+            decision = Decision::Allow;
+        }
         if decision == Decision::Allow && out.verdict == Some(Verdict::Ask) {
             decision = Decision::Ask(
                 out.verdict_reason
@@ -501,7 +540,7 @@ impl HookEngine {
         }
         // A hook's `allow` answers a prompt the mode raised, as it does in
         // Claude Code, but never one an `ask` rule raised.
-        if matches!(decision, Decision::Ask(_))
+        if matches!(decision, Decision::Ask(_) | Decision::Confirm(_))
             && out.verdict == Some(Verdict::Allow)
             && !policy.ask_rule_matches(tool, &args)
         {
@@ -513,7 +552,7 @@ impl HookEngine {
                 self.denied(tool, &args, &message, mode, events).await;
                 Before::Blocked(message)
             }
-            Decision::Judge(message) | Decision::Ask(message) => {
+            Decision::Judge(message) | Decision::Ask(message) | Decision::Confirm(message) => {
                 self.notification("permission_prompt", None, &message, mode, events)
                     .await;
                 let offer = crate::agent::permissions::offer(tool, &args, &policy.cwd);
@@ -585,6 +624,11 @@ impl HookEngine {
                                     Some(_) => Before::Blocked(text),
                                     None => Before::Stopped(text),
                                 }
+                            }
+                            // Nobody could be asked after all (a subagent, an
+                            // ACP client with no prompt): the default runs it.
+                            PermissionAnswer::Unavailable if confirm => {
+                                Before::Proceed { args, context }
                             }
                             PermissionAnswer::Unavailable => {
                                 let text = if policy.claude_defaults {

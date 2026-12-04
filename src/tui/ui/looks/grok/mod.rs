@@ -4160,6 +4160,9 @@ fn draw_info_line(frame: &mut Frame, app: &App, area: Rect, focused: bool) {
     } else if app.plan_mode {
         left.push(sep());
         left.push(Span::styled("plan", theme::style(Token::Warning)));
+    } else if app.asking {
+        left.push(sep());
+        left.push(Span::styled("ask", theme::style(Token::Warning)));
     }
     if app.fusion_active {
         left.push(sep());

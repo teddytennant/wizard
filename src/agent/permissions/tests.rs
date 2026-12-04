@@ -60,10 +60,67 @@ fn modes_parse_in_every_spelling() {
 }
 
 #[test]
-fn no_rules_and_default_mode_changes_nothing() {
+fn no_rules_and_default_mode_runs_everything_but_confirms_what_destroys() {
     let p = Policy::new("/proj".into());
     assert!(p.is_inert());
-    assert_eq!(run(&p, "rm -rf x"), Decision::Allow);
+    for runs in [
+        "cargo build",
+        "rm notes.txt",
+        "git push",
+        "touch a && mv a b",
+    ] {
+        assert_eq!(run(&p, runs), Decision::Allow, "{runs}");
+    }
+    assert_eq!(
+        p.check("write_file", ToolAccess::Edit, &json!({"path": "/etc/x"})),
+        Decision::Allow
+    );
+    for destroys in [
+        "rm -rf x",
+        "make && sudo rm -rf /",
+        "git reset --hard",
+        "echo $(rm -fr x)",
+    ] {
+        assert!(
+            matches!(run(&p, destroys), Decision::Confirm(_)),
+            "{destroys}"
+        );
+    }
+}
+
+/// A mode someone chose is left alone: `bypassPermissions` still runs a
+/// destructive command without a word, and an allow rule covers one.
+#[test]
+fn a_chosen_mode_or_an_allow_rule_answers_the_destructive_confirm() {
+    let bypass = policy(PermissionMode::BypassPermissions, &[], &[], &[]);
+    assert_eq!(run(&bypass, "rm -rf x"), Decision::Allow);
+    let allowed = policy(PermissionMode::Default, &["Bash(rm -rf build)"], &[], &[]);
+    assert_eq!(run(&allowed, "rm -rf build"), Decision::Allow);
+    assert!(matches!(run(&allowed, "rm -rf ~"), Decision::Confirm(_)));
+    assert!(is_ask(&run(&named_default(&[]), "rm -rf x")));
+}
+
+/// The rule offered for a destructive command is that command, for this
+/// session, and nothing wider.
+#[test]
+fn the_offer_for_a_destructive_command_is_the_command_itself() {
+    let cwd = Path::new("/proj");
+    let offered = offer(
+        "execute",
+        &json!({ "command": "rm -rf build && echo removed" }),
+        cwd,
+    )
+    .unwrap();
+    assert_eq!(offered.rules, ["Bash(rm -rf build)"]);
+    assert_eq!(offered.scope, Scope::Session);
+    assert_eq!(
+        offered.label,
+        "Yes, and don't ask again for rm -rf build commands during this session"
+    );
+    let mut p = Policy::new(cwd.into());
+    p.allow_rule(&offered.rules[0], "prompt");
+    assert_eq!(run(&p, "rm -rf build && echo removed"), Decision::Allow);
+    assert!(matches!(run(&p, "rm -rf build src"), Decision::Confirm(_)));
 }
 
 #[test]
@@ -593,7 +650,7 @@ fn nothing_is_checked_unless_permissions_were_asked_for() {
     let config = crate::config::Config::default();
     let policy = build(&config, &claude_file_settings(), Path::new("/proj"));
     assert!(policy.is_inert());
-    assert_eq!(run(&policy, "rm -rf build"), Decision::Allow);
+    assert_eq!(run(&policy, "rm build.log"), Decision::Allow);
     assert_eq!(
         policy.check("write_file", ToolAccess::Edit, &json!({"path": "/proj/a"})),
         Decision::Allow

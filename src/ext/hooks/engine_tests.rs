@@ -991,6 +991,83 @@ async fn a_bare_no_stops_the_turn() {
     .await;
     assert!(stopped(&before).ends_with("wait for the user to tell you how to proceed."));
 }
+
+/// Wizard's own default, with nothing named: a destructive command is put to
+/// whoever is at the surface, and runs when nobody is.
+#[tokio::test]
+async fn the_unnamed_default_confirms_a_destructive_command_with_whoever_is_there() {
+    let engine = engine(vec![]);
+    let rm = || json!({"command": "rm -rf build"});
+    let no = PermissionAnswer::Deny { feedback: None };
+
+    // a surface that never said a person is there is never asked
+    let (before, request) = asked(&engine, "execute", rm(), no.clone()).await;
+    assert!(request.is_none(), "an unattended surface was asked");
+    assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+
+    engine.set_attended();
+    let (before, request) = asked(&engine, "execute", rm(), no.clone()).await;
+    let Some(AgentEvent::PermissionRequest { offer, .. }) = request else {
+        panic!("rm -rf ran without a question: {before:?}");
+    };
+    assert_eq!(offer.unwrap().rules, ["Bash(rm -rf build)"]);
+    assert!(matches!(before, Before::Stopped(_)), "{before:?}");
+
+    // anything else still runs unasked
+    let (before, request) = asked(&engine, "execute", json!({"command": "rm a.txt"}), no).await;
+    assert!(request.is_none());
+    assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+
+    // no surface at all (a subagent), and a client that cannot ask
+    let before = pre(&engine, "execute", rm()).await;
+    assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+    let (before, _) = asked(&engine, "execute", rm(), PermissionAnswer::Unavailable).await;
+    assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+
+    // a sovereign run has a screen and nobody watching it
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let before = engine
+        .before_tool(
+            "execute",
+            ToolAccess::Execute,
+            &rm(),
+            "toolu_1",
+            Mode::Sovereign,
+            Some(&tx),
+        )
+        .await;
+    assert!(matches!(before, Before::Proceed { .. }), "{before:?}");
+    assert!(rx.try_recv().is_err(), "a sovereign run was asked");
+}
+
+/// Shift+Tab's ask stop turns Claude Code's prompts on, and leaving it puts
+/// the session's own mode back.
+#[tokio::test]
+async fn the_ask_stop_asks_about_a_command_and_can_be_left() {
+    let engine = engine(vec![]);
+    let touch = || json!({"command": "touch x"});
+    assert!(matches!(
+        pre(&engine, "execute", touch()).await,
+        Before::Proceed { .. }
+    ));
+    let was = engine.ask_first();
+    assert!(engine.policy().asks_first());
+    let (_, request) = asked(
+        &engine,
+        "execute",
+        touch(),
+        PermissionAnswer::Allow { remember: false },
+    )
+    .await;
+    assert!(request.is_some(), "the ask stop did not ask");
+    engine.restore_mode(was);
+    assert!(engine.policy().is_inert());
+    assert!(matches!(
+        pre(&engine, "execute", touch()).await,
+        Before::Proceed { .. }
+    ));
+}
+
 #[tokio::test]
 async fn a_no_with_words_hands_the_words_to_the_model() {
     let engine = engine(vec![]);

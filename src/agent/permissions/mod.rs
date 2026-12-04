@@ -5,7 +5,9 @@
 //! first list with a match decides, whatever the specificity: an allow rule
 //! cannot carve an exception out of a deny.
 //!
-//! Wizard's own `default` runs anything no rule objects to. Naming a mode
+//! Wizard's own `default` runs anything no rule objects to, and confirms a
+//! destructive command (`rm -rf`, `git reset --hard`) when someone is there
+//! to ask. Naming a mode
 //! (`--permission-mode default`, `acceptEdits`, `plan`) opts in to Claude
 //! Code's: writes, commands and other side effects are asked about, by a
 //! `PermissionRequest` hook first and then by whoever is at the surface. See
@@ -118,6 +120,10 @@ pub enum Decision {
     /// `auto` mode: the judge decides. The text is what asking would say if
     /// the judge cannot answer.
     Judge(String),
+    /// Ask when a person is there to answer, and run when nobody is.
+    /// Wizard's own default says this about a destructive command, so an
+    /// unattended run does what it always did.
+    Confirm(String),
 }
 
 /// The rules and mode in force for a session.
@@ -156,6 +162,11 @@ impl Policy {
             && self.mode == PermissionMode::Default
     }
 
+    /// Claude Code's `default` is in force: edits and commands ask first.
+    pub fn asks_first(&self) -> bool {
+        self.claude_defaults && self.mode == PermissionMode::Default
+    }
+
     /// Decide one call. `access` is the tool's own claim about what it
     /// touches ([`ToolAccess`]).
     pub fn check(&self, tool: &str, access: ToolAccess, args: &Value) -> Decision {
@@ -190,6 +201,9 @@ impl Policy {
                 } else {
                     Decision::Ask(format!("{name}{what} needs approval."))
                 }
+            }
+            PermissionMode::Default if destroys(tool, args) && !self.allowed(tool, args) => {
+                Decision::Confirm(format!("{name}{what} cannot be undone."))
             }
             PermissionMode::Default | PermissionMode::BypassPermissions => Decision::Allow,
             PermissionMode::Auto => {
@@ -352,7 +366,7 @@ impl Policy {
     /// Rules grouped for `/permissions`.
     pub fn summary(&self) -> String {
         let mut out = format!("mode: {}\n", self.mode);
-        if self.claude_defaults && self.mode == PermissionMode::Default {
+        if self.asks_first() {
             out.push_str("asks before file edits, commands, the web and MCP tools\n");
         }
         if self.mode == PermissionMode::Auto {
@@ -372,7 +386,9 @@ impl Policy {
             }
         }
         if self.is_inert() {
-            out.push_str("no rules set; every tool call runs\n");
+            out.push_str(
+                "no rules set; every tool call runs, and a command that deletes work asks first\n",
+            );
         }
         out
     }
@@ -385,6 +401,17 @@ pub fn is_read_only_command(command: &str) -> bool {
     !parts.unparseable
         && !parts.commands.is_empty()
         && parts.commands.iter().all(|sub| shell::is_read_only(sub))
+}
+
+/// A shell command with a piece that throws work away
+/// ([`shell::is_destructive`]).
+fn destroys(tool: &str, args: &Value) -> bool {
+    let command = args.get("command").and_then(Value::as_str);
+    toolmap::class(tool) == ToolClass::Shell
+        && command.is_some_and(|command| {
+            let parts = shell::split(command);
+            parts.commands.iter().any(|sub| shell::is_destructive(sub))
+        })
 }
 
 /// ` with command <cmd>` or ` on <path>`, for messages.
@@ -412,8 +439,9 @@ pub fn build(
     cwd: &std::path::Path,
 ) -> Policy {
     let mut policy = Policy::new(cwd.to_path_buf());
-    // Permissions are an option. Nothing asked for them, so every call runs, as
-    // it always did: a Claude Code `permissions` block on its own does not count.
+    // Permissions are an option. Nothing asked for them, so every call runs
+    // (a destructive command is confirmed first): a Claude Code `permissions`
+    // block on its own does not count.
     if !opted_in(config, settings) {
         return policy;
     }
