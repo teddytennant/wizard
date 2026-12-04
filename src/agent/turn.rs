@@ -1166,7 +1166,8 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
             if call.function.name == "read_file"
                 && outcome.images.is_empty()
                 && crate::agent::token_profile::current().safe()
-                && let Some(stub) = reread_stub(host.history(), &outcome.body)
+                && let Some(stub) =
+                    reread_stub(host.history(), &call.function.arguments, &outcome.body)
             {
                 outcome.body = stub;
             }
@@ -1903,33 +1904,85 @@ fn may_open_call(text: &str) -> bool {
 /// copy. Below this the stub saves nothing.
 const REREAD_STUB_MIN_BYTES: usize = 400;
 
-/// A stub for a `read_file` result that is byte-for-byte identical to one
-/// still whole in `history`, or `None` to send it as is.
+/// A stub for a `read_file` result the model already has: byte-for-byte
+/// identical to one still whole in `history`, or the same lines of the same
+/// path sitting inside a longer earlier read (a whole file, then a range of
+/// it). `None` sends the result as is.
 ///
 /// Comparing the fresh output with the earlier result, rather than trusting a
 /// path and an mtime, is what makes this safe: if the file changed on disk by
 /// any route (an `execute`, another process), or the earlier copy was shrunk,
 /// evicted or compacted away, the bytes differ and the model gets the full
-/// read. The session file is append-only and keeps both results whole.
-fn reread_stub(history: &[ChatMessage], body: &str) -> Option<String> {
+/// read. A range only counts when it sits at the same line numbers in the
+/// earlier copy, so "lines 135-470" in the stub is exactly what is above.
+/// The session file is append-only and keeps both results whole.
+fn reread_stub(history: &[ChatMessage], args: &Value, body: &str) -> Option<String> {
     if body.len() < REREAD_STUB_MIN_BYTES {
         return None;
     }
-    let earlier = history.iter().rev().find_map(|message| {
-        message.content.iter().find_map(|block| match block {
-            ContentBlock::ToolResult(result)
-                if result.name == "read_file" && result.content == body =>
-            {
-                Some(result.tool_use_id.clone())
-            }
+    let lines = body.lines().count();
+    let span = read_span(args);
+    let calls: std::collections::HashMap<&str, &Value> = history
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(call) => Some((call.id.as_str(), &call.function.arguments)),
             _ => None,
         })
-    })?;
-    Some(format!(
-        "[unchanged: identical to the read_file result for call {earlier}, which is still in \
-         this conversation above; {} lines not repeated]",
-        body.lines().count()
-    ))
+        .collect();
+    history.iter().rev().find_map(|message| {
+        message.content.iter().find_map(|block| {
+            let ContentBlock::ToolResult(result) = block else {
+                return None;
+            };
+            if result.name != "read_file" {
+                return None;
+            }
+            let id = &result.tool_use_id;
+            if result.content == body {
+                return Some(format!(
+                    "[unchanged: identical to the read_file result for call {id}, which is \
+                     still in this conversation above; {lines} lines not repeated]"
+                ));
+            }
+            let (path, start) = span?;
+            let (earlier_path, earlier_start) = read_span(calls.get(id.as_str())?)?;
+            let skip = start.checked_sub(earlier_start)?;
+            if earlier_path != path || !holds_at_line(&result.content, skip, body) {
+                return None;
+            }
+            Some(format!(
+                "[unchanged: lines {start}-{} of {path} read exactly as they do in the \
+                 read_file result for call {id}, which is still in this conversation above]",
+                start + lines - 1
+            ))
+        })
+    })
+}
+
+/// The path and first line a `read_file` call asked for.
+fn read_span(args: &Value) -> Option<(&str, usize)> {
+    let path = args.get("path")?.as_str()?;
+    let start = match args.get("start_line") {
+        None | Some(Value::Null) => 1,
+        Some(start) => usize::try_from(start.as_u64()?).ok()?,
+    };
+    Some((path, start.max(1)))
+}
+
+/// Whether `part` is whole lines of `text` starting at its line `skip`
+/// (0-based).
+fn holds_at_line(text: &str, skip: usize, part: &str) -> bool {
+    let mut at = 0;
+    for _ in 0..skip {
+        match text[at..].find('\n') {
+            Some(newline) => at += newline + 1,
+            None => return false,
+        }
+    }
+    text[at..]
+        .strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
 pub(super) struct CallOutcome {
@@ -4160,18 +4213,19 @@ mod tests {
                 .content
         };
 
+        let whole = serde_json::json!({ "path": "big.rs" });
         let first = read().await;
         let history = vec![ChatMessage::tool_result(
             "call_1",
             "read_file",
             first.clone(),
         )];
-        let stub = reread_stub(&history, &read().await).expect("unchanged file is stubbed");
+        let stub = reread_stub(&history, &whole, &read().await).expect("unchanged file is stubbed");
         assert!(stub.contains("call_1"), "{stub}");
 
         std::fs::write(&path, "let x = 2;\n".repeat(200)).unwrap();
         assert!(
-            reread_stub(&history, &read().await).is_none(),
+            reread_stub(&history, &whole, &read().await).is_none(),
             "a file that changed on disk is read again in full"
         );
 
@@ -4181,8 +4235,80 @@ mod tests {
         }
         std::fs::write(&path, "let x = 1;\n".repeat(200)).unwrap();
         assert!(
-            reread_stub(&shrunk, &read().await).is_none(),
+            reread_stub(&shrunk, &whole, &read().await).is_none(),
             "an earlier copy that was shrunk away is not pointed at"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A range of a file the model already read whole is stubbed while those
+    /// lines still read the same at the same line numbers; a shifted, edited
+    /// or different file goes through whole.
+    #[tokio::test]
+    async fn a_range_inside_an_earlier_read_is_stubbed() {
+        use crate::tools::Tool;
+        let dir = std::env::temp_dir().join(format!("wizard-range-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.rs");
+        let text = |first: &str| {
+            std::iter::once(first.to_string())
+                .chain((2..=300).map(|n| format!("let x{n} = {n};")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        std::fs::write(&path, text("// top")).unwrap();
+        let ctx = crate::tools::ToolContext::new(&dir);
+        let read = |args: Value| {
+            let ctx = &ctx;
+            async move {
+                crate::tools::file::ReadFileTool
+                    .execute(args, ctx)
+                    .await
+                    .unwrap()
+                    .content
+            }
+        };
+        let whole = serde_json::json!({ "path": "big.rs" });
+        let range = serde_json::json!({ "path": "big.rs", "start_line": 100, "end_line": 220 });
+        let mut call = crate::llm::ToolCall::new("read_file", whole.clone());
+        call.id = "call_1".into();
+        let mut asked = ChatMessage::assistant("");
+        asked.push_tool_call(call);
+        let history = vec![
+            asked,
+            ChatMessage::tool_result("call_1", "read_file", read(whole.clone()).await),
+        ];
+
+        let stub = reread_stub(&history, &range, &read(range.clone()).await)
+            .expect("lines already read whole are stubbed");
+        assert!(
+            stub.contains("lines 100-220 of big.rs") && stub.contains("call_1"),
+            "{stub}"
+        );
+        let elsewhere = serde_json::json!({ "path": "other.rs", "start_line": 100 });
+        assert!(
+            reread_stub(&history, &elsewhere, &read(range.clone()).await).is_none(),
+            "the same text under another path is not pointed at"
+        );
+
+        std::fs::write(&path, format!("// added\n{}", text("// top"))).unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_none(),
+            "lines that moved are read again even though the text is above"
+        );
+        std::fs::write(
+            &path,
+            text("// top").replace("let x150 = 150;", "let x150 = 0;"),
+        )
+        .unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_none(),
+            "an edited range is read again"
+        );
+        std::fs::write(&path, text("// changed top")).unwrap();
+        assert!(
+            reread_stub(&history, &range, &read(range.clone()).await).is_some(),
+            "an edit outside the range leaves it stubbed"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
