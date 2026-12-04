@@ -303,10 +303,8 @@ const REQUIRED_BINARIES: [&str; 4] = ["ydotool", "grim", "slurp", "maim"];
 
 /// Which of [`REQUIRED_BINARIES`] are not on `PATH`.
 ///
-/// Looked up rather than assumed. This sentence used to be the constant "your
-/// machine already has grim and slurp; you mainly need ydotool", which was true
-/// of exactly one machine and told everyone else they were nearly done when
-/// they had none of it installed.
+/// Looked up rather than assumed: a fixed "you mainly need ydotool" would be
+/// wrong for any machine with a different set installed.
 fn which_missing() -> Vec<&'static str> {
     REQUIRED_BINARIES
         .into_iter()
@@ -353,12 +351,8 @@ fn print_macos_instructions() {
 mod tests {
     use super::*;
 
-    /// The NixOS closing line reports what is missing rather than asserting it.
-    ///
-    /// The regression it guards: the line was a constant claiming grim and
-    /// slurp were already installed, so a machine with none of the three was
-    /// told it "mainly needs ydotool" and would then fail every capture with a
-    /// tool-not-found error the instructions had promised was not the problem.
+    /// The NixOS closing line reports what is missing rather than asserting it,
+    /// so a machine with none of the tools is not told it mainly needs ydotool.
     #[test]
     fn the_nixos_summary_names_what_is_actually_missing() {
         let all = nixos_missing_summary(&REQUIRED_BINARIES);

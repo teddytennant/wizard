@@ -658,8 +658,7 @@ fn provider_add_accepts_xai_kinds() {
 
 /// Gated on the plugin because `/provider add` validates the kind against
 /// the registry: without `provider-openai` there is no `openrouter` to add,
-/// and refusing it is the correct behaviour rather than the bug this test
-/// looks for.
+/// and refusing it is the correct behaviour, not a failure of this test.
 #[test]
 fn provider_add_accepts_openrouter_kind() {
     let parsed = SlashCommand::parse(
@@ -1085,9 +1084,8 @@ fn load_transcript_replays_messages_and_pairs_tool_results() {
 
 /// System messages are the reports the agent injects mid-conversation:
 /// background tasks finishing, subagents reporting back, hooks firing. The
-/// live turn shows each one as a notice, so a reload that dropped them (which
-/// is what this surface used to do, while the GUI showed them) lost events the
-/// user had already watched go by.
+/// live turn shows each one as a notice, so a reload that dropped them would
+/// lose events the user had already watched go by.
 #[test]
 fn load_transcript_replays_the_agents_system_notes_as_notices() {
     use crate::llm::ChatMessage;
@@ -1114,8 +1112,8 @@ fn load_transcript_replays_the_agents_system_notes_as_notices() {
 
 /// The session file does not record whether a tool call failed, so a reloaded
 /// card reads it back out of the dispatcher's own phrasings. Hardcoding
-/// success (what this surface used to do) turned every ✗ in a resumed
-/// conversation into a ✓, which is exactly the thing you scroll back to find.
+/// success would turn every ✗ in a resumed conversation into a ✓, which is
+/// exactly the thing you scroll back to find.
 #[test]
 fn load_transcript_flags_a_failed_call_as_failed() {
     use crate::llm::{ChatMessage, ToolCall};
@@ -1140,7 +1138,7 @@ fn load_transcript_flags_a_failed_call_as_failed() {
     ));
 }
 
-/// A batch's results all arrive on one `tool`-role message now, so the replay
+/// A batch's results all arrive on one `tool`-role message, so the replay
 /// has to fill one card per result block. Reading only the first would leave
 /// every call after the first of every batch showing as unanswered.
 #[test]
@@ -1176,7 +1174,7 @@ fn load_transcript_fills_one_card_per_result_of_a_batch() {
     assert_eq!(filled, ["body a", "body b"], "both cards were filled");
 }
 
-/// The acceptance bar for this workstream, at the surface it is about.
+/// A live turn and its replay agree, checked at the TUI surface.
 ///
 /// `transcript::a_live_turn_and_its_replay_agree` pins the *model*; this pins
 /// that the TUI actually goes through it. One turn is driven the way the event
@@ -1184,10 +1182,9 @@ fn load_transcript_fills_one_card_per_result_of_a_batch() {
 /// turn is replayed the way `/resume` replays it, and the two conversations
 /// have to be the same conversation.
 ///
-/// It would have failed at any point in this surface's history before now:
-/// the live path folded events into a `Vec<TranscriptEntry>` of its own, and
-/// that reducer dropped the system note, reported the failed call as a
-/// success, and paired a batch's results by name.
+/// The fixture covers what a separate reducer gets wrong: a dropped system
+/// note, a failed call reported as a success, and a batch's results paired by
+/// name.
 #[test]
 fn the_tuis_live_turn_and_its_replay_agree() {
     use crate::llm::{ChatMessage, FunctionCall, ToolCall};
@@ -3769,8 +3766,8 @@ fn arrows_in_a_pane_scroll_it_instead_of_recalling_history() {
     app.attach_pane(0);
     app.panes[0].transcript.max_scroll.set(100);
 
-    // The bug: ↑/↓ fell through to the composer and walked the main chat's
-    // history while the user was plainly looking at a subagent.
+    // ↑/↓ must not fall through to the composer and walk the main chat's
+    // history while the user is plainly looking at a subagent.
     press(&mut app, KeyCode::Up);
     assert!(app.input.is_empty(), "↑ must not recall history in a pane");
     assert!(!app.panes[0].transcript.follow);
@@ -4404,8 +4401,8 @@ fn themed_fixture() -> App {
 /// The fixture is only worth snapshotting if it still contains one of
 /// everything, and "everything" is now a closed set: [`TranscriptItem`]'s
 /// variants. A variant added to the model and never drawn would otherwise
-/// sail through both theme snapshots and both degraded-color tests, which is
-/// exactly how the last renderer grew a case nobody had ever looked at.
+/// sail through both theme snapshots and both degraded-color tests, leaving a
+/// case nobody has ever looked at.
 #[test]
 fn the_theme_fixture_contains_every_transcript_item_variant() {
     let app = themed_fixture();
@@ -4536,9 +4533,9 @@ fn open_console(app: &mut App, command: &str) -> crate::agent::ConsoleHost {
     host
 }
 
-/// The reported bug: `ls` took the composer away from the agent for as long as
-/// it ran, even though it never asked anything. Opening a console must hold the
-/// writer without touching where Enter goes.
+/// `ls` must not take the composer away from the agent for as long as it runs
+/// when it never asks anything. Opening a console holds the writer without
+/// touching where Enter goes.
 #[test]
 fn a_command_that_never_prompts_leaves_the_composer_alone() {
     let mut app = app();
@@ -4609,8 +4606,8 @@ fn a_prompt_from_a_console_we_never_held_is_ignored() {
     assert!(app.console_pending.is_some(), "and ours is still held");
 }
 
-/// The reported bug, at the surface: Enter reaches the command instead of
-/// being queued as a message to the agent.
+/// At the surface: Enter reaches the command instead of being queued as a
+/// message to the agent.
 #[test]
 fn enter_types_into_the_running_command_not_the_agent() {
     let mut app = app();
@@ -4780,7 +4777,7 @@ fn an_already_claimed_console_is_not_taken_over() {
 /// A console cannot outlive its turn. The tool closes its own on every path it
 /// controls, but a turn that died on a hard error never got there, and a
 /// composer still pointing at a dead child is a composer whose Enter key does
-/// nothing, which is the bug rather than the fix.
+/// nothing.
 #[test]
 fn a_turn_ending_takes_back_a_console_the_tool_never_closed() {
     let mut app = app();
@@ -4797,12 +4794,10 @@ fn a_turn_ending_takes_back_a_console_the_tool_never_closed() {
 
 /// Every keystroke a surface names in its own text is one it binds.
 ///
-/// This is the Ctrl-D bug's permanent fix. The console banner's button read
-/// "end input (Ctrl-D)" while nothing anywhere bound Ctrl-D: `ConsoleEof` had
-/// exactly two mentions, the button and the arm that would have handled it.
-/// Somebody answering a prompt pressed the documented key, watched nothing
-/// happen, and reasonably concluded the console was broken rather than that
-/// the label was.
+/// A label naming a key nothing binds, like a console banner button reading
+/// "end input (Ctrl-D)" with no Ctrl-D handler, sends somebody answering a
+/// prompt to press the documented key, watch nothing happen, and reasonably
+/// conclude the console is broken rather than the label.
 ///
 /// The TUI's `/help` lists ten keys and its binding table is far larger, so a
 /// promise there is easy to make and easy to break. A binding is spelled
@@ -4898,12 +4893,11 @@ fn every_key_a_surface_advertises_is_bound() {
 /// The readline chords act on the line the caret is on, not the whole draft.
 ///
 /// The composer is a real multi-line editor (Alt+Enter inserts a hard break),
-/// and these chords used to operate on the entire buffer. On a three-line
-/// draft Ctrl-K deleted the two lines *below* the caret and Ctrl-U deleted
-/// every line above it, silently, and with nothing to restore them: vim's undo
-/// does not cover readline chords, and vim is off by default. `/help` calls
-/// these "kill word / to start / to end", and the Ctrl-U arm's own comment
-/// always said "from the line start".
+/// so a chord that operated on the entire buffer would, on a three-line draft,
+/// delete the two lines *below* the caret on Ctrl-K and every line above it on
+/// Ctrl-U, silently, and with nothing to restore them: vim's undo does not
+/// cover readline chords, and vim is off by default. `/help` calls these
+/// "kill word / to start / to end".
 #[test]
 fn the_kill_chords_only_touch_the_caret_s_own_line() {
     // Ctrl-K: to the end of this line, leaving the lines below alone.
@@ -5008,8 +5002,8 @@ fn vim_normal_mode_matches_vim_on_the_cases_that_diverged() {
     }
 
     // `cw` is `ce`: it stops at the end of the word and leaves the space, so
-    // you do not have to retype it. `dw` takes the space and was already
-    // right. Both were handed the identical `w` range.
+    // you do not have to retype it. `dw` takes the space. The two get
+    // different ranges.
     let mut change = vim_app("foo bar baz", 0);
     press(&mut change, KeyCode::Char('c'));
     press(&mut change, KeyCode::Char('w'));
@@ -5061,11 +5055,11 @@ fn the_command_popup_can_be_dismissed_from_vim_normal_mode() {
 
 /// The line motions mean the caret's line, on a draft that has several.
 ///
-/// Alt+Enter puts hard newlines in the composer, and these used to measure the
-/// whole buffer: `0` on line two jumped to the start of line *one*, `$` on line
-/// one jumped to the end of the *last* line, and `D` at the start of line one
-/// deleted every line below it. `dd`/`S` still take the whole draft and `j`/`k`
-/// still browse history, both deliberate, both stated in `vim.rs`'s header.
+/// Alt+Enter puts hard newlines in the composer, so measuring the whole buffer
+/// would make `0` on line two jump to the start of line *one*, `$` on line one
+/// jump to the end of the *last* line, and `D` at the start of line one delete
+/// every line below it. `dd`/`S` take the whole draft and `j`/`k` browse
+/// history, both deliberate, both stated in `vim.rs`'s header.
 #[test]
 fn the_vim_line_motions_respect_hard_newlines() {
     fn vim_app(text: &str, cursor: usize) -> App {
@@ -5277,8 +5271,8 @@ fn the_end_of_a_turn_drops_a_prompt_nobody_can_answer() {
 }
 
 /// The main loop draws when `stale` or `animating()` says so. An idle tick
-/// used to draw a frame ten times a second, and the frame cost grew with the
-/// transcript; now it draws nothing until something changes.
+/// draws nothing until something changes, or the frame cost, which grows with
+/// the transcript, would be paid ten times a second.
 #[test]
 fn an_idle_tick_draws_nothing() {
     let mut app = App::new(crate::config::Config::default());
@@ -5353,8 +5347,8 @@ fn the_provider_picker_removes_on_a_second_del() {
     assert!(app.back_to_providers, "the picker comes back afterwards");
 }
 
-/// Esc used to do nothing to a waiting sign-in, which then held its
-/// callback port for five minutes.
+/// Esc cancels a waiting sign-in; otherwise it holds its callback port for
+/// five minutes.
 #[tokio::test]
 async fn esc_stops_a_waiting_sign_in() {
     let mut app = App::new(Config::default());

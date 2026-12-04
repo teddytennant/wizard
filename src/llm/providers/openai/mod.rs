@@ -5,17 +5,15 @@
 //! Almost nothing about talking to OpenAI is peculiar to OpenAI. The request
 //! shape, the SSE decoding, the bearer-token seam, the retry classification
 //! and the model-family field rules are the *protocol*, shared by every
-//! adapter in this family, and they live in [`crate::llm::wire`]. This module is
-//! what is left when those are taken out, and it is deliberately small: five
-//! other providers used to import their protocol from here, which is what
-//! stopped any of them from being lifted out on their own. `wire` stayed in
-//! core when this file became a plugin, for exactly that reason: five backends
-//! build on it, so it is infrastructure and not this plugin's property.
+//! adapter in this family, and they live in [`crate::llm::wire`]. This module
+//! is what is left when those are taken out, and it is deliberately small:
+//! `wire` is in core because five backends build on it, so it is
+//! infrastructure and not this plugin's property.
 //!
 //! What is left is one request field. OpenAI's Chat Completions API accepts a
 //! `prompt_cache_key` that routes a turn to the cache the previous turn
 //! warmed, and so does xAI's; the key, and the list of endpoints that take it,
-//! live in [`crate::llm::wire`] because two plugins now install them. What is
+//! live in [`crate::llm::wire`] because two plugins install them. What is
 //! this module's is the decision: `kind = "openai"` is also how vLLM, LM
 //! Studio, DeepSeek and every `compat.rs` preset is reached, so [`provider`]
 //! attaches the key from the configured URL and not from the kind.
@@ -66,8 +64,7 @@ pub fn provider(
 /// how vLLM, LM Studio, DeepSeek and every `compat.rs` preset is reached:
 /// there is no one variable to guess at, so an unconfigured `api_key_env`
 /// falls through to the stored credential rather than to `OPENAI_API_KEY`.
-/// That is what the old `match` arm did by passing `None`, and guessing here
-/// would start sending an OpenAI key to a local vLLM.
+/// Guessing here would start sending an OpenAI key to a local vLLM.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::OPENAI,

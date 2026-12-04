@@ -147,9 +147,9 @@ impl Tool for ExitPlanTool {
         }
 
         // Park until the reviewer answers, or until the surface goes away.
-        // The verdict channel now waits at the gate desk rather than inside the
-        // event, so a consumer that drops the event mid-review no longer
-        // releases this call by dropping the sender with it. A closed event
+        // The verdict channel waits at the gate desk rather than inside the
+        // event, so a consumer that drops the event mid-review does not
+        // release this call by dropping the sender with it. A closed event
         // channel is the same news arriving one step earlier: there is nobody
         // left to review anything.
         // A cancelled turn ends the review too: a surface that never answers

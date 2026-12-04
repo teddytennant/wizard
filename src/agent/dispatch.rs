@@ -9,11 +9,9 @@
 //! post-tool hooks (may append context) → failure bookkeeping.
 //!
 //! Which of those stages a call passes through is [`Pipeline`], and it is the
-//! only thing that differs between a turn's call and a sub-run's. A sub-run
-//! used to run a hand-copied half of the block instead, the hooks and the
-//! checkpoint, and none of the rest, which is how it came to have no idea what
-//! a repeatedly failing tool was, and how each fix to this file had to be
-//! remembered twice.
+//! only thing that differs between a turn's call and a sub-run's. Both go
+//! through one block, so a sub-run gets the failure bookkeeping too and a fix
+//! to this file does not have to be remembered twice.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -35,13 +33,12 @@ use crate::tools::{ToolAccess, ToolContext, ToolOutput, registry::ToolRegistry};
 /// Identical repeats of one failing call before the model is told, in a system
 /// note, to stop making it.
 ///
-/// This used to be the *trip*, and it is the likeliest single reason a sovereign
-/// run was found stopped. Three is a perfectly ordinary number of times to run
-/// the same failing build: a `cargo test` that fails the same way three times
-/// while the model reads the output between runs produces three byte-identical
-/// results, and the third one ended the turn, and [`crate::headless`] ends the
-/// whole run on a circuit breaker. Saying "stop doing that" is what was wanted;
-/// it just was not what happened.
+/// This is a nudge, not the *trip*. Three is a perfectly ordinary number of
+/// times to run the same failing build: a `cargo test` that fails the same way
+/// three times while the model reads the output between runs produces three
+/// byte-identical results. Ending the turn there would end the whole run,
+/// because [`crate::headless`] stops on a circuit breaker. Saying "stop doing
+/// that" is what is wanted.
 pub(crate) const IDENTICAL_FAILURE_NUDGE: u32 = 3;
 
 /// Identical repeats of one *faulted* call before the turn ends with
@@ -62,13 +59,12 @@ const TOOL_FAILURE_NUDGE: u32 = 5;
 /// [`DoneReason::CircuitBreaker`]. Only repeats count: see
 /// [`ToolFailureCounter::record`].
 ///
-/// "Consecutive" now means *nothing at all succeeded in between* rather than
-/// "this tool did not succeed in between", see [`ToolFailureCounter`]. Under
-/// the old reading, eight failing `cargo test` runs spread across an afternoon
-/// of successful edits ended the run, because the successes were `write_file`'s
-/// and the failures were `execute`'s and the two counters never met. Under this
-/// one, eight failures with not one success anywhere between them is the
-/// picture of an agent that has stopped being able to affect the machine.
+/// "Consecutive" means *nothing at all succeeded in between*, not "this tool
+/// did not succeed in between", see [`ToolFailureCounter`]. Eight failing
+/// `cargo test` runs spread across an afternoon of successful edits are not a
+/// trip: the successes were `write_file`'s and the failures were `execute`'s.
+/// Eight failures with not one success anywhere between them is the picture of
+/// an agent that has stopped being able to affect the machine.
 pub(crate) const TOOL_FAILURE_TRIP: u32 = 8;
 
 /// A call that could not be carried out, as the model reads it.
@@ -836,11 +832,10 @@ impl Dispatcher {
 
 /// How a dispatched call went, as the failure breakers read it.
 ///
-/// The old code had two states, the output's `is_error` flag was either set or
-/// it was not, and treated `execute("cargo test")` returning exit 3 exactly
-/// like `execute` not existing. Those are opposite situations. One is the
-/// machine answering a question the model asked, which is the entire job; the
-/// other is the model failing to ask a question at all.
+/// The output's `is_error` flag alone would treat `execute("cargo test")`
+/// returning exit 3 exactly like `execute` not existing. Those are opposite
+/// situations. One is the machine answering a question the model asked, which
+/// is the entire job; the other is the model failing to ask a question at all.
 ///
 /// The `execute` tool's own description tells the model "non-zero exit is
 /// diagnostic signal, read stderr and adapt". A run that ends because the
@@ -877,15 +872,14 @@ enum FailureAction {
 ///
 /// **Any** success clears **every** count, and that is the whole design.
 ///
-/// It used to be that a success of a tool reset only that tool's count, which
-/// sounds narrower and more careful and is neither. The workhorse tool is
-/// `execute`, and the shape of ordinary work is: run the build (fails), read a
-/// file (succeeds), edit it (succeeds), run the build (fails), … Under the old
-/// rule the successes landed on `read_file` and `write_file` while `execute`'s
-/// count climbed monotonically across the entire session, so the eighth failing
-/// build of a long debugging afternoon ended the run, with seven successful
-/// edits sitting between them, every one of them evidence that the agent was
-/// working exactly as intended.
+/// Resetting only the succeeding tool's count sounds narrower and more careful
+/// and is neither. The workhorse tool is `execute`, and the shape of ordinary
+/// work is: run the build (fails), read a file (succeeds), edit it (succeeds),
+/// run the build (fails), … With per-tool resets the successes land on
+/// `read_file` and `write_file` while `execute`'s count climbs monotonically
+/// across the entire session, so the eighth failing build of a long debugging
+/// afternoon would end the run, with seven successful edits sitting between
+/// them, every one of them evidence that the agent is working as intended.
 ///
 /// Counting progress globally asks the question the breaker was always for: not
 /// "is this tool unhappy?", which it is allowed to be, but "has this agent
@@ -897,7 +891,7 @@ enum FailureAction {
 /// every other failure in the streak is a new attempt: a compile-and-fix loop
 /// that edits through the shell, or a proof checker answering each new proof
 /// with a new error, fails every time while getting somewhere. Eight of those
-/// used to end the run. The same command again, or the same error again from a
+/// must not end the run. The same command again, or the same error again from a
 /// different command, is what a model going round in circles produces, and
 /// that still counts (including arguments jittered to dodge
 /// [`Dispatcher::track_identical`], which come back with the same error).
@@ -1452,10 +1446,10 @@ mod tests {
     /// The counts are still per tool, one unhappy tool must not spend another
     /// tool's leash, but any success at all clears every one of them.
     ///
-    /// The second half is the fix for the complaint. `execute` fails, the model
-    /// edits a file successfully, `execute` fails again: that is a debugging
-    /// loop, not a wedged agent, and the old rule counted it as eight strikes
-    /// against `execute` because the successes all landed on `write_file`.
+    /// The second half matters most. `execute` fails, the model edits a file
+    /// successfully, `execute` fails again: that is a debugging loop, not a
+    /// wedged agent, and must not count as eight strikes against `execute`
+    /// just because the successes all landed on `write_file`.
     #[test]
     fn tool_failures_count_per_tool_but_any_success_clears_them_all() {
         let mut counter = ToolFailureCounter::default();
@@ -1740,14 +1734,14 @@ mod tests {
         seen
     }
 
-    /// **The complaint, reproduced.** A build that fails the same way three
-    /// times running used to end the turn, and a sovereign turn ending on a
-    /// circuit breaker ends the whole run.
+    /// A build that fails the same way three times running must not end the
+    /// turn, because a sovereign turn ending on a circuit breaker ends the
+    /// whole run.
     ///
     /// A non-zero exit is a `ToolOutput::error`, so three `cargo test` runs
-    /// against unchanged code were three byte-identical failures and the third
-    /// one was fatal. That is not a malfunction, it is the middle of a fix. Now
-    /// the third one is told to stop repeating itself and the run carries on.
+    /// against unchanged code are three byte-identical failures. That is not a
+    /// malfunction, it is the middle of a fix. The third one is told to stop
+    /// repeating itself and the run carries on.
     #[tokio::test]
     async fn three_identical_build_failures_nudge_instead_of_ending_the_run() {
         let seen = repeat(true, IDENTICAL_FAILURE_NUDGE).await;
@@ -2025,7 +2019,7 @@ mod tests {
     }
 
     /// Eight edits in one response that all miss are one mistake, made once.
-    /// They used to trip the breaker on the spot, before the model had read a
+    /// They must not trip the breaker on the spot, before the model has read a
     /// single one of the errors.
     #[tokio::test]
     async fn a_step_of_parallel_failures_counts_once() {

@@ -1,19 +1,15 @@
 //! `publish`, ported.
 //!
-//! `src/tools/publish.rs` and `src/ext/evolve/publish.rs` are both deleted, and
-//! this file is what their two test modules became. The old ones could only
-//! reach the pure helpers, `install_one_liner`, `fork_slug`, `parse_gh_login`
-//! and three `parse_args` cases, because everything else in that file was a
-//! blocking `Command` against somebody's real GitHub account. So the nine
-//! steps that matter were tested by nothing.
+//! The pure helpers (`install_one_liner`, `fork_slug`, `parse_gh_login` and
+//! the `parse_args` cases) are easy to test; everything else is a blocking
+//! `Command` against somebody's real GitHub account, so the nine steps that
+//! matter need an interface to test against.
 //!
-//! They are tested here, and the reason the port made that possible is worth
-//! naming: `wizard.process.exec` is an interface. A [`ScriptHost`] answers it
+//! That interface is `wizard.process.exec`. A [`ScriptHost`] answers it
 //! from a table keyed on argv, so a whole publish, the `gh` probe, the auth
 //! check, the login lookup, the fork, the fork's visibility check, the remote,
 //! the push, the log line and the summary, runs end to end with no `gh` on
-//! the machine and no repository anywhere. The Rust could not be tested that
-//! way without an indirection it did not have.
+//! the machine and no repository anywhere.
 //!
 //! # The one thing on the real filesystem
 //!
@@ -332,8 +328,8 @@ async fn a_publish_walks_gh_then_git_in_order() {
 
 /// A named branch reaches the refspec, the one-liner and the summary.
 ///
-/// Three places, from one argument, and the old `install_one_liner` test could
-/// only see the third of them.
+/// Three places, from one argument; `install_one_liner` alone only sees the
+/// third of them.
 #[tokio::test]
 async fn a_named_branch_reaches_the_refspec_and_the_one_liner() {
     let _guard = CHECKOUT.lock().await;
@@ -569,8 +565,8 @@ async fn a_rejected_push_reports_gits_words() {
 
 /// `gh api user` that answers with something other than a login object.
 ///
-/// The three cases `parse_gh_login`'s unit tests covered, now reached through
-/// the tool rather than through a `pub fn` that existed to be tested.
+/// The three cases a login parser has to handle, reached through
+/// the tool itself.
 #[tokio::test]
 async fn a_user_response_without_a_login_is_a_named_failure() {
     let _guard = CHECKOUT.lock().await;

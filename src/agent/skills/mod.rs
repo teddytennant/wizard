@@ -69,7 +69,7 @@ pub fn default_roots() -> Vec<PathBuf> {
     // machine's checkout path into the binary, so release builds must never
     // read it implicitly, an installed binary would silently load skills
     // from whatever repo it happened to be compiled in. Opt in explicitly
-    // with WIZARD_DEV_SKILLS=<dir>; debug builds keep the old convenience.
+    // with WIZARD_DEV_SKILLS=<dir>; debug builds read the checkout by default.
     let dev_root = std::env::var_os("WIZARD_DEV_SKILLS")
         .map(PathBuf::from)
         .or_else(|| {

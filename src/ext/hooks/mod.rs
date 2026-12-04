@@ -257,10 +257,9 @@ pub fn worktree_removing(path: &Path) {
 
 /// Where a trust refusal goes from *here*. One seam, one destination: the log.
 ///
-/// The refusal used to be written to stderr as well, on the theory that a log
-/// file is nobody's idea of a notification. But [`load_specs`] runs again on
+/// The refusal is not written to stderr. [`load_specs`] runs again on
 /// every agent rebuild (`/model`, a provider switch, `/fusion`, crash
-/// recovery), and under the TUI that put a multi-line message straight onto
+/// recovery), and under the TUI a multi-line message would land straight on
 /// the alternate screen with the terminal in raw mode, where a bare `\n`
 /// staircases the text across the frame. `crate::platform::logging` is the sink that
 /// exists precisely because nothing in this process may write to the terminal
@@ -516,10 +515,10 @@ mod tests {
     /// The payload here is bigger than a pipe buffer (64 KiB on Linux), which
     /// a `pre_tool_use` payload reaches the first time a `write_file` of any
     /// real size is hooked, because the tool's arguments travel in it. The
-    /// write used to sit *before* the timeout, so past the buffer it blocked
-    /// until the hook read, and this one never does. `timeout_secs` had not
-    /// started, so nothing bounded it: the module contract says a broken hook
-    /// can never wedge the agent, and a hook that just ignores stdin did.
+    /// write sits *after* the timeout starts, so past the buffer a hook that
+    /// never reads is bounded by `timeout_secs` instead of blocking forever:
+    /// the module contract says a broken hook can never wedge the agent, and a
+    /// hook that just ignores stdin must not.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hook_that_never_reads_a_large_payload_still_hits_its_timeout() {

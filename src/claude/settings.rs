@@ -97,7 +97,7 @@ pub struct ClaudeSettings {
     pub fallback_model: Option<String>,
     /// `apiKeyHelper`: a command that prints an API key.
     pub api_key_helper: Option<String>,
-    /// `includeCoAuthoredBy`; `false` is the old spelling of an empty
+    /// `includeCoAuthoredBy`; `false` is the legacy spelling of an empty
     /// `attribution.commit`.
     pub include_co_authored_by: Option<bool>,
     /// `verbose`.

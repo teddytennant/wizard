@@ -32,14 +32,10 @@ mod support;
 
 /// How often an inter-cycle wait wakes up to re-read the world.
 ///
-/// Every wait between cycles used to be a single opaque
-/// `tokio::time::sleep(cycle_pause_secs)`. A `stop` written into
-/// `.wizard/loop-control` while that call was parked did nothing until it
-/// returned, and with a pause configured in minutes the kill switch looked
-/// broken. Waits are now built out of ticks this long so the two things that
-/// may cut a wait short, the operator and `--max-hours`, are checked at
-/// human timescale, and the cost is one `read_to_string` of a tiny file per
-/// tick.
+/// Waits between cycles are built out of ticks this long, not one long sleep,
+/// so a `stop` written into `.wizard/loop-control` and `--max-hours`, the two
+/// things that may cut a wait short, are checked at human timescale. The cost
+/// is one `read_to_string` of a tiny file per tick.
 const WAIT_TICK: Duration = Duration::from_millis(500);
 
 /// How often a run held by `pause` re-reads the control file. Longer than
@@ -93,10 +89,10 @@ pub(crate) enum Wake {
 /// What `.wizard/loop-control` says to do at a cycle boundary.
 ///
 /// The in-turn handler (`agent::turn::honor_loop_control`) reads the same file
-/// between *steps*, which is why `pause` and `skip` written between cycles
-/// used to be ignored: the outer loop only ever looked for `stop`, so a hold
-/// requested in the gap between one cycle finishing and the next starting was
-/// silently overwritten by the next turn's first step.
+/// between *steps*, so the outer loop must act on `pause` and `skip` as well as
+/// `stop` at the boundary: a hold requested in the gap between one cycle
+/// finishing and the next starting would otherwise be overwritten by the next
+/// turn's first step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CycleGate {
     /// Nothing pending; start the cycle.
@@ -194,13 +190,12 @@ pub(crate) fn continuation_prompt(goal: &str, cycles: u64) -> String {
 
 /// The prompt that opens the cycle after a failed one.
 ///
-/// The old loop reused the happy-path continuation text no matter how the
-/// previous cycle ended, so a model that had just wedged itself was told
-/// "you just reported the sub-task complete" and cheerfully wedged itself the
-/// same way again. Two things have to be said instead. First, what actually
-/// happened, because the failure is invisible from inside the conversation
-/// when the turn ended without a final message. Second, that the conversation
-/// is no longer a reliable account of the working tree: with
+/// The happy-path continuation text is wrong here: a model that had just
+/// wedged itself would be told "you just reported the sub-task complete" and
+/// wedge itself the same way again. Two things have to be said instead. First,
+/// what actually happened, because the failure is invisible from inside the
+/// conversation when the turn ended without a final message. Second, that the
+/// conversation is no longer a reliable account of the working tree: with
 /// `rollback_failed_cycles` on, the failed cycle's edits have been restored to
 /// their pre-cycle contents, so every file the model "remembers" writing may
 /// be unchanged on disk.
@@ -385,16 +380,15 @@ pub(crate) fn record_failed_cycle(
 /// The command line a self-evolve re-exec relaunches with, or `None` when so
 /// little wall clock is left that relaunching is pure waste.
 ///
-/// This used to be a fixed `--mode sovereign --continuous --cwd <root>`, which
-/// quietly discarded the terms the run was started under. A `--max-hours 8`
-/// run that evolved itself at hour one came back immortal, because the new
-/// process had no deadline at all, an eight-hour job that never ends is the
-/// single worst way to lose a machine overnight. A `--output-format json`
-/// consumer got the same treatment in the other direction: the relaunched
-/// process printed human prose into the middle of what a script was parsing as
-/// JSON. The same went for `--permission-mode`, the allow and deny rules,
-/// `--gate` and `--max-budget-usd`: a run started read-only and capped came
-/// back with the defaults. See [`carried_flags`].
+/// The relaunch must carry the terms the run was started under, not a fixed
+/// `--mode sovereign --continuous --cwd <root>`. A `--max-hours 8` run that
+/// evolved itself at hour one would otherwise come back with no deadline, an
+/// eight-hour job that never ends being the worst way to lose a machine
+/// overnight. A `--output-format json` consumer would get human prose in the
+/// middle of the JSON it is parsing. The same goes for `--permission-mode`,
+/// the allow and deny rules, `--gate` and `--max-budget-usd`: a run started
+/// read-only and capped must not come back with the defaults. See
+/// [`carried_flags`].
 pub(crate) fn reexec_args(
     project_root: &Path,
     remaining_hours: Option<f64>,
@@ -496,11 +490,10 @@ fn carried_flags(cli: &Cli) -> Vec<String> {
 
 /// Write the mission to disk, logging a failure instead of propagating it.
 ///
-/// These saves used to be `mission.save(&project_root)?` inside the cycle
-/// loop, which meant a full disk, a read-only mount, or one `EACCES` from a
-/// sandbox ended a mission meant to run forever, over bookkeeping, after the
-/// work of the cycle had already succeeded. The mission file is a convenience
-/// for resuming and for watching; it is not worth the run.
+/// Propagating the error would let a full disk, a read-only mount, or one
+/// `EACCES` from a sandbox end a mission meant to run forever, over
+/// bookkeeping, after the work of the cycle had already succeeded. The mission
+/// file is a convenience for resuming and for watching; it is not worth the run.
 pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
     if let Err(err) = mission.save(project_root) {
         tracing::warn!("could not persist mission.toml: {err:#}");
@@ -531,8 +524,8 @@ pub(crate) fn persist(mission: &mission::Mission, project_root: &Path) {
 /// for whatever the first one interrupted to unwind, and a run wedged there
 /// would otherwise be unkillable by the very key the user reaches for first.
 /// It has to be done by hand: once tokio listens for a signal its default
-/// disposition never comes back, so the "left to the default handler" this
-/// used to promise meant a second Ctrl-C did nothing at all.
+/// disposition never comes back, so leaving the second one to the default
+/// handler would mean a second Ctrl-C does nothing at all.
 fn install_shutdown_signals(agent: &Agent) {
     #[cfg(unix)]
     {
@@ -704,7 +697,7 @@ pub(crate) async fn wait_awake(
             return Wake::Deadline;
         }
         // A signal during a backoff is the same answer as `stop` written into
-        // the control file during one: a wait that can now run to
+        // the control file during one: a wait that can run to
         // `retry_max_secs` must not sit on it.
         if shutdown.load(Ordering::SeqCst)
             || read_loop_control(project_root) == Some(LoopControl::Stop)
@@ -1013,8 +1006,8 @@ impl Run {
 
         // Operator control at the cycle boundary, all three commands, not
         // just `stop`. `pause` and `skip` are handled inside a turn, between
-        // steps; written into the gap between cycles they used to be read by
-        // nothing and cleared by the next turn's first step.
+        // steps; written into the gap between cycles, nothing else would read
+        // them before the next turn's first step cleared them.
         let gate = match read_loop_control(&self.project_root) {
             Some(LoopControl::Stop) => CycleGate::Stop,
             Some(LoopControl::Pause) => {
@@ -1583,15 +1576,15 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     let endpoint = config.active().base_url.clone();
     // Kept alongside the agent's copy: the agent checks it between steps
     // inside a turn, and the outer loop checks it at the cycle boundary and
-    // inside every wait. Before that second copy existed, `cycle_pause_secs`
-    // and any backoff ran unbounded past `--max-hours`, a run told to stop
-    // after two hours could sit in a five-minute sleep for as long as it kept
-    // failing, because nothing outside a turn had ever heard of the deadline.
+    // inside every wait. Without it, `cycle_pause_secs` and any backoff would
+    // run unbounded past `--max-hours`: a run told to stop after two hours
+    // could sit in a five-minute sleep for as long as it kept failing, because
+    // nothing outside a turn would know of the deadline.
     //
     // Through the shared converter rather than `Duration::from_secs_f64`
     // directly: that call panics on a negative, a NaN and an infinity, and
     // this is the second entry point for the number (the first is
-    // `schedule.toml`). `--max-hours` now has a clap validator, so a bad value
+    // `schedule.toml`). `--max-hours` has a clap validator, so a bad value
     // is refused before the run starts; this stays a `?` rather than an
     // `unwrap` so the flag's parser is the only thing that has to hold.
     //
@@ -1641,10 +1634,10 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // prompt that tells the model to decide for itself rather than come back
     // with questions, plus the `interview` tool's omakase behaviour.
     //
-    // This was the one surface that never applied it. The TUI, the GUI and the
-    // gateway all call `set_omakase`; here only `plan_first` was honoured, so
-    // `wizard --omakase "..."` in sovereign, headless and continuous ran plain
-    // plan mode and the flag did nothing at all.
+    // Every surface applies it: the TUI, the GUI and the gateway all call
+    // `set_omakase`. Honouring only `plan_first` here would make
+    // `wizard --omakase "..."` in sovereign, headless and continuous run plain
+    // plan mode with the flag doing nothing at all.
     if config.omakase {
         agent.set_omakase(true);
     }
@@ -1912,8 +1905,8 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     } = run;
 
     // The run is over and the process is about to be. What it left running in
-    // the background goes first, and is waited for: the exit used to win that
-    // race. A service started with `nohup ... &` was never tracked here.
+    // the background goes first, and is waited for, so the exit does not win
+    // that race. A service started with `nohup ... &` is never tracked here.
     agent.stop_background().await;
 
     if let Some((_, why)) = &review_failed {
@@ -2396,9 +2389,9 @@ mod tests {
         assert!(reexec_args(root, Some(10.0 / 3600.0), &cli(&[])).is_none());
     }
 
-    /// The relaunch used to come back with the default permissions: a run
-    /// started read-only, with a gate and a spending cap, evolved itself and
-    /// carried on with none of them.
+    /// The relaunch keeps the original permissions: a run started read-only,
+    /// with a gate and a spending cap, must not carry on without them after it
+    /// evolves itself.
     #[test]
     fn reexec_keeps_permissions_gates_and_the_budget() {
         use clap::Parser;

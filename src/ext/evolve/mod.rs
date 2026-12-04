@@ -95,8 +95,8 @@ pub enum EvolveOutcome {
         reason: String,
         outcome: Box<EvolveOutcome>,
     },
-    /// The user denied the proposed change. Historical: approval gating was
-    /// removed; kept so old `evolution.jsonl` records still deserialize.
+    /// The user denied the proposed change. No longer produced; kept so
+    /// existing `evolution.jsonl` records still deserialize.
     Denied,
 }
 

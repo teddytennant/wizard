@@ -323,14 +323,13 @@ impl Tool for RunCodeTool {
         // an ordinary Lua error, so the chunk unwinds, the thread ends, and
         // nothing is left holding anything. The backstop exists only for the
         // case the hook cannot reach, a chunk parked in a C call, where no hook
-        // fires, and for that case there is no third option. This loop used to
-        // have no timer at all, on the reasoning that every bound is enforced
-        // in-VM; `os.execute("sleep 99999")` is a bound that is not, and the
-        // result was a turn that never ended, that Ctrl-C could not reach,
-        // because the pump's own cancel and wall checks below only run when a
-        // request arrives and a program parked in a C call sends none. A thread
-        // that outlives its program is what `run_scripted` has always accepted
-        // here; a session that never returns is worse.
+        // fires, and for that case there is no third option. Not every bound is
+        // enforced in-VM: `os.execute("sleep 99999")` would otherwise give a
+        // turn that never ends and that Ctrl-C cannot reach, because the
+        // pump's own cancel and wall checks below only run when a request
+        // arrives and a program parked in a C call sends none. A thread that
+        // outlives its program is accepted here; a session that never returns
+        // is worse.
         loop {
             let request = tokio::select! {
                 biased;
@@ -352,7 +351,7 @@ impl Tool for RunCodeTool {
                         (true, Some(_)) => {}
                         (true, None) => overdue_since = Some(Instant::now()),
                         // A deadline that moved forward because a tool call took
-                        // time is not an overrun any more.
+                        // time is not an overrun.
                         (false, _) => overdue_since = None,
                     }
                     continue;
@@ -891,13 +890,12 @@ enum Kind {
 /// on purpose. The tempting fix is `contains("time budget")`, which is wrong in
 /// exactly the case the model can trigger.
 fn classify(outcome: &ProgramOutcome, stop: StopReason, denied: bool) -> Kind {
-    // A latched flag outranks how the chunk happened to return. It used to be
-    // read on the `Threw` arm alone, so a program that caught its own bound and
-    // carried on, `pcall(function() while true do end end)`, the idiom the
-    // tool description tells the model to write, returned normally and was
-    // reported `run_code ok`, with the timeout sitting in the output body as if
-    // it were something the program had printed on purpose. The same shape
-    // spent the call budget: after the 64th call every further one raises, a
+    // A latched flag outranks how the chunk happened to return. A program that
+    // caught its own bound and carried on, `pcall(function() while true do end
+    // end)`, the idiom the tool description tells the model to write, returns
+    // normally but must not be reported `run_code ok` with the timeout sitting
+    // in the output body as if the program had printed it. The same shape
+    // spends the call budget: after the 64th call every further one raises, a
     // `pcall` around them turns each raise into a value, and the program ends
     // having silently done a fraction of its work.
     let stopped = match stop {
@@ -1687,9 +1685,9 @@ mod tests {
 
     /// **The bound survives `pcall`.** The tool's own description tells the
     /// model to wrap calls in `pcall`, so a bound signalled as a catchable Lua
-    /// error was a bound the idiom the feature encourages turns into a return
-    /// value: this program used to spin forever with `execute` never returning,
-    /// no Ctrl-C, and a core burned for the life of the process.
+    /// error is a bound the idiom the feature encourages would turn into a return
+    /// value. This program must stop, not spin forever with `execute` never
+    /// returning.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_bound_cannot_be_swallowed_by_pcall() {
         let tmp = TempDir::new("pcallbound");
@@ -1713,7 +1711,7 @@ mod tests {
     }
 
     /// A program that catches its bound and then *returns normally* is still
-    /// reported as stopped. It used to come back `run_code ok`, with the
+    /// reported as stopped, not `run_code ok` with the
     /// timeout printed in the output body as though the program had said it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_program_that_caught_its_bound_is_not_reported_ok() {
@@ -1785,7 +1783,7 @@ mod tests {
     /// The compiler cannot be turned back on from inside a program.
     ///
     /// `install_bounds` turns the JIT off because a compiled trace does not
-    /// check the count hook, so `jit.on()`, eight characters, used to void the
+    /// check the count hook, so `jit.on()`, eight characters, would void the
     /// deadline, the wall ceiling and the cancel handle all at once and wedge
     /// the turn permanently. `jit.version` survives, because `wizard.version`
     /// reads it.
@@ -1921,10 +1919,10 @@ mod tests {
         assert_eq!(kind_of(&result), "interrupted", "{}", body_of(&result));
     }
 
-    /// A program's *return value* is capped like its output. It used to be
-    /// rendered raw, so `return string.rep('x', 20000000)` put a 20 MB tool
-    /// result into the history and the next provider request, 667x the cap,
-    /// with no spill file and no truncation notice.
+    /// A program's *return value* is capped like its output, so
+    /// `return string.rep('x', 20000000)` does not put a 20 MB tool
+    /// result into the history and the next provider request, with
+    /// no spill file and no truncation notice.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_returned_value_is_capped_like_printed_output() {
         let tmp = TempDir::new("returned");

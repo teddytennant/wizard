@@ -543,11 +543,11 @@ fn collect_claude_import(terminal: &mut Tui) -> Result<Option<ImportSelection>> 
 /// token: paste the secret first, then name the env var that overrides it.
 /// Returns `(pasted_key, env_var_name)`, or `None` if the user cancels.
 ///
-/// Asking only for the *name of an environment variable* is what this step
-/// used to do, and it is why onboarding could print "Wizard is configured"
-/// over a setup that 401s on the first turn: the user had exported nothing,
-/// and the only complaint was a `tracing::warn!` nobody sees. The paste is the
-/// primary answer now; the variable is the documented override.
+/// Asking only for the *name of an environment variable* would let onboarding
+/// print "Wizard is configured" over a setup that 401s on the first turn: the
+/// user may have exported nothing, and the only complaint would be a
+/// `tracing::warn!` nobody sees. The paste is the primary answer; the variable
+/// is the documented override.
 fn collect_api_key(
     terminal: &mut Tui,
     label: &str,
@@ -913,12 +913,11 @@ fn collect_custom(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
 /// Pure, because the thing it has to get right is a precedence rule that lives
 /// somewhere else: [`crate::config::ProviderConfig::resolved_key`] reads the
 /// **env var first** and only then the stored key. The (stored, exported) case
-/// is the one this creates and the one that used to be reported backwards: a
-/// user who exported `OPENAI_API_KEY` months ago (which is what onboarding
-/// itself used to tell everyone to do), then re-ran `wizard --onboard` and
-/// pasted a fresh key, was told the pasted key was in use while the first turn
-/// went out with the stale export and 401'd. The summary has to name the key
-/// that will actually be sent.
+/// is the easy one to get backwards: a user who exported `OPENAI_API_KEY`
+/// months ago, then re-ran `wizard --onboard` and pasted a fresh key, must not
+/// be told the pasted key is in use while the first turn goes out with the
+/// stale export and 401s. The summary has to name the key that will actually
+/// be sent.
 fn api_key_summary(stored: bool, env: Option<&str>, exported: bool) -> Vec<String> {
     const STORED: &str = "  • API key: stored in ~/.wizard/credentials.toml (mode 0600)";
     match (stored, env) {
@@ -1136,9 +1135,9 @@ mod tests {
     /// Adversarial: the summary must name the key the *next turn* will send,
     /// not the one most recently written. `ProviderConfig::resolved_key` reads
     /// the env var first, so a user who has `export OPENAI_API_KEY=<revoked>`
-    /// in their shell rc (what onboarding used to tell everyone to do) and
-    /// then pastes a fresh key was being told the pasted key was in use while
-    /// the first request went out with the stale export and 401'd.
+    /// in their shell rc and then pastes a fresh key must not be told the
+    /// pasted key is in use while the first request goes out with the stale
+    /// export and 401s.
     #[test]
     fn the_summary_names_the_key_that_actually_wins() {
         let overridden = api_key_summary(true, Some("OPENAI_API_KEY"), true).join("\n");

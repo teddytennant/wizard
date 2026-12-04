@@ -13,7 +13,7 @@
 //!
 //! [`create_private_dir`] treats a `chmod` failure as a warning;
 //! [`create_private_dir_strict`] treats it as an error. That split is
-//! deliberate and predates this module:
+//! deliberate:
 //!
 //! - Best effort is for the state tree ([`crate::config::Config::ensure_dirs`]
 //!   runs on every load). `WIZARD_HOME` is explicitly supported, and it is how
@@ -242,7 +242,7 @@ fn restrict_open_file(file: &std::fs::File) -> std::io::Result<()> {
 /// half-written secret.
 ///
 /// This is the one private-write primitive: `credentials.toml`, the xAI OAuth
-/// tokens and the sync key each used to carry their own copy of it.
+/// tokens and the sync key all go through it.
 pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
     write_atomic_with(path, data, Visibility::Private, STALE_SCRATCH_AGE)
 }
@@ -250,12 +250,12 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
 /// The same sequence at ordinary permissions, for state that is not a secret
 /// but must never be found half-written.
 ///
-/// `config.toml` is the reason this exists: it was a truncating `fs::write`,
-/// run on every `/settings`, `/mode` and `/vim` and on every provider change,
-/// and a crash inside that window left a file that does not parse, after
-/// which wizard refuses to start, because the config it needs to start is the
-/// one that was being written. Everything else that keeps state in `~/.wizard`
-/// already writes through a scratch file and a rename.
+/// `config.toml` is the reason this exists: it is rewritten on every
+/// `/settings`, `/mode` and `/vim` and on every provider change, and a
+/// truncating `fs::write` crashed inside that window leaves a file that does
+/// not parse, after which wizard refuses to start, because the config it
+/// needs to start is the one that was being written. Everything else that
+/// keeps state in `~/.wizard` writes through a scratch file and a rename too.
 ///
 /// Ordinary permissions, not owner-only: the file keeps whatever the umask
 /// gives it, so a config the user chmod'd for a shared tool is not silently
@@ -387,9 +387,9 @@ fn sweep_stale_scratch(dir: &Path, file_name: &str, stale_after: Duration) {
             continue;
         };
         // `.<target>.<something>.tmp`, with the something non-empty: that is
-        // this function's own naming and nothing else's. The fixed
-        // `.<target>.tmp` an older release used is deliberately *not* matched,
-        // because it is also the name another program could be using.
+        // this function's own naming and nothing else's. A fixed
+        // `.<target>.tmp` is deliberately *not* matched, because it is also
+        // the name another program could be using.
         if !name.starts_with(&prefix)
             || !name.ends_with(".tmp")
             || name.len() <= prefix.len() + ".tmp".len()
@@ -452,7 +452,7 @@ pub fn is_protected(path: &Path) -> Result<bool> {
 /// `trust.rs` and the OAuth token stores all claim to produce an exact 0600,
 /// and under a hostile umask an unpinned open produces 0400, which passes
 /// "protected" and is a file Wizard can no longer rewrite. Checking the
-/// stronger claim is the only way that regression is visible.
+/// stronger claim is the only way that failure is visible.
 #[cfg(test)]
 pub fn is_private_file(path: &Path) -> Result<bool> {
     let meta = std::fs::metadata(path).with_context(|| format!("inspecting {}", path.display()))?;
@@ -492,10 +492,9 @@ pub fn is_private_dir(dir: &Path) -> Result<bool> {
 /// Test-only, and public because it is the *input* to a dozen tests spread
 /// across `credentials`, `doctor`, `logging`, `trust` and `gateway`: every one
 /// of them asks "does Wizard notice a path someone else can read, and tighten
-/// it?", and every one of them used to spell the setup as a raw
-/// `set_permissions(.., 0o644)`. That spelling is the reason a Windows port
-/// would have had to read those files at all, since the property under test is
-/// "not private", not "0644".
+/// it?". A raw `set_permissions(.., 0o644)` in each of them would tie the setup
+/// to Unix mode bits, since the property under test is "not private", not
+/// "0644".
 ///
 /// A directory gets the traversable equivalent, because a directory nobody can
 /// enter is not the condition any of those tests mean to create.
@@ -726,8 +725,8 @@ mod tests {
     /// The non-secret variant publishes whole files too, and leaves the mode
     /// to the umask.
     ///
-    /// `config.toml` is what needs this: it was a truncating `fs::write` run
-    /// on every settings change, so a crash inside that window left a file
+    /// `config.toml` is what needs this: a truncating `fs::write` on every
+    /// settings change would leave, after a crash inside that window, a file
     /// that does not parse and a wizard that refuses to start.
     #[cfg(unix)]
     #[test]

@@ -330,8 +330,8 @@ impl ToolContext {
 /// front of it, and a tool that guessed would guess wrong in the two directions
 /// that matter. Guessing *yes* in a headless run leaves a child blocked on a
 /// pipe nobody will ever write to, until the timeout kills it, which is worse
-/// than today's behaviour, not better. Guessing *no* in the TUI is the bug this
-/// exists to fix.
+/// than reading EOF. Guessing *no* in the TUI would starve a command that has
+/// a person ready to answer it.
 ///
 /// It is deliberately **not** derived from `ctx.events.is_some()`. A headless
 /// run has an event channel too; what it does not have is somebody reading it.
@@ -630,10 +630,10 @@ fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
 /// What the model reads in place of the bytes that were cut: how many, where
 /// they are, and which tools get them back.
 ///
-/// Naming the tools matters more than it looks. The old marker said "rerun a
-/// narrower command", and a model that follows that instruction redoes the work
-/// that produced the output. This says the work is already on disk and the
-/// recovery is a read, so the cheaper move is also the obvious one.
+/// Naming the tools matters more than it looks. A marker saying "rerun a
+/// narrower command" makes a model redo the work that produced the output.
+/// This says the work is already on disk and the recovery is a read, so the
+/// cheaper move is also the obvious one.
 ///
 /// It says *result* rather than *output* on purpose, and the difference is not
 /// pedantry. The file holds everything the tool handed back, which is not
@@ -645,7 +645,7 @@ fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
 /// run half a minute of reconciling a line count against the script that
 /// printed it. The bytes the capture dropped are marked in the middle of the
 /// file by [`shell::CappedBuffer::into_string`], so the text stays honest to
-/// anyone who reads it; this notice just no longer promises otherwise.
+/// anyone who reads it; this notice does not promise otherwise.
 fn spill_notice(omitted: usize, location: &str) -> String {
     format!(
         "(Omitted {omitted} bytes here. The tool's full result is at {location}. Use read_file on \

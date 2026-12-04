@@ -39,7 +39,6 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-
 use crate::platform::{lockfile, process, secrets};
 
 /// Project-relative path of the file through which a project hands Wizard
@@ -162,9 +161,9 @@ struct SurfaceFile {
 /// that could be read, with its contents, taken in a single pass.
 ///
 /// The pinning is the point. The bytes the user is asked about, the bytes the
-/// recorded fingerprint covers, and the bytes that actually run used to be
-/// three separate reads of the same path. Wizard is an agentic coding tool
-/// that writes into the project it is working on, so "the file changed between
+/// recorded fingerprint covers, and the bytes that actually run must all come
+/// from one read, not three separate reads of the same path. Wizard is an
+/// agentic coding tool
 /// two of those reads" is an ordinary Tuesday: a `git pull` (or Wizard's own
 /// edit) landing while the user reads the file in another pane ends with the
 /// *new* content approved, permanently, and never asked about. One read,

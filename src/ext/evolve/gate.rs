@@ -186,7 +186,7 @@ async fn run_cargo(source_dir: &Path, args: [&str; 3], echo: bool) -> Result<Car
 /// a cargo run is a tree. Putting cargo in a group of its own is what makes
 /// the whole tree killable, and it is also what takes cargo *out* of the
 /// terminal's foreground group: nothing else on the machine will end that tree
-/// on Wizard's behalf any more. So every way out of the run has to deliver the
+/// on Wizard's behalf. So every way out of the run has to deliver the
 /// kill, not just the timeout arm, and a `Drop` is the only spelling of "every
 /// way out" that a later edit cannot forget. The one exception the guard
 /// cannot cover is a signal that kills Wizard outright (`SIGKILL`, or a
@@ -470,8 +470,8 @@ mod tests {
         let lock_before = std::fs::read_to_string(tmp.path().join("Cargo.lock")).unwrap();
 
         // Verbose on purpose: this is the CLI path (`wizard --evolve --deep`),
-        // which used to inherit the compiler's streams and hand `reject` the
-        // literal string "see output above" as the whole failure detail.
+        // which inherits the compiler's streams by default; `reject` needs the
+        // real failure text, not the literal string "see output above".
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -18,9 +18,6 @@ pub mod providers;
 pub mod usersettings;
 
 use crate::llm::provider::LlmProvider;
-// `ProviderKind` is re-exported from here (see below) because twenty-three
-// modules import it as `crate::config::ProviderKind` and it is, on disk, a
-// config field. The type itself lives with the registry that resolves it.
 use crate::llm::registry;
 
 /// Personality mode. Genie and sovereign share tools and model and differ in
@@ -317,15 +314,13 @@ pub struct UiConfig {
     /// glyphs, and `/ui` to change it live.
     ///
     /// A skin brings its own palette ([`crate::tui::skin::Skin::companion_theme`]),
-    /// which is now the only thing that decides the colors. There was once a
-    /// separate `theme` key here, above a `WIZARD_THEME` environment variable,
-    /// so the two could be set independently; in practice it meant choosing a
-    /// skin left the colors of the old one in place for anybody who had ever
-    /// set it. Chrome and palette travel together.
+    /// which is the only thing that decides the colors. A separate `theme` key
+    /// would let the two be set independently, and choosing a skin would then
+    /// leave the previous skin's colors in place. Chrome and palette travel
+    /// together.
     ///
-    /// `Option` because every install that predates the key has no key, and an
-    /// absent key has to keep meaning "let `WIZARD_SKIN` decide" rather than
-    /// "the default, definitively".
+    /// `Option` because an absent key has to mean "let `WIZARD_SKIN` decide"
+    /// rather than "the default, definitively".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
     /// `auto` (the default) doubles a key the multiplexer already owns.
@@ -898,8 +893,8 @@ pub struct ProviderConfig {
     pub vision: Option<bool>,
     /// `Some(true)`: chosen in chat (or an explicit non-default pick) and kept
     /// until the next explicit choice. `Some(false)`: this xAI provider follows
-    /// the newest flagship Grok. Absent: a pre-pin config. `grok-4.6` (the old
-    /// stamp) still follows the newest; any other model is treated as a hand
+    /// the newest flagship Grok. Absent: a pre-pin config. `grok-4.6` (the
+    /// legacy stamp) still follows the newest; any other model is treated as a hand
     /// edit and left alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_pinned: Option<bool>,
@@ -926,7 +921,7 @@ impl ProviderConfig {
     /// Follow the newest flagship Grok instead of the stored tag.
     ///
     /// An explicit pin wins. A missing pin follows only when the stored model
-    /// is empty or the old hardcoded stamp (`grok-4.6`): anything else was a
+    /// is empty or the legacy hardcoded stamp (`grok-4.6`): anything else is a
     /// hand edit and must not be overwritten.
     pub fn follows_newest_grok(&self) -> bool {
         if self.kind != ProviderKind::XAI && self.kind != ProviderKind::XAI_OAUTH {
@@ -1010,12 +1005,9 @@ impl ProviderConfig {
     /// The API key this provider would use right now: its configured env var,
     /// then its kind's default env var, then `credentials.toml`.
     ///
-    /// The per-kind default used to be a literal in each arm of `build`'s
-    /// match, `Some(openrouter::DEFAULT_KEY_ENV)` and friends, sitting
-    /// alongside a second, separately maintained copy of the same table in
-    /// `gui::settings::default_key_env`. Both now read the one descriptor, so
-    /// the settings sheet cannot disagree with the resolver about where a key
-    /// comes from, which it previously could and had to be kept from.
+    /// The per-kind default comes from the one descriptor, which the settings
+    /// sheet (`gui::settings::default_key_env`) reads too, so the sheet cannot
+    /// disagree with the resolver about where a key comes from.
     pub fn api_key(&self) -> String {
         self.resolved_key(self.credentials().default_env())
     }
@@ -1053,10 +1045,9 @@ impl ProviderConfig {
 
     /// Construct the client for this provider.
     ///
-    /// Was a nine-arm `match self.kind` that imported nine concrete provider
-    /// types. It is now one lookup, and the nine constructors live in the
-    /// modules that own them, which is the whole point of the change: a
-    /// tenth provider is a `register` call from anywhere, not an edit here.
+    /// One registry lookup; each constructor lives in the module that owns
+    /// it, so a new provider is a `register` call from anywhere, not an edit
+    /// here.
     ///
     /// A missing key stays a soft warning inside the backend's own
     /// constructor rather than an error, so `health()` can report the real
@@ -1421,7 +1412,6 @@ impl Default for Config {
             code_mode: false,
             timing: false,
             computer: ComputerConfig::default(),
-pub use permission_mode::PermissionMode;
             permissions: PermissionsConfig::default(),
             run_permissions: PermissionsConfig::default(),
             run_add_dirs: Vec::new(),
@@ -1431,6 +1421,7 @@ pub use permission_mode::PermissionMode;
 
 pub use crate::platform::paths::use_wizard_dir;
 pub use crate::platform::update::UpdateConfig;
+pub use permission_mode::PermissionMode;
 
 impl Config {
     /// `~/.wizard` — root of all Wizard state on disk. `WIZARD_HOME` (or a

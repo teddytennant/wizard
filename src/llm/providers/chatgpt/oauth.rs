@@ -354,9 +354,8 @@ pub async fn refresh(refresh_token: &str) -> Result<TokenResponse> {
         };
         // The typed `ProviderError` rides *under* `RevokedGrant` on the chain,
         // the same arrangement `http_error_with_retry_after` uses: the
-        // caller's `err.is::<RevokedGrant>()` still finds it, the message the
-        // user sees is still the revoked-grant one, and the retry class is now
-        // readable too.
+        // caller's `err.is::<RevokedGrant>()` finds it, the message the user
+        // sees is the revoked-grant one, and the retry class is readable too.
         return Err(
             anyhow::Error::new(crate::llm::ProviderError::http(401, revoked.to_string()))
                 .context(revoked),
@@ -406,7 +405,7 @@ fn callback_ports() -> [u16; 2] {
 }
 
 /// Under test, two private ports stand in for the registered ones, chosen once,
-/// so they behave exactly like the fixed pair they replace (tests that bind them
+/// so they behave exactly like the fixed pair (tests that bind them
 /// still queue on [`oauth_callback::serial_callback_port`]).
 ///
 /// The registered ports are machine-wide, and a sign-in the user actually has in
@@ -496,14 +495,14 @@ mod tests {
 
     /// The store goes through `platform::secrets`, which owns the scratch name.
     ///
-    /// The name this module used to hard-code, `.chatgpt_oauth.json.tmp`, was
-    /// opened with `truncate(true)`: anything already at that name was
-    /// overwritten. That is both how two concurrent refreshes spliced one token
-    /// file, ordinary on a machine running two sessions, since an expired
-    /// access token has both of them refreshing at once, and how a name
-    /// planted by another local user would have redirected the write. Planting
-    /// that exact name is therefore the observation that the old sequence is
-    /// gone; `xai_oauth` carries the same test for the same reason.
+    /// A fixed name like `.chatgpt_oauth.json.tmp` opened with
+    /// `truncate(true)` would overwrite anything already there. That is both
+    /// how two concurrent refreshes splice one token file, ordinary on a
+    /// machine running two sessions, since an expired access token has both of
+    /// them refreshing at once, and how a name planted by another local user
+    /// would redirect the write. Planting that exact name and seeing it
+    /// untouched shows no fixed name is used; `xai_oauth` carries the same
+    /// test for the same reason.
     #[test]
     fn saving_tokens_never_reuses_the_old_fixed_scratch_name() {
         let dir = tempfile::tempdir().expect("tempdir");

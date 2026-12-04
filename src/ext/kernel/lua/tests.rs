@@ -1,7 +1,7 @@
 //! Lua plugin host tests.
 //!
-//! Three groups, in the order they were written: that the VM is genuinely
-//! long-lived and can await (the spike's claim, now a test); that the `ctx`
+//! Three groups: that the VM is genuinely
+//! long-lived and can await; that the `ctx`
 //! table means the same thing it means from Rust; and that the capability
 //! table in `docs/plugins.md` is enforced by absence rather than by hope.
 

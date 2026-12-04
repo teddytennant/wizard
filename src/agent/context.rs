@@ -36,12 +36,11 @@ use crate::llm::{
 
 /// Most-recent messages a compaction pass keeps at the outside.
 ///
-/// A ceiling, and no longer the rule. [`Budget::low_water_tokens`] is what
-/// decides how much of the tail survives, and it cuts deeper than this
-/// whenever ten messages are too many tokens, which is the case that
-/// mattered. This stays because it is also what a `/compact` over a half-empty
-/// window folds away: under the low-water mark there is nothing the budget
-/// wants cut, and the request is still to cut something.
+/// A ceiling, not the rule. [`Budget::low_water_tokens`] decides how much of
+/// the tail survives, and it cuts deeper than this whenever ten messages are
+/// too many tokens. This is also what a `/compact` over a half-empty window
+/// folds away: under the low-water mark there is nothing the budget wants cut,
+/// and the request is still to cut something.
 pub(crate) const KEEP_RECENT: usize = 10;
 
 /// Tool results kept in something like full, counted in results rather than in
@@ -404,8 +403,8 @@ pub fn pressure(measured: Measured) -> ContextPressure {
 ///
 /// The byte measure leaves the system prompt out. No pass can cut it, and on
 /// the default profile it is larger than the default ceiling on its own, so
-/// counting it made every step of a run with an unknown window read critical
-/// before and after every pass: 37 summary calls in 42 steps.
+/// counting it would make every step of a run with an unknown window read
+/// critical before and after every pass.
 pub fn measure(
     history: &[ChatMessage],
     reported: Option<u64>,
@@ -479,10 +478,10 @@ impl Budget {
     /// Characters of transcript one summary call is given.
     ///
     /// Half the window at four characters a token, so the span a pass cuts
-    /// (about 40% of the window) is normally one call. It used to be a flat
-    /// 20,000 characters, which made one pass over nine large messages 23
-    /// calls in series, each rewriting the summary of the one before. With no
-    /// window named it is the byte ceiling, the only size there is.
+    /// (about 40% of the window) is normally one call. A small flat size would
+    /// split a pass over a few large messages into many calls in series, each
+    /// rewriting the summary of the one before. With no window named it is the
+    /// byte ceiling, the only size there is.
     fn summary_chunk_chars(self) -> usize {
         match self.window {
             Some(window) if window > 0 => window as usize * 2,
@@ -564,15 +563,11 @@ impl CompactOutcome {
 pub enum Anchor {
     /// The tail begins at a user or assistant message.
     ///
-    /// User-only used to look sufficient: a finished turn has a user message
-    /// every few entries, so walking back from the token cut landed nearby
-    /// and the in-flight tool results stayed grouped. Mid-turn that user is
-    /// the prompt at the start of the history, and the walk went all the
-    /// way back onto it. One live session then spent an hour summarizing a
-    /// single note 69 times while the fat tool tail (and the elevated
-    /// pressure that made the model call `compact` again) never moved.
-    /// Stopping on an assistant turn keeps the tool-call group whole and
-    /// actually cuts to the budget.
+    /// Anchoring on a user message alone is not enough: mid-turn the only
+    /// user message is the prompt at the start of the history, so the walk
+    /// back from the token cut would land on it, summarize one note and leave
+    /// the fat tool tail (and the pressure) untouched. Stopping on an
+    /// assistant turn keeps the tool-call group whole and cuts to the budget.
     Conversation,
     /// The tail begins at the nearest message that is not a tool result.
     ///
@@ -600,14 +595,12 @@ impl Anchor {
 
 /// What the summarization calls of one compaction pass were billed for.
 ///
-/// A pass is one model call per chunk of span ([`Budget::summary_chunk_chars`]),
-/// and for a long time nobody was told about any of them: [`summarize_once`] holds
-/// a provider, not an [`Agent`](super::Agent), so its tokens reached no
-/// counter and no line of `~/.wizard/usage.jsonl`. On a run that compacted
-/// every few steps that is not a rounding error, and the number it hid was
-/// specifically the number a user checks to find out why compaction is
-/// expensive. So the pass hands its bill back and the caller, which does have
-/// the tracker and the log, records it.
+/// A pass is one model call per chunk of span ([`Budget::summary_chunk_chars`]).
+/// [`summarize_once`] holds a provider, not an [`Agent`](super::Agent), so it
+/// cannot record tokens in a counter or in `~/.wizard/usage.jsonl`. The pass
+/// hands its bill back and the caller, which has the tracker and the log,
+/// records it. On a run that compacts every few steps this is the number a
+/// user checks to find out why compaction is expensive.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CompactUsage {
     pub prompt: u64,
@@ -999,8 +992,8 @@ fn cap_results(history: &mut [ChatMessage], low_water: u64) -> usize {
 /// Then the [`Anchor`] rule moves it back to somewhere the tail is allowed to
 /// begin, which is what keeps an assistant tool-call message with its results.
 /// Mid-turn that is the nearest assistant message, not the user prompt at the
-/// start of the history: walking onto that user is how a pass used to
-/// summarize one note and leave the tool tail (and the pressure) untouched.
+/// start of the history: walking onto that user would summarize one note and
+/// leave the tool tail (and the pressure) untouched.
 fn cut_boundary(history: &[ChatMessage], anchor: Anchor, low_water: u64) -> Option<usize> {
     const START: usize = 1;
     // Need history[0] (system prompt), a non-empty middle and a tail.
@@ -2028,10 +2021,9 @@ mod tests {
     }
 
     /// Mid-turn: one user prompt, then a long assistant/tool loop whose
-    /// results overshoot the low-water mark. Walking the cut back onto that
-    /// user used to make the span a single earlier note and leave the fat
-    /// tail (and the pressure that made the model call `compact`) untouched.
-    /// One live session then spent an hour summarizing one message 69 times.
+    /// results overshoot the low-water mark. The cut must not walk back onto
+    /// that user: the span would be a single earlier note and the fat tail
+    /// (and the pressure that made the model call `compact`) would stay.
     #[tokio::test]
     async fn a_mid_turn_pass_cuts_the_tool_loop_instead_of_one_earlier_note() {
         let mut history = vec![
@@ -2600,8 +2592,8 @@ mod tests {
     ///
     /// Here one old result is worth a little more than [`MIN_RECLAIM_CHARS`]
     /// and the conversation behind it is a quarter of a million characters
-    /// that all become uncacheable the moment that result is touched. The old
-    /// rule said yes to that trade. The tail test says wait, and the same pass
+    /// that all become uncacheable the moment that result is touched. A flat
+    /// floor would take that trade. The tail test says wait, and the same pass
     /// inside a compaction, which is paying for the tail regardless, still
     /// cuts.
     #[test]
@@ -2708,9 +2700,9 @@ mod tests {
             }
         };
 
-        // Two runs of the same session: one that never shrinks anything (what
-        // 3.1 does, since compaction needs 400k on this model), one that runs
-        // the pass the loop now runs.
+        // Two runs of the same session: one that never shrinks anything
+        // (compaction needs 400k on this model), one that runs the pass the
+        // loop runs.
         let mut before = vec![ChatMessage::system("you are wizard")];
         let mut after = vec![ChatMessage::system("you are wizard")];
         let (mut before_total, mut after_total) = (0u64, 0u64);
@@ -2817,7 +2809,7 @@ mod tests {
 
     /// With no window the byte ceiling is the gate, and the system prompt is
     /// not part of what it measures: no pass can cut it, so a prompt larger
-    /// than the ceiling used to read critical on every step.
+    /// than the ceiling must not read critical on every step.
     #[test]
     fn the_byte_measure_leaves_the_system_prompt_out() {
         let mut history = vec![
@@ -2945,8 +2937,8 @@ mod tests {
             .collect()
     }
 
-    /// Item 15: the span of a full 128k window is one summary call, where
-    /// 20,000-character chunks made it a couple of dozen.
+    /// The span of a full 128k window is one summary call, not
+    /// a couple of dozen small chunks.
     #[tokio::test]
     async fn a_span_that_fits_half_the_window_is_one_call() {
         let provider = Counting::new(usize::MAX, Vec::new());
@@ -3194,8 +3186,8 @@ mod tests {
     }
 
     /// A history of a few messages can be a full window: four parallel reads
-    /// are one message. It used to be left alone for having ten messages or
-    /// fewer, whatever its size.
+    /// are one message. Having ten messages or fewer does not exempt it from
+    /// the budget.
     #[tokio::test]
     async fn a_short_history_over_the_budget_is_still_cut() {
         let mut history = requested("do it", 4, 60_000);

@@ -93,8 +93,8 @@ impl Cli {
     }
 
     /// `claude` in one of `path`'s directories, then in `~/.local/bin`, where
-    /// the installer puts it, then in `~/.claude/local`, where the older
-    /// `claude migrate-installer` flow did. A running shell may have neither on
+    /// the installer puts it, then in `~/.claude/local`, where the
+    /// `claude migrate-installer` flow puts it. A running shell may have neither on
     /// its `PATH` yet.
     fn find_in(path: Option<&OsStr>, home: Option<PathBuf>) -> Option<Self> {
         let name = if cfg!(windows) {

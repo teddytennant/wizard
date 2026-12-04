@@ -252,11 +252,10 @@ impl LlmProvider for LlamaCppProvider {
 /// How `kind = "llamacpp"` is registered.
 ///
 /// The `prepare` hook is the interesting half. `llama-server` is a process on
-/// this machine, and Wizard starts it when nothing answers, logic that used
-/// to be open-coded, identically, in `app::session::try_provider` and in
-/// `agent::build_client`, both of which had to know that llama.cpp
-/// specifically needs a spawn. Both now just run the descriptor's hook, and
-/// the knowledge lives here with the backend it is about.
+/// this machine, and Wizard starts it when nothing answers.
+/// `app::session::try_provider` and `agent::build_client` just run the
+/// descriptor's hook, so the knowledge that llama.cpp needs a spawn lives here
+/// with the backend it is about.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::LLAMACPP,

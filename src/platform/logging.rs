@@ -2,10 +2,10 @@
 //! terminal.
 //!
 //! Wizard emits `tracing` events from most of its interesting failure paths
-//! (the agent loop, the provider clients, MCP, the tool registry). For a long
-//! time no subscriber was installed, so every one of them was dropped on the
-//! floor and a bug report arrived with nothing but the reporter's memory of
-//! what happened. This module is the sink that makes them real.
+//! (the agent loop, the provider clients, MCP, the tool registry). Without a
+//! subscriber every one of them is dropped on the floor and a bug report
+//! arrives with nothing but the reporter's memory of what happened. This
+//! module is the sink that makes them real.
 //!
 //! One constraint shapes the whole design: **an event must never reach stdout
 //! or stderr**. `wizard acp` and `wizard mcp-serve` speak JSON-RPC over
@@ -990,8 +990,8 @@ mod tests {
             "`force_capture` means the crash report never depends on RUST_BACKTRACE"
         );
 
-        // ...while a formatted `panic!` hands it a `String`, which used to be
-        // the case that degraded to "non-string payload".
+        // ...while a formatted `panic!` hands it a `String`, which must not
+        // degrade to "non-string payload".
         let formatted = find("slot 7 was already taken");
         assert_eq!(formatted["target"], "wizard::panic");
         assert!(formatted["fields"]["location"].is_string());
@@ -1077,7 +1077,7 @@ mod tests {
             init().is_none(),
             "a second init must not overwrite the installed sink"
         );
-        // Stand in for an install that predates the private tree (and for a
+        // Stand in for an install with a pre-existing loose tree (and for a
         // developer whose umask is already 0077, which would otherwise make
         // `the_first_write_leaves_the_state_directory_private` pass without
         // anything having tightened it). This is the child's own `~/.wizard`.

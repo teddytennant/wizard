@@ -1145,7 +1145,7 @@ mod tests {
 
     #[test]
     fn a_kill_aimed_at_this_process_is_refused_for_real() {
-        // `-0` sends nothing, so a regression fails this test rather than
+        // `-0` sends nothing, so a failure of the guard fails this test rather than
         // ending the run that reports it.
         let refusal = refusal(&format!("kill -0 {}", std::process::id()), false)
             .expect("the test process is the host here");

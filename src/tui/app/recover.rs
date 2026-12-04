@@ -76,9 +76,9 @@ where
 ///
 /// A turn that returned, cleanly or with an error, has said so itself:
 /// `run_turn` emits the error and its own `Done` before it hands the `Err`
-/// back, and anything added here would be a second account of the same turn.
-/// (It used to be: a provider that stayed down ended with the same error
-/// twice and `turn stopped` twice.) A panic is the case this function exists
+/// back, and anything added here would be a second account of the same turn
+/// (a provider that stays down would show the same error twice and
+/// `turn stopped` twice). A panic is the case this function exists
 /// for: the turn task unwound, no `Done` was ever sent, and without a
 /// substitute the UI stays busy forever with a spinner over a turn that ended
 /// some time ago. The wording tells the user the conversation survived,
@@ -329,7 +329,7 @@ mod tests {
         let err = anyhow::anyhow!("provider is down").context("streaming completion");
         assert!(turn_failure::<()>(Ok(Err(err))).is_none());
 
-        // And the case that used to wedge the session: an unwind sends no
+        // And the case that would wedge the session: an unwind sends no
         // `Done`, so this message is the only thing that will ever unblock the
         // composer.
         let payload = std::panic::catch_unwind(|| panic!("attempt to index out of bounds"))
@@ -352,7 +352,7 @@ mod tests {
         let done = within("restarting the agent", Duration::from_secs(60), async { 7 }).await;
         assert_eq!(done, Ok(7));
 
-        // And the one that used to be unrecoverable: a future parked on
+        // And one that cannot recover on its own: a future parked on
         // something that will never complete (in the field, the shared
         // `McpManager` mutex behind a stdio server that stopped answering).
         let stuck = within(

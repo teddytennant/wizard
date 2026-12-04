@@ -979,7 +979,7 @@ mod tests {
     #[test]
     fn an_endpoint_on_this_machine_is_local_whatever_provider_kind_serves_it() {
         // The failing case: LM Studio / vLLM / text-generation-webui on
-        // loopback, configured as an `openai` provider, used to inherit the
+        // loopback, configured as an `openai` provider, must not inherit the
         // 300s cloud read timeout and have a long local prefill killed.
         for local in [
             "http://127.0.0.1:1234/v1",
@@ -1160,9 +1160,8 @@ mod tests {
     /// ceiling, and the reason it needs one.
     ///
     /// A token refresh runs on the way into a model call, under the token
-    /// source's mutex. A bare `reqwest::Client::new()`, which is what every
-    /// OAuth call site used to build, has no connect timeout and no request
-    /// timeout at all, so a token host that accepts the connection and then
+    /// source's mutex. A bare `reqwest::Client::new()` has no connect timeout
+    /// and no request timeout at all, so a token host that accepts the connection and then
     /// goes silent parks the turn for the lifetime of the process: no error to
     /// classify, no retry to make, and a spinner that never moves. That is
     /// indistinguishable from the agent having stopped.

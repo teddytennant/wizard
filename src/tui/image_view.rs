@@ -599,7 +599,7 @@ fn decode(path: &Path) -> Result<DynamicImage, image::ImageError> {
 /// that thread races crossterm's `EventStream` for every byte the user types
 /// and wins most of them.
 ///
-/// Measured on this tree before the fix: twenty keystrokes sent into a tmux
+/// Measured with the query enabled: twenty keystrokes sent into a tmux
 /// pane, four tenths of a second apart, produced exactly **one** character in
 /// the composer. Arrow keys came through shredded, the ESC went to the thief
 /// and the rest landed as literal `[[D`. With the query skipped, all twenty
@@ -736,8 +736,8 @@ mod tests {
     /// The query's reader thread is detached and never joined, so under tmux
     /// (where `allow-passthrough` is off by default and no reply can arrive) it
     /// sits on stdin forever and races crossterm for the user's keystrokes.
-    /// Measured before the fix: twenty keypresses into a tmux pane produced one
-    /// character. See [`multiplexer`].
+    /// Measured with the query enabled: twenty keypresses into a tmux pane
+    /// produced one character. See [`multiplexer`].
     ///
     /// Serial, and it restores what it finds: these are process-wide.
     #[test]

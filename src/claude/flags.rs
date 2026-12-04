@@ -628,7 +628,7 @@ fn write_private_temp(tag: &str, extension: &str, text: &str) -> Option<PathBuf>
 /// - `-p` is `--print`, on a terminal too. With a value, the value is still
 ///   the task (`--print -p "q"`), so a task that starts with `-` keeps
 ///   working. With none (end of line, or another flag next) it is just
-///   `--print`; `-p --output-format json "q"` used to read `--output-format`
+///   `--print`; `-p --output-format json "q"` does not read `--output-format`
 ///   as the task. A subcommand's own `-p` (`fleet run -p`) is left alone, and
 ///   so is the long `--prompt`, which on a terminal fills in the first message.
 /// - `--resume <id>` / `-r <id>` becomes `--resume --resume-id <id>`.

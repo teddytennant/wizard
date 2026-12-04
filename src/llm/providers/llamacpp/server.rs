@@ -15,10 +15,10 @@
 //! provider" and "the llama.cpp server" would have been a build flag whose
 //! whole content is which half of llama.cpp you get.
 //!
-//! What core kept is [`crate::llm::server::LocalServer`]: three questions, each answered with a
-//! sentence, so that `/server` on the TUI, in the window and in a chat can
-//! print what this file says without any of them knowing what it is talking to.
-//! The three used to hold that prose themselves, in triplicate.
+//! Core holds [`crate::llm::server::LocalServer`]: three questions, each
+//! answered with a sentence, so that `/server` on the TUI, in the window and
+//! in a chat can print what this file says without any of them knowing what it
+//! is talking to.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -672,10 +672,9 @@ fn process_name(pid: u32) -> Option<String> {
 /// outlives the wizard that started it, on purpose, so the next wizard has to
 /// be able to find it.
 ///
-/// Every string below used to live three times over, in `app/command.rs`, in
-/// the window's `command.rs` and in the gateway's. They were the same sentences
-/// with three different error prefixes, which is the shape a boundary drawn in
-/// the wrong place leaves behind.
+/// Every string below is written once here and shared by `app/command.rs`, the
+/// window's `command.rs` and the gateway's, so the three surfaces print the
+/// same sentences.
 pub struct LlamaCppServer;
 
 #[async_trait::async_trait]
@@ -895,10 +894,9 @@ mod tests {
 
     #[test]
     fn an_8gb_machine_starts_the_tier_it_is_given() {
-        // An "8 GB" laptop reports ~7 GB of usable RAM. Before the 4B tier
-        // existed the smallest model was 6 GB, so 6 + 2 > 7 refused the only
-        // thing on offer and told the user to pick something smaller than the
-        // smallest thing. It now resolves to a model it can actually load.
+        // An "8 GB" laptop reports ~7 GB of usable RAM. The smallest tier has
+        // to fit it (a 6 GB model would need 6 + 2 > 7), or the user is told to
+        // pick something smaller than the smallest thing.
         let tier = crate::platform::hardware::suggest_gguf_model(7);
         assert!(
             model_fits(tier.approx_gb, 7),
@@ -1004,8 +1002,8 @@ mod tests {
         // Adversarial: "nothing smaller fits" is not "nothing fits". A 64 GB
         // workstation whose own 2 GB fine-tune died has every tier available
         // to it, so telling that user local inference cannot work here (and
-        // sending them to a paid API) is simply false. It used to say exactly
-        // that, because the branch conflated the two questions.
+        // sending them to a paid API) is simply false. The two questions must
+        // not be conflated.
         let hint = oom_hint(Some(2), Some(64));
         assert!(
             !hint.contains("no local tier fits"),
@@ -1100,12 +1098,11 @@ mod tests {
 
     /// Adversarial: the model → hint wiring, on a *stated* machine.
     ///
-    /// This used to read the host's own RAM, so it could only fail where the
-    /// largest tier was a candidate at all: on the 14 GB box this was written
-    /// on (and on 16 GB CI runners) the advice was identical whether or not
-    /// the failing model was passed, and deleting the whole threading left the
-    /// suite green. With the reading as a parameter the two answers differ on
-    /// every host, and the control below is what proves it.
+    /// The RAM reading is a parameter, not the host's own: reading the host
+    /// would only fail where the largest tier was a candidate at all, and on a
+    /// 14 or 16 GB box the advice would be identical whether or not the failing
+    /// model was passed. With a stated machine the two answers differ on every
+    /// host, and the control below proves it.
     #[test]
     fn the_model_that_died_is_excluded_from_the_advice_on_any_host() {
         let dir = tempfile::tempdir().expect("temp dir");

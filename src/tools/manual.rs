@@ -334,8 +334,7 @@ mod tests {
     /// `WIZARD.md` comes back through an actual tool call.
     ///
     /// `prompts::tests::the_manual_serves_the_whole_charter` proves the same of
-    /// the page list; this proves it of the path the model uses, which is the
-    /// one that was broken.
+    /// the page list; this proves it of the path the model uses.
     #[tokio::test]
     async fn every_line_of_the_charter_comes_back_through_the_tool() {
         let mut served = String::new();

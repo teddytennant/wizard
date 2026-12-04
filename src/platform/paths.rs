@@ -1,33 +1,22 @@
 //! Where things live on this OS.
 //!
-//! Unix keeps all of Wizard's state in one directory, `~/.wizard`, and always
-//! has: config, sessions, logs, models, the deep-evolve checkout, the update
-//! staging area. The XDG split (`~/.config`, `~/.local/state`, `~/.cache`) was
-//! never adopted, and adopting it now would move every existing install's
-//! state out from under it. So on Unix [`state_dir`], [`config_dir`] and
+//! Unix keeps all of Wizard's state in one directory, `~/.wizard`: config,
+//! sessions, logs, models, the deep-evolve checkout, the update staging area.
+//! The XDG split (`~/.config`, `~/.local/state`, `~/.cache`) is not used,
+//! because adopting it would move every existing install's state out from
+//! under it. So on Unix [`state_dir`], [`config_dir`] and
 //! [`cache_dir`] all answer with the same path.
 //!
 //! They are still three functions, because Windows is where they diverge:
 //! roaming config belongs in `%APPDATA%`, machine-local state and re-fetchable
 //! downloads in `%LOCALAPPDATA%`, and a single directory for both is wrong on
-//! a roaming profile. A caller that asks for the *purpose* it needs keeps
-//! working when that split lands; a caller that writes `wizard_dir().join(..)`
-//! for everything does not.
+//! a roaming profile. A caller that asks for the *purpose* it needs stays
+//! correct under that split; a caller that writes `wizard_dir().join(..)` for
+//! everything does not.
 //!
 //! The root, `WIZARD_HOME`, the first-call-wins pin and the redirect that keeps
 //! `cargo test` off the developer's real state all live here, so that
 //! [`state_dir`] has exactly one owner.
-//!
-//! ## What has not moved yet
-//!
-//! Most of the tree still writes `Config::wizard_dir()?.join(..)` directly:
-//! roughly forty call sites across eighteen modules (local_setup, sync,
-//! server, doctor, config, update, evolve, usage, trust, theme,
-//! session_registry, schedule, onboarding). Those are the migration this
-//! module makes *possible*; they are not a migration it has already done, and
-//! the Windows `%APPDATA%`/`%LOCALAPPDATA%` split cannot land until they move.
-//! Read the paragraph above as the reason these functions exist, not as a
-//! description of how the tree currently calls them.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -112,7 +101,7 @@ pub fn temp_dir() -> PathBuf {
 
 /// A private scratch directory named `purpose`, under the state dir and
 /// created 0700 (and re-restricted on every call, since a directory that
-/// predates this code, or that someone loosened, must not stay loose).
+/// already exists, or that someone loosened, must not stay loose).
 ///
 /// This is the answer to every `std::env::temp_dir().join(...)` that holds
 /// something Wizard cares about: update downloads, unpacked archives,
@@ -170,8 +159,7 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
 // Termux) and the Rust side never makes it: `wizard update` and deep evolve
 // both install over `current_exe()`, wherever that happens to be, and
 // `local_setup` puts `llama-server` under `~/.wizard/bin`. A function here
-// would have been a platform decision extracted from no call site, which is
-// the failure mode this module was written to end rather than to commit.
+// would be a platform decision extracted from no call site.
 
 /// Every `.rs` file under `dir`, recursively. For the tests that scan the
 /// source tree for something that must not be there.

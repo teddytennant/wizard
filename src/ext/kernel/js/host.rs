@@ -362,7 +362,7 @@ fn install_wizard<'js>(js: &JsCtx<'js>, ctx: &Ctx, caps: &CapabilitySet) -> rqui
 /// The confinement decision itself is [`resolve_plugin_path`], which is the
 /// function the Lua host's `wizard.read_file` goes through. Two copies of that
 /// walk would be two places for a `..` to stop being caught, which is the
-/// argument `src/tools/http.rs` was split out of the web tools to make.
+/// argument for keeping `src/tools/http.rs` as one shared module.
 fn install_fs<'js>(
     js: &JsCtx<'js>,
     wizard: &Object<'js>,

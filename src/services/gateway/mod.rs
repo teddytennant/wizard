@@ -247,15 +247,13 @@ pub(crate) fn native_help() -> String {
 /// rather than making `setMyCommands` reject the whole batch.
 ///
 /// **The description is filtered on the same terms, and the reason is a
-/// plugin.** The name check has been here since the menu was written; the
-/// description was only truncated at the top end, on the assumption that every
-/// row came from `COMMANDS`, where a table with a blank description would not
-/// have survived review. A plugin's row does not come from that table, it
-/// comes from whatever a `ctx:command` handed the registry, including from a
-/// Lua file the operator installed, so an empty `description` is now a thing
-/// this list can contain, and one of them costs the *entire* menu rather than
-/// its own row. Dropping the row is the only degrade that keeps the other
-/// thirty working, and it matches what the name filter already did.
+/// plugin.** A row from `COMMANDS` never has a blank description, since such a
+/// table would not survive review. A plugin's row does not come from that
+/// table, it comes from whatever a `ctx:command` handed the registry,
+/// including from a Lua file the operator installed, so an empty `description`
+/// is a thing this list can contain, and one of them costs the *entire* menu
+/// rather than its own row. Dropping the row is the only degrade that keeps
+/// the other thirty working, and it matches what the name filter does.
 pub fn advertised_commands() -> Vec<AdvertisedCommand> {
     let mut offered: Vec<AdvertisedCommand> =
         crate::commands::available(crate::commands::surface::Surface::Gateway)
@@ -394,14 +392,10 @@ pub fn split_message(text: &str, max: usize) -> Vec<String> {
     let mut current = String::new();
     // Telegram's limit is UTF-16 code units, so that is what the budget counts.
     //
-    // It used to count `chars()`, which is the same number only for the basic
+    // Counting `chars()` gives the same number only for the basic
     // plane: every emoji, and every other astral-plane character, is two units.
     // A 4,000-character chunk with more than 96 of them exceeds the 4,096-unit
-    // cap the constant's own comment names, `sendMessage` rejects it, and the
-    // loop that sends the chunks used to `break`, so an ordinary
-    // emoji-decorated long answer arrived truncated with nothing in the chat to
-    // say so. The existing test used `é`, which is one unit, and could not see
-    // it.
+    // cap the constant's own comment names, and `sendMessage` rejects it.
     fn units(s: &str) -> usize {
         s.encode_utf16().count()
     }
@@ -492,11 +486,11 @@ pub async fn run_service(cmd: GatewayCmd) -> Result<i32> {
 ///
 /// # The turn runs *beside* the poll, not instead of it
 ///
-/// The loop used to await a turn inline, so for as long as the agent was
-/// working nothing polled, and a message sent during a turn could not even be
-/// received, let alone acted on. That made `/stop` impossible to implement as a
-/// command, because the one moment it is worth typing is the one moment the
-/// gateway was deaf.
+/// The turn must not be awaited inline: for as long as the agent was
+/// working nothing would poll, and a message sent during a turn could not even
+/// be received, let alone acted on. That would make `/stop` impossible to
+/// implement as a command, because the one moment it is worth typing is the
+/// one moment the gateway would be deaf.
 ///
 /// So the turn is a future the loop selects on ([`Pump::run_turn`]) while it
 /// keeps polling: `poll` borrows the transport and the turn borrows the agent,
@@ -561,7 +555,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
     }
 
     // session_start hooks fire once for the whole gateway session. Guarded
-    // because a hook is somebody else's code: a panic while firing it used to
+    // because a hook is somebody else's code: a panic while firing it would
     // end the process before it had listened for a single message, with the
     // operator left to work out why `wizard --gateway` exits instantly.
     if let Err(message) = without_dying(fire_session_hooks(&mut agent, true)).await {
@@ -652,7 +646,7 @@ async fn serve(mut gateway: Box<dyn Gateway>, config: Config, project_root: &Pat
                 // Guarded for the same reason the turn is: a command runs
                 // arbitrary code (a `/reload` reconnecting MCP servers, a
                 // `/cost` doing arithmetic on a provider's numbers) and a panic
-                // in any of it used to take the whole gateway with it.
+                // in any of it must not take the whole gateway with it.
                 let reply = match without_dying(command::apply_command(&mut agent, &mut ctx, &line))
                     .await
                 {
@@ -743,9 +737,9 @@ where
 
 /// Raise a flag on Ctrl-C, once, for the whole process.
 ///
-/// A flag and not a future because the loop can no longer afford to build a
+/// A flag and not a future because the loop cannot afford to build a
 /// fresh `tokio::signal::ctrl_c()` per iteration: a signal that arrives while
-/// no future is registered for it is missed, and now that a turn runs *inside*
+/// no future is registered for it is missed, and because a turn runs *inside*
 /// the select the gap between two iterations is a whole turn's worth of message
 /// handling. Registering once, up front, in a task whose only job is this,
 /// means every select can simply watch a flag that stays raised, so Ctrl-C is
@@ -1746,7 +1740,7 @@ mod tests {
     /// register a blank description, `setMyCommands` refuses the whole batch
     /// over one bad entry, and the operator's symptom is that the chat's
     /// autocomplete is simply empty. Asserted over a registration rather than
-    /// over a hand-built row, because the point is that this list is no longer
+    /// over a hand-built row, because the point is that this list is not
     /// only `COMMANDS`.
     #[test]
     fn a_plugin_row_telegram_would_refuse_is_dropped_and_the_rest_survive() {
@@ -1784,10 +1778,9 @@ mod tests {
     ///
     /// Counting `chars()` is the same number only for the basic plane. Every
     /// emoji is two units, so a 4,000-character chunk carrying more than 96 of
-    /// them exceeded the 4,096-unit cap named in `MAX_MESSAGE_CHARS`'s own
-    /// comment; `sendMessage` rejected it and the send loop used to `break`, so
-    /// an ordinary emoji-heavy answer arrived truncated with nothing to say so.
-    /// The pre-existing test used `é`, one unit, and could not see it.
+    /// them exceeds the 4,096-unit cap named in `MAX_MESSAGE_CHARS`'s own
+    /// comment, and `sendMessage` rejects it. The test uses an emoji rather
+    /// than `é`, which is one unit.
     #[test]
     fn chunks_are_measured_the_way_telegram_measures_them() {
         let emoji = "🙂".repeat(4000);
@@ -1953,8 +1946,8 @@ mod tests {
         );
     }
 
-    /// Adversarial: the serve loop's own ordering, which nothing used to
-    /// cover. Every test above drives `authorize_inbound` directly, so the
+    /// Adversarial: the serve loop's own ordering. The other tests drive
+    /// `authorize_inbound` directly, so without this the
     /// call site could be deleted and the suite would stay green while a
     /// stranger's message drove a sovereign agent turn.
     #[tokio::test]
@@ -2015,10 +2008,10 @@ mod tests {
     }
 
     /// Every command the menu offers is one the router will actually recognise
-    /// as a command. The old router matched exactly `/plan` and `/omakase`, so
-    /// the other twenty-four advertised commands asked the *model* about their
-    /// own text, a menu entry that costs a sovereign turn and answers with a
-    /// guess.
+    /// as a command. The router matches exactly `/plan` and `/omakase` itself,
+    /// so any other advertised command must be recognised as a command or it
+    /// asks the *model* about its own text, a menu entry that costs a sovereign
+    /// turn and answers with a guess.
     #[test]
     fn every_advertised_command_is_routed_as_a_command() {
         for advertised in advertised_commands() {
@@ -2126,9 +2119,9 @@ mod tests {
     /// The feature: a `/stop` sent while the agent is working reaches the turn
     /// *during* it, and the chat is told.
     ///
-    /// This is what the old loop made impossible. It awaited the turn inline,
-    /// so nothing polled until the turn was over, a `/stop` could not even be
-    /// received, and by the time it was there was nothing left to stop.
+    /// A turn awaited inline would mean nothing polled until the turn was over,
+    /// a `/stop` could not even be received, and by the time it was there
+    /// would be nothing left to stop.
     #[tokio::test]
     async fn a_stop_during_a_turn_cancels_it_and_says_so() {
         let config = Config::default();
@@ -2284,9 +2277,8 @@ mod tests {
     }
 
     /// Ctrl-C still stops the *process*, and is observed during a turn rather
-    /// than after it, which is the thing the restructure could most easily
-    /// have broken, since the turn now runs inside the select that used to
-    /// race the signal alone.
+    /// than after it, the thing most easily broken by running the turn
+    /// inside the select that races the signal.
     #[tokio::test]
     async fn ctrl_c_during_a_turn_is_observed_without_waiting_for_the_turn() {
         let config = Config::default();
@@ -2680,8 +2672,8 @@ mod tests {
         assert!(status.contains("model: "), "{status}");
         assert!(status.contains("plan mode: off"), "{status}");
 
-        // `/plan` and `/omakase` are table rows now, not special cases in the
-        // serve loop, and they still confirm both directions in words.
+        // `/plan` and `/omakase` are table rows, not special cases in the
+        // serve loop, and they confirm both directions in words.
         let on = run_command(&mut agent, tmp.path(), "/plan").await;
         assert!(on.contains("plan mode on"), "{on}");
         assert!(agent.plan_mode(), "the toggle reached the agent");
@@ -2793,9 +2785,9 @@ mod tests {
 
     #[test]
     fn the_poll_backoff_honours_a_stated_retry_after_and_stays_inside_the_ladder() {
-        // The gateway used to sleep exactly `min(max, base * 2^n)` whole
-        // seconds and ignore the platform's own deadline, so several instances
-        // against one bot token woke together and re-stormed the endpoint.
+        // The backoff honours the platform's own deadline rather than sleeping
+        // exactly `min(max, base * 2^n)` whole seconds, or several instances
+        // against one bot token wake together and re-storm the endpoint.
         let config = crate::config::Config {
             retry_base_secs: 5,
             retry_max_secs: 300,
@@ -2838,7 +2830,7 @@ mod tests {
     }
 
     /// Adversarial: a stranger who finds the bot gets nothing. An empty
-    /// allow-list is the default and used to mean "allow everyone", which
+    /// allow-list is the default and must not mean "allow everyone", which
     /// handed any sender a sovereign agent turn with the unrestricted tool
     /// set (and `/plan` to switch the read-only phase off). Empty must refuse.
     #[test]

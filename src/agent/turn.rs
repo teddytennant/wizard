@@ -386,10 +386,10 @@ impl Policy {
             },
             // A standing mission outlives any one outage: the breaker's job
             // there is to space the retries out, not to end the run. So does
-            // a one-shot run started by a timer or a script, which used to
-            // lose hours of work to a seven-minute rate limit. An interactive
-            // turn does the opposite, somebody is waiting, and being told
-            // the provider is down beats a silent quarter-hour.
+            // a one-shot run started by a timer or a script, which would
+            // otherwise lose hours of work to a seven-minute rate limit. An
+            // interactive turn does the opposite, somebody is waiting, and
+            // being told the provider is down beats a silent quarter-hour.
             wait_out_outage: agent.config.continuous || agent.unattended,
             // A turn is the last thing that will catch a cutoff: nothing above
             // it is positioned to try again, and in sovereign mode the failure
@@ -468,13 +468,12 @@ impl Policy {
             max_context_tokens,
             prune_after_tokens,
             auto_compact: true,
-            // On, now that a sub-run has its own task and subagent registries.
-            // Draining used to be declined because those registries were the
-            // parent's, and a drain here would steal notifications the parent
-            // still has to inject. They are not shared anymore (see `run_loop`),
-            // so the child is the only one who should hear about its own shell
-            // tasks. The run sink drops the surface event; the note lands in
-            // the child's history, not the parent's transcript.
+            // A sub-run has its own task and subagent registries (see
+            // `run_loop`), not the parent's, so a drain here cannot steal
+            // notifications the parent still has to inject. The child is the
+            // only one who should hear about its own shell tasks. The run sink
+            // drops the surface event; the note lands in the child's history,
+            // not the parent's transcript.
             background_drain: true,
             // Declined: `.wizard/loop-control` is the operator's handle on the
             // session's sovereign run. A `skip` written for the parent would be
@@ -515,9 +514,9 @@ pub(super) const RETRY_ATTEMPTS: u32 = 6;
 /// client carries a five-minute `read_timeout` (see
 /// [`client_read_timeout_for`](crate::llm)), and deliberately does not for
 /// local ones, because a large model prefilling a full context on CPU can
-/// legitimately produce nothing for a long time and killing *that* would be a
-/// regression traded for a fix. So this is not a second copy of the socket
-/// timeout: it is the only one a BYOM run has, sitting one layer up where
+/// legitimately produce nothing for a long time and killing *that* would be
+/// wrong. So this is not a second copy of the socket timeout: it is the only
+/// one a BYOM run has, sitting one layer up where
 /// every provider passes through the same code, including the ones that build
 /// their own HTTP client.
 ///
@@ -972,7 +971,7 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         if images.is_empty() && completion_is_empty(&content, &tool_calls) {
             // A sub-run that ends on nothing is reported to its parent as
             // having no final text. A turn has nobody above it to say so, and
-            // "Completed" here was a headless run exiting 0 on no answer.
+            // "Completed" here would make a headless run exit 0 on no answer.
             if matches!(sink, Sink::Turn(_)) {
                 anyhow::bail!(
                     "the model returned an empty response {} times in a row",
@@ -1110,12 +1109,12 @@ pub(super) async fn run(host: &mut impl Host, policy: &Policy, sink: &Sink) -> R
         // batch produced goes *after* it.
         //
         // Anthropic requires every result for an assistant turn to arrive in
-        // the single message that follows it, so answering call by call was an
+        // the single message that follows it, so answering call by call is an
         // HTTP 400 for any reply with two calls in it, which both Claude and
         // GPT emit by default. OpenAI takes one `tool` message per result, but
-        // only if nothing else comes between them, and the images payload and
-        // the failure nudge used to be pushed mid-batch. Accumulating here
-        // fixes both with one rule.
+        // only if nothing else comes between them, so the images payload and
+        // the failure nudge must not be pushed mid-batch. Accumulating here
+        // satisfies both with one rule.
         let mut results: Vec<ToolResultBlock> = Vec::with_capacity(tool_calls.len());
         // Images tools returned, paired with the tool that produced them, in
         // call order.
@@ -1487,11 +1486,11 @@ async fn nudge_once(
 ///
 /// [`retry::Ladder`] is right not to retry this on its own: the provider
 /// answered, the answer was just unusable, and re-sending the identical request
-/// re-bills the whole prompt to be cut off at the identical byte. What it got
-/// wrong was the conclusion. A truncation used to be a hard `Err` out of the
-/// loop, which [`crate::headless`] turns into a dead run, so a model that
-/// wrote one over-long `write_file` call ended a standing mission that had been
-/// going for hours, over a request it could have restated in two calls.
+/// re-bills the whole prompt to be cut off at the identical byte. But the
+/// turn must not end on it: a hard `Err` out of the loop becomes a dead run
+/// in [`crate::headless`], so a model that wrote one over-long `write_file`
+/// call would end a standing mission that had been going for hours, over a
+/// request it could restate in two calls.
 ///
 /// The re-ask is not the same request, and *how* it differs depends on which
 /// ceiling was hit, the two have opposite remedies, which is the whole reason
@@ -1560,9 +1559,10 @@ const OVERFLOW_RETRIES: u32 = 3;
 /// ([`ProviderError::is_context_overflow`](crate::llm::ProviderError::is_context_overflow)):
 /// compact, and send the step again.
 ///
-/// This used to end the run, and `--resume` then sent the same history into
-/// the same refusal. It is reached when the reading that triggers compaction
-/// ahead of a request was wrong: the window is a guess from the model's name,
+/// Ending the run here would be wrong, because `--resume` would send the same
+/// history into the same refusal. It is reached when the reading that
+/// triggers compaction ahead of a request was wrong: the window is a guess
+/// from the model's name,
 /// the session was resumed or forked with no reported size yet, or one step
 /// added more than the headroom.
 ///
@@ -1723,7 +1723,7 @@ async fn stream(
     }
     // Raced from the first byte of the request, not the first byte of the
     // reply: a provider that accepts the connection and then says nothing
-    // used to hold the run here, out of reach of Ctrl-C and SIGTERM alike.
+    // would otherwise hold the run here, out of reach of Ctrl-C and SIGTERM.
     // Three phases of one request, timed apart: until the provider answers,
     // until the first text or call reaches this loop, and the rest.
     let mut phase = timing::span(Kind::FirstByte, "");
@@ -2936,8 +2936,8 @@ mod tests {
 
     /// A wedged run and a stopped run look identical from a terminal, and this
     /// is the shape that produces the first one: a response body that never
-    /// ends. The turn used to park inside `stream.next()` for as long as the
-    /// process lived.
+    /// ends. The turn must not park inside `stream.next()` for as long as the
+    /// process lives.
     ///
     /// Time is paused, so the ten-minute idle ceiling costs the test nothing.
     #[tokio::test(start_paused = true)]
@@ -2996,14 +2996,13 @@ mod tests {
         );
     }
 
-    /// A reply cut off mid tool call used to be a hard error out of the loop,
-    /// and [`crate::headless`] turns a hard error into a dead run, so a model
-    /// that wrote one over-long `write_file` call ended a mission that had been
-    /// running for hours.
+    /// A reply cut off mid tool call is not a hard error out of the loop:
+    /// [`crate::headless`] turns a hard error into a dead run, so one over-long
+    /// `write_file` call would end a mission that had been running for hours.
     ///
-    /// Refusing to *dispatch* it was always right; refusing to *ask again* was
-    /// not. The turn now re-asks once with a nudge to send something smaller,
-    /// and carries on with whatever comes back.
+    /// The truncated call is never dispatched, but the turn re-asks once with
+    /// a nudge to send something smaller, and carries on with whatever comes
+    /// back.
     #[tokio::test]
     async fn a_truncated_tool_call_is_re_asked_smaller_rather_than_ending_the_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3101,12 +3100,12 @@ mod tests {
 
     /// The other cutoff, which has the opposite remedy.
     ///
-    /// `is_context_overflow` has always existed and has always said it was
-    /// "exposed so a caller that can drive compaction, rather than only report,
-    /// can tell them apart", and there was no such caller: both cutoffs ended
-    /// the run identically. A history that no longer fits gets smaller by being
-    /// compacted, not by the model writing a shorter tool call, and telling it
-    /// to write a shorter one is advice that cannot work.
+    /// `is_context_overflow` is "exposed so a caller that can drive
+    /// compaction, rather than only report, can tell them apart", and this
+    /// turn is that caller: the two cutoffs must not be handled identically. A
+    /// history that no longer fits gets smaller by being compacted, not by the
+    /// model writing a shorter tool call, and telling it to write a shorter one
+    /// is advice that cannot work.
     #[tokio::test]
     async fn a_context_overflow_compacts_before_asking_again() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3295,11 +3294,11 @@ mod tests {
     /// The cached-prefix invariant, stated against two real requests.
     ///
     /// The live pressure note carries a token count that moves every step. It
-    /// used to ride a `Role::System` message, and Anthropic's adapter hoists
+    /// must not ride a `Role::System` message: Anthropic's adapter hoists
     /// every one of those into the request's top-level `system` field, so the
-    /// cached prefix was rewritten on every single request. That does not
+    /// cached prefix would be rewritten on every single request. That does not
     /// merely fail to hit: each miss is also a cache *write*, billed at 1.25x,
-    /// so the whole feature cost more than never caching at all. As a trailing
+    /// so caching would cost more than not caching at all. As a trailing
     /// user block the note sits after everything cacheable and the prefix does
     /// not move.
     #[tokio::test]
@@ -3600,9 +3599,9 @@ mod tests {
         );
     }
 
-    /// The deadline ends a call that is still in flight. Before this, it was
-    /// only checked between steps, so a reply that was still streaming when
-    /// the clock ran out finished, dispatched its tool calls, and wrote to the
+    /// The deadline ends a call that is still in flight. A deadline checked
+    /// only between steps would let a reply that was still streaming when the
+    /// clock ran out finish, dispatch its tool calls, and write to the
     /// workspace after the run was supposed to be over.
     #[tokio::test]
     async fn the_deadline_ends_a_model_call_that_is_still_streaming() {
@@ -3653,10 +3652,10 @@ mod tests {
         }
     }
 
-    /// The everyday cost this fixes: a working session's old tool output was
-    /// re-sent whole on every step until a compaction that, on a 500k window,
-    /// never came. Now it stops being sent long before that, and the pass is
-    /// free: no summarization call, no compaction note.
+    /// The everyday cost this avoids: a working session's old tool output
+    /// would be re-sent whole on every step until a compaction that, on a 500k
+    /// window, never comes. Instead it stops being sent long before that, and
+    /// the pass is free: no summarization call, no compaction note.
     #[tokio::test]
     async fn old_tool_results_shrink_between_steps_without_a_compaction() {
         const STEPS: usize = 20;
@@ -3702,7 +3701,7 @@ mod tests {
         assert!(elided >= 10, "old results were cut down: {elided}");
 
         // The newest results are still there whole, and the prompt is a
-        // fraction of the one the same session used to send.
+        // fraction of the one the same session sends without pruning.
         let whole = last
             .messages
             .iter()
@@ -3925,13 +3924,11 @@ mod tests {
 
     /// **The anti-fork test.** There is one step loop in this program.
     ///
-    /// It had two. The second was `subagent::spawn`'s, and it was the first one
-    /// as it had stood some months earlier: no compaction, no circuit breaker,
-    /// no deadline, nothing that could interrupt it. Each of those was found
-    /// and fixed in the parent and then found again in the copy, and a council
-    /// fans N sub-runs out per turn, so every one of them was worth N. The
-    /// fixes eventually landed in both, and the *body* stayed forked, which is
-    /// how the next one would have gone the same way.
+    /// A second copy of the loop (in `subagent::spawn`, say) drifts from the
+    /// first: no compaction, no circuit breaker, no deadline, nothing that
+    /// could interrupt it. Each of those would be fixed in the parent and then
+    /// found again in the copy, and a council fans N sub-runs out per turn, so
+    /// every one of them is worth N.
     ///
     /// Grepping is the honest instrument here, for the same reason it is in
     /// `commands::surface`: a runtime assertion cannot observe a loop that a
@@ -3998,8 +3995,8 @@ mod tests {
     }
 
     /// A second loop that talks to a model has to climb the retry ladder, or
-    /// it is a loop with no circuit breaker, which is the worse bug and the one
-    /// that made `/ultra` spend N × 7 requests proving one outage. Pinning the
+    /// it is a loop with no circuit breaker, which is the worse bug: `/ultra`
+    /// would spend N × 7 requests proving one outage. Pinning the
     /// call site is what makes "one loop" mean "one place that dials", the way
     /// `trust` pins which files may prompt on a terminal.
     #[test]
@@ -4360,8 +4357,8 @@ mod tests {
         }
     }
 
-    /// On the JSON tool protocol a call is text the model wrote. It used to be
-    /// streamed to the surface like any other text, file body and all.
+    /// On the JSON tool protocol a call is text the model wrote. It must not be
+    /// streamed to the surface like other text, file body and all.
     #[tokio::test]
     async fn a_protocol_call_is_never_streamed_as_text() {
         let dir = tempfile::tempdir().expect("tempdir");

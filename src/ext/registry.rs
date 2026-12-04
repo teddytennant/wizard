@@ -163,7 +163,7 @@ pub enum SkillsCmd {
 ///
 /// The default is the in-tree `registry/` directory of this repo, served as
 /// raw.githubusercontent.com. Stock `wizard skills search` fetches
-/// `{DEFAULT_BASE_URL}/registry.json`. A 404 there is no longer the expected
+/// `{DEFAULT_BASE_URL}/registry.json`. A 404 there is not the expected
 /// "not published yet" answer; it means that file is missing on the ref, the
 /// path moved, or GitHub is not serving it. [`RegistryClient::explain_index_failure`]
 /// says so. `docs/market.md` describes the same tree.
@@ -1041,7 +1041,7 @@ impl RegistryClient {
     /// [`DEFAULT_BASE_URL`] is supposed to serve `registry/` from this repo.
     /// Reporting that as `fetching <url> returned HTTP 404` sends people to
     /// check a URL they did not choose; reporting it as "unreachable, connect
-    /// once" (which is what [`Self::index`] used to append) sends them to debug
+    /// once" sends them to debug
     /// a network that is working perfectly.
     ///
     /// Every other failure, DNS, TLS, a timeout, a 500, a proxy, is left
@@ -2870,7 +2870,7 @@ type = "string"
             "a default 404 has to name where the index lives: {explained}"
         );
         // The status is still in the chain, because "which URL, and what did it
-        // say" is what a bug report needs. It is just no longer the whole
+        // say" is what a bug report needs. It is just not the whole
         // answer.
         assert!(explained.contains("HTTP 404"), "{explained}");
     }

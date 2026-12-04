@@ -6,15 +6,13 @@
 //!
 //! "Tight permissions" is the platform's business, not this module's: the
 //! write goes through [`crate::platform::secrets`], which owns the 0600/0700
-//! mode bits today and the Windows ACL later. This file used to carry its own
-//! copy of that sequence, one of three in the tree.
+//! mode bits today and the Windows ACL later.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-
 
 use crate::platform::secrets;
 

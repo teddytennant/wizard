@@ -275,9 +275,9 @@ pub(crate) fn stream_ended_early(what: &str) -> anyhow::Error {
 pub const MALFORMED_STREAM_TRIES: u32 = 3;
 
 /// The `data:` payloads of one response stream that did not parse. A decoder
-/// keeps one, calls [`Unreadable::note`] where it used to skip such a line
-/// silently, and asks it for the error when the stream ends with no finish
-/// marker.
+/// keeps one, calls [`Unreadable::note`] where it would otherwise skip such a
+/// line silently, and asks it for the error when the stream ends with no
+/// finish marker.
 #[derive(Debug, Default)]
 pub(crate) struct Unreadable {
     count: usize,
@@ -314,12 +314,11 @@ pub fn error_is_transient(err: &anyhow::Error) -> bool {
     // One downcast, not one per backend. Every provider puts a
     // `ProviderError` at the head of its `anyhow` chain — Ollama's `typed()`
     // wraps its own error type under one deliberately, and the two
-    // classifications are the same predicate over the same statuses, so the
-    // second arm this used to carry could never be reached, and adding one per
-    // plugin is exactly the thing a plugin boundary exists to stop.
+    // classifications are the same predicate over the same statuses, so a
+    // second arm could never be reached, and adding one per plugin is exactly
+    // the thing a plugin boundary exists to stop.
     if let Some(provider) = err.downcast_ref::<ProviderError>() {
         return provider.is_transient();
     }
     true
 }
-

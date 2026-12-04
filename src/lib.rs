@@ -71,7 +71,7 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     // surfaces nobody watches.
     //
     // `--cwd` is passed rather than applied: each arm does its own chdir
-    // further down, and the kernel needs the project root now, to confine a
+    // further down, and the kernel needs the project root up front, to confine a
     // sandboxed plugin's file helpers to the directory the user actually
     // meant. Nothing here can fail, a plugin that will not load is a warning
     // in the log; see `ext::plugins::boot`.
@@ -233,11 +233,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     }
 
     if cli.publish {
-        // `--publish` prints what the tool says, because the tool is where the
-        // wording lives now: the plugin composes one summary and the TUI, the
-        // window, the gateway and this arm all print it. The CLI used to lay
-        // the same four facts out as its own labelled block, which was a fifth
-        // spelling of one answer.
+        // `--publish` prints what the tool says: the plugin composes one
+        // summary and the TUI, the window, the gateway and this arm all print
+        // it, so the wording lives in one place.
         let branch = cli
             .prompt
             .as_deref()
@@ -957,8 +955,7 @@ mod tests {
     #[test]
     fn doctor_subcommand_routes_bundle_to_the_bundle_run() {
         // `wizard doctor` prints the report; `wizard doctor --bundle` must
-        // reach commands::doctor::run_bundle. The flag used to be invisible to clap, so
-        // the bundle was only reachable through an undocumented env var.
+        // reach commands::doctor::run_bundle.
         assert!(matches!(
             parse(&["wizard", "doctor"]).command,
             Some(cli::Command::Doctor { bundle: false, .. })

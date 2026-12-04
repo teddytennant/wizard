@@ -229,11 +229,11 @@ async fn diff_distinguishes_unstaged_staged_and_paths() {
     assert_eq!(other.content, "No changes.");
 }
 
-/// A diff of a generated file used to be able to spend 30 KB of the window and
+/// A diff of a generated file must not spend 30 KB of the window and
 /// then be re-sent on every following step. It gets a diff's budget, not the
-/// one an arbitrary command's stdout gets, which is the assertion that needed
-/// `wizard.limits` and `wizard.truncate`, since the only cap a Lua tool had
-/// was the blanket 30 KB the host applies on the way out.
+/// one an arbitrary command's stdout gets, which is the assertion that needs
+/// `wizard.limits` and `wizard.truncate`, since the only cap a Lua tool has
+/// is the blanket 30 KB the host applies on the way out.
 #[tokio::test]
 async fn a_huge_diff_is_cut_to_the_diff_budget() {
     let dir = TempDir::new("bundled-git-huge");
@@ -436,8 +436,8 @@ async fn a_silent_timeout_says_there_was_no_output() {
     );
 }
 
-/// The argv the tool builds, which the native tool built with `Command::args`
-/// and which `parse_args` used to defend.
+/// The argv the tool builds, as `Command::args` would build it, and
+/// which `parse_args` defends.
 ///
 /// Asserted rather than inferred from the output because it is the one thing a
 /// shell-line host call would have got wrong: a path is passed as its own

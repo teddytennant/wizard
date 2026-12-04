@@ -54,10 +54,10 @@ const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
 
 /// The palettes compiled into the binary: one per UI skin, and nothing else.
 ///
-/// There is no longer a theme *catalog* to pick from, because there is no
-/// longer anything that picks. A skin owns its colors the same way it owns its
-/// frame ([`crate::tui::skin::Skin::companion_theme`]), so these are reachable by
-/// name only so that a skin can name the one it came with.
+/// There is no theme *catalog* to pick from. A skin owns its colors the same
+/// way it owns its frame ([`crate::tui::skin::Skin::companion_theme`]), so
+/// these are reachable by name only so that a skin can name the one it came
+/// with.
 const BUILTINS: [(&str, &str); 2] = [("minimal", MINIMAL_TOML), ("codex", CODEX_TOML)];
 
 // ---------------------------------------------------------------------------
@@ -118,9 +118,8 @@ pub enum Token {
     /// A background, which is the one thing the rest of the palette never is,
     /// and the reason it is a token rather than a computed blend: a blend
     /// needs to know the terminal's own background, and asking the terminal
-    /// means writing an escape query and blocking on the reply, which this
-    /// codebase has already removed once for hanging the TUI at startup (see
-    /// `app::term::setup_terminal`). Declaring it here means the slab renders
+    /// means writing an escape query and blocking on the reply, which can hang
+    /// the TUI at startup (see `app::term::setup_terminal`). Declaring it here means the slab renders
     /// on every terminal, and [`crate::tui::skin::blend`] still adapts it when the
     /// background happens to be knowable from the environment.
     ///
@@ -503,11 +502,11 @@ impl Theme {
     /// so a user theme can be three lines; unknown keys are an error, because
     /// a silently ignored typo is a theme that looks broken for no reason.
     ///
-    /// "Unknown keys" means both levels. Only misspellings inside `[tokens]`
-    /// used to be caught, so `Border = "double"` (capitalized), `boarder`, or
-    /// `discription` parsed cleanly, loaded without a warning and did nothing
-    /// at all, which is the exact failure the token-key check exists to
-    /// prevent, one level up.
+    /// "Unknown keys" means both levels, not just misspellings inside
+    /// `[tokens]`: `Border = "double"` (capitalized), `boarder`, or
+    /// `discription` would otherwise parse cleanly, load without a warning and
+    /// do nothing at all, which is the exact failure the token-key check
+    /// exists to prevent, one level up.
     pub fn parse(name: &str, source: &str, defaults: &Theme) -> Result<Theme> {
         /// Every key a theme file may carry at the top level.
         const TOP_LEVEL_KEYS: [&str; 4] = ["name", "description", "border", "tokens"];
@@ -640,11 +639,10 @@ fn flatten(prefix: String, table: &toml::value::Table, out: &mut Vec<(String, to
 
 /// Load a skin's companion palette by name.
 ///
-/// This used to consult `~/.wizard/themes/<name>.toml` before the embedded
-/// copies, so a user could ship their own palette or shadow a built-in. That
-/// went with the rest of the selection layer: a file that can only be reached
-/// by a setting nothing reads any more is not an extension point, it is a
-/// directory that silently stops working.
+/// Only the embedded palettes are consulted, not
+/// `~/.wizard/themes/<name>.toml`: a file that can only be reached by a
+/// setting nothing reads is not an extension point, it is a directory that
+/// silently does nothing.
 pub fn load(name: &str) -> Result<Theme> {
     let defaults = minimal();
     match BUILTINS.iter().find(|(builtin, _)| *builtin == name) {
@@ -664,14 +662,10 @@ pub fn load(name: &str) -> Result<Theme> {
 /// came with and degrade it to whatever the terminal can render.
 ///
 /// `name` is the active skin's companion palette
-/// ([`crate::tui::skin::Skin::companion_theme`]). It used to be the bottom of a
-/// three-level resolution order, `[ui] theme`, then `WIZARD_THEME`, then
-/// this, which existed so a palette could be chosen independently of the
-/// chrome around it. Skins made that redundant: a skin that draws Codex's
-/// frame in someone else's colors is not the thing anyone asked for, and the
-/// order's real effect was that picking a skin quietly did nothing to the
-/// colors for any user who had ever set a theme. Call this *after*
-/// [`crate::tui::skin::init`] so it is the skin the user actually has.
+/// ([`crate::tui::skin::Skin::companion_theme`]). The palette follows the
+/// skin rather than a separate setting, because a skin that draws Codex's
+/// frame in someone else's colors is not the thing anyone asked for. Call this
+/// *after* [`crate::tui::skin::init`] so it is the skin the user actually has.
 ///
 /// Returns a warning to show the user when the named theme could not be
 /// loaded; the default is installed in that case, because a typo in a config
@@ -693,12 +687,12 @@ pub fn init(name: &str) -> Option<String> {
 /// `depth`. Returns the theme to install and the warning to show, and installs
 /// nothing itself.
 ///
-/// Installing is what made this untestable. The whole suite writes the
+/// Installing is what makes `init` untestable. The whole suite writes the
 /// process-wide theme (every `App::new` does), so a test that called `init`
-/// and then read [`active`] was asserting against a slot other threads were
-/// writing between the two lines, and failed on timing rather than on
-/// behaviour. With the decision separated from the installation, the
-/// resolution chain is asserted on a value.
+/// and then read [`active`] would assert against a slot other threads write
+/// between the two lines, and fail on timing rather than on behaviour. With
+/// the decision separated from the installation, the resolution chain is
+/// asserted on a value.
 fn init_theme(name: &str, depth: ColorDepth) -> (Arc<Theme>, Option<String>) {
     let name = if name.trim().is_empty() {
         DEFAULT_THEME
@@ -979,7 +973,7 @@ mod tests {
 
     #[test]
     fn a_skin_gets_the_palette_it_came_with() {
-        // The whole of the selection order now: whatever the skin names.
+        // The whole of the selection order: whatever the skin names.
         let (theme, warning) = init_theme(
             crate::tui::skin::Skin::Codex.companion_theme(),
             ColorDepth::TrueColor,
@@ -1042,8 +1036,8 @@ mod tests {
             Ansi256
         );
         // The numeric spellings follow CLICOLOR/FORCE_COLOR: 0 is off, 1 is
-        // on. `WIZARD_COLOR=1` used to mean Mono, so a user forcing color on
-        // got a UI with no color at all.
+        // on. `WIZARD_COLOR=1` must not mean Mono, or a user forcing color on
+        // gets a UI with no color at all.
         assert_eq!(ColorDepth::from_env(Some("0"), None, None, None), Mono);
         assert_eq!(
             ColorDepth::from_env(Some("1"), None, Some("truecolor"), None),
@@ -1054,9 +1048,9 @@ mod tests {
     }
 
     /// Adversarial: `NO_COLOR` is a contract with every program on the
-    /// machine, not a hint Wizard's own variable may overrule. `WIZARD_COLOR`
-    /// used to be read first, so a user with `NO_COLOR` in their profile and
-    /// `WIZARD_COLOR=1` anywhere in their environment got a colored TUI.
+    /// machine, not a hint Wizard's own variable may overrule. Reading
+    /// `WIZARD_COLOR` first would give a user with `NO_COLOR` in their profile
+    /// and `WIZARD_COLOR=1` anywhere in their environment a colored TUI.
     #[test]
     fn no_color_outranks_the_wizard_color_override() {
         use ColorDepth::*;
@@ -1230,7 +1224,7 @@ mod tests {
 
     #[test]
     fn an_unknown_top_level_key_is_an_error_not_a_shrug() {
-        // A capitalized or misspelled top-level key used to parse cleanly and
+        // A capitalized or misspelled top-level key must not parse cleanly and
         // do nothing: the user sees rounded borders, concludes the theme
         // system is broken, and has nothing to debug with.
         for (source, typo) in [
@@ -1260,7 +1254,7 @@ mod tests {
 
     #[test]
     fn every_shipped_palette_belongs_to_a_skin() {
-        // The catalog is not a menu any more: each entry exists because some
+        // The catalog is not a menu: each entry exists because some
         // skin names it, or it is the fallback, so an orphan is dead weight
         // nothing can reach.
         for (name, _) in BUILTINS {

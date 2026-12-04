@@ -1,39 +1,32 @@
 //! The provider registry: what `kind = "..."` in `config.toml` actually means.
 //!
-//! `ProviderKind` used to be a nine-variant enum, matched exhaustively in
-//! twenty-three files, with one `match` in `config.rs` that imported all nine
-//! concrete provider types and constructed them. That shape has a hard
-//! consequence: a provider can only exist if core names it, so no provider can
-//! ever be a plugin. `docs/plugins.md` requires the opposite, "no core module
-//! names a plugin", and a closed enum is the single largest thing standing in
-//! the way.
-//!
-//! So the enum became a string id plus a lookup. A kind is now
-//! [`ProviderKind`], a newtype over the exact string that was already on disk,
-//! and everything the old `match` arms answered, the display name, the
-//! default key env var, whether a key is needed at all, how to build the
-//! client, how to get the backend ready, is a field on a
-//! [`ProviderDescriptor`] that the provider registers for itself.
+//! A closed enum of providers would force core to name every provider, so no
+//! provider could be a plugin. `docs/plugins.md` requires the opposite, "no
+//! core module names a plugin". So a kind is a string id plus a lookup:
+//! [`ProviderKind`] is a newtype over the exact string on disk, and everything
+//! a per-provider `match` would answer, the display name, the default key env
+//! var, whether a key is needed at all, how to build the client, how to get
+//! the backend ready, is a field on a [`ProviderDescriptor`] that the provider
+//! registers for itself.
 //!
 //! # Why the id is the on-disk string and nothing else
 //!
-//! `kind = "xaioauth"` is in every `config.toml` in the wild. The registry key
-//! is that string, byte for byte, so the serialized form is unchanged and a
-//! config written by an older build loads into a newer one and back out
-//! identically. There is no id-to-string table anywhere, because a table is a
-//! place the two can drift.
+//! `kind = "xaioauth"` is in every `config.toml`. The registry key is that
+//! string, byte for byte, so a config written by one build loads into another
+//! and back out identically. There is no id-to-string table anywhere, because
+//! a table is a place the two can drift.
 //!
-//! # Why an unknown kind no longer fails to parse
+//! # Why an unknown kind still parses
 //!
-//! The old enum rejected `kind = "banana"` at deserialization. A registry
-//! cannot, and should not: a provider that lives in a plugin is absent from a
+//! A registry cannot reject `kind = "banana"` at deserialization, and should
+//! not: a provider that lives in a plugin is absent from a
 //! profile that leaves the plugin out, and the config naming it must still
 //! load so the user can `/provider use` something else. That is the same
 //! degrade-when-missing rule `Ctx::inject` follows. Parsing therefore accepts
 //! any non-empty id and the error moves to the point of use, [`unknown`],
 //! raised by `ProviderConfig::build` and by the two places that validate a
-//! kind typed by a human. The message got better in the move: it lists the
-//! kinds actually installed rather than a hand-maintained literal.
+//! kind typed by a human. The message lists the kinds actually installed
+//! rather than a hand-maintained literal.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -54,9 +47,8 @@ use crate::config::ProviderConfig;
 ///
 /// `Cow` rather than `String` so the shipped kinds are compile-time constants
 /// with no allocation, and rather than `&'static str` so a plugin can register
-/// an id it computed. It is deliberately *not* `Copy`, which the old enum was:
-/// nothing here can be, and the compiler pointing at every site that assumed
-/// otherwise is how the migration was made total.
+/// an id it computed. It is deliberately *not* `Copy`: a string-backed id
+/// cannot be.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProviderKind(Cow<'static, str>);
 
@@ -81,30 +73,27 @@ impl ProviderKind {
 /* The ids the shipped providers register under                           */
 /* ---------------------------------------------------------------------- */
 
-// Every constant below is a place core still knows the name of one specific
-// backend, and therefore a place this migration is not finished. They are
-// gathered here rather than left as literals at each site so that
-// `grep -r 'ProviderKind::'` is an exact to-do list rather than a search
-// through 198k lines. What remains, after the descriptor absorbed the display
-// names, the key policy and the readiness hooks:
+// Every constant below is a place core knows the name of one specific
+// backend. They are gathered here rather than left as literals at each site so
+// that `grep -r 'ProviderKind::'` lists every such place exactly. The sites
+// are:
 //
 //   - `Config::active` synthesizes a llama.cpp provider when nothing is
 //     configured, so core has to know a local default exists.
 //   - `WIZARD_GGUF_PATH` writes through to the active provider only when that
 //     provider is llama.cpp.
 //   - Onboarding's menu, the TUI's add-provider picker and the settings
-//     sheet's presets each name backends in their rows. They are no longer
-//     hand-written *lists*: every one of them is filtered by `kinds()`, so a
-//     row is offered only where a plugin registered the kind behind it. What
-//     is left is the label and the sentence beside it, which answer "which of
-//     these should you pick" rather than "what is this backend called", a
-//     question no descriptor is asked.
+//     sheet's presets each name backends in their rows. Each is filtered by
+//     `kinds()`, so a row is offered only where a plugin registered the kind
+//     behind it. The label and the sentence beside it answer "which of these
+//     should you pick" rather than "what is this backend called", a question
+//     no descriptor is asked.
 //   - `tools/image.rs` picks an image endpoint per backend. That belongs on a
-//     capability the descriptor does not have yet; see the module docs there.
+//     capability the descriptor does not have; see the module docs there.
 //   - `plugins/web.rs` and `tools/image.rs` reach xAI's search and image APIs,
 //     which are not chat and so are not behind a `kind` at all.
 //
-// Every provider is now a plugin, so each of these constants names a kind that
+// Every provider is a plugin, so each of these constants names a kind that
 // a build may not answer to. That is a supported state and not a bug: every
 // use is already guarded by a registry lookup that returns `None` when the
 // plugin is absent, and `ProviderKind::ANTHROPIC`'s doc below has the full
@@ -123,7 +112,7 @@ impl ProviderKind {
     pub const OPENAI: Self = Self::known("openai");
     /// Anthropic Messages API. Registered by [`crate::llm::providers::anthropic`],
     /// so on a build without `provider-anthropic` this constant names a kind
-    /// nothing answers to, which is a supported state, not a bug, and is now
+    /// nothing answers to, which is a supported state, not a bug, and is
     /// true of every constant in this block. A `kind` is a string a user
     /// writes in a file; core may hold the string (to offer it in a menu, to
     /// compare against one that was typed) as long as it never names the type
@@ -156,13 +145,12 @@ impl ProviderKind {
 /// is naming the *type* behind a kind, or constructing one, that core may not
 /// do, and nothing here does either.
 ///
-/// This module exists because the alternative was `#[cfg(feature = "...")]`
-/// inside onboarding's numbered menu, the TUI provider picker and the settings
-/// sheet's preset table, the hand-written-menu problem this file flagged from
-/// the registry landing until those three menus were filtered by [`kinds`].
-/// They are now, so a stripped build no longer offers a backend it does not
-/// have; the strings here are what a row that *is* offered prefills its form
-/// with, and they are still text rather than types.
+/// The alternative would be `#[cfg(feature = "...")]` inside onboarding's
+/// numbered menu, the TUI provider picker and the settings sheet's preset
+/// table. Those menus are filtered by [`kinds`] instead, so a stripped build
+/// does not offer a backend it does not have; the strings here are what a row
+/// that *is* offered prefills its form with, and they are text rather than
+/// types.
 ///
 /// Only backends core actually spells out are here. A provider plugin whose
 /// defaults nothing outside it reads keeps them to itself; llama.cpp, Ollama
@@ -205,16 +193,14 @@ impl fmt::Display for ProviderKind {
 impl fmt::Debug for ProviderKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Quoted, so a kind nested in a `{:?}` of `ProviderConfig` still reads
-        // as the string it is on disk rather than as a bare word that looks
-        // like the old variant name.
+        // as the string it is on disk rather than as a bare word.
         f.debug_tuple("ProviderKind").field(&self.0).finish()
     }
 }
 
 impl Serialize for ProviderKind {
-    /// A bare string, which is exactly what `#[serde(rename_all =
-    /// "lowercase")]` on the old enum produced. Changing this changes every
-    /// `config.toml` on disk.
+    /// A bare string, exactly as written in `config.toml`. Changing this
+    /// changes every `config.toml` on disk.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)
     }
@@ -232,10 +218,9 @@ impl<'de> Deserialize<'de> for ProviderKind {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                // An empty id is the one string that can never name anything,
-                // and the only case the old enum rejected that is still worth
-                // rejecting here: `kind = ""` is a broken file, not an absent
-                // plugin, so it keeps failing where it always failed.
+                // An empty id is the one string that can never name anything:
+                // `kind = ""` is a broken file, not an absent plugin, so it
+                // fails here.
                 if value.is_empty() {
                     return Err(E::custom("provider kind is empty"));
                 }
@@ -316,10 +301,9 @@ pub type PrepareFn = Arc<
 /// Everything core needs to know about one backend without naming its type.
 ///
 /// A provider registers one of these through `Ctx::provider`, and every site
-/// that used to match on a `ProviderKind` variant reads a field off it
-/// instead. There is no other way in: the table of concrete provider types
-/// that used to seed this registry (`llm::builtin`) is gone, and what a build
-/// answers to is exactly the set of plugins it was compiled with.
+/// that needs per-provider behaviour reads a field off it. There is no other
+/// way in: what a build answers to is exactly the set of plugins it was
+/// compiled with.
 #[derive(Clone)]
 pub struct ProviderDescriptor {
     kind: ProviderKind,
@@ -503,11 +487,9 @@ impl ProviderRegistry {
 /// set of kinds a config file can name is a property of the process.
 /// `Ctx::provider` writes here and into the kernel's own slot in one step, so
 /// an unload withdraws the kind from both.
-/// Starts **empty**, which is the whole of the migration in one line. It used
-/// to be seeded from `llm::builtin::registry()`, a table naming eight concrete
-/// provider types and constructing a descriptor from each; every one of them
-/// is now a plugin that calls [`install`] for itself at kernel boot. A build
-/// with no provider features linked therefore has no kinds, and says so.
+/// Starts **empty**: every provider is a plugin that calls [`install`] for
+/// itself at kernel boot. A build with no provider features linked therefore
+/// has no kinds, and says so.
 static INSTALLED: LazyLock<RwLock<ProviderRegistry>> =
     LazyLock::new(|| RwLock::new(ProviderRegistry::new()));
 
@@ -624,9 +606,8 @@ mod tests {
         }
     }
 
-    /// The deliberate departure from the old enum, pinned so it is a decision
-    /// rather than an accident: a kind nothing has registered parses, and the
-    /// complaint arrives at the point of use.
+    /// A kind nothing has registered parses, and the complaint arrives at the
+    /// point of use.
     #[test]
     fn an_unregistered_kind_parses_and_fails_later() {
         #[derive(Deserialize)]

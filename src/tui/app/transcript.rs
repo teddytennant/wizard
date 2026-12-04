@@ -4,12 +4,11 @@
 //!
 //! # Why there is no second transcript here
 //!
-//! There used to be. The TUI carried its own `Vec<TranscriptEntry>` and folded
-//! `AgentEvent`s into it by hand, which is a re-implementation of
-//! [`TranscriptModel::apply`], the exact duplication that module was written
-//! to remove, left standing on the surface that matters most. The two drifted
-//! the way duplicated readings always do: the TUI dropped system notes the GUI
-//! showed, and reported every replayed tool failure as a success.
+//! A second one, folding `AgentEvent`s by hand, would re-implement
+//! [`TranscriptModel::apply`], the exact duplication that module exists to
+//! remove, on the surface that matters most. Duplicated readings drift: one
+//! surface drops system notes the other shows, or reports every replayed tool
+//! failure as a success.
 //!
 //! So [`TranscriptView`] owns a `TranscriptModel` and nothing that could
 //! disagree with it. Every event goes in one door, and the rows on screen are
@@ -851,11 +850,11 @@ fn next_stamp() -> u64 {
 /// An edit's body is the change it made, not the sentence the tool answered
 /// with, so it is the change that is measured. The header keeps its `+n −m`.
 ///
-/// One rule, applied to a live row and a replayed one alike. The TUI used to
-/// have two: replay folded *every* answered call whatever its size, so a
-/// three-line `git status` you had just watched come back open closed itself
-/// when you resumed the session. Two rules over one conversation is the same
-/// class of bug the shared model exists to remove, one level up.
+/// One rule, applied to a live row and a replayed one alike. With two, replay
+/// could fold *every* answered call whatever its size, so a three-line
+/// `git status` you had just watched come back open would close itself when
+/// you resumed the session. Two rules over one conversation is the same class
+/// of bug the shared model exists to remove, one level up.
 fn folds_by_default(item: &TranscriptItem) -> bool {
     match item {
         TranscriptItem::Tool(tool) => {

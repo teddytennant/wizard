@@ -39,8 +39,7 @@ pub enum Capability {
     ///
     /// Without it the host file helpers stay pinned to the project directory
     /// (see [`crate::tools::lua::Stdlib::Sandboxed`]), which is the same
-    /// confinement a registry-installed scripted tool has had since the
-    /// sandbox landed.
+    /// confinement a registry-installed scripted tool has.
     Filesystem,
     /// `os.execute`, `io.popen`, `os.getenv`, `wizard.process.*`.
     ///
@@ -238,7 +237,7 @@ pub struct PluginManifest {
     /// dependency should declare it required by failing in `apply`.
     #[serde(default)]
     pub optional_deps: Vec<String>,
-    /// Read and ignored: manifests written for the old build profiles still
+    /// Read and ignored: some existing manifests still
     /// carry it.
     #[serde(default, skip_serializing)]
     pub profiles: Vec<String>,

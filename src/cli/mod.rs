@@ -433,11 +433,8 @@ pub enum Command {
         /// first, instead of starting it.
         #[arg(long)]
         path: bool,
-        /// Accepted and ignored. `wizard gui --native` was how you asked for
-        /// the window back when a plain `wizard gui` served a browser page
-        /// instead; the page is gone, so the flag now names the only thing
-        /// there is. Kept, rather than removed, because it is written into
-        /// every existing alias, script and README that mentions the window,
+        /// Accepted and ignored: `wizard gui` always opens the native window.
+        /// Kept hidden because existing aliases, scripts and READMEs pass it,
         /// and a hard clap error is a worse answer than doing what was meant.
         #[arg(long, hide = true)]
         native: bool,
@@ -1426,9 +1423,7 @@ mod tests {
     #[test]
     fn doctor_bundle_flag_parses() {
         // The bundle entry point is advertised as `wizard doctor --bundle` in
-        // the module docs and the README; before this field existed clap
-        // rejected the flag with "unexpected argument" and the whole feature
-        // was unreachable from the CLI.
+        // the module docs and the README, so clap must accept the flag.
         let cli = parse(&["doctor", "--bundle"]).expect("doctor --bundle parses");
         assert!(matches!(
             cli.command,
@@ -1485,7 +1480,7 @@ mod tests {
         }
     }
 
-    /// `plugin` carries Pi packages and the built-in report, and the old
+    /// `plugin` carries Pi packages and the built-in report; the older
     /// names still parse, hidden, for scripts and docs written against them.
     #[test]
     fn plugin_holds_what_plugins_and_builtins_did() {

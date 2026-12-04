@@ -38,10 +38,9 @@ const DETAIL_MIN_WIDTH: u16 = 60;
 
 // The wizard paints with the same semantic tokens as the main TUI, so
 // `NO_COLOR`, `WIZARD_COLOR` and `WIZARD_THEME` mean here what they mean
-// everywhere else. It used to carry its own white/gray/darkgray constants,
-// which made first-run setup the one screen that ignored all three: a machine
-// with no config is exactly where a user who sets `NO_COLOR=1` meets Wizard
-// first, and the wizard painted colors at them anyway. Under the default
+// everywhere else. Constants of its own would make first-run setup the one
+// screen that ignores all three: a machine with no config is exactly where a
+// user who sets `NO_COLOR=1` meets Wizard first. Under the default
 // theme the three tokens below are the same white/gray/darkgray, so nothing
 // looks different unless the user asked for it.
 
@@ -552,10 +551,9 @@ mod tests {
     use super::*;
 
     /// Adversarial: first-run setup is where a user who exports `NO_COLOR=1`
-    /// meets Wizard, and it is the one screen that used to ignore it. The
-    /// wizard carried its own white/gray/darkgray constants, so neither
-    /// `NO_COLOR`, `WIZARD_COLOR` nor `WIZARD_THEME` reached it while the TUI
-    /// it hands off to honoured all three.
+    /// meets Wizard, so the wizard must honour it like the TUI it hands off to
+    /// does. With white/gray/darkgray constants of its own, neither
+    /// `NO_COLOR`, `WIZARD_COLOR` nor `WIZARD_THEME` would reach it.
     #[test]
     fn the_wizard_paints_with_the_active_theme_not_a_palette_of_its_own() {
         use ratatui::style::Color;

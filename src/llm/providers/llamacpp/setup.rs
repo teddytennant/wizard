@@ -595,7 +595,7 @@ mod tests {
             unsafe { libc::raise(libc::SIGINT) };
             assert!(scope.interrupted(), "the scope's handler saw the signal");
         }
-        // tokio registers its own handler now, as if the scope never was.
+        // tokio registers its own handler afterwards, as if the scope never was.
         let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
             .expect("tokio SIGINT listener");
         // SAFETY: tokio's handler is installed; the signal is delivered to it.
@@ -630,7 +630,7 @@ mod tests {
 
     #[test]
     fn macos_asks_for_the_metal_build_for_its_arch() {
-        // The Rust port used to emit only `ubuntu-*`, which no Mac can run.
+        // A Mac needs a `macos-*` asset; an `ubuntu-*` one cannot run there.
         assert_eq!(
             asset_variants_for("macos", "aarch64", || panic!("no Vulkan probe on macOS")),
             vec!["macos-arm64".to_string()]

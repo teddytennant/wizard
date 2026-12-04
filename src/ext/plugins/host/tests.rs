@@ -500,13 +500,12 @@ async fn a_program_that_is_not_installed_is_an_outcome_and_not_a_broken_tool() {
 
 /// A plugin's own budget survives `[shell].timeout_secs`.
 ///
-/// The clamp used to be the other way round, and that made every ported tool a
-/// thirty-second tool: `[shell].timeout_secs` answers "how long is it worth
-/// blocking a turn for an answer", the shell tool does not kill anything when
-/// it runs out, and using it as a ceiling turned it into a hard kill at a
-/// number set for a different question. A publish pushing a whole history
-/// would have been SIGKILLed mid-transfer and told it had timed out at a
-/// budget it never asked for.
+/// A plugin's budget is the ceiling, not `[shell].timeout_secs`:
+/// that setting answers "how long is it worth blocking a turn for an answer",
+/// the shell tool does not kill anything when it runs out, and using it as a
+/// ceiling would turn every ported tool into a thirty-second tool. A publish
+/// pushing a whole history would be SIGKILLed mid-transfer and told it had
+/// timed out at a budget it never asked for.
 #[tokio::test]
 #[cfg(unix)]
 async fn an_exec_keeps_its_own_budget_past_the_shell_tools_foreground_one() {
@@ -514,7 +513,7 @@ async fn an_exec_keeps_its_own_budget_past_the_shell_tools_foreground_one() {
     let (kernel, host) = fixture(&dir).await;
 
     // One second of foreground budget, and a command asking for five to run
-    // for two. Under the old clamp this came back `timed_out = 1`.
+    // for two. The budget must hold: no `timed_out = 1`.
     let mut ctx = ToolContext::new(&dir.path);
     ctx.shell = Arc::new(crate::config::ShellConfig {
         timeout_secs: 1,

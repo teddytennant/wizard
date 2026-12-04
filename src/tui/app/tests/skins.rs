@@ -73,10 +73,10 @@ fn the_user_prompt_takes_the_skins_own_marker() {
 
 #[test]
 fn a_borrowed_cell_carries_no_row_its_upstream_does_not_have() {
-    // Three places where Wizard's own state used to be bolted onto a cell that
-    // was ported whole, and each one made the skin readable as a copy rather
-    // than as the thing. The state itself is not lost, it moved to the
-    // surfaces that already carried that class of fact.
+    // Wizard's own state must not be bolted onto a cell that was ported
+    // whole: each such row makes the skin readable as a copy rather than as
+    // the thing. The state itself lives on the surfaces that already carry
+    // that class of fact.
     let codex = skinned_screen(crate::tui::skin::Skin::Codex, 92, 60).join("\n");
     // `plans.rs:204` writes `• ` and `Updated Plan` and stops.
     assert!(
@@ -172,7 +172,7 @@ fn every_welcome_screen_says_who_it_is_and_nothing_it_is_not() {
 
 #[test]
 fn every_skin_survives_a_terminal_too_small_to_draw_in() {
-    // Four skins × the sizes that have historically broken the renderer: one
+    // Four skins × the sizes that tend to break the renderer: one
     // column, one row, and the two-row window where the composer has no room
     // for its own frame.
     for skin in crate::tui::skin::Skin::ALL {
@@ -395,10 +395,10 @@ fn input_ending_quits_instead_of_repainting_a_session_nobody_can_type_into() {
 
 /// `--omakase` reaches the agent on the TUI surface too.
 ///
-/// `App::new` lights the OMAKASE badge from `config.omakase` alone, while
-/// `run_tui` used to hand the agent nothing but `set_plan_mode` from
-/// `config.plan_first`. So `wizard --omakase` in a terminal advertised
-/// chef's choice and ran plain plan mode: no omakase system prompt,
+/// `App::new` lights the OMAKASE badge from `config.omakase` alone, so
+/// `run_tui` must hand the agent omakase as well as `set_plan_mode` from
+/// `config.plan_first`. Otherwise `wizard --omakase` in a terminal advertises
+/// chef's choice and runs plain plan mode: no omakase system prompt,
 /// `interview` still asking, `exit_plan` still opening the review modal.
 ///
 /// Grep, in the manner of the headless copy of this test: the defect is the
@@ -421,7 +421,7 @@ fn the_tui_runtime_applies_omakase_and_not_only_plan_mode() {
 ///
 /// The status line reads `App::omakase`, the agent reads `Agent::omakase`,
 /// and they are set from the same `Config`. `omakase = true` in config.toml
-/// with no `--plan` and no `plan_first` used to light the badge and leave the
+/// with no `--plan` and no `plan_first` must not light the badge and leave the
 /// agent in neither plan mode nor omakase.
 #[test]
 fn omakase_in_config_alone_lights_the_badge_and_the_mode() {

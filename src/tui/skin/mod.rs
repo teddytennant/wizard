@@ -5,8 +5,8 @@
 //!
 //! - `rune`, Wizard's own look and the default: the conversation above, the
 //!   composer pinned at the bottom; `--inline` writes into the terminal's
-//!   scrollback instead. `wizard`, the name of the house look it replaced,
-//!   means `rune`.
+//!   scrollback instead. `wizard`, the former name of the house look, means
+//!   `rune`.
 //! - `codex`, `grok`, `pi`, `claude`, with those layouts. `grok`, `pi` and `claude`
 //!   are full terminal UIs of their own.
 //!
@@ -139,11 +139,11 @@ impl Skin {
     pub fn from_key(key: &str) -> Option<Skin> {
         let key = key.trim().to_ascii_lowercase();
         match key.replace([' ', '_'], "-").as_str() {
-            // `wizard` named the house look rune replaced
+            // `wizard` is the former name of the house look
             "rune" | "runew" | "inline" | "wizard" | "default" | "house" => Some(Skin::Rune),
             "codex" | "openai" | "openai-codex" => Some(Skin::Codex),
             "grok" | "grok-build" | "grokbuild" | "xai" => Some(Skin::Grok),
-            // looks that were removed: the config still loads and opens rune
+            // retired looks: the config still loads and opens rune
             "opencode" | "open-code" | "openw" | "jcode" | "j-code" | "jcodew" => Some(Skin::Rune),
             "pi" | "piw" => Some(Skin::Pi),
             "claude" | "claude-code" | "claudecode" | "claudew" => Some(Skin::Claude),
@@ -171,7 +171,7 @@ impl Skin {
     }
 }
 
-/// The look a saved name asked for, if it is one that was removed (`opencode`, `jcode`).
+/// The look a saved name asked for, if it is a retired one (`opencode`, `jcode`).
 /// [`Skin::from_key`] opens rune for these, and this is what says so.
 pub fn retired(name: &str) -> Option<&'static str> {
     match name

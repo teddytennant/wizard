@@ -195,14 +195,13 @@ fn agent_with(tmp: &TempDir, client: Arc<dyn LlmProvider>, config: Config) -> Ag
     agent
 }
 
-/// **The complaint, at the endpoint end.** A standing mission must sleep
-/// through a provider outage, not die of one.
+/// A standing mission must sleep through a provider outage, not die of one.
 ///
 /// Continuous mode has no per-turn attempt cap, so the endpoint breaker is the
-/// only thing shaping the climb, and it used to end it. Eight consecutive
-/// failures is about ten minutes on the default ladder, so a provider blip
-/// longer than a coffee break ended a mission that had been running for hours,
-/// with nobody around to restart it. Now the turn waits the outage out.
+/// only thing shaping the climb. Eight consecutive failures is about ten
+/// minutes on the default ladder, and a provider blip longer than a coffee
+/// break must not end a mission that has been running for hours with nobody
+/// around to restart it. The turn waits the outage out.
 ///
 /// It is still bounded: patience runs out (some permanent failures are
 /// indistinguishable from an outage, because an unrecognized error is
@@ -423,11 +422,11 @@ async fn model_generated_images_reach_history_disk_and_the_surfaces() {
 /// produced lands after it.
 ///
 /// Both halves are wire correctness, not tidiness. Anthropic requires all of
-/// an assistant turn's results in the single message that follows it, so the
-/// old message-per-result shape was a 400 on any two-call reply. OpenAI takes
-/// one `tool` message per result but rejects anything interleaved between
-/// them, and the images payload (a user message) used to be pushed the moment
-/// the tool that produced it returned, i.e. between the two results.
+/// an assistant turn's results in the single message that follows it, so one
+/// message per result is a 400 on any two-call reply. OpenAI takes one `tool`
+/// message per result but rejects anything interleaved between them, so the
+/// images payload (a user message) must not be pushed the moment the tool that
+/// produced it returns, i.e. between the two results.
 #[tokio::test]
 async fn a_parallel_batch_answers_on_one_message_with_images_after_it() {
     let image = test_png();
@@ -634,17 +633,16 @@ fn reasoning_usage_chunk(
 
 /// A turn's event channel closes when the turn ends.
 ///
-/// The one property every "collect a turn's output" caller depends on, and it
-/// was quietly broken by the plugin host bridge: `bind_host` clones the turn's
-/// `Sender` into a process-wide slot that outlives the turn, so the channel
-/// stayed open until some *other* agent in the process happened to bind and
-/// free it. `plugins::fleet::run_collect_text` drains until `recv` returns
-/// `None`, so a fleet planning turn hung, reliably when it ran alone, not at
-/// all when it ran beside enough other tests. A hang whose presence depends on
-/// the rest of the suite is the worst kind, so it is pinned here rather than
-/// left to the shape of a test run.
+/// The one property every "collect a turn's output" caller depends on.
+/// `bind_host` clones the turn's `Sender` into a process-wide slot that
+/// outlives the turn, so the turn must release it, or the channel stays open
+/// until some *other* agent in the process happens to bind and free it.
+/// `plugins::fleet::run_collect_text` drains until `recv` returns `None`, so
+/// a fleet planning turn would hang, reliably when it runs alone, not at all
+/// beside enough other tests. That kind of hang depends on the rest of the
+/// suite, so it is pinned here.
 ///
-/// The timeout is the assertion. Without it a regression does not fail, it
+/// The timeout is the assertion. Without it a failure does not fail, it
 /// stops.
 #[tokio::test]
 async fn a_turns_event_channel_closes_when_the_turn_does() {
@@ -873,8 +871,8 @@ async fn empty_completions_are_retried_three_times() {
     assert_eq!(provider.requests.lock().unwrap().len(), 4);
 }
 
-/// A reply with nothing in it is not a finished task. It used to end the turn
-/// as `Completed`, and a headless run exited 0 on no answer at all.
+/// A reply with nothing in it is not a finished task. The turn must not end as
+/// `Completed`, or a headless run exits 0 on no answer at all.
 #[tokio::test]
 async fn an_empty_completion_that_stays_empty_fails_the_turn() {
     let (mut agent, provider, _tmp) = test_agent(vec![
@@ -1854,15 +1852,13 @@ async fn usage_counts_accumulate_emit_events_and_land_in_the_jsonl_log() {
     assert_eq!(records[0].cache_write_tokens, 0);
 }
 
-/// Exit criterion 8's second clause: `wizard usage` shows real cost including
-/// cached-token pricing.
+/// `wizard usage` shows real cost including cached-token pricing.
 ///
-/// The seam this covers was built correctly on both ends and never joined in
-/// the middle: `record_cache` was defined, `ModelPrice` priced a cache read at
-/// 0.1x input and a write at 1.25x, `UsageRecord` carried both counts and
-/// `wizard usage` had a `cached` column, and no production code ever reported
-/// a hit, because `ChatChunk` had nowhere to put the number the adapters were
-/// already decoding. Every turn therefore billed as all-fresh input.
+/// The seam this covers has several links: `record_cache`, `ModelPrice`
+/// (a cache read at 0.1x input and a write at 1.25x), `UsageRecord` with both
+/// counts, `wizard usage`'s `cached` column, and `ChatChunk`, which carries the
+/// number the adapters decode. If any link is missing, every turn bills as
+/// all-fresh input.
 ///
 /// This drives the whole path in one go: a provider reports a split on its
 /// final chunk, the turn loop hands it to the tracker, and the record on disk
@@ -2252,12 +2248,12 @@ impl crate::tools::Tool for BigOutputTool {
     }
 }
 
-/// Compaction is a model call and has to be billed like one. It was not for
-/// a long time: the summarizer holds a provider rather than an `Agent`, so
-/// its tokens reached no counter and no line of the log, and a run that
-/// compacted every few steps under-reported itself by however much that came
-/// to. It gets its own record rather than a share of the turn's, because a
-/// `/compact` between turns is not inside any turn.
+/// Compaction is a model call and has to be billed like one. The summarizer
+/// holds a provider rather than an `Agent`, so without an explicit record its
+/// tokens reach no counter and no line of the log, and a run that compacts
+/// every few steps under-reports itself. It gets its own record rather than a
+/// share of the turn's, because a `/compact` between turns is not inside any
+/// turn.
 #[tokio::test]
 async fn a_compaction_pass_bills_itself_to_the_usage_log() {
     let (mut agent, _provider, tmp) =
@@ -2576,10 +2572,10 @@ async fn pressure_follows_the_models_window_unless_a_cap_is_set() {
 
 #[tokio::test]
 async fn byte_threshold_never_trips_critical_when_window_is_known() {
-    // Regression: with a large known window, the byte proxy (sized for
-    // unknown-window setups) used to force `critical` at a few percent of
-    // real fill, nagging "call compact now" while compact_now had nothing
-    // to fold. A known window makes the reported prompt authoritative.
+    // With a large known window, the byte proxy (sized for unknown-window
+    // setups) must not force `critical` at a few percent of real fill,
+    // nagging "call compact now" while compact_now has nothing to fold. A
+    // known window makes the reported prompt authoritative.
     let provider = ScriptedProvider::with_context_window(vec![], 500_000);
     let tmp = TempDir::new();
     let mut agent = test_agent_with(
@@ -3703,8 +3699,8 @@ async fn clear_kills_background_work_and_resets_todos() {
 
 #[tokio::test]
 async fn default_budget_runs_past_the_old_step_ceiling() {
-    // 30 tool-calling steps, then a final answer. The budget used to stop
-    // this turn at 25; unlimited (the default) carries it to the end.
+    // 30 tool-calling steps, then a final answer. The default budget is
+    // unlimited, so it carries the turn to the end.
     let tmp = TempDir::new();
     let (registry, calls) = recording_registry();
     let mut responses: Vec<Vec<ChatChunk>> = (0..30)
@@ -4314,16 +4310,9 @@ fn a_dropped_claim_leaves_the_gate_unanswered() {
 /// moment it was built for, and it reads as finished because the accessor,
 /// the registry and the tests around them are all present and green.
 ///
-/// `task_registry` was exactly that. It shipped with the background-task
-/// registry and was never called: `App` took `subagent_registry` and not this
-/// one, so `/bashes` answered "unavailable while a turn is running", during a
-/// turn, which is the only time a background task exists to list.
-///
-/// `background_gate` was the same failure taken all the way. The gate, its
-/// accessor and three doc comments describing a Ctrl-B that backgrounds the
-/// running command were all present and green; `request` had no caller and no
-/// tool ever read the gate, so the key did nothing and no document mentioned
-/// it. It is gone rather than wired, because nobody asked for the feature.
+/// `task_registry` is the example: if `App` took `subagent_registry` and not
+/// this one, `/bashes` would answer "unavailable while a turn is running",
+/// during a turn, which is the only time a background task exists to list.
 ///
 /// Grepping is the honest instrument, as it is for the console-ownership test
 /// in `trust.rs`: the failure is the *absence* of a call, and no runtime
@@ -4366,18 +4355,18 @@ fn every_shared_registry_handle_is_held_by_a_surface() {
 
 /// Exactly one function composes a session's tool registry.
 ///
-/// The TUI used to have a second copy of `build_tool_registry`, same native +
-/// scripted + MCP + spawner composition, a helper of its own for `evolve` and
-/// `publish`, and every tool added to the shared builder had to be remembered
-/// in it. `run_code` was not, so `code_mode = true` worked on `wizard -p`, ACP,
-/// the gateway and the GUI and did nothing at all on the default surface, with
-/// no refusal and no message, and `/reload` came back through the same copy.
+/// A second copy of `build_tool_registry` (native + scripted + MCP + spawner
+/// composition) would mean every tool added to the shared builder has to be
+/// remembered in it. A tool missed there works on some surfaces and does
+/// nothing on others, with no refusal and no message, and `/reload` would come
+/// back through the same copy.
 ///
 /// A test that asserts a tool is registered can only ever check the composer it
 /// knows about. This one asserts there is exactly one composer to know about,
 /// which closes the "written, documented, green, never registered" defect
-/// class at the source rather than one tool at a time. `SpawnSubagentTool::new` is the marker: a
-/// registry that has the spawner on top is a session's registry.
+/// class at the source rather than one tool at a time. `SpawnSubagentTool::new`
+/// is the marker: a registry that has the spawner on top is a session's
+/// registry.
 #[test]
 fn only_one_function_composes_a_sessions_tool_registry() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -4527,11 +4516,11 @@ async fn code_mode_is_absent_on_the_json_protocol() {
 /// A `/reload` performed while on a fallback model must not leave the stash
 /// holding a snapshot of the tool set the reload replaced.
 ///
-/// The sequence that used to do it: `/model <fallback>` takes `run_code` out of
-/// the registry but keeps the stash, `/reload` hands over a registry the old gate
-/// built *without* `run_code`, so the stash is not refreshed, and `/model
-/// <native>` puts the pre-reload tool back — `wizard.tools()` listing a roster
-/// that no longer exists and missing everything the reload added.
+/// The sequence to guard: `/model <fallback>` takes `run_code` out of the
+/// registry but keeps the stash, `/reload` hands over a registry built
+/// *without* `run_code`, and `/model <native>` must not put the pre-reload
+/// tool back, which would leave `wizard.tools()` listing a roster that no
+/// longer exists and missing everything the reload added.
 #[test]
 fn a_reload_on_a_fallback_model_still_refreshes_the_code_mode_snapshot() {
     let tmp = TempDir::new();
@@ -4678,13 +4667,12 @@ fn switching_to_a_fallback_model_removes_run_code_and_switching_back_restores_it
 /// `run_turn` publishes the turn's sender to the process-wide plugin host
 /// slot so a plugin's `wizard.ui.notify` lands in *this* turn's transcript.
 /// That slot is replaced only by the next bind, so without an explicit
-/// release at turn end the clone outlived the turn and the channel never
-/// closed. Every caller that collects a turn by draining until the channel
-/// ends then hung, which is what the fleet's planning turn does, and it hung
-/// rather than failing, which is the worst shape a bug can take in a suite.
+/// release at turn end the clone outlives the turn and the channel never
+/// closes. Every caller that collects a turn by draining until the channel
+/// ends, like the fleet's planning turn, would then hang rather than fail.
 ///
-/// Asserted with a timeout for exactly that reason: a regression here must
-/// fail in two seconds, not run until somebody kills the runner.
+/// Asserted with a timeout for that reason: a failure here must show in two
+/// seconds, not run until somebody kills the runner.
 #[tokio::test]
 async fn a_finished_turns_event_channel_closes() {
     let (mut agent, _provider, tmp) = test_agent(vec![vec![final_chunk("done")]]);

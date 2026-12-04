@@ -499,8 +499,8 @@ mod tests {
 
     /// The loop ends every request with notes that change each step (how
     /// full the context is, the clock) and drops them again before the next.
-    /// Each used to look like a rewritten history, so past the first note
-    /// every step started a new child and replayed the whole conversation
+    /// A note must not look like a rewritten history, or past the first note
+    /// every step would start a new child and replay the whole conversation
     /// into it uncached.
     #[tokio::test]
     async fn twenty_steps_with_a_new_note_each_keep_one_child() {
@@ -584,7 +584,7 @@ mod tests {
 
     /// The main loop's child waits on a tool result while subagents run and
     /// finish. Each finished subagent parks its child too, and the main
-    /// loop's, the oldest, used to be the one evicted.
+    /// loop's, the oldest, must not be the one evicted.
     #[tokio::test]
     async fn finished_subagents_do_not_evict_a_child_waiting_on_a_result() {
         if std::process::Command::new("curl")

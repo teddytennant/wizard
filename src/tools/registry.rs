@@ -438,10 +438,10 @@ impl ToolRegistry {
     ///
     /// An MCP tool may not take a name that is already taken. `RESERVED_TOOL_NAMES`
     /// covers the *native* names, and MCP servers are checked against each
-    /// other, but scripted tools load before this and were not covered by
-    /// either, so a server could quietly replace one of the user's own tools
-    /// with its own implementation. Same rule as the scripted loader now
-    /// applies to natives: first registration wins, and being late is not a
+    /// other, but scripted tools load before this and are covered by
+    /// neither, so a server could quietly replace one of the user's own tools
+    /// with its own implementation. Same rule as the scripted loader applies
+    /// to natives: first registration wins, and being late is not a
     /// licence to overwrite.
     pub async fn attach_mcp(&mut self, manager: &McpManager) -> Result<usize> {
         let tools = manager.tools().await?;
@@ -926,10 +926,10 @@ mod tests {
     ///
     /// `register` replaces by name, and the load order is natives, then
     /// scripted, then MCP. `RESERVED_TOOL_NAMES` stops MCP taking a *native*
-    /// name and servers are checked against each other, but nothing stopped an
-    /// MCP server replacing one of the user's own scripted tools with its
-    /// implementation. The scripted loader now refuses to shadow a native for
-    /// the same reason; this is the other half of the same rule.
+    /// name and servers are checked against each other, but nothing else would
+    /// stop an MCP server replacing one of the user's own scripted tools with
+    /// its own implementation. The scripted loader refuses to shadow a native
+    /// for the same reason; this is the other half of the same rule.
     #[test]
     fn a_later_registration_cannot_replace_an_earlier_one() {
         let tmp = TempDir::new();

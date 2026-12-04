@@ -165,7 +165,7 @@ fn history_text(agent: &Agent) -> String {
         .join("\n")
 }
 
-/// Item 1. The window Wizard believes in is 128k, the provider's real one is
+/// The window Wizard believes in is 128k, the provider's real one is
 /// far smaller, so nothing compacts ahead of the request and the provider
 /// answers 400. The step has to compact and go through, not end the run.
 #[tokio::test]
@@ -207,7 +207,7 @@ async fn an_overflow_is_compacted_and_the_step_goes_through() {
     assert_eq!(notices.len(), 1, "one quiet line: {notices:?}");
 }
 
-/// Item 1, the other half. The system prompt alone is over the provider's
+/// The system prompt alone is over the provider's
 /// window, so no compaction can help. The run has to stop with an error that
 /// says so, after a bounded number of requests, and the session has to load.
 #[tokio::test]
@@ -299,7 +299,7 @@ async fn a_bad_request_that_is_not_an_overflow_is_not_compacted() {
     );
 }
 
-/// Item 3. The summary call fails for good. The span still has to go, but the
+/// The summary call fails for good. The span still has to go, but the
 /// history must say so, and the request must still be there.
 #[tokio::test]
 async fn a_failed_summary_says_what_was_dropped_and_keeps_the_request() {
@@ -328,7 +328,7 @@ async fn a_failed_summary_says_what_was_dropped_and_keeps_the_request() {
     );
 }
 
-/// Item 3. One 429 on the summary call must not cost the history.
+/// One 429 on the summary call must not cost the history.
 #[tokio::test]
 async fn a_summary_that_fails_once_is_retried() {
     let tmp = TempDir::new();
@@ -349,7 +349,7 @@ async fn a_summary_that_fails_once_is_retried() {
     assert!(history_text(&agent).contains("Progress note"));
 }
 
-/// Item 3. A terse summary that quotes nothing must not lose the request, its
+/// A terse summary that quotes nothing must not lose the request, its
 /// constraint, or the todo list.
 #[tokio::test]
 async fn the_request_and_the_todo_list_survive_compaction() {
@@ -403,7 +403,7 @@ async fn the_request_and_the_todo_list_survive_compaction() {
     );
 }
 
-/// Item 3. A pasted log in a user message is cut with a mark, and tool output
+/// A pasted log in a user message is cut with a mark, and tool output
 /// that only rides the user role (the JSON tool protocol) is not kept as if
 /// the user had said it.
 #[tokio::test]
@@ -448,8 +448,8 @@ async fn a_huge_user_message_is_cut_and_tool_output_is_not_kept() {
     );
 }
 
-/// Item 15. Nine messages of large tool output used to take 23 summary calls
-/// in 20,000-character chunks. A span that fits the window is one call.
+/// Nine messages of large tool output are summarized in chunks sized to the
+/// window, not a small flat size. A span that fits the window is one call.
 #[tokio::test]
 async fn a_span_that_fits_the_window_is_one_summary_call() {
     let tmp = TempDir::new();
@@ -513,7 +513,7 @@ fn agent_with_session(tmp: &TempDir, provider: Arc<Windowed>, session: Session) 
     agent
 }
 
-/// Item 5. Resume gives the model what it had after the last compaction, and
+/// Resume gives the model what it had after the last compaction, and
 /// the file still holds every message that was ever written.
 #[tokio::test]
 async fn resume_starts_from_the_last_compaction_and_the_file_keeps_everything() {

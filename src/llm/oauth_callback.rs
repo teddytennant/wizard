@@ -47,7 +47,7 @@ const MAX_REQUEST: usize = 8192;
 /// Closing a listening socket does not hand its port back synchronously: the
 /// socket stays in the kernel's bind table until it is destroyed. So the sign-in
 /// that *replaces* a cancelled one, the GUI's retry, which cancels, waits for
-/// the old flow's task to finish, and only then binds the port it just released
+/// the cancelled flow's task to finish, and only then binds the port it just released
 /// can still find that port occupied, by nothing but a socket on its way out.
 /// Every syscall in that window raises the same `EADDRINUSE` a genuine conflict
 /// does, which is why waiting for the task is necessary but not sufficient.
@@ -193,10 +193,10 @@ pub fn load_tokens<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Re
 }
 
 /// Write a token file atomically and owner-only, through
-/// [`crate::platform::secrets::write_private_atomic`]. Both providers once had
-/// a hand-written copy of that sequence with a *fixed* scratch name, and two
-/// Wizards refreshing at the same moment interleaved their writes into one
-/// inode: the first rename published a JSON blob spliced from two token sets.
+/// [`crate::platform::secrets::write_private_atomic`]. A *fixed* scratch name
+/// would let two Wizards refreshing at the same moment interleave their writes
+/// into one inode, and the first rename would publish a JSON blob spliced from
+/// two token sets.
 pub fn save_tokens(path: &std::path::Path, tokens: &impl serde::Serialize) -> Result<()> {
     let raw = serde_json::to_string_pretty(tokens).context("serializing OAuth tokens")?;
     crate::platform::secrets::write_private_atomic(path, raw.as_bytes())
@@ -674,7 +674,7 @@ pub(crate) fn serial_callback_port() -> std::sync::MutexGuard<'static, ()> {
 /// which is exactly the range every other test's `bind(0)` draws from. A test
 /// that frees its port and then rebinds it, which is the whole point of
 /// `cancelling_frees_the_port_immediately`, and of the GUI's replace-a-sign-in
-/// regression, can find the kernel handed it to a concurrent test in between,
+/// test, can find the kernel handed it to a concurrent test in between,
 /// and fail on a race that says nothing about the code. So we walk a private
 /// range below the ephemeral one, where no `bind(0)` can land, and hand each
 /// port out once: a successful bind proves it is free, and dropping the
@@ -694,8 +694,7 @@ pub(crate) fn serial_callback_port() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) fn private_test_port() -> u16 {
     /// The private range, carved into per-process slices. 16384 + 64 * 64 =
     /// 20480: clear of the ephemeral floor (32768) above, and clear of 21000
-    /// below it, where a checkout that predates this slicing starts its own
-    /// counter. Sixty-four ports is far more than any one process asks for.
+    /// below it. Sixty-four ports is far more than any one process asks for.
     const BASE: u16 = 16_384;
     const SLICE: u16 = 64;
     const SLICES: u16 = 64;
@@ -750,10 +749,9 @@ pub(crate) fn take_test_port(port: u16) -> StdTcpListener {
 //
 // Both sign-ins are authorization-code-with-PKCE against an OIDC discovery
 // document, so the verifier/challenge pair and the `exp` claim of the access
-// token are the same arithmetic in both. They lived in `xai_oauth.rs` and
-// `chatgpt_oauth.rs` imported them from there, which is a dependency edge
-// between two backends that have nothing to do with each other, and once each
-// is a plugin, an edge that makes deleting one break the other. RFC 7636 is
+// token are the same arithmetic in both. Keeping them in either backend's
+// file would be a dependency edge between two backends that have nothing to
+// do with each other, one that makes deleting one break the other. RFC 7636 is
 // not xAI's, so it sits here with the rest of the flow's shared machinery.
 
 /// A PKCE verifier/challenge pair (RFC 7636, S256).
@@ -898,8 +896,8 @@ mod tests {
         assert!(page.contains("Signed in to Wizard"), "{page}");
     }
 
-    /// The regression the GUI needs: a cancelled flow gives the port back at
-    /// once, rather than sitting on it for the full timeout.
+    /// The GUI needs this: a cancelled flow gives the port back at once,
+    /// rather than sitting on it for the full timeout.
     #[tokio::test]
     async fn cancelling_frees_the_port_immediately() {
         let (listener, port) = bind_private();

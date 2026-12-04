@@ -991,8 +991,8 @@ mod tests {
         port
     }
 
-    /// The first run used to run `ollama list`, which says nothing about an
-    /// Ollama in a container or on `$OLLAMA_HOST`.
+    /// Models come from the HTTP API, not `ollama list`, which says nothing
+    /// about an Ollama in a container or on `$OLLAMA_HOST`.
     #[test]
     fn ollama_models_come_from_its_http_api() {
         let port = serve_once(r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3.3:latest"}]}"#);

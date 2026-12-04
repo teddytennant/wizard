@@ -479,8 +479,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
 /// `max_minutes` rides along as `--max-hours` so the worker knows the cap it
 /// is working against and winds itself down inside it. The watchdog below is
 /// then the backstop it was always meant to be, not the only thing that knows
-/// the clock: before this a worker was killed mid-sentence at 30 minutes with
-/// no idea any limit existed.
+/// the clock: a worker killed mid-sentence at 30 minutes with
+/// no idea any limit existed is what this avoids.
 pub fn worker_args(prompt: &str, worktree: &Path, max_minutes: u64) -> Vec<String> {
     let mut args = vec![
         "--mode".to_string(),

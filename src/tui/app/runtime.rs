@@ -244,7 +244,7 @@ pub async fn run_tui(
     if let Some(prompt) = cli.prompt.clone() {
         app.set_input(prompt);
     }
-    // The one line the old summary screen became. On the card only: the
+    // The one-line first-run summary. On the card only: the
     // model is already two lines up, and a notice would repeat it. With it,
     // whatever the credential check could not settle.
     if let Some(first_run) = first_run {
@@ -550,8 +550,8 @@ pub async fn run_tui(
         s.app.stale |= !matches!(event, Event::Tick);
         match event {
             // Resize before anything else, and paint the new size in the same
-            // update that clears the old one. Waiting for the next tick left a
-            // torn frame in tmux for as long as nothing else arrived.
+            // update that clears the old one. Waiting for the next tick would
+            // leave a torn frame in tmux for as long as nothing else arrived.
             Event::Resize(cols, rows) => {
                 if let Some(area) = resize_rect(cols, rows) {
                     let _ = present_resized(&mut terminal, area, |frame| {
@@ -1062,7 +1062,7 @@ impl Session {
         self.app.mcp_connecting = false;
         // Some configured servers came up but not all: surface the shortfall
         // as an `error:`-prefixed notice (bold/white, counts as conversation)
-        // the actionable counterpart to the now-silent success path.
+        // the actionable counterpart to the silent success path.
         if connected < configured {
             self.app.notice(format!(
                 "error: {} of {configured} MCP servers failed to connect (see logs)",

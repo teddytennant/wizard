@@ -1,8 +1,7 @@
 //! `wizard gateway setup`: the guided first run for the Telegram gateway.
 //!
-//! Everything this does could be done by hand, and the old instructions said
-//! so: create a bot, put the token somewhere, then find your own chat id by
-//! **messaging the bot, letting it refuse you, and reading the id out of the
+//! Everything this does could be done by hand: create a bot, put the token
+//! somewhere, then find your own chat id by
 //! journal**. That last step is the reason this module exists. It asks a
 //! person to provoke an error, know that an error is expected, know where the
 //! error goes on their init system, and copy a number out of it, and it is
@@ -33,8 +32,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::claude::trust::Console;
 use super::telegram::{ChatSighting, Telegram};
+use crate::claude::trust::Console;
 use crate::config::Config;
 use crate::platform::credentials::GATEWAY_TOKEN;
 

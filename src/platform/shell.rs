@@ -4,9 +4,7 @@
 //! everywhere: the `execute` tool, background tasks, hooks, MCP stdio servers,
 //! scripted tools, and the TUI's external editor (`"code --wait"` has to work
 //! as a setting, so it cannot be `Command::new(editor)`). On Unix that means
-//! `sh -c`, which was written out by hand in five files
-//! (`tools/shell.rs`, `tools/tasks.rs`, `app/term.rs`, `evolve/mod.rs`,
-//! `hooks/mod.rs`) and is now written here once.
+//! `sh -c`, which is written here once for all of those callers.
 //!
 //! Windows has no `sh`. `cmd.exe /C` and `powershell -Command` take different
 //! flags, quote differently, and are different languages; picking one is a
@@ -91,7 +89,7 @@ pub fn tokio_command(command_line: &str) -> tokio::process::Command {
 /// last failing stage's instead.
 ///
 /// Which shell provides it is [`pipefail`]'s problem. When nothing here does,
-/// the line runs exactly as it used to: a wrong exit code beats no command.
+/// the line runs unwrapped: a wrong exit code beats no command.
 pub fn tokio_command_pipefail(command_line: &str) -> tokio::process::Command {
     match pipefail() {
         // Same shell, same language, one option set first. The prelude is on
@@ -244,9 +242,9 @@ fn display_name(program: &str) -> String {
 ///
 /// Test-only, and public because three modules' tests write executable shell
 /// scripts (the fake `cargo` the deep-evolve kill probe drives, the running
-/// binary [`super::exe_swap`] replaces underneath itself). They all used to
-/// hard-code `#!/bin/sh`, which is the one spelling [`invocation`] documents as
-/// wrong: Termux has no `/bin` at all, and its `sh` lives at `$PREFIX/bin/sh`.
+/// binary [`super::exe_swap`] replaces underneath itself). Hard-coding
+/// `#!/bin/sh` is the one spelling [`invocation`] documents as wrong: Termux
+/// has no `/bin` at all, and its `sh` lives at `$PREFIX/bin/sh`.
 /// A shebang cannot ask `PATH` the way `Command::new("sh")` does, so ask the
 /// shell where it lives and write the absolute answer.
 #[cfg(test)]

@@ -529,9 +529,8 @@ pub(crate) fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<
 /// A `tool`-role [`ChatMessage`] holding a whole parallel batch therefore
 /// expands to N consecutive `tool` messages here, with nothing interleaved
 /// between them: OpenAI rejects a `tool` message whose `tool_call_id` does
-/// not belong to the assistant turn it is answering, and it used to be the
-/// agent loop that put a user message full of images (or a system nudge)
-/// in the middle of a batch.
+/// not belong to the assistant turn it is answering, so a user message full
+/// of images (or a system nudge) in the middle of a batch is a failure.
 ///
 /// User messages with images become multimodal content arrays (`text` +
 /// `image_url` data-URLs).
@@ -834,8 +833,8 @@ fn stream_error_status(error: &StreamError) -> u16 {
     match stated {
         Some(status) => status,
         // The one in-band error that *is* about the request: the prompt does
-        // not fit. As a 502 the same prompt was sent six more times; as the
-        // 400 it would have been up front, the loop compacts and asks again.
+        // not fit. As a 502 the same prompt would be sent six more times; as a
+        // 400 the loop compacts and asks again.
         None if crate::llm::says_context_overflow(&stream_error_message(error)) => 400,
         None => 502,
     }
@@ -1626,15 +1625,13 @@ mod tests {
         assert!((temperature - 0.7).abs() < 1e-6);
     }
 
-    /// A two-call batch, which both Claude and GPT emit by default and for
-    /// which there was no test anywhere.
+    /// A two-call batch, which both Claude and GPT emit by default.
     ///
     /// This API wants one `tool` message per result, and it wants them
     /// consecutive: a user message (the images payload) or a system message
-    /// (the failure nudge) spliced between two results is rejected, and the
-    /// agent loop used to push exactly that. The batch is answered by one
-    /// [`ChatMessage`] here, so the only thing that can come after the results
-    /// is another turn.
+    /// (the failure nudge) spliced between two results is rejected. The batch
+    /// is answered by one [`ChatMessage`] here, so the only thing that can come
+    /// after the results is another turn.
     #[test]
     fn a_parallel_batch_becomes_consecutive_tool_messages_correlated_by_id() {
         let mut assistant = ChatMessage::assistant("");
@@ -2534,12 +2531,11 @@ mod tests {
     /// A stream that stops before the endpoint says the reply is over is a
     /// failure, not a short answer.
     ///
-    /// Every decoder here synthesizes its own final chunk, so an EOF used to
-    /// produce a clean `done: true` carrying whatever text had arrived. That
-    /// is the worst available reading of a dropped connection: the agent gets
-    /// a well-formed completion, ends the turn, and nothing anywhere reports a
-    /// problem, which is what "it randomly stops" looks like from the user's
-    /// side. It has to be typed and transient so the retry ladder climbs.
+    /// Every decoder here synthesizes its own final chunk, so a bare EOF must
+    /// not produce a clean `done: true` carrying whatever text had arrived:
+    /// the agent would get a well-formed completion, end the turn, and
+    /// nothing would report a problem. The failure has to be typed and
+    /// transient so the retry ladder climbs.
     #[tokio::test]
     async fn a_stream_cut_before_it_finished_is_a_transient_failure() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(
@@ -2600,10 +2596,9 @@ mod tests {
     ///
     /// The status line is written before the model runs, so a gateway that
     /// loses its upstream two seconds in has nowhere to put the failure but
-    /// the stream body. There was no field to decode it into, so it parsed as
-    /// a chunk with no choices, was ignored, and the stream ended as a
-    /// successful *empty* completion, which the agent reads as the model
-    /// choosing to say nothing, and does not retry.
+    /// the stream body. Ignoring it as a chunk with no choices would end the
+    /// stream as a successful *empty* completion, which the agent reads as the
+    /// model choosing to say nothing, and does not retry.
     #[tokio::test]
     async fn an_error_object_inside_a_200_stream_fails_the_stream() {
         let parts: Vec<Result<Vec<u8>>> = vec![

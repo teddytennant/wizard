@@ -136,7 +136,7 @@ pub fn max_turns(get: Get) -> Option<u32> {
         .filter(|turns| *turns > 0)
 }
 
-/// `ANTHROPIC_DEFAULT_<TIER>_MODEL` and the old `ANTHROPIC_SMALL_FAST_MODEL`,
+/// `ANTHROPIC_DEFAULT_<TIER>_MODEL` and the legacy `ANTHROPIC_SMALL_FAST_MODEL`,
 /// as the alias-to-model map `modelOverrides` also fills: `--model opus`
 /// means whatever the variable names.
 pub fn model_aliases(get: Get) -> BTreeMap<String, String> {

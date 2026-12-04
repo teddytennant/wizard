@@ -1,14 +1,13 @@
 //! The block model: how one transcript entry occupies the screen.
 //!
-//! This is the part that makes a skin more than a glyph table, and the part
-//! Wizard did not have. The old transcript was a flat list of lines with a
-//! two-column marker glued to the front of each *logical* line, wrapped
-//! afterwards, so a paragraph that soft-wrapped lost its marker on every row
-//! but the first. That is invisible when the marker is two spaces and fatal
+//! This is the part that makes a skin more than a glyph table. Gluing a
+//! two-column marker to the front of each *logical* line and wrapping
+//! afterwards would make a paragraph that soft-wraps lose its marker on every
+//! row but the first. That is invisible when the marker is two spaces and fatal
 //! when it is a colored bar down the side of the block, which is exactly what
 //! Grok Build's UI is.
 //!
-//! So the order is now the one both upstreams use: **wrap the content to the
+//! So the order is the one both upstreams use: **wrap the content to the
 //! content width first, then decorate every row that came out.** Codex does it
 //! with `prefix_lines` after `word_wrap_lines`
 //! (`codex-rs/tui/src/render/line_utils.rs`); Grok Build does it by laying out

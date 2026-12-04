@@ -111,8 +111,8 @@ pub enum Event {
     /// was detached, or the reader gave up on a stream that only produces
     /// errors. Carries a short reason for the farewell notice.
     ///
-    /// The main loop must **quit** on this. Without it the reader task simply
-    /// returned while the tick task kept ticking, so the TUI went on repainting
+    /// The main loop must **quit** on this. Otherwise the reader task simply
+    /// returns while the tick task keeps ticking, so the TUI goes on repainting
     /// at its full cadence, a session that looks completely alive and can
     /// never receive another keystroke. The only way out is killing it from
     /// another terminal, which is as close to "it randomly stopped" as this
@@ -212,9 +212,9 @@ impl EventLoop {
             let mut filter = ReplyFilter::default();
             // Consecutive read errors. A single one is worth ignoring, a
             // signal arriving mid-read shows up here, but a detached pty
-            // fails *every* read, and the old `continue` turned that into a
-            // spin that pegged a core for as long as the session was left
-            // open. Past this many in a row the stream is treated as gone.
+            // fails *every* read, and retrying forever would spin a core for as
+            // long as the session is left open. Past this many in a row the
+            // stream is treated as gone.
             let mut faults: u32 = 0;
             let ended = loop {
                 if *paused.borrow_and_update() {

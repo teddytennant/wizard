@@ -679,7 +679,7 @@ async fn a_pi_extension_command_answers_with_its_notifications() {
         reply["notes"],
         serde_json::json!(["Arrr! Pirate mode enabled!"])
     );
-    // Pirate mode now rewrites the system prompt, which Wizard refuses by name.
+    // Pirate mode rewrites the system prompt, which Wizard refuses by name.
     ext::scope_for_test(vec![ext.clone()]);
     let err = ext::fire("before_agent_start", &serde_json::json!({"prompt": "hi"}))
         .await

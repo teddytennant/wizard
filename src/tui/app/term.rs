@@ -437,7 +437,7 @@ pub(super) fn edit_prompt_in_editor(app: &mut App, terminal: &mut Tui) {
 // on a remote host exits zero after writing a clipboard nobody can see, and a
 // bare OSC 52 inside tmux is swallowed before the outer terminal ever sees it
 // (tmux only forwards the sequence it emits itself, and its DCS passthrough is
-// off by default since 3.3a). So both used to report success while copying
+// off by default since 3.3a). So both report success while copying
 // nothing. See `copy_to_clipboard` for the resulting order.
 
 /// The parts of the environment that decide where a copy can land.
@@ -507,9 +507,8 @@ impl CopyEnv {
     /// rather than critical, since the paste about to be attempted is probably
     /// the multiplexer's own.
     ///
-    /// Order only. No leg suppresses another any more, which is the other half
-    /// of the same bug: the previous code returned the moment a native tool
-    /// exited zero and never sent the escape at all.
+    /// Order only. No leg suppresses another: returning the moment a native
+    /// tool exits zero would mean the escape is never sent at all.
     fn prefer_escape(self) -> bool {
         self.ssh || self.tmux || self.zellij
     }
@@ -557,10 +556,9 @@ const SCREEN_CHUNK: usize = 256 - 4;
 
 /// Copy `text` to the clipboard by every route this terminal stack offers.
 ///
-/// Every applicable route runs. That is the correction: the previous version
-/// treated them as a fallback chain and returned as soon as a native tool
-/// exited zero, which over SSH is exactly the case where the native tool wrote
-/// a clipboard nobody was looking at. Which route the user actually pastes
+/// Every applicable route runs, not a fallback chain that returns as soon as a
+/// native tool exits zero: over SSH that is exactly the case where the native
+/// tool wrote a clipboard nobody was looking at. Which route the user actually pastes
 /// from is not knowable from in here, so guessing wrong has to stay cheap.
 ///
 /// The routes, in the order they are tried:
@@ -689,8 +687,7 @@ fn osc52(text: &str) -> String {
 /// `allow-passthrough` (off by default since 3.3a) is what carries this
 /// sequence, and `set-clipboard` (`external` by default, which means "ignore
 /// what applications send me") is what would carry a bare, unwrapped OSC 52.
-/// So neither escape works on a stock install, which is the whole reported
-/// bug. This one is still sent because it costs nothing and it is the entire
+/// So neither escape works on a stock install. This one is still sent because it costs nothing and it is the entire
 /// answer for anyone who has turned the option on; [`copy_via_tmux_buffer`] is
 /// what carries the copy for everyone else, through a third door that is open
 /// by default.
@@ -1223,8 +1220,8 @@ mod tests {
 
     #[test]
     fn abandoned_drafts_are_swept_and_live_ones_are_not() {
-        // `/tmp` had a reaper; `~/.wizard/scratch` does not, so a session that
-        // died between staging the draft and reading it back used to leave an
+        // `/tmp` has a reaper; `~/.wizard/scratch` does not, so a session that
+        // dies between staging the draft and reading it back would leave an
         // unsent prompt on disk for the life of the install, one file per pid.
         let dir = tempfile::tempdir().expect("tempdir");
         let old = dir.path().join(format!("{DRAFT_PREFIX}101.md"));
@@ -1427,7 +1424,7 @@ mod tests {
 
     #[test]
     fn ssh_and_tmux_put_the_escape_ahead_of_the_native_clipboard_tools() {
-        // The bug this ordering exists for: `xclip` on the far end of an SSH
+        // What this ordering is for: `xclip` on the far end of an SSH
         // session writes the *server's* clipboard, which nobody can see, and
         // exits zero doing it. Running it first means every copy over SSH
         // reports success and changes nothing the user can paste.
@@ -1455,7 +1452,7 @@ mod tests {
     #[test]
     fn the_native_tools_are_skipped_only_when_there_is_no_display_to_write_to() {
         // Five process spawns per drag, every one of them certain to fail, is
-        // what a headless server used to pay before the escape got its turn.
+        // what a headless server would pay before the escape got its turn.
         assert!(
             !CopyEnv {
                 ssh: true,
@@ -1530,8 +1527,8 @@ mod tests {
 
     #[test]
     fn ssh_client_alone_is_enough_to_prefer_the_escape() {
-        // Some sshds set SSH_CLIENT and not SSH_CONNECTION / SSH_TTY. Missing
-        // that used to lead with xclip on the server.
+        // Some sshds set SSH_CLIENT and not SSH_CONNECTION / SSH_TTY. Ignoring
+        // it would lead with xclip on the server.
         let env = CopyEnv {
             ssh: true,
             display: false,

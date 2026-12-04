@@ -572,7 +572,7 @@ pub fn check_color_depth() -> Check {
 
 /// Messaging gateway configuration and token presence. Never prints the
 /// secret. Warns when a telegram token is stored but `gateway.kind` is
-/// still `none`, when the allow-list is empty (which now refuses every
+/// still `none`, when the allow-list is empty (which refuses every
 /// message), and when kind is telegram but no process appears to be
 /// listening.
 pub fn check_gateway(config: &Config) -> Vec<Check> {
@@ -633,9 +633,9 @@ pub fn check_gateway(config: &Config) -> Vec<Check> {
 ///
 /// The list is a closed allow-list (see [`crate::config::GatewayConfig`]):
 /// empty means nobody is authorized, so a telegram gateway with no ids
-/// refuses every inbound message and the bot answers nobody. That used to be
-/// "allow all", which is why an existing config can still carry an empty list
-/// and why this is a hard failure rather than a note: the two readings differ
+/// refuses every inbound message and the bot answers nobody. An existing
+/// config can still carry an empty list, so this is a hard failure rather than
+/// a note: reading an empty list as "allow all" or as "nobody" differs
 /// in exactly the way a user notices only when the bot goes silent.
 pub fn check_gateway_allow_list(config: &Config) -> Check {
     let label = "gateway allow-list";
@@ -1017,8 +1017,8 @@ pub fn run_timing(run: Option<&Path>, json: bool) -> Result<i32> {
 /// documented route. `WIZARD_DOCTOR_BUNDLE=1` is the equivalent for callers
 /// that never reach clap: a wrapper script, a systemd unit, or a support
 /// instruction handed to someone whose binary predates the flag. It is
-/// deliberately not an argv scan any more: `--bundle` can legitimately appear
-/// inside `-p "add a --bundle flag"`, and scanning would have turned that run
+/// deliberately not an argv scan: `--bundle` can legitimately appear
+/// inside `-p "add a --bundle flag"`, and scanning would turn that run
 /// into a bundle write.
 pub fn bundle_requested(flag: bool) -> bool {
     flag || std::env::var_os("WIZARD_DOCTOR_BUNDLE")
@@ -1296,7 +1296,7 @@ pub fn write_bundle(wizard_dir: &Path, dest: &Path, report: &str) -> Result<Bund
 /// Testable core of [`write_bundle`]: `lookup` supplies the value of an
 /// environment variable, or `None` when unset.
 ///
-/// Split out for the same reason [`known_secrets_from`] is, and now for a
+/// Split out for the same reason [`known_secrets_from`] is, and for a
 /// second one: whether a `*_env` value is printed or withheld depends on the
 /// environment (see [`is_confirmed_env_var_name`]), so a test that asserts on
 /// the bundled `config.toml` has to be able to say what the environment holds.
@@ -1810,7 +1810,7 @@ fn is_confirmed_env_var_name(text: &str, lookup: EnvLookup<'_>) -> bool {
 /// project path vanished from the transcript the bug report is made of.
 ///
 /// The cost is real and worth stating: a genuine secret filed under a name
-/// that says nothing (`SENTRY_DSN`, `PROJECT_TOKEN_V2`) is no longer collected,
+/// that says nothing (`SENTRY_DSN`, `PROJECT_TOKEN_V2`) is not collected,
 /// so it survives unless [`scrub_text`]'s shape layer recognizes it. That is
 /// the deliberate side to fail on here, because mcp.toml is not itself a
 /// bundle member: the exposure is only a transcript that quotes it, while the
@@ -2043,7 +2043,7 @@ fn scrub_text_parts(text: &str, secrets: &[String]) -> (String, bool) {
 /// The word rules cannot do this. `private_key` is on the denylist, but the
 /// key-name layer only claims the *next* word, and a PEM body is a hundred
 /// ordinary base64 words after it: no vendor prefix, not a JWT, no assignment.
-/// A pasted SSH key therefore used to ship in full. The scan is over raw text,
+/// A pasted SSH key would therefore ship in full. The scan is over raw text,
 /// so it catches the block whether the newlines are real (a log file) or
 /// escaped (`\n` inside a JSON transcript string).
 ///
@@ -2723,7 +2723,7 @@ mod tests {
     #[test]
     fn secret_storage_reports_an_unreadable_path_instead_of_calling_it_absent() {
         // `Path::exists()` is `metadata().is_ok()`, so a path that cannot be
-        // stat'd used to be filtered out as "not there" and the user was told
+        // stat'd would be filtered out as "not there" and the user told
         // their state directory was absent when it was present and
         // unreadable. A `~/.wizard` that is a plain file reproduces that
         // without needing a permission trick (and so without depending on the
@@ -3292,8 +3292,8 @@ mod tests {
             // from every bundled config, and this is where that shows up.
             assert!(is_confirmed_env_var_name(name, unset), "{name}");
         }
-        // Opaque keys, including both single-case shapes the old rule waved
-        // through and the mixed-case one it caught.
+        // Opaque keys, including both single-case shapes and
+        // the mixed-case one.
         for key in [
             LOWERCASE_HEX_KEY,
             "A8F2C1D3E4B5C6D7E8F9A0B1C2D3E4F5A6B7C8D9E0F1A2B3C4D5E6F7A8B9C0D1",
@@ -3477,7 +3477,7 @@ mod tests {
         // The dominant real-world form is `<VENDOR>_API_KEY` / `<vendor>_token`
         // with an opaque value: no vendor prefix, no JWT shape, nothing on
         // disk to substitute. An exact-match denylist misses every one of
-        // them, which is how `env | grep API` in a transcript used to ship the
+        // them, which is how `env | grep API` in a transcript would ship the
         // key verbatim.
         let text = "TAVILY_API_KEY=tvly-x9K2pQ7mVt2ePd91LsKr4HnW\n\
                     MISTRAL_API_KEY=Zx71QmRt4PkLd93VbNc0SgWy\n\
@@ -3843,9 +3843,9 @@ mod tests {
     #[test]
     fn an_oversized_member_with_no_line_break_keeps_its_tail() {
         // One enormous record (a base64 attachment, a minified page) is the
-        // shape that used to produce a zero-byte member: `read_tail` dropped
-        // "the partial first line", and the whole file was one line, so the
-        // triager got an empty log instead of the tail that explains the crash.
+        // shape that would produce a zero-byte member if `read_tail` dropped
+        // "the partial first line": the whole file is one line, and the
+        // triager would get an empty log instead of the tail that explains the crash.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("huge.jsonl");
         let mut giant = "x".repeat(MEMBER_MAX_BYTES as usize + 4096);

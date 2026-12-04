@@ -11,10 +11,8 @@
 //! council in [`crate::agent::ultra`]: candidates whose [`CandidateKind`] is
 //! [`CandidateKind::Panel`], each on a [`Seat`] naming its own provider, with
 //! [`Adjudicator::Debate`] for the critique rounds. `/ultra` is the same
-//! primitive with lens subagents and judges instead. Before they were merged
-//! this file carried its own fan-out, which is why the two modes could not be
-//! stacked: each was the only thing that knew how to run a fan-out, so there was
-//! no way to describe one that mixed them.
+//! primitive with lens subagents and judges instead, so the two modes can be
+//! stacked and a roster can mix them.
 //!
 //! What stays here is what is specific to being a *provider*: which model
 //! synthesizes, how the conversation is flattened for members that see no
@@ -25,29 +23,20 @@
 //! only model that may emit `tool_calls`. So fusion works on agentic turns, not
 //! just Q&A, with no conflicting tool calls.
 //!
-//! **Why the debate lives in-tree at all.** It used to come from an out-of-tree
-//! `fusion-core` crate, declared in `Cargo.toml` as a bare `{ git = "..." }`
-//! dependency. Cargo refuses to publish any crate that has one, so that single
-//! line was the whole reason `cargo install wizard` (and every packaging route
-//! downstream of crates.io) could not exist. The engine was one adapter away
-//! from the shape Wizard already needed, and it was reachable from exactly one
-//! file (this one), so it was brought in-tree rather than pinned to a rev. Four
-//! of its layers did not come across, because nothing on this path could reach
-//! them and carrying them in would have been dead scaffolding:
+//! **What the debate engine leaves out.** Nothing on this path can reach these
+//! layers, so none of them are carried in:
 //!
-//! * **Retry, backoff, and fallback models.** The old adapter reported every
-//!   panel failure as a non-retryable HTTP 400 and configured no fallback
-//!   models, deliberately, so that a dead member degraded fast instead of
-//!   stalling a turn behind three exponential sleeps. The retry loop therefore
-//!   never made a second attempt. Retries belong to the Wizard providers
-//!   underneath, which own the transport and its error taxonomy.
-//! * **`max_tokens`, `temperature`, `seed`.** The adapter built its Wizard
-//!   [`ChatRequest`] with `options: None`, so none of the three ever reached a
-//!   wire. Panel members answer under the same sampling settings as any other
-//!   Wizard turn.
-//! * **Paper mode.** `/fusion` always passed `paper_mode: false`; only the
-//!   standalone FUSION CLI ever set it.
-//! * **Progress events.** `/fusion` passed a no-op event sink. The panel is
+//! * **Retry, backoff, and fallback models.** Every panel failure is reported
+//!   as a non-retryable HTTP 400 and no fallback models are configured,
+//!   deliberately, so a dead member degrades fast instead of stalling a turn
+//!   behind three exponential sleeps. The retry loop never makes a second
+//!   attempt. Retries belong to the Wizard providers underneath, which own the
+//!   transport and its error taxonomy.
+//! * **`max_tokens`, `temperature`, `seed`.** The Wizard [`ChatRequest`] is
+//!   built with `options: None`, so none of the three reaches a wire. Panel
+//!   members answer under the same sampling settings as any other Wizard turn.
+//! * **Paper mode.** `/fusion` always passes `paper_mode: false`.
+//! * **Progress events.** `/fusion` passes a no-op event sink. The panel is
 //!   invisible mid-turn by design: the user sees the synthesizer's stream.
 //!
 //! [`CandidateKind`]: crate::agent::ultra::CandidateKind
@@ -100,7 +89,7 @@ pub struct PanelMember {
 /// exclusive. With fusion on, the agent's active client is a [`FusionProvider`],
 /// so an ultra candidate left unseated would run the whole panel debate for its
 /// own single draft: candidates × panel × rounds before the first token, which
-/// is exactly the bill the two modes used to refuse each other over. Seated on
+/// is exactly the bill stacking the two modes would run up. Seated on
 /// these, each candidate talks to one panel provider directly, and "three lenses
 /// across two providers" costs three runs.
 ///
@@ -134,18 +123,9 @@ pub fn panel_seats(fusion: &FusionConfig, providers: &[ProviderConfig]) -> Resul
 /// tell a panel that disagreed productively from one whose members all timed
 /// out and contributed nothing.
 ///
-/// The schema is the out-of-tree engine's, unchanged, so old and new rows sit in
-/// the same file and parse the same way. Two of the fields did start saying
-/// something, because under the old adapter they said nothing. `model` used to
-/// repeat `agent`: routing worked by putting the member's *name* in the engine's
-/// model slot, so every row named the routing key twice and never the model that
-/// actually answered. `response` used to be `null` on success, because the
-/// adapter had no provider-native body to hand back and filled that slot with
-/// `Value::Null`, so a successful row proved a call happened and nothing more.
-/// Both now hold what the field name claims: the member's configured model tag,
-/// and the text it returned. Failure rows are unchanged
-/// (`{error, content: ""}`), which is why they were the only readable half of
-/// the old log.
+/// `model` holds the member's configured model tag, not its routing name, and
+/// `response` holds the text it returned. Failure rows are
+/// `{error, content: ""}`.
 ///
 /// Writes are best-effort: a logging failure must never lose a turn, so errors
 /// are traced and swallowed. A `~/.wizard` that will not resolve disables the
@@ -196,8 +176,8 @@ impl CouncilJournal for RunLog {
     ) {
         let response = match answer {
             Ok(text) => json!({ "content": text }),
-            // Unchanged from the out-of-tree engine's failure shape, which is
-            // what makes old and new rows parse the same way.
+            // One shape for every failure row, so a reader parses them all the
+            // same way.
             Err(err) => json!({ "error": err, "content": "" }),
         };
         self.step(phase, candidate, model, prompt, &response);

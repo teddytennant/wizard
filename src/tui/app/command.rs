@@ -89,12 +89,10 @@ pub(crate) async fn git_diff_text(root: &Path) -> Result<String> {
         text.push_str("# --- staged ---\n");
         text.push_str(&staged);
     }
-    // One `git diff --no-index` per untracked file, and they used to be run
-    // one after another: a tree with a hundred new files in it was a hundred
-    // sequential process spawns before the pane could paint. They are
-    // independent, so they go out together and the results are concatenated in
-    // the order git listed them, which is the order the old loop produced, so
-    // the pane reads the same.
+    // One `git diff --no-index` per untracked file. Run one after another, a
+    // tree with a hundred new files in it would be a hundred sequential process
+    // spawns before the pane could paint. They are independent, so they go out
+    // together and the results are concatenated in the order git listed them.
     let new_files: Vec<&str> = untracked
         .lines()
         .map(str::trim)
@@ -106,7 +104,7 @@ pub(crate) async fn git_diff_text(root: &Path) -> Result<String> {
         .collect();
     // Bounded: a tree can hold thousands of untracked files, and answering a
     // keypress by forking one git per file all at once is a worse failure than
-    // the one being fixed.
+    // a slow pane.
     const DIFF_CONCURRENCY: usize = 16;
     let pending: Vec<_> = new_files
         .iter()
@@ -168,11 +166,8 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 /// before the config is written, then the TUI quits the way `/quit` does and
 /// the look starts once the terminal is restored. Codex is drawn here; any other missing binary is an error.
 ///
-/// Switching brings the new skin's palette with it, unconditionally. It used
-/// to do so only for a user who had never set `[ui] theme` or `WIZARD_THEME`,
-/// which meant `/ui codex` drew Codex's frame in the old colors for exactly
-/// the people most likely to notice. Those settings are gone and a skin now
-/// owns its colors outright, so there is nothing left to defer to.
+/// Switching brings the new skin's palette with it, unconditionally: a skin
+/// owns its colors outright, so there is no setting to defer to.
 pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     let Some(name) = name else {
         return skin::listing(skin::active());
@@ -341,7 +336,7 @@ impl CommandContext<'_> {
         // it was continuing is gone.
         self.app.stop_goal_loop("the conversation was cleared");
         self.app.scroll_to_bottom();
-        // Mirror the agent's counter reset so the status bar drops the old
+        // Mirror the agent's counter reset so the status bar drops the previous
         // conversation's totals immediately (not after the next Usage event).
         self.app.status.prompt_tokens = 0;
         self.app.status.completion_tokens = 0;
@@ -1277,14 +1272,12 @@ impl CommandContext<'_> {
     /// off, or back to the underlying single provider when on. Like a provider
     /// switch, this rebuilds the agent over the same session.
     ///
-    /// It no longer refuses to stack with `/ultra`. The two used to be mutually
-    /// exclusive because each owned its own fan-out, so stacking them meant
-    /// every ultra candidate re-running the whole panel: candidates × panel ×
-    /// rounds before the first token. Now both are the one council, and turning
-    /// fusion on *deals* the ultra roster across the panel's providers instead
-    /// of nesting one fan-out inside the other. That is
-    /// [`Self::reseat_ultra`]'s job, and it happens on both edges of this
-    /// toggle.
+    /// It stacks with `/ultra`. Nesting one fan-out inside the other would
+    /// make every ultra candidate re-run the whole panel: candidates × panel ×
+    /// rounds before the first token. Both are the one council instead, and
+    /// turning fusion on *deals* the ultra roster across the panel's providers.
+    /// That is [`Self::reseat_ultra`]'s job, and it happens on both edges of
+    /// this toggle.
     async fn switch_fusion(&mut self) {
         if self.agent_unavailable("toggle fusion") {
             return;
@@ -1703,10 +1696,10 @@ impl CommandContext<'_> {
 
     /// `/server start`: hand it to the background and get out of the way.
     ///
-    /// The whole of what used to be here, the already-running check, the
-    /// "starting…" line, the readiness wording, is the plugin's now, including
-    /// the short-circuit: an already-running server answers `Ok` with a line
-    /// saying so, which is the same shape as having started one. The composer
+    /// The already-running check, the "starting…" line and the readiness
+    /// wording are the plugin's, including the short-circuit: an
+    /// already-running server answers `Ok` with a line saying so, which is the
+    /// same shape as having started one. The composer
     /// stays live throughout, which matters because the slow path here can be
     /// a multi-gigabyte download.
     fn server_start(&mut self) {
@@ -1999,7 +1992,7 @@ impl CommandSurface for CommandContext<'_> {
 
     fn background_tasks(&self) -> Result<Vec<Task>, String> {
         // The registry, not the agent. Mid-turn the agent is out of its slot,
-        // and this used to answer "unavailable while a turn is running", the
+        // and asking it would answer "unavailable while a turn is running", the
         // one moment anybody types `/bashes`, since a background task is
         // something a *running* turn put there. `App::tasks` is a clone of the
         // same `Arc` the agent holds, so it stays reachable either way.
@@ -2351,8 +2344,8 @@ mod tests {
         }
     }
 
-    /// `/resume` with an id nobody has used to be handed the latest session
-    /// under that name: the agent was swapped, and the notice said "resumed".
+    /// `/resume` with an id nobody has used must not fall back to the latest
+    /// session: the agent would be swapped, and the notice would say "resumed".
     #[tokio::test]
     async fn resuming_a_missing_id_changes_nothing() {
         let mut rig = Rig::new().await;
@@ -2372,10 +2365,10 @@ mod tests {
         );
     }
 
-    /// `/clear` swaps the agent onto a new session file but the TUI kept the
-    /// old id: a rebuild after a crash reopened the cleared conversation, and
-    /// `/resume` of the new session said "already in this session" about the
-    /// wrong one.
+    /// `/clear` swaps the agent onto a new session file, so the TUI must take
+    /// the new id too: otherwise a rebuild after a crash reopens the cleared
+    /// conversation, and `/resume` of the new session says "already in this
+    /// session" about the wrong one.
     #[tokio::test]
     async fn clearing_moves_the_tui_to_the_new_session() {
         let mut rig = Rig::new().await;

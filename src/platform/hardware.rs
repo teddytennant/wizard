@@ -376,9 +376,9 @@ pub fn suggest_ollama_model(gb: u64) -> &'static str {
 /// either, because the weights are staged through system memory whichever
 /// runtime loads them) and the same warning when nothing in the table fits,
 /// since the tags are the Q4_K_M tiers under different names. Without the cap
-/// and the warning the two pickers gave the same machine different advice, and
-/// the Ollama one was the wrong half: it read as a recommendation on a machine
-/// where the model cannot load.
+/// and the warning the two pickers would give the same machine different
+/// advice, and the Ollama one would be the wrong half: it would read as a
+/// recommendation on a machine where the model cannot load.
 fn ollama_suggestion_for(
     detected: Option<&Detected>,
     ram_gb: Option<u64>,

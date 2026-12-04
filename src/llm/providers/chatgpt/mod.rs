@@ -150,9 +150,9 @@ impl ChatgptTokens {
     /// `None` when there is no refresh token to use.
     ///
     /// Takes the locked cache rather than acquiring it, so the whole
-    /// read-refresh-write is one critical section. It used to drop the lock
-    /// around the HTTP call, which let two callers read the same single-use
-    /// refresh token and spend it twice.
+    /// read-refresh-write is one critical section. Dropping the lock around
+    /// the HTTP call would let two callers read the same single-use refresh
+    /// token and spend it twice.
     async fn refresh(&self, cache: &mut TokenCache) -> Result<Option<StoredTokens>> {
         let current = self.ensure_loaded(cache)?;
         let Some(refresh_token) = current.refresh_token.clone() else {
@@ -733,9 +733,8 @@ enum OutputItem {
         #[serde(default)]
         arguments: String,
         /// The id the Responses API issued for this call. It comes straight
-        /// back as the `function_call_output`'s `call_id`; it used to be
-        /// dropped and re-invented, which is what made a parallel batch
-        /// impossible to answer.
+        /// back as the `function_call_output`'s `call_id`. Re-inventing it
+        /// would make a parallel batch impossible to answer.
         #[serde(default)]
         call_id: String,
     },
@@ -1822,10 +1821,9 @@ mod tests {
     /// A stream that stops before the endpoint says the response is over is a
     /// failure, not a short answer.
     ///
-    /// It used to be flushed into a clean `done: true` carrying whatever had
-    /// arrived, a well-formed completion the agent ends the turn on, with no
-    /// error anywhere. That is what "it randomly stops" looks like from the
-    /// user's side, so the cut has to be typed and transient instead.
+    /// Flushing it into a clean `done: true` carrying whatever had arrived
+    /// would give the agent a well-formed completion to end the turn on, with
+    /// no error anywhere, so the cut has to be typed and transient instead.
     #[tokio::test]
     async fn a_stream_cut_before_response_completed_is_a_transient_failure() {
         let parts: Vec<Result<Vec<u8>>> = vec![Ok(

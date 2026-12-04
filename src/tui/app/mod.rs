@@ -440,8 +440,8 @@ pub struct App {
     /// Every foreground command opens a console, and almost none of them ever
     /// prompt. Claiming has to be eager, the gate is claimed once, and the
     /// writer has to be ours before a question can appear, but taking the
-    /// composer over for the whole of every `ls` is the bug this field exists
-    /// to avoid. It is promoted into `console` on `ConsoleWaiting` and dropped
+    /// composer over for the whole of every `ls` is what this field exists to
+    /// avoid. It is promoted into `console` on `ConsoleWaiting` and dropped
     /// on `ConsoleClosed`, so a command that never asks anything never touches
     /// the composer at all.
     pub console_pending: Option<Console>,
@@ -1250,11 +1250,10 @@ impl App {
     ///
     /// What the messages *mean* is [`crate::agent::transcript`]'s reading, the same
     /// one the GUI's replay and a live turn use; all this does is project it
-    /// into the rows the TUI draws ([`transcript::replayed_entries`]). The
-    /// three-way drift that used to live here is the reason that module
-    /// exists: this surface dropped system notes the GUI showed, and reported
-    /// every failed tool call as a success because the session file does not
-    /// record the failure flag.
+    /// into the rows the TUI draws ([`transcript::replayed_entries`]). A
+    /// reading kept per surface drifts: one surface drops system notes the GUI
+    /// shows, or reports every failed tool call as a success because the
+    /// session file does not record the failure flag.
     /// `config` as `config.toml` should hold it: without what a look handed over.
     pub(crate) fn config_to_save(&self) -> Config {
         match &self.handed_over {
@@ -4065,10 +4064,10 @@ impl App {
     /// typed, `/usr/local` is not a slash command, and a password is not a
     /// place for a helpful rewrite.
     ///
-    /// An *empty* line is sent too, and that is the whole point of the bug
-    /// report: pressing Enter at `Do you want to continue? [Y/n]` is how a
-    /// person accepts the default, and swallowing it as "nothing to submit"
-    /// is precisely the behaviour that made the prompt unanswerable.
+    /// An *empty* line is sent too: pressing Enter at
+    /// `Do you want to continue? [Y/n]` is how a person accepts the default,
+    /// and swallowing it as "nothing to submit" would make the prompt
+    /// unanswerable.
     fn submit_console(&mut self) -> Option<AppAction> {
         let line = std::mem::take(&mut self.input);
         self.clear_input();
@@ -4582,8 +4581,8 @@ impl App {
             // Already folded above; there is nothing else on screen these
             // drive. (`ToolFinished`'s pairing, the orphan row it falls back
             // to, and the notice wording for a finished task or subagent all
-            // live in the model now, so a second phrasing of any of them
-            // cannot appear here.)
+            // live in the model, so a second phrasing of any of them cannot
+            // appear here.)
             AgentEvent::TextDelta(_)
             | AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolStarted { .. }

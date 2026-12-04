@@ -16,7 +16,7 @@
 //! cannot be *arranged* that way, a program that exits non-zero and says
 //! nothing, one that outlives its budget, a `gh` nobody has installed, the
 //! plugin's module supplies a `HostBridge` whose `exec` answers from a script,
-//! which is one layer further out than the Rust tests used to sit and no
+//! which is one layer further out than a Rust unit test and no
 //! further.
 
 use std::path::Path;

@@ -953,9 +953,9 @@ enum Plan {
 }
 
 /// Decided from what the backend needs, never from which config field the
-/// key happened to land in: a key pasted over an exported variable used to
-/// clear `api_key_env`, and the check keyed off that field, so the one paste
-/// most likely to be wrong was the one never checked.
+/// key happened to land in: a key pasted over an exported variable clears
+/// `api_key_env`, so keying off that field would skip the check on the one
+/// paste most likely to be wrong.
 fn credential_plan(
     credentials: &Credentials,
     key_env: Option<&str>,
@@ -1022,10 +1022,10 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
 ///
 /// The row exists in the source; whether it is *offered* is a question for
 /// [`crate::llm::registry`]. That split is the whole of what this type is for:
-/// every backend is a plugin behind a cargo feature now, so a menu written out
-/// as eleven literals offered whatever it was written with, and a build
-/// without `provider-anthropic` still had a row that produced a config failing
-/// at `build()`, an entry that should never have been on the screen.
+/// every backend is a plugin behind a cargo feature, so a menu written out as
+/// literals would offer whatever it was written with, and a build without
+/// `provider-anthropic` would still show a row that produces a config failing
+/// at `build()`, an entry that should never be on the screen.
 struct ProviderChoice<T = ProviderAnswers> {
     label: &'static str,
     detail: String,
@@ -1123,8 +1123,8 @@ pub enum LocalPlan {
 /// would pick. Both are on by default, so a stock build takes every step and
 /// `installed` changes nothing — but a `--features provider-ollama` build has
 /// no llama.cpp to fall back to, and steps 1 and 3 would otherwise hand back
-/// a config that fails at `build()`. That is the same entry-that-was-never-
-/// offered this menu was rewritten to stop producing, one level down: the
+/// a config that fails at `build()`. That is the same never-offered entry
+/// the menu filter exists to keep out, one level down: the
 /// "Local" row is offered when *either* backend is present, so the row's own
 /// resolution has to respect which one that was.
 ///
@@ -1191,8 +1191,8 @@ fn installed_ollama_models() -> Vec<String> {
 /// The pick asks nothing, which is the point, but it must not therefore *say*
 /// nothing: on a machine below the smallest tier's requirement the hardware
 /// suggestion carries a warning that local inference will not work here, and
-/// this path used to throw the explanation away. The user then paid for a
-/// multi-GB download and met the same verdict from the preflight afterwards.
+/// dropping the explanation would let the user pay for a multi-GB download and
+/// meet the same verdict from the preflight afterwards.
 /// The other local paths show the explanation as the picker subtitle; this one
 /// shows it as a notice, and only when it is a warning, so the one-click pick
 /// stays one click on every machine that can actually run a model.
@@ -1486,7 +1486,7 @@ mod tests {
         }
     }
 
-    /// Adversarial: the provider key onboarding now asks for is a secret, and
+    /// Adversarial: the provider key onboarding asks for is a secret, and
     /// `config.toml` is a plain 0644-ish file people paste into issues. The
     /// key belongs in credentials.toml (0600) and nowhere else; only the name
     /// of the overriding env var is config.
@@ -1864,8 +1864,8 @@ mod tests {
         assert_eq!(config.ui.skin, None);
     }
 
-    /// With `OPENAI_API_KEY` exported the first screen used to say nothing
-    /// about it: the key showed two screens in, under "Paste an API key".
+    /// With `OPENAI_API_KEY` exported the first screen says so, rather than
+    /// leaving the key to show two screens in, under "Paste an API key".
     #[test]
     fn an_exported_key_is_the_first_row_of_the_first_screen() {
         let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "sk-env".to_string());
