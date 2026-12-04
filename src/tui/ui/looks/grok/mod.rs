@@ -3284,7 +3284,7 @@ pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
         draw_slash_dropdown(frame, app, layout.composer, area);
     }
     if app.picker.is_some() {
-        crate::tui::ui::draw_picker(frame, app);
+        crate::tui::ui::draw_picker(frame, app, layout.body);
     }
     if app.plan_review.is_some() {
         crate::tui::ui::draw_plan_review(frame, app);
@@ -3295,6 +3295,7 @@ pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
     if let Some(prompt) = app.permission_prompts.first() {
         crate::tui::ui::permission_prompt::draw(frame, prompt);
     }
+    crate::tui::ui::draw_panels(frame, app, layout.body);
     if app.show_dashboard {
         crate::tui::ui::draw_dashboard(frame, app);
     }

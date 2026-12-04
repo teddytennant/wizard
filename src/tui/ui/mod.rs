@@ -1,39 +1,24 @@
-//! Ratatui rendering: pure functions from [`App`] state to widgets.
-//! Layout: chat transcript (with optional git diff sidebar), optional todo
-//! band above the composer, the input line, a one-row subagent summary (the
-//! list opens only while you are choosing a run), and a quiet status line.
-//! Floating layers: the command-suggestion popup and the
-//! model/mode/rewind/subagent picker.
+//! Ratatui rendering: pure functions from [`App`] state to widgets. The
+//! frames are the codex and grok looks in [`looks`]; what is here is shared by
+//! both: the transcript's blocks and tool cards, markdown, the pickers, the
+//! overlays, a subagent pane and the session dashboard.
 //!
 //! Design rules (do not regress):
 //! - **Tokens, never colors**: nothing here names a ratatui `Color`. It asks
 //!   [`crate::tui::theme`] for a semantic token (`accent`, `muted`,
-//!   `tool.failed`, `diff.add`) and the active theme decides. That is what
-//!   makes the low-color fallback, the `ember` theme, and the GUI's visual
-//!   continuity one mechanism instead of three.
+//!   `tool.failed`, `diff.add`) and the active theme decides, which is what
+//!   makes the low-color fallback one mechanism.
 //! - **Transparent**: never paint a background color; everything renders on
 //!   the terminal's own background so it shows through. Selection reads
 //!   through an accent marker + bold, not opaque slabs.
-//! - **Monochrome by default**: the `minimal` theme is white accent plus dim
-//!   grays, with no hues anywhere in chrome or chat. Emphasis reads through
-//!   brightness and bold, semantics through glyphs (✓/✗), so nothing is lost
-//!   when the palette degrades to 16 colors or to none at all. **Exception:**
-//!   the `/diff` sidebar uses conventional green additions / red deletions,
-//!   which is the one place a hue carries the meaning. Run status (the
-//!   subagent rail, the pane header, the session dashboard) asks for
-//!   `tool.done` / `tool.failed` like everything else and lets the theme
-//!   decide, so it reads through the glyph plus bold under `minimal` and
-//!   through green/red under `ember`.
-//! - **No heavy boxes**: borderless sections separated by padding and dim
-//!   rules; the theme's border symbols only on floating layers.
-//! - **Todos never cover chat**: when shown, the todo list is a reserved
-//!   layout band above the composer, so the transcript shrinks instead of
-//!   painting under a floating panel.
+//! - **Meaning never rests on hue alone**: glyphs (✓/✗) and brightness say it
+//!   first, so nothing is lost when the palette degrades to 16 colors or to
+//!   none at all.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use pulldown_cmark::{
     Alignment as MdAlignment, CodeBlockKind, Event as MdEvent, Options, Parser, Tag, TagEnd,
@@ -43,9 +28,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{
-    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use syntect::easy::ScopeRegionIterator;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 use syntect::util::LinesWithEndings;
@@ -57,9 +40,9 @@ use crate::agent::session_registry::SessionState;
 use crate::agent::transcript::{ToolItem, TranscriptItem};
 use crate::config::Mode;
 use crate::llm::usage::unix_now;
-use crate::tui::app::{App, Found, InputMode, PaneStatus, Selection, SubagentPane, TranscriptView};
+use crate::tui::app::{App, PaneStatus, Selection, SubagentPane, TranscriptView};
 use crate::tui::image_view::{self, ImageBlock, ImageBox, ImageCache};
-use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
+use crate::tui::skin::{self, BlockKind, ToolLabel};
 // An ordinary import: the theme layer is declared once, as `pub mod theme;` in
 // `src/lib.rs`. This line used to be `pub use crate::tui::theme;` as well, a
 // re-export that kept the historical `crate::tui::ui::theme` path resolving while
@@ -69,7 +52,6 @@ use crate::tui::skin::{self, BlockKind, BusyStyle, ComposerFrame, ToolLabel};
 // copies of every type in it, including two of the process-wide active-theme
 // slot, so it must never come back that way.
 use crate::tui::theme::{self, Token};
-use crate::tui::vim::VimMode;
 
 mod diff;
 mod looks;
@@ -77,49 +59,18 @@ pub(crate) mod motion;
 mod overlay;
 pub(crate) mod permission_prompt;
 pub(crate) mod rows;
-mod side;
-mod welcome;
 pub(crate) mod workflow_panel;
 
 pub(crate) use motion::fmt_tokens;
 
-use welcome::draw_welcome;
-
 /// The spinner frame for this tick, from the active skin. Skins turn
 /// different wheels and the modulus comes from the table, not a constant.
-/// Wizard's thinking row does not use this; it rolls a cycle from [`motion`].
 pub(crate) fn spinner_frame(tick: u64) -> char {
     if reduced_motion() {
         return skin::glyphs::still();
     }
     let frames = skin::chrome().spinner;
     frames[(tick as usize) % frames.len()]
-}
-
-fn house_skin() -> bool {
-    matches!(
-        skin::active(),
-        skin::Skin::Wizard
-            | skin::Skin::Opencode
-            | skin::Skin::Pi
-            | skin::Skin::Jcode
-            | skin::Skin::Claude
-            | skin::Skin::Rune
-    )
-}
-
-fn wizard_skin() -> bool {
-    matches!(skin::active(), skin::Skin::Wizard)
-}
-
-/// Dashboard mark for a session that is working. Wizard deals that row its
-/// own cycle; other skins keep the skin's wheel.
-fn working_spinner(app: &App, session_id: &str) -> String {
-    if wizard_skin() {
-        motion::thinking_cell(motion::session_cycle(session_id), 0, app.tick)
-    } else {
-        spinner_frame(app.tick).to_string()
-    }
 }
 
 /// `WIZARD_REDUCED_MOTION=1` freezes the spinner. Read each frame so a test
@@ -181,21 +132,13 @@ pub(super) fn warning() -> Style {
 /// goes, whether there is a status bar at all, what the composer's border
 /// carries, that sharing one layout and swapping markers cannot reach either
 /// of them. The shared parts (the transcript blocks, the pickers, the diff
-/// sidebar, a subagent pane) are helpers all three call.
+/// sidebar, a subagent pane) are helpers both call.
 pub fn draw(frame: &mut Frame, app: &App) {
     app.text_origins.borrow_mut().clear();
     app.rows.borrow_mut().begin();
-    match skin::active() {
-        skin::Skin::Codex => looks::codex::draw(frame, app),
+    match skin::active().frame() {
         skin::Skin::Grok => looks::grok::draw(frame, app),
-        // Opencode, Pi, Jcode, Claude and Rune have no in-process frame. If one is active
-        // here, the companion exec failed and the house frame is the fallback.
-        skin::Skin::Wizard
-        | skin::Skin::Opencode
-        | skin::Skin::Pi
-        | skin::Skin::Jcode
-        | skin::Skin::Claude
-        | skin::Skin::Rune => draw_house(frame, app),
+        _ => looks::codex::draw(frame, app),
     }
     // A drag over an overlay copies the overlay, which has no gutter.
     if overlay_open(app) {
@@ -203,261 +146,25 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-/// The house frame: transcript, todo band, composer between dim rules, the
-/// subagent rail, and a chip-separated status bar.
-fn draw_house(frame: &mut Frame, app: &App) {
-    let Regions {
-        body: main_area,
-        status_top,
-        todo: todo_area,
-        composer: input_area,
-        rail: rail_area,
-        footer: status_area,
-        side: side_area,
-    } = regions(app, frame.area());
-
-    if let Some(pane) = app.attached_pane() {
-        // Inside a subagent: its conversation takes over the main area and
-        // renders exactly like the main chat.
-        draw_pane(frame, app, pane, main_area);
-    } else if app.diff.is_some() {
-        let [chat_area, side_area] =
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(main_area);
-        draw_transcript(frame, app, chat_area);
-        draw_diff_sidebar(frame, app, side_area);
-    } else {
-        draw_transcript(frame, app, main_area);
-    }
-
-    // Todos are a reserved band (not a floating overlay), so chat text never
-    // paints underneath them. Height is 0 when hidden.
-    if todo_area.height > 0 {
-        draw_todo_band(frame, app, todo_area);
-    }
-    draw_input(frame, app, input_area);
-    if rail_area.height > 0 {
-        draw_rail(frame, app, rail_area);
-    }
-    if side_area.width > 0 {
-        side::draw(frame, app, side_area);
-    }
-    // Codex narrates the turn on its own row above the composer; the other
-    // two carry it on the status bar below everything.
-    if status_top.height > 0 {
-        draw_status_above(frame, app, status_top);
-    }
-    let mut status_area = status_area;
-    if status_area.height > 1 {
-        let rows = status_area.height - 1;
-        let custom = Rect {
-            height: rows,
-            ..status_area
-        };
-        frame.render_widget(Paragraph::new(app.statusline_spans()), custom);
-        status_area = Rect {
-            y: status_area.y + rows,
-            height: 1,
-            ..status_area
-        };
-    }
-    draw_status_bar(
-        frame,
-        app,
-        status_area,
-        suggestion_area(app, input_area, frame.area()).is_some(),
-    );
-
-    // Floating layers: suggestions stack just above the composer when the
-    // user is typing a slash command.
-    if !overlay_open(app) {
-        draw_suggestions(frame, app, input_area);
-    }
-    if app.picker.is_some() {
-        draw_picker(frame, app);
-    }
-    if app.plan_review.is_some() {
-        draw_plan_review(frame, app);
-    }
-    if app.interview.is_some() {
-        draw_interview(frame, app);
-    }
-    if let Some(prompt) = app.permission_prompts.first() {
-        permission_prompt::draw(frame, prompt);
-    }
+/// The panels that open over the transcript (`body`) in either frame: the
+/// workflow panel, and the keys, history search, find and task overlays.
+pub(super) fn draw_panels(frame: &mut Frame, app: &App, body: Rect) {
     if let Some(panel) = &app.workflow_panel {
-        workflow_panel::draw(frame, panel, main_area);
-    }
-    // The dashboard is modal and full-screen, so it paints last (on top).
-    if app.show_dashboard {
-        draw_dashboard(frame, app);
+        workflow_panel::draw(frame, panel, body);
     }
     if app.keys_help || app.task_view || app.history_search.is_some() || app.find.is_some() {
-        overlay::draw(frame, app, main_area);
-    }
-
-    // With any overlay floating above the transcript, a click belongs to the
-    // overlay, drop the card hit map so it can't toggle a card underneath.
-    if overlay_open(app) {
-        app.card_hits.borrow_mut().clear();
-        app.group_hits.borrow_mut().clear();
-        app.jump_hit.set(None);
-    }
-
-    // The selection highlight paints last so it reverses whatever ended up on
-    // screen, transcript, sidebar, or an overlay the user dragged across.
-    if let Some(selection) = app.selection {
-        let area = frame.area();
-        let buf = frame.buffer_mut();
-        paint_selection(buf, &selection, area, &app.text_origins.borrow());
+        overlay::draw(frame, app, body);
     }
 }
 
-/// The rows a frame is laid out into, top to bottom. One place, so what
-/// [`draw`] paints and what anything else measures cannot drift apart.
-///
-/// The shape is a union of what the three skins need, because they do not
-/// agree on where a turn's status goes. Wizard and Grok Build put it on a
-/// status bar under everything; Codex puts it *above* the composer and leaves
-/// only key hints below. A skin that does not use a row gets it at height 0.
-#[derive(Debug, Clone, Copy)]
-pub struct Regions {
-    /// The transcript.
-    pub body: Rect,
-    /// The turn's status, when the skin puts it above the composer.
-    pub status_top: Rect,
-    /// The todo band.
-    pub todo: Rect,
-    /// The composer, frame included.
-    pub composer: Rect,
-    /// The subagent rail.
-    pub rail: Rect,
-    /// The bottom row: a status bar, or key hints, depending on the skin.
-    pub footer: Rect,
-    /// Right-hand column on a wide house frame. Empty (zero width) unless the
-    /// terminal is at least 120 columns and there is something to put there.
-    pub side: Rect,
-}
-
-/// Lay `area` out for the active skin.
-pub fn regions(app: &App, area: Rect) -> Regions {
-    // At 120 columns and up, a house frame with something to report puts that
-    // in a right column instead of a row under the composer. The column is
-    // about a quarter of the width, and it replaces the bottom rail and the
-    // todo band so the same facts are not drawn twice.
-    let side_on = side_rail_open(app, area.width);
-    let (main, side) = if side_on {
-        let rail_w = (area.width / 4).clamp(30, 40);
-        let left = area.width.saturating_sub(rail_w);
-        let [main, side] =
-            Layout::horizontal([Constraint::Length(left), Constraint::Length(rail_w)]).areas(area);
-        (main, side)
-    } else {
-        (
-            area,
-            Rect {
-                x: area.x,
-                y: area.y,
-                width: 0,
-                height: 0,
-            },
-        )
-    };
-    // The composer grows with its content (hard line breaks plus soft-wrapped
-    // continuations) up to MAX_INPUT_ROWS, then scrolls vertically. +2 for
-    // whatever frames it, rules, a border, or the blank rows Codex leaves.
-    let budget = composer_budget(main.width);
-    let input_rows =
-        (wrap_rows(&composer_chars(app), budget).len() as u16).clamp(1, MAX_INPUT_ROWS) + 2;
-    // The rail sits between the composer and the footer. One summary row
-    // until the rail has focus, then one row per run (capped). A side column
-    // takes that job on a wide frame.
-    let rail_rows = if side_on { 0 } else { rail_height(app) };
-    // Codex narrates a running turn on its own row directly above the
-    // composer, and shows nothing there when idle.
-    let status_rows = match skin::chrome().status_above {
-        true if app.status.busy || app.rebuilding.is_some() => 1,
-        _ => 0,
-    };
-    let todo_rows = if side_on {
-        0
-    } else {
-        todo_height(app, main.height, input_rows + status_rows, rail_rows)
-    };
-    // The user's status line takes rows of its own above the status bar, in the house look.
-    let custom_rows = if matches!(skin::active(), skin::Skin::Wizard) {
-        app.statusline_rows()
-    } else {
-        0
-    };
-    let [body, todo, status_top, composer, rail, footer] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(todo_rows),
-        Constraint::Length(status_rows),
-        Constraint::Length(input_rows),
-        Constraint::Length(rail_rows),
-        Constraint::Length(1 + custom_rows),
-    ])
-    .areas(main);
-    Regions {
-        body,
-        status_top,
-        todo,
-        composer,
-        rail,
-        footer,
-        side,
-    }
-}
-
-/// Whether the house frame should give the right column to agents, background
-/// commands, and todos. Narrow terminals keep the one-row summary.
-fn side_rail_open(app: &App, width: u16) -> bool {
-    if width < 120 || matches!(skin::active(), skin::Skin::Codex | skin::Skin::Grok) {
-        return false;
-    }
-    let tasks = app
-        .tasks
-        .as_ref()
-        .is_some_and(|tasks| !tasks.list().is_empty());
-    !app.panes.is_empty() || app.show_todos || tasks
-}
-
-/// Rows reserved for the todo band (0 when hidden). Caps so a long list
-/// cannot swallow the transcript; leaves room for the composer, rail, status
-/// bar, and at least one row of chat.
-fn todo_height(app: &App, total_height: u16, input_rows: u16, rail_rows: u16) -> u16 {
-    if !app.show_todos {
-        return 0;
-    }
-    let item_rows = if app.todos.is_empty() {
-        1u16
-    } else {
-        app.todos.len() as u16
-    };
-    // +2 for the rounded border. Floor of 3 keeps the title + one item row.
-    let desired = (item_rows + 2).max(3);
-    // Keep at least 1 transcript row + composer + rail + status above the
-    // hard floor so chat never disappears under the band.
-    let reserved = 1u16
-        .saturating_add(input_rows)
-        .saturating_add(rail_rows)
-        .saturating_add(1);
-    let available = total_height.saturating_sub(reserved);
-    if available < 3 {
-        return 0;
-    }
-    desired.min(available).min(12)
-}
-
-/// The indexes of the lines that contain `query`, ignoring case. None for an
-/// empty query.
-fn find_lines(lines: &[Line], query: &str) -> Vec<usize> {
-    if query.is_empty() {
-        return Vec::new();
-    }
+/// Where an open Ctrl-F search puts a transcript of `total` laid out lines in
+/// a view `height` rows tall: the line of the match it is on, and the first
+/// line shown, which puts that match a third of the way down. Records the
+/// count for the find bar. `None` with no search or no match.
+pub(super) fn find_in(app: &App, lines: &[Line], height: usize) -> Option<(usize, usize)> {
+    let query = app.find.as_deref().filter(|query| !query.is_empty())?;
     let query = query.to_lowercase();
-    lines
+    let hits: Vec<usize> = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| {
@@ -469,11 +176,29 @@ fn find_lines(lines: &[Line], query: &str) -> Vec<usize> {
             text.to_lowercase().contains(&query)
         })
         .map(|(index, _)| index)
-        .collect()
+        .collect();
+    let last = hits.len().checked_sub(1);
+    let found = last.map(|last| {
+        let nth = app.overlay_index.min(last);
+        let line = hits[last - nth];
+        let max_scroll = lines.len().saturating_sub(height);
+        let start = line.saturating_sub(height / 3).min(max_scroll);
+        let found = crate::tui::app::Found {
+            nth,
+            total: hits.len(),
+            scroll: start.min(u16::MAX as usize) as u16,
+        };
+        (line, start, found)
+    });
+    app.transcript.found.set(found.map(|(_, _, found)| found));
+    found.map(|(line, start, _)| (line, start))
 }
 
-/// Mark each `query` in the one-row `row`, the way a drag selection is marked.
-fn paint_found(buf: &mut Buffer, row: Rect, query: &str) {
+/// Mark every match of the open search in screen row `row`, as a selection is.
+pub(super) fn paint_found(buf: &mut Buffer, row: Rect, app: &App) {
+    let Some(query) = app.find.as_deref().filter(|query| !query.is_empty()) else {
+        return;
+    };
     let query = query.to_lowercase();
     let symbols: Vec<String> = (row.x..row.right())
         .map(|x| {
@@ -497,7 +222,7 @@ fn paint_found(buf: &mut Buffer, row: Rect, query: &str) {
 
 /// Paint the drag-selection overlay onto a finished frame.
 ///
-/// House cells are `Reset` on `Reset`: reverse video is the highlight, same
+/// Codex cells are `Reset` on `Reset`: reverse video is the highlight, same
 /// as the terminal's own. Grok (and any other skin that paints a page
 /// background) leaves `Reset` fg on a concrete bg; reverse of that is
 /// terminal-defined and often invisible over SSH. Swap the concrete colors
@@ -773,202 +498,6 @@ fn shared_indent_skips(lines: &[&str], starts: &[u16]) -> Vec<usize> {
         .collect()
 }
 
-/// Chat transcript: user/assistant messages with streaming markdown and
-/// collapsible tool cards. Borderless; a one-column side margin keeps the
-/// text off the terminal edge. Shows the welcome screen while empty.
-pub(super) fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
-    // Rebuilt from scratch every frame; cleared up front so the early
-    // returns below can't leave stale clickable rows behind.
-    app.card_hits.borrow_mut().clear();
-    app.group_hits.borrow_mut().clear();
-    app.jump_hit.set(None);
-    app.transcript.found.set(None);
-
-    // Stay on the welcome screen until the conversation actually begins (see
-    // `App::welcome_visible`: early system notices alone don't dismiss it,
-    // but any submission, even a slash command, does).
-    if app.welcome_visible() {
-        // A slash-command menu (e.g. `/provider`) or other modal floats over a
-        // small centered area; the welcome card would show through around it.
-        // Drop the card while any overlay is open so there's no text overlay.
-        if !overlay_open(app) {
-            draw_welcome(frame, app, area);
-        }
-        return;
-    }
-
-    // Two columns of air. One was the edge; two is enough that a line of
-    // prose does not touch the bezel, and a 40-column terminal still has a
-    // line worth reading.
-    let inner = area.inner(Margin {
-        horizontal: 2,
-        vertical: 0,
-    });
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    let inner_width = inner.width as usize;
-    let inner_height = inner.height as usize;
-
-    let mut cache = app.images.borrow_mut();
-    // Each block wraps its own content to what its chrome leaves it and comes
-    // back already decorated, so nothing here re-wraps: a second pass would cut
-    // an accent column off the row it belongs to, and a tinted row is exactly
-    // `inner_width` wide by construction.
-    let stack = transcript_stack(app, &mut cache, image_box(inner), inner_width);
-    let total = stack.rows();
-    let max_scroll = total.saturating_sub(inner_height);
-    // Cache for key handlers so they can convert a follow-tail view into a
-    // stable top-anchored offset without re-wrapping the transcript.
-    app.transcript.measured(max_scroll, inner_height);
-    // An open search shows its match a third of the way down. The view goes
-    // back to its own place when the search closes, unless Enter kept it.
-    let query = app.find.as_deref().unwrap_or_default();
-    // Searching reads every row; only an open search pays for it.
-    let hits = if query.is_empty() {
-        Vec::new()
-    } else {
-        find_lines(&stack.window(0, total).lines, query)
-    };
-    let found = hits.len().checked_sub(1).map(|last| {
-        let nth = app.overlay_index.min(last);
-        let line = hits[last - nth];
-        let scroll = line.saturating_sub(inner_height / 3).min(max_scroll);
-        let total = hits.len();
-        (
-            line,
-            Found {
-                nth,
-                total,
-                scroll: scroll.min(u16::MAX as usize) as u16,
-            },
-        )
-    });
-    app.transcript.found.set(found.map(|(_, found)| found));
-    // Stick-to-bottom: when following (or the content still fits), pin to the
-    // live tail. Otherwise hold the absolute top-of-viewport offset so new
-    // streaming lines do not yank the user away from what they were reading.
-    let start = if let Some((_, found)) = found {
-        found.scroll as usize
-    } else if app.transcript.follow || max_scroll == 0 {
-        max_scroll
-    } else {
-        (app.transcript.scroll as usize).min(max_scroll)
-    };
-    let remaining = max_scroll.saturating_sub(start);
-    let end = (start + inner_height).min(total);
-    let shown = stack.window(start, end);
-    let visible = shown.lines;
-
-    // Record where card headers landed on screen for click-to-toggle.
-    {
-        let mut hits = app.card_hits.borrow_mut();
-        let mut groups = app.group_hits.borrow_mut();
-        for (offset, tag) in shown.tags.iter().enumerate() {
-            match tag {
-                RowTag::Card(index) => hits.push((inner.y + offset as u16, *index)),
-                RowTag::Group(index) => groups.push((inner.y + offset as u16, *index)),
-                RowTag::Text | RowTag::Image { .. } => {}
-            }
-        }
-    }
-    app.text_origins.borrow_mut().extend(
-        shown
-            .indents
-            .iter()
-            .enumerate()
-            .map(|(offset, indent)| (inner.y + offset as u16, inner.x + indent, inner.right())),
-    );
-
-    // Before the move: the scroll hint below needs to know whether the top row
-    // has room for it.
-    let first_row_width = visible.first().map(|line| line.width() as u16).unwrap_or(0);
-
-    frame.render_widget(Paragraph::new(Text::from(visible)), inner);
-    if let Some((line, _)) = found {
-        let y = inner.y + (line - start) as u16;
-        paint_found(
-            frame.buffer_mut(),
-            Rect {
-                y,
-                height: 1,
-                ..inner
-            },
-            query,
-        );
-    }
-
-    // Then the pixels, into the rows the text left blank for them. Skipped
-    // under an overlay: the modal owns the screen, and an image drawn with a
-    // terminal graphics protocol must not paint through it.
-    if !overlay_open(app) {
-        paint_images(frame, inner, &shown.tags, &shown.images, &mut cache);
-    }
-
-    // Scrolled away from the tail: a quiet hint in the top-right corner,
-    // when the top row has room for it.
-    //
-    // It used to `Clear` its rect and draw regardless, so on a full first line
-    // it ate the words underneath: a `/doctor` row became
-    // "✓ system prompt  4 section(s), 3.0 K↓ 10 more" with "iB, ~760 t" simply
-    // gone, and `/help` lost "plan is" out of the middle of a sentence. Silent,
-    // and indistinguishable from the text being wrong.
-    //
-    // A hint is decoration; the transcript is the thing the user came for. When
-    // they compete the hint yields, and it can afford to: the scrollbar drawn
-    // just below says the same thing in the margin, where nothing is written.
-    if remaining > 0 {
-        let label = format!("↓ {remaining} more ");
-        let width = (label.width() as u16).min(inner.width);
-        if first_row_width + width <= inner.width {
-            let hint = Rect {
-                x: inner.right().saturating_sub(width),
-                y: inner.y,
-                width,
-                height: 1,
-            };
-            frame.render_widget(Clear, hint);
-            frame.render_widget(Paragraph::new(Span::styled(label, dim())), hint);
-        }
-    }
-
-    // And the way back, alone on the transcript's last row: a click on it or
-    // the key it names returns to the tail.
-    if remaining > 0 {
-        let pill = Line::from(vec![
-            Span::styled(" ↓ jump to bottom ", muted()),
-            Span::styled("(ctrl-end) ", dim()),
-        ]);
-        let width = (pill.width() as u16).min(inner.width);
-        let hit = Rect {
-            x: inner.x + (inner.width - width) / 2,
-            y: inner.bottom() - 1,
-            width,
-            height: 1,
-        };
-        let row = Rect {
-            x: inner.x,
-            width: inner.width,
-            ..hit
-        };
-        frame.render_widget(Clear, row);
-        frame.render_widget(Paragraph::new(pill), hit);
-        app.jump_hit.set(Some(hit));
-    }
-
-    // A whisper of a scrollbar in the right margin once content overflows.
-    if total > inner_height {
-        let mut state = ScrollbarState::new(max_scroll + 1).position(start);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None)
-            .track_symbol(None)
-            .thumb_symbol("▐")
-            .thumb_style(dim());
-        frame.render_stateful_widget(scrollbar, area, &mut state);
-    }
-}
-
 /// Colored span for a mode name: genie is quiet, sovereign is a warning,
 /// chat is an accent (it has none of the project tools, which is worth seeing).
 pub(super) fn mode_span(mode: Mode) -> Span<'static> {
@@ -1083,201 +612,6 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
             Span::styled(image.path.display().to_string(), muted()),
         ]),
     ]
-}
-
-/// The transcript as a stack of laid-out items: the committed conversation,
-/// then the uncommitted tail.
-///
-/// `width` is the display columns available for the blocks (terminal inner
-/// width minus the two-column gutter). Tables use it so their columns shrink
-/// and cells wrap instead of the whole grid soft-wrapping.
-fn transcript_stack(
-    app: &App,
-    cache: &mut ImageCache,
-    budget: ImageBox,
-    width: usize,
-) -> rows::Stack {
-    let mut stack = items_stack(&app.transcript, app, cache, budget, width);
-    // The uncommitted tail: what the model is saying right now, below
-    // everything it has finished saying. Decorated exactly like a committed
-    // block, so nothing shifts sideways at the moment a turn lands. Laid out
-    // every frame: it is the part that changes.
-    let (thinking, streaming) = app.transcript.shown_streaming();
-    let chrome = skin::chrome();
-    let decorated = |kind: BlockKind, text: Text<'static>| {
-        let style = chrome.blocks.of(kind);
-        let content = wrap_lines(text, style.content_width(width as u16) as usize);
-        let lines = skin::layout::decorate(style, content, width as u16, app.tick, true);
-        let mut rows = rows::ItemRows::plain(lines);
-        rows.indents.fill(style.indent());
-        Arc::new(rows)
-    };
-
-    if !thinking.is_empty() {
-        // In-flight reasoning, dimmed so it reads as background noise.
-        let gap = usize::from(!stack.is_empty());
-        stack.push(gap, decorated(BlockKind::Thinking, thinking_text(thinking)));
-    }
-    if !streaming.is_empty() {
-        // Streaming: the text itself arriving, with a soft cursor at the
-        // tail. Code blocks stay unhighlighted while in flight (cheap to
-        // re-render every frame).
-        let content_width = chrome
-            .blocks
-            .of(BlockKind::Assistant)
-            .content_width(width as u16) as usize;
-        let mut text = render_markdown_streaming(streaming, content_width);
-        // One cell of the same cycle the thinking row is showing, so a stream
-        // and a wait read as the same kind of motion without a two-row mark
-        // landing inside a paragraph. Other house skins keep the braille.
-        let tail = if wizard_skin() {
-            Span::styled(
-                motion::thinking_cell(app.spinner_ix, app.spinner_phase, app.tick),
-                dim(),
-            )
-        } else if house_skin() {
-            Span::styled(motion::glyph(motion::Kind::Thinking, app.tick), dim())
-        } else {
-            Span::styled("▍", dim())
-        };
-        match text.lines.last_mut() {
-            Some(last) => last.spans.push(tail),
-            None => text.lines.push(Line::from(tail)),
-        }
-        let gap = usize::from(!stack.is_empty());
-        stack.push(gap, decorated(BlockKind::Assistant, text));
-    } else if app.status.busy && !tool_running(&app.transcript) {
-        // Waiting on the model with nothing to show for it yet. A running
-        // tool's card is its own indicator, so this row stays away then.
-        // Compact view hides the reasoning text; the row still says that
-        // thinking is what the wait is.
-        let mut spans = busy_row(app);
-        let extra = if wizard_skin() {
-            motion::thinking_extra(app.spinner_ix, app.spinner_phase, app.tick)
-        } else {
-            Vec::new()
-        };
-        // A custom verb list does not say "thinking" on its own. The stock
-        // row already names the activity, so this only adds the word then.
-        if !app.config.ui.spinner_verbs.is_empty() {
-            let (thinking, _) = app.transcript.streaming();
-            if app.transcript.compact() && !thinking.is_empty() {
-                spans.push(Span::styled(" thinking", dim().italic()));
-            }
-        }
-        let mut lines = vec![Line::from(spans)];
-        lines.extend(extra);
-        stack.push_plain(usize::from(!stack.is_empty()), lines);
-    }
-    stack
-}
-
-/// Whether the newest tool row is still waiting on its result.
-fn tool_running(view: &TranscriptView) -> bool {
-    matches!(view.last(), Some(TranscriptItem::Tool(tool)) if tool.output.is_none())
-}
-
-/// The row shown while the model has been asked and has not answered: the
-/// spinner, and the step count once there is one. The clock is the status
-/// line's; two of them ticking on one screen was one too many. A custom
-/// `[ui] spinner_verbs` list still puts its word after the spinner; the stock
-/// look has none.
-pub(super) fn busy_row(app: &App) -> Vec<Span<'static>> {
-    let mut spans = if wizard_skin() {
-        motion::thinking_spans(
-            app.spinner_ix,
-            app.spinner_phase,
-            app.tick,
-            &waiting_on(app),
-        )
-    } else if house_skin() {
-        vec![Span::styled(
-            motion::glyph(motion::Kind::Thinking, app.tick),
-            accent(),
-        )]
-    } else {
-        vec![Span::styled(spinner_frame(app.tick).to_string(), accent())]
-    };
-    // The color sweep already is the waiting word. A mark sits in front of it,
-    // and a custom verb still follows.
-    if motion::cycle_sweeps(app.spinner_ix)
-        && wizard_skin()
-        && app.config.ui.spinner_verbs.is_empty()
-    {
-        return spans;
-    }
-    if !app.config.ui.spinner_verbs.is_empty() {
-        spans.push(Span::styled(
-            format!(" {}…", app.spinner_verb),
-            dim().italic(),
-        ));
-    } else {
-        spans.push(Span::styled(format!(" {}", waiting_on(app)), dim()));
-    }
-    // The round trips so far, once there is one; the budget too when the
-    // turn has one.
-    let step = match (app.status.step, app.status.max_steps.cap()) {
-        (0, None) => None,
-        (step, None) => Some(format!(" step {step}")),
-        (step, Some(cap)) => Some(format!(" step {step}/{cap}")),
-    };
-    if let Some(step) = step {
-        spans.push(Span::styled(step, dim()));
-    }
-    spans
-}
-
-/// What the spinner is waiting on, in the user's words. A running tool names
-/// the command or the file; otherwise the model is thinking, or writing once
-/// text has started.
-fn waiting_on(app: &App) -> String {
-    let (thinking, text) = app.transcript.streaming();
-    if !text.is_empty() {
-        return "writing".to_string();
-    }
-    if !thinking.is_empty() {
-        return "thinking".to_string();
-    }
-    if let Some(TranscriptItem::Tool(tool)) = app.transcript.last()
-        && tool.output.is_none()
-    {
-        return tool_activity(&tool.name, &tool.args);
-    }
-    // Sleeping out a backoff is not thinking, and the row above says how long.
-    if app.transcript.model().retrying() {
-        return "retrying".to_string();
-    }
-    "thinking".to_string()
-}
-
-fn tool_activity(name: &str, args: &serde_json::Value) -> String {
-    let arg = |key: &str| {
-        args.get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
-    let base = |path: String| {
-        path.rsplit(['/', '\\'])
-            .next()
-            .filter(|part| !part.is_empty())
-            .unwrap_or("file")
-            .to_string()
-    };
-    match name {
-        "execute" | "bash" | "shell" | "run_command" => {
-            let command = arg("command");
-            let first = command.split_whitespace().next().unwrap_or(name);
-            format!("running {first}")
-        }
-        "read_file" | "grep" | "glob" | "list_dir" | "list_files" => {
-            format!("reading {}", base(arg("path")))
-        }
-        "edit_file" | "write_file" | "apply_patch" | "multi_edit" => {
-            format!("editing {}", base(arg("path")))
-        }
-        other => other.to_string(),
-    }
 }
 
 /// Lay a conversation out item by item, tagging each row with what it
@@ -1405,14 +739,7 @@ fn item_rows(
         // on replay would make a resumed conversation look unlike the one
         // it resumed.
         TranscriptItem::User { text, .. } => {
-            // The house voice is the terminal's own foreground, so a user
-            // message reads as text and not as a dim echo of it. The other
-            // skins keep the quieter ink they were drawn with.
-            let ink = if matches!(skin::active(), skin::Skin::Wizard) {
-                theme::style(Token::Text)
-            } else {
-                muted()
-            };
+            let ink = muted();
             wrap_all(
                 text.lines()
                     .map(|line| Line::from(Span::styled(line.to_string(), ink)))
@@ -1649,23 +976,13 @@ fn tool_card_lines(
 
     let chrome = skin::chrome();
     let glyph = match (running, is_error) {
-        _ if denial.is_some() => Span::styled(skin::glyphs::adapt(chrome.tool_failed), muted()),
-        (true, _) => {
-            let mark = if house_skin() {
-                motion::glyph(motion::Kind::Tool, tick)
-            } else {
-                spinner_frame(tick).to_string()
-            };
-            Span::styled(mark, theme::style(Token::ToolRunning))
-        }
-        (false, false) => Span::styled(
-            skin::glyphs::adapt(chrome.tool_done),
-            theme::style(Token::Success),
+        _ if denial.is_some() => Span::styled(chrome.tool_failed, muted()),
+        (true, _) => Span::styled(
+            spinner_frame(tick).to_string(),
+            theme::style(Token::ToolRunning),
         ),
-        (false, true) => Span::styled(
-            skin::glyphs::adapt(chrome.tool_failed),
-            theme::style(Token::ToolFailed).bold(),
-        ),
+        (false, false) => Span::styled(chrome.tool_done, theme::style(Token::Success)),
+        (false, true) => Span::styled(chrome.tool_failed, theme::style(Token::ToolFailed).bold()),
     };
 
     let (label, mut summary) = tool_label(name, args, chrome.tool_label);
@@ -1732,7 +1049,7 @@ fn tool_card_lines(
     // that wraps onto a second line has stopped being one.
     lines.push(truncate_line(Line::from(card), width));
 
-    let (first_arm, rest_arm) = skin::glyphs::tool_arm();
+    let (first_arm, rest_arm) = skin::chrome().tool_output;
     // The arm is drawn once, on the first body row, and replaced by blanks
     // of the same width below it, that is what makes Claude Code's `⎿`
     // and Codex's `└` read as one arm rather than a column of them. The
@@ -1959,69 +1276,6 @@ pub(super) fn prefix_rows(
         .collect()
 }
 
-/// Compact todo band just above the composer (`/todos`, auto-shown on the
-/// first todo update). A few rows tall, full input width, Claude Code style,
-/// reserved in the layout so the transcript shrinks above it instead of being
-/// painted over. Glyphs: ✓ completed (dim, struck-through), ▸ in progress
-/// (accent), ☐ pending.
-pub(super) fn draw_todo_band(frame: &mut Frame, app: &App, area: Rect) {
-    if area.height < 3 || area.width < 8 {
-        return;
-    }
-    let (done, total) = crate::tools::todo::progress(&app.todos);
-
-    let block = Block::bordered()
-        .border_type(theme::border_type())
-        .border_style(theme::style(Token::Border))
-        .title(Line::from(vec![
-            Span::styled(" ≡ ", accent()),
-            Span::styled(format!("todos {done}/{total}"), muted()),
-            Span::styled(" · esc", dim()),
-        ]));
-    let inner = block.inner(area);
-    let inner_width = inner.width as usize;
-    let visible = inner.height as usize;
-    let lines: Vec<Line<'static>> = if app.todos.is_empty() {
-        vec![Line::from(Span::styled("(empty)", dim().italic()))]
-    } else {
-        // Prefer the in-progress item and its neighbors when the list is
-        // taller than the band: scroll so the current work stays visible.
-        let focus = app
-            .todos
-            .iter()
-            .position(|item| item.status == crate::tools::todo::TodoStatus::InProgress)
-            .unwrap_or(0);
-        let start = if app.todos.len() <= visible {
-            0
-        } else {
-            focus
-                .saturating_sub(visible.saturating_sub(1) / 2)
-                .min(app.todos.len().saturating_sub(visible))
-        };
-        app.todos
-            .iter()
-            .skip(start)
-            .take(visible)
-            .map(|item| {
-                use crate::tools::todo::TodoStatus;
-                let (glyph_style, text_style) = match item.status {
-                    TodoStatus::Completed => (dim(), dim().add_modifier(Modifier::CROSSED_OUT)),
-                    TodoStatus::InProgress => (accent(), accent().bold()),
-                    TodoStatus::Pending => (dim(), muted()),
-                };
-                truncate_line(
-                    Line::from(vec![
-                        Span::styled(format!("{} ", item.status.glyph()), glyph_style),
-                        Span::styled(item.content.clone(), text_style),
-                    ]),
-                    inner_width,
-                )
-            })
-            .collect()
-    };
-    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
-}
-
 /// Git diff sidebar (`/diff`): separated from the chat by a single dim
 /// rule, with conventional green additions / red deletions (foreground
 /// only). Lines wider than the sidebar are cut with a dim `…` instead of
@@ -2124,401 +1378,6 @@ pub(super) fn indeterminate_bar(width: usize, tick: u64) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The turn's status on its own row above the composer, indented to the
-/// composer's own left inset so the two line up. Codex's placement.
-pub(super) fn draw_status_above(frame: &mut Frame, app: &App, area: Rect) {
-    let elapsed = app
-        .turn_started
-        .map(|started| started.elapsed().as_secs())
-        .unwrap_or(0);
-    let mut spans = vec![Span::raw(" ".repeat(skin::LIVE_PREFIX_COLS))];
-    spans.extend(busy_spans(app, elapsed));
-    frame.render_widget(
-        Paragraph::new(truncate_line(Line::from(spans), area.width as usize)),
-        area,
-    );
-}
-
-/// What sits between two status-line chips. A middle dot under most skins, two
-/// spaces under `codex`, whose footer separates by whitespace alone.
-pub(super) fn sep() -> Span<'static> {
-    Span::styled(skin::chrome().separator, dim())
-}
-
-/// How the active skin narrates a turn in flight.
-///
-/// The *information* is the same under all four, this is Wizard's turn, and
-/// the step counter is Wizard's own idea (nothing else here has a step
-/// budget), so what a skin changes is the phrasing, not the facts. A skin
-/// that hid the step count to look more like the thing it is imitating would
-/// be lying about which agent the user is running.
-pub(super) fn busy_spans(app: &App, elapsed: u64) -> Vec<Span<'static>> {
-    // Capped budget shows the denominator; the default unlimited budget has
-    // none to show, so the step is just a count.
-    let step = match app.status.max_steps.cap() {
-        Some(cap) => format!("step {}/{cap}", app.status.step),
-        None => format!("step {}", app.status.step),
-    };
-    match skin::chrome().busy {
-        BusyStyle::Steps => vec![Span::styled(format!("{step} · {elapsed}s"), dim())],
-        BusyStyle::Working => {
-            let mut spans = skin::motion::shimmer("Working", app.tick);
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                format!("({step} • {elapsed}s • esc to interrupt)"),
-                dim(),
-            ));
-            spans
-        }
-        BusyStyle::Thinking => vec![
-            Span::styled("Thinking… ", theme::style(Token::Text)),
-            Span::styled(format!("{step} · {elapsed}s · ctrl+c to stop"), dim()),
-        ],
-    }
-}
-
-pub(super) fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect, suggestions_shown: bool) {
-    // A terminal too short to hold the layout does not get a smaller status
-    // bar; it gets none. `Layout` satisfies what it can and hands back
-    // zero-height rects for the rest, and a zero-height rect's `y` is one row
-    // past the bottom of the frame, so the right-aligned hint below, which
-    // builds a `height: 1` sub-rect at `area.y`, addressed a cell outside the
-    // buffer and ratatui panicked on the index. A panic here is not a bad
-    // frame: it unwinds the draw, fires the panic hook that tears the terminal
-    // down, and reads to the user as Wizard dying the moment they dragged
-    // their window a little too small.
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
-    // Compaction owns the status line while it runs: a label plus the animated
-    // bar, full width.
-    if app.compacting {
-        let before = fmt_tokens(app.compact_before);
-        let label = if app.compact_total > 0 {
-            format!(
-                " compacting {before}  {}/{} ",
-                app.compact_done, app.compact_total
-            )
-        } else {
-            format!(" compacting {before} ")
-        };
-        let bar_width = (area.width as usize)
-            .saturating_sub(label.width() + 1)
-            .clamp(4, 24);
-        let bar = if app.compact_total > 0 {
-            motion::determinate(app.compact_done as u64, app.compact_total as u64, bar_width)
-        } else {
-            motion::sweep(bar_width, app.tick, reduced_motion())
-        };
-        let mut spans = vec![Span::styled(label, dim())];
-        spans.extend(bar.spans);
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-        return;
-    }
-    // Model, mode, branch, the context meter, and cost when a rate is known
-    // (`docs/design.md`). The working directory stays off this line; the
-    // opening block and `/status` have the path. Plan, omakase, ultra, vim,
-    // and background work appear only while they are true.
-    let mut spans = vec![Span::raw(" ")];
-    // Vim mode indicator: NORMAL stands out (bold accent), INSERT stays quiet.
-    if let Some(label) = app.vim.label() {
-        let style = if app.vim.mode == VimMode::Normal {
-            accent().bold()
-        } else {
-            dim()
-        };
-        spans.push(Span::styled(format!("-- {label} --"), style));
-        spans.push(sep());
-    }
-    if let Some(goal) = goal_indicator(app) {
-        spans.push(Span::styled(goal, accent()));
-        spans.push(sep());
-    }
-    spans.push(model_span(app));
-    spans.push(sep());
-    spans.push(mode_span(app.status.mode));
-    if app.omakase {
-        spans.push(sep());
-        spans.push(Span::styled("OMAKASE", accent().bold()));
-    } else if app.plan_mode {
-        spans.push(sep());
-        spans.push(Span::styled("PLAN", accent().bold()));
-    } else if app.asking {
-        spans.push(sep());
-        spans.push(Span::styled("ASK", accent().bold()));
-    }
-    // Ultra is the one sticky mode that changes neither the model string nor the
-    // mode word, so it needs a chip of its own, and the chip is the candidate
-    // count, because that is the multiplier on what the next turn costs.
-    if let Some(ultra) = &app.ultra {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!("ULTRA \u{00d7}{}", ultra.candidates()),
-            accent().bold(),
-        ));
-    }
-    if let Some(branch) = git_branch(&app.project_root) {
-        spans.push(sep());
-        spans.push(Span::styled(truncate_width(&branch, 24), dim()));
-    }
-    // Context meter: tokens that will load into the next model call, last
-    // reported prompt size, or a post-compact / post-clear estimate. Not the
-    // session-lifetime sum (that double-counts multi-step history and stays
-    // inflated after /clear).
-    let window = app.context_window();
-    if window > 0 {
-        spans.push(sep());
-        spans.push(Span::styled(
-            context_meter(app.status.context_tokens, window),
-            dim(),
-        ));
-    }
-    if let Some(cost) = session_cost(app) {
-        spans.push(sep());
-        spans.push(Span::styled(cost, dim()));
-    }
-    if let Some(label) = &app.rebuilding {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!("{} {label}", motion::glyph(motion::Kind::Waiting, app.tick)),
-            dim(),
-        ));
-    }
-    // Background tasks (`/bashes`): a persistent marker while any are
-    // running, so a detached command doesn't silently vanish from view.
-    if app.status.background_tasks > 0 {
-        spans.push(sep());
-        let orbit = if house_skin() {
-            motion::glyph(motion::Kind::Background, app.tick)
-        } else {
-            "⏵".to_string()
-        };
-        spans.push(Span::styled(
-            format!(
-                "{orbit} {} bg task{}",
-                app.status.background_tasks,
-                if app.status.background_tasks == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ),
-            theme::style(Token::Text),
-        ));
-    }
-    // Backgrounded subagents (`spawn_subagent` with `background: true`):
-    // same persistent marker, so a delegated task stays visible while the
-    // user is free to keep talking.
-    if app.status.background_subagents > 0 {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!(
-                "⏵ {} bg subagent{}",
-                app.status.background_subagents,
-                if app.status.background_subagents == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ),
-            theme::style(Token::Text),
-        ));
-    }
-    // MCP is still connecting in the background: a transient marker, shown
-    // alongside the busy/step indicator (a turn can start before tools arrive)
-    // so the missing-tools window isn't a silent surprise. Vanishes when the
-    // connect finishes.
-    if app.mcp_connecting {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!(
-                "{} connecting",
-                motion::glyph(motion::Kind::Waiting, app.tick)
-            ),
-            dim(),
-        ));
-    }
-    // A failed health probe leaves a persistent marker so the breakage survives
-    // once the user starts typing and the welcome screen is gone.
-    if app.provider_health_error.is_some() {
-        spans.push(sep());
-        spans.push(Span::styled("⚠ provider", warning().bold()));
-    }
-    // Truncated, with the ellipsis `truncate_line` adds. Only the right-hand
-    // hint was ever given a width budget; the left side was a `Paragraph` with
-    // no wrap, so ratatui hard-clipped it at the frame edge, mid-word, with no
-    // sign it had happened. At 60 columns the cwd chip read
-    // "…/nested-subdir-level-tw", one character short of the truth and already
-    // carrying its own `…` from `format_cwd`, so the second cut was invisible.
-    // At 20 columns the line ended " genie ·", a separator with nothing after
-    // it, which reads as a missing value rather than as a narrow terminal.
-    //
-    // Everything here is unbounded except the cwd: the model name, the vim,
-    // plan, omakase and ultra chips, the token count, the background-task and
-    // MCP markers. Any of them can be the one that overflows.
-    let line = truncate_line(Line::from(spans), area.width as usize);
-    let left_width = line.width() as u16;
-    frame.render_widget(Paragraph::new(line), area);
-
-    // The right side: the keys a modal state needs, or how long the turn has
-    // been running. Idle shows whatever the skin's idle hint is, and the house
-    // skin's is nothing.
-    let busy_hint;
-    let hints: &str = if let Some(review) = &app.plan_review {
-        if review.feedback.is_some() {
-            "type feedback · enter reject · esc back"
-        } else {
-            "y/enter approve · n reject · ↑↓ scroll"
-        }
-    } else if app.interview.is_some() {
-        "1-9 pick · type answer · enter next · esc skip"
-    } else if app.picker.is_some() {
-        // The picker's bottom border names its keys, and one place is enough.
-        ""
-    } else if suggestions_shown {
-        "↑↓ select · tab complete · enter run"
-    } else if app.diff.is_some() {
-        "pgup/pgdn diff · esc close"
-    } else if app.console.is_some() {
-        // Loudest of the lot, and first: while a command owns the composer,
-        // Enter does something entirely different from what it does the rest of
-        // the time, and the user has to be able to see that at a glance.
-        "enter → command · ctrl-d end input · esc detach · ctrl-c stop"
-    } else if app.ctrl_c_armed && app.status.busy {
-        // The first Ctrl-C is being acted on (the turn is stopping); what the
-        // second one does goes here, not in the transcript.
-        "ctrl-c again to exit"
-    } else if app.status.busy {
-        let elapsed = app
-            .turn_started
-            .map(|started| started.elapsed())
-            .and_then(fmt_elapsed);
-        busy_hint = match (elapsed, app.message_queue.len()) {
-            (elapsed, 0) => elapsed.unwrap_or_default(),
-            (Some(elapsed), n) => format!("{elapsed} · queued {n}"),
-            (None, n) => format!("queued {n}"),
-        };
-        &busy_hint
-    } else {
-        // The only hint a skin gets to reword: the idle one, which is the line
-        // people quote when they describe what a TUI looks like ("? for
-        // shortcuts"). The rest name keys that do something specific right now,
-        // and paraphrasing those to match somebody else's product would make
-        // them harder to act on, which is the opposite of what a hint is for.
-        skin::chrome().idle_hint
-    };
-    if hints.is_empty() {
-        return;
-    }
-    let width = hints.width() as u16 + 1;
-    if area.width > left_width + width {
-        let hint_area = Rect {
-            x: area.right().saturating_sub(width),
-            y: area.y,
-            width,
-            height: 1,
-        };
-        frame.render_widget(Paragraph::new(Span::styled(hints, dim())), hint_area);
-    }
-}
-
-/// "N characters copied", right-aligned on `row`, for a few seconds after a
-/// drag-copy. Painted over the rule rather than the transcript so it never
-/// hides text.
-fn draw_copied(frame: &mut Frame, app: &App, row: Rect) {
-    let Some((count, _)) = app.copied else {
-        return;
-    };
-    let noun = if count == 1 {
-        "character"
-    } else {
-        "characters"
-    };
-    let label = format!(" {count} {noun} copied ");
-    let width = label.width() as u16;
-    if width + 4 > row.width {
-        return;
-    }
-    let slot = Rect {
-        x: row.right() - width - 2,
-        width,
-        ..row
-    };
-    frame.render_widget(Paragraph::new(Span::styled(label, muted())), slot);
-}
-
-/// The composer's top rule while a command owns it: a labelled band naming
-/// what Enter is typing into.
-///
-/// Drawn in place of the plain rule rather than as an extra row, so switching
-/// modes never reflows the transcript above, a console opens and closes at
-/// whatever moment the agent decides to run a command, and a composer that
-/// grew a line each time would make the screen jump under the reader.
-pub(super) fn console_rule(command: &str, width: u16) -> Line<'static> {
-    // Bounded by the rule, not just by 48 columns of command.
-    //
-    // `used` clamped the *arithmetic* to `width` while `label` was pushed
-    // whole, so on a terminal narrower than the label the rule overflowed: the
-    // trailing fill was lost and the command name was cut by the frame with no
-    // ellipsis. " ▶ stdin → " plus 48 columns reaches about 59, so any pane
-    // under ~60 columns running a command hit it, and this rule exists to say
-    // that Enter now goes somewhere different, which is the worst line to
-    // render unreadably.
-    //
-    // Two columns held back for the leading dash and one trailing cell.
-    let label = truncate_width(
-        &format!(" ▶ stdin → {} ", truncate_width(command, 48)),
-        (width as usize).saturating_sub(2),
-    );
-    let used = label.width().min(width as usize);
-    let fill = (width as usize).saturating_sub(used + 1);
-    Line::from(vec![
-        Span::styled("─", dim()),
-        Span::styled(label, warning().bold()),
-        Span::styled("─".repeat(fill), dim()),
-    ])
-}
-
-/// Columns available for composer text: two for the prompt glyph, one spare so
-/// the caret can sit just past a full row, and then whatever the active skin's
-/// frame costs, one column of left padding under `Rules` and `Bare`, two
-/// border columns under `Boxed`.
-///
-/// Skin-aware because [`regions`] sizes the composer from this and
-/// [`draw_input`] wraps the draft with it. If the two disagreed by a column,
-/// a full row would wrap one character early under a boxed composer and the
-/// caret would sit outside the box.
-pub(super) fn composer_budget(width: u16) -> usize {
-    let frame = match skin::chrome().composer {
-        ComposerFrame::Rules | ComposerFrame::Bare => 1,
-        ComposerFrame::Boxed => 2,
-    };
-    (width as usize).saturating_sub(3 + frame).max(1)
-}
-
-/// The composer's top row: the rule, the console banner, or nothing.
-pub(super) fn top_row(area: Rect) -> Rect {
-    Rect { height: 1, ..area }
-}
-
-/// The composer's bottom row: the same dim rule, above the status line.
-pub(super) fn bottom_row(area: Rect) -> Rect {
-    Rect {
-        y: area.y.saturating_add(area.height.saturating_sub(1)),
-        height: 1,
-        ..area
-    }
-}
-
-/// The rows between a composer's top and bottom rows.
-pub(super) fn inset(area: Rect) -> Rect {
-    Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(2),
-        ..area
-    }
-}
-
 /// The composer buffer as chars for layout. In the inline provider-setup
 /// prompt the API-key field is masked: each typed character renders as a
 /// width-1 bullet (so the cursor math is unaffected) and the real key never
@@ -2579,362 +1438,14 @@ pub(super) fn cursor_visual(rows: &[(usize, usize)], cursor: usize) -> (usize, u
     (rows.len().saturating_sub(1), 0)
 }
 
-/// Input: an accent prompt inside whichever frame the active skin asks for,
-/// dim rules above and below (`wizard`), a box (`claude`, `grok`), or nothing
-/// at all (`codex`). Soft-wraps long lines onto continuation rows and handles
-/// inline ghost-text completion.
-pub(super) fn draw_input(frame: &mut Frame, app: &App, area: Rect) {
-    if area.width < 6 {
-        return;
-    }
-    let chrome = skin::chrome();
-    // Too short for the full composer, rule, input, rule, but not too short
-    // to say where the prompt is. Drawing nothing meant that on a terminal
-    // three or four rows tall the whole bottom of the screen was blank while
-    // the status bar carried on rendering normally: no rules, no `❯`, no
-    // caret. It looks like the application has hung, and there is nothing on
-    // screen to suggest the window is simply too small.
-    //
-    // So the last row of whatever there is gets the prompt and the draft. It
-    // is not a composer, but it is honest about being the composer.
-    if area.height < 3 {
-        if area.height == 0 {
-            return;
-        }
-        let row = Rect {
-            x: area.x,
-            y: area.bottom() - 1,
-            width: area.width,
-            height: 1,
-        };
-        let draft = truncate_line(
-            Line::from(vec![
-                Span::raw(" "),
-                Span::styled(chrome.prompt, accent()),
-                Span::styled(app.input.clone(), theme::style(Token::Text)),
-            ]),
-            area.width as usize,
-        );
-        frame.render_widget(Paragraph::new(draft), row);
-        return;
-    }
-    // The frame, and the rectangle the draft is written into. Every frame is
-    // two rows tall so `regions` can size the composer without knowing which
-    // skin is on; what differs is what those two rows are made of.
-    let (inner, pad) = match chrome.composer {
-        // A dim rule above and below, no box, and one column of left padding
-        // that keeps the prompt aligned with the transcript margin.
-        ComposerFrame::Rules => {
-            let rule = Line::from(Span::styled("─".repeat(area.width as usize), dim()));
-            // While a command owns the composer the top rule carries its name.
-            // This is the loud half of saying which mode Enter is in: a hint in
-            // the corner is easy to miss, a banner spanning the composer is
-            // not, and a composer that silently means something else is worse
-            // than the bug consoles fix.
-            let head = match &app.console {
-                Some(console) => console_rule(&console.command, area.width),
-                None => rule.clone(),
-            };
-            // The draft sits between two rules of the same dim line. The
-            // status line is the row under the lower one.
-            frame.render_widget(Paragraph::new(Text::from(vec![head])), top_row(area));
-            frame.render_widget(Paragraph::new(Text::from(vec![rule])), bottom_row(area));
-            draw_copied(frame, app, top_row(area));
-            (inset(area), 1usize)
-        }
-        // A box in the theme's border style. The console banner becomes its
-        // title, for the same reason it replaces the rule above: it has to be
-        // impossible to miss and must not reflow the transcript when it
-        // appears.
-        ComposerFrame::Boxed => {
-            let mut block = Block::bordered()
-                .border_type(theme::border_type())
-                .border_style(theme::style(Token::Border));
-            if let Some(console) = &app.console {
-                block = block.title(Line::from(vec![
-                    Span::styled(" ▶ stdin → ", warning().bold()),
-                    Span::styled(
-                        format!("{} ", truncate_width(&console.command, 32)),
-                        warning(),
-                    ),
-                ]));
-            }
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            // One column of inner padding: a prompt glyph flush against the
-            // border reads as a rendering fault rather than as a box.
-            (inner, 1usize)
-        }
-        // Nothing at all: the glyph hangs in the margin and the draft sits on
-        // the terminal's own background, with a blank row above and below so
-        // it does not collide with the transcript or the hints.
-        ComposerFrame::Bare => {
-            if let Some(console) = &app.console {
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(" ▶ stdin → ", warning().bold()),
-                        Span::styled(truncate_width(&console.command, 48), warning()),
-                    ])),
-                    top_row(area),
-                );
-            }
-            (inset(area), 0usize)
-        }
-    };
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-
-    let prompt_width = 2usize;
-    let budget = composer_budget(area.width);
-
-    let chars = composer_chars(app);
-    let cursor = app.cursor.min(chars.len());
-    let normal = app.vim.is_normal();
-    // the selection, unless the composer is showing something other than the text (masked)
-    let visual = app
-        .vim
-        .selection(&app.input, app.cursor)
-        .filter(|_| chars.len() == app.input.chars().count());
-
-    let rows = wrap_rows(&chars, budget);
-    let (crow, ccol) = cursor_visual(&rows, cursor);
-
-    // Vertical window: show a block of rows that keeps the cursor row in view.
-    let content_h = (inner.height as usize).max(1);
-    let voff = if crow < content_h {
-        0
-    } else {
-        crow - content_h + 1
-    };
-    let last = (voff + content_h).min(rows.len());
-
-    let block = Style::default().add_modifier(Modifier::REVERSED);
-    let mut lines: Vec<Line> = Vec::new();
-    let mut cursor_xy: Option<(u16, u16)> = None;
-
-    for ri in voff..last {
-        let (rs, re) = rows[ri];
-        let row: &[char] = &chars[rs..re];
-        let widths: Vec<usize> = row.iter().map(|c| c.width().unwrap_or(0)).collect();
-        let is_cursor_row = ri == crow;
-
-        // First row carries the prompt glyph; continuation rows (wrapped or
-        // hard-broken) indent to match.
-        let leading = if ri > 0 {
-            Span::raw("  ")
-        } else if app.console.is_some() {
-            // A different glyph in a different colour, because the line being
-            // composed is going somewhere else entirely.
-            Span::styled("▶ ", warning().bold())
-        } else {
-            Span::styled(chrome.prompt, accent().bold())
-        };
-        let mut spans = vec![Span::raw(" ".repeat(pad)), leading];
-
-        if let Some((from, to)) = visual {
-            // VISUAL: the selection is drawn reversed, the cursor's cell with it, so there is
-            // no separate caret.
-            let mut run = String::new();
-            let mut on = false;
-            for (k, ch) in row.iter().enumerate() {
-                let selected = rs + k >= from && rs + k < to;
-                if selected != on && !run.is_empty() {
-                    spans.push(Span::styled(
-                        std::mem::take(&mut run),
-                        if on { block } else { Style::new() },
-                    ));
-                }
-                on = selected;
-                run.push(*ch);
-            }
-            spans.push(Span::styled(run, if on { block } else { Style::new() }));
-        } else if normal && is_cursor_row {
-            // Vim Normal mode paints its own block cursor (reversed cell) so the
-            // mode is legible without a hardware caret.
-            let rel = ccol.min(row.len());
-            spans.push(Span::raw(row[..rel].iter().collect::<String>()));
-            if rel < row.len() {
-                spans.push(Span::styled(row[rel].to_string(), block));
-                spans.push(Span::raw(row[rel + 1..].iter().collect::<String>()));
-            } else {
-                spans.push(Span::styled(" ", block));
-            }
-        } else {
-            spans.push(Span::raw(row.iter().collect::<String>()));
-
-            // Ghost text (command completion) only makes sense on a single-row
-            // line with the cursor at the very end, where → can accept it.
-            if is_cursor_row
-                && !normal
-                && rows.len() == 1
-                && cursor == chars.len()
-                && app.picker.is_none()
-                && app.input_mode == InputMode::Command
-                && let Some(spec) = app.suggestions.get(app.suggestion_index)
-            {
-                let typed = app.input.trim_start().strip_prefix('/').unwrap_or_default();
-                if let Some(remainder) = spec.name.strip_prefix(typed) {
-                    let mut ghost = remainder.to_string();
-                    if !spec.args.is_empty() {
-                        ghost.push(' ');
-                        ghost.push_str(&spec.args);
-                    }
-                    let used: usize = widths.iter().sum();
-                    let room = budget.saturating_sub(used);
-                    if !ghost.is_empty() && room > 0 {
-                        let ghost: String = ghost.chars().take(room).collect();
-                        spans.push(Span::styled(ghost, dim().italic()));
-                    }
-                }
-            }
-
-            if is_cursor_row && !normal {
-                let cols: usize = widths[..ccol.min(widths.len())].iter().sum();
-                let x = inner.x + (pad + prompt_width) as u16 + cols as u16;
-                let y = inner.y + (ri - voff) as u16;
-                cursor_xy = Some((x, y));
-            }
-        }
-        lines.push(Line::from(spans));
-    }
-
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
-
-    // In Normal mode the block cursor above is the only cursor; otherwise place
-    // the terminal's caret on the cursor row.
-    if !normal
-        && app.picker.is_none()
-        && app.plan_review.is_none()
-        && app.interview.is_none()
-        && let Some((x, y)) = cursor_xy
-    {
-        frame.set_cursor_position(Position::new(x, y));
-    }
-}
-
-/// Rows of the suggestion popup. The list scrolls inside them, so opening the
-/// menu never covers the conversation.
-const SUGGESTION_ROWS: u16 = 8;
-
-/// Where the suggestion popup goes, or `None` when there is no room for it.
-///
-/// One function because two callers need the same answer: `draw_suggestions`,
-/// to draw it, and the status bar, to decide whether to advertise it. They used
-/// to disagree, the status bar keyed off `!app.suggestions.is_empty()` while
-/// the popup bailed on a too-small rect, so a six-row terminal showed
-/// "↑↓ select · Tab complete · Enter run" with no list anywhere on screen and
-/// three keys that did nothing visible.
-pub(super) fn suggestion_area(app: &App, input_area: Rect, frame_area: Rect) -> Option<Rect> {
-    if app.suggestions.is_empty() || overlay_open(app) {
-        return None;
-    }
-    let rows = (app.suggestions.len() as u16).min(SUGGESTION_ROWS);
-    let bottom = input_area.y;
-    let height = (rows + 2).min(bottom);
-    let area = Rect {
-        x: input_area.x,
-        y: bottom.saturating_sub(height),
-        width: input_area.width,
-        height,
-    }
-    .intersection(frame_area);
-    (area.height >= 3 && area.width >= 4).then_some(area)
-}
-
-/// Command-suggestion popup floating directly above the input rule.
-pub(super) fn draw_suggestions(frame: &mut Frame, app: &App, input_area: Rect) {
-    let Some(area) = suggestion_area(app, input_area, frame.area()) else {
-        return;
-    };
-    frame.render_widget(Clear, area);
-
-    // Names in one column, descriptions in the rest. The argument hint is the
-    // composer's ghost text for the highlighted row, so it is not repeated
-    // here: one command with a long hint used to set the column for all of
-    // them, and every description was cut to what was left.
-    let inner_width = area.width.saturating_sub(2) as usize;
-    let name_width = app
-        .suggestions
-        .iter()
-        .map(|spec| spec.name.width() + 1)
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(4));
-    // Columns left for the description: marker + padded name + gap.
-    let description_room = inner_width.saturating_sub(name_width + 5);
-    // Below a few columns a description is not shortened, it is erased:
-    // `truncate_width(desc, 0)` still emits the ellipsis, so a 40-column popup
-    // showed a whole column of lone `…` glyphs. Under that, drop the column.
-    let show_description = description_room >= 8;
-
-    // Window the rows so the ❯ selection stays visible on short terminals
-    // (selection pinned to the bottom edge while moving down).
-    let visible_rows = area.height.saturating_sub(2) as usize;
-    let start = if app.suggestion_index >= visible_rows {
-        app.suggestion_index + 1 - visible_rows
-    } else {
-        0
-    };
-
-    let lines: Vec<Line<'static>> = app
-        .suggestions
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(visible_rows)
-        .map(|(index, spec)| {
-            let selected = index == app.suggestion_index;
-            let (marker, name_style) = if selected {
-                ("❯ ", accent().bold())
-            } else {
-                ("  ", muted())
-            };
-            let name = truncate_width(&format!("/{}", spec.name), name_width);
-            let mut spans = vec![
-                Span::styled(marker, accent()),
-                Span::styled(format!("{name:<name_width$}"), name_style),
-            ];
-            if show_description {
-                spans.push(Span::styled(
-                    format!("  {}", truncate_width(&spec.description, description_room)),
-                    dim(),
-                ));
-            }
-            Line::from(spans)
-        })
-        .collect();
-
-    let mut block = Block::bordered()
-        .border_type(theme::border_type())
-        .border_style(theme::style(Token::Border));
-    // Where the selection is in a list longer than the popup.
-    if app.suggestions.len() > visible_rows {
-        let position = format!(" {}/{} ", app.suggestion_index + 1, app.suggestions.len());
-        block = block.title_bottom(Line::from(Span::styled(position, dim())).right_aligned());
-    }
-    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
-}
-
-/// Centered modal for the model / mode / rewind / subagent picker.
-pub(super) fn draw_picker(frame: &mut Frame, app: &App) {
+/// Centered modal for the model / mode / rewind / subagent picker, inside
+/// `body`, the transcript: centred in the frame, a long list ran into the
+/// composer below it.
+pub(super) fn draw_picker(frame: &mut Frame, app: &App, body: Rect) {
     let Some(picker) = &app.picker else {
         return;
     };
-
     let frame_area = frame.area();
-    // Centred in the *transcript*, not in the frame.
-    //
-    // It used to reserve a flat six rows off the frame's height and centre in
-    // what was left, which is not what the bottom of the screen costs: the
-    // composer alone is `input_rows + 2` and grows with a wrapped draft, and
-    // the todo band, the subagent rail and the status line are all below the
-    // transcript too. Once a list was long enough to hit that cap the box ran
-    // two rows into the composer, the picker's footer and the composer's top
-    // rule printed on the same line, `╰─ ↑↓ move · Enter select · Esc cancel ──╯`
-    // straddling ` ❯ `. `regions` already knows where the transcript ends, and
-    // it is the one place that knows, so ask it instead of guessing.
-    let body = regions(app, frame_area).body;
     let width = (body.width.saturating_sub(8)).clamp(24, 56);
     let visible: Vec<&crate::tui::app::PickerItem> =
         picker.visible_items().map(|(_, item)| item).collect();
@@ -3126,7 +1637,7 @@ pub(super) fn draw_dashboard(frame: &mut Frame, app: &App) {
             let marker = if selected { "❯ " } else { "  " };
             let (icon, icon_style) = match session.state {
                 SessionState::Working => (
-                    working_spinner(app, &session.id),
+                    spinner_frame(app.tick).to_string(),
                     theme::style(Token::ToolRunning),
                 ),
                 SessionState::NeedsInput => ("?".to_string(), accent().bold()),
@@ -3245,226 +1756,6 @@ fn draw_peek(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Text::from(lines)), pinner);
 }
 
-/// Most rail rows drawn at once. Past this the rail scrolls around the
-/// selection rather than eating the transcript.
-const MAX_RAIL_ROWS: usize = 5;
-
-/// The per-run list is open only while the rail has focus and the chat is
-/// showing. Attached to a run, or just watching, the rail is one summary row
-/// so several agents never become a stack of panes.
-fn rail_list_open(app: &App) -> bool {
-    app.attached.is_none() && app.rail_focus.is_some() && app.panes.len() > 1
-}
-
-/// Rows the rail needs. Zero until something has been delegated. One summary
-/// row the rest of the time, and the capped list only while choosing a run.
-pub(super) fn rail_height(app: &App) -> u16 {
-    if app.panes.is_empty() {
-        return 0;
-    }
-    if !rail_list_open(app) {
-        return 1;
-    }
-    let shown = app.panes.len().min(MAX_RAIL_ROWS);
-    let overflow = usize::from(app.panes.len() > MAX_RAIL_ROWS);
-    (shown + overflow) as u16
-}
-
-/// One line for every run that is not being picked through right now.
-///
-/// ```text
-///   ● 2 running · 1 done · researcher, reviewer +3
-/// ```
-///
-/// Counts first, then the names of the runs that are still going (or the
-/// latest names, once nothing is). `+N` is unread work. The glyph is the
-/// same one a single row uses, so a pulsing dot still means "alive".
-fn rail_summary(app: &App, width: usize) -> Line<'static> {
-    let running: Vec<&SubagentPane> = app
-        .panes
-        .iter()
-        .filter(|pane| pane.status == PaneStatus::Running)
-        .collect();
-    let done = app
-        .panes
-        .iter()
-        .filter(|pane| pane.status == PaneStatus::Done)
-        .count();
-    let failed = app
-        .panes
-        .iter()
-        .filter(|pane| pane.status == PaneStatus::Failed)
-        .count();
-    let (glyph, glyph_style) = if let Some(pane) = running.first() {
-        let glyph = if house_skin() {
-            motion::glyph(motion::Kind::Subagent, app.tick)
-        } else {
-            pane.glyph(app.tick).to_string()
-        };
-        (glyph, theme::style(Token::Text))
-    } else if failed > 0 {
-        ("✗".to_string(), theme::style(Token::ToolFailed).bold())
-    } else {
-        ("✔".to_string(), theme::style(Token::ToolDone))
-    };
-
-    let mut label = String::new();
-    let mut push = |part: String| {
-        if !label.is_empty() {
-            label.push_str(" · ");
-        }
-        label.push_str(&part);
-    };
-    if !running.is_empty() {
-        push(format!("{} running", running.len()));
-    }
-    if done > 0 {
-        push(format!("{done} done"));
-    }
-    if failed > 0 {
-        push(format!("{failed} failed"));
-    }
-
-    let named: Vec<&str> = if !running.is_empty() {
-        running.iter().map(|pane| pane.name.as_str()).collect()
-    } else {
-        app.panes
-            .iter()
-            .rev()
-            .map(|pane| pane.name.as_str())
-            .collect()
-    };
-    let mut names = named.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-    if named.len() > 3 {
-        names.push('…');
-    }
-
-    let unread: usize = app.panes.iter().map(|pane| pane.unread).sum();
-    let mut spans = vec![
-        Span::styled("  ", accent()),
-        Span::styled(format!("{glyph} "), glyph_style),
-        Span::styled(label, muted()),
-    ];
-    if !names.is_empty() {
-        spans.push(Span::styled(format!(" · {names}"), dim()));
-    }
-    if unread > 0 {
-        spans.push(Span::styled(format!(" +{unread}"), accent().bold()));
-    }
-    // Which run the screen is showing, when it is one of several.
-    if let Some(index) = app.attached
-        && let Some(pane) = app.panes.get(index)
-    {
-        spans.push(Span::styled(format!(" · in {}", pane.name), accent()));
-    }
-    truncate_line(Line::from(spans), width)
-}
-
-/// The subagent rail, directly under the composer.
-///
-/// One run is a row. Several runs are one summary until ↓ focuses the rail,
-/// which opens the list:
-///
-/// ```text
-///   ◉ researcher   read_file                     0:12 +3
-/// ❯ ● reviewer     Checking token expiry…        0:04
-///   ✔ tester       214 passed                    1:31 +1
-/// ```
-///
-/// ↑/↓ move, Enter opens the selected run as a full chat view, Esc returns
-/// to the composer. `❯` marks the selection while the rail has focus. `+N`
-/// is the unread count: what that subagent did while you were looking
-/// elsewhere.
-pub(super) fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
-    if area.height == 0 || area.width < 8 {
-        return;
-    }
-    if !rail_list_open(app) && app.panes.len() > 1 {
-        frame.render_widget(Paragraph::new(rail_summary(app, area.width as usize)), area);
-        return;
-    }
-    let focused = app.rail_focus;
-    let selected = focused.or(app.attached);
-
-    // Scroll the window so the selection stays visible once there are more
-    // runs than rows.
-    let visible = app.panes.len().min(MAX_RAIL_ROWS);
-    let start = match selected {
-        Some(index) if index >= visible => index + 1 - visible,
-        _ => 0,
-    };
-    let end = (start + visible).min(app.panes.len());
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, pane) in app.panes.iter().enumerate().take(end).skip(start) {
-        let is_selected = selected == Some(index);
-        // Only the *focused* rail shows a cursor; when focus is in the
-        // composer the rail is just a status readout.
-        let cursor = if is_selected && focused.is_some() {
-            "❯"
-        } else {
-            " "
-        };
-        // Bold on failure, like the other two ✗ sites in this file: under a
-        // monochrome theme the token alone is one gray among others, and a
-        // failed run has to read as failed without a hue (the glyph carries
-        // the rest of the meaning: ● running, ✔ done, ✗ failed).
-        let dot_style = match pane.status {
-            PaneStatus::Running => theme::style(Token::Text),
-            PaneStatus::Done => theme::style(Token::ToolDone),
-            PaneStatus::Failed => theme::style(Token::ToolFailed).bold(),
-        };
-        let name_style = if is_selected { accent().bold() } else { dim() };
-
-        let elapsed = pane.elapsed().as_secs();
-        let clock = format!("{}:{:02}", elapsed / 60, elapsed % 60);
-        let unread = if pane.unread > 0 && Some(index) != app.attached {
-            format!(" +{}", pane.unread)
-        } else {
-            String::new()
-        };
-
-        // Name column is fixed-width so the activity text lines up down the
-        // rail and reads as a column, not a ragged list.
-        let name = truncate_width(&pane.name, 12);
-        let meta_width = clock.len() + unread.len() + 4;
-        let activity_width = (area.width as usize).saturating_sub(17 + meta_width).max(8);
-        let activity = truncate_width(
-            pane.activity().trim().lines().next().unwrap_or(""),
-            activity_width,
-        );
-
-        lines.push(Line::from(vec![
-            Span::styled(format!("{cursor} "), accent()),
-            Span::styled(
-                format!(
-                    "{} ",
-                    if house_skin() && pane.status == PaneStatus::Running {
-                        motion::glyph(motion::Kind::Subagent, app.tick)
-                    } else {
-                        pane.glyph(app.tick).to_string()
-                    }
-                ),
-                dot_style,
-            ),
-            Span::styled(format!("{name:<12} "), name_style),
-            Span::styled(format!("{activity:<activity_width$} "), dim()),
-            Span::styled(clock, dim()),
-            Span::styled(unread, accent().bold()),
-        ]));
-    }
-
-    if app.panes.len() > MAX_RAIL_ROWS {
-        let hidden = app.panes.len() - visible;
-        lines.push(Line::from(Span::styled(
-            format!("  +{hidden} more"),
-            dim().italic(),
-        )));
-    }
-
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
-}
-
 /// Keys for the pane header. Short on a narrow terminal so the activity
 /// still has a column; the way back is always the part that stays.
 fn pane_hint(app: &App, pane: &SubagentPane, width: usize) -> &'static str {
@@ -3581,13 +1872,7 @@ pub(super) fn draw_pane(frame: &mut Frame, app: &App, pane: &SubagentPane, area:
         image_box(inner),
         inner_width,
     );
-    let spinner = || {
-        if house_skin() {
-            motion::glyph(motion::Kind::Subagent, app.tick)
-        } else {
-            spinner_frame(app.tick).to_string()
-        }
-    };
+    let spinner = || spinner_frame(app.tick).to_string();
     if stack.is_empty() {
         stack.push_plain(
             0,
@@ -4191,53 +2476,6 @@ fn read_git_head(root: &std::path::Path) -> Option<String> {
     Some(match head.strip_prefix("ref: refs/heads/") {
         Some(branch) => branch.to_string(),
         None => head.chars().take(7).collect(),
-    })
-}
-
-/// A ten-cell gauge and the percent of `total` that `used` fills. Empty
-/// when the window is unknown. No fill behind it: the bar is the characters.
-pub(super) fn context_meter(used: u64, total: u64) -> String {
-    const WIDTH: usize = 10;
-    if total == 0 {
-        return String::new();
-    }
-    let pct = (used.saturating_mul(100) / total).min(100) as usize;
-    let filled = pct * WIDTH / 100;
-    format!(
-        "{}{} {pct}%",
-        "━".repeat(filled),
-        "─".repeat(WIDTH - filled)
-    )
-}
-
-/// The session's cost so far, when the active provider carries a rate. The
-/// same arithmetic `/cost` uses, priced as all-fresh tokens because the
-/// status bar mirrors only the two flat totals.
-fn session_cost(app: &App) -> Option<String> {
-    if app.status.prompt_tokens == 0 && app.status.completion_tokens == 0 {
-        return None;
-    }
-    let config = &app.config;
-    let provider = config
-        .active_provider
-        .as_ref()
-        .and_then(|name| config.providers.iter().find(|p| &p.name == name))
-        .or_else(|| config.providers.first())?;
-    let cost = crate::llm::usage::cost_usd(
-        crate::llm::usage::TurnTokens {
-            prompt: app.status.prompt_tokens,
-            completion: app.status.completion_tokens,
-            cache_read: 0,
-            cache_write: 0,
-            reasoning: 0,
-        },
-        provider.usd_per_mtok_in,
-        provider.usd_per_mtok_out,
-    )?;
-    Some(if cost < 0.01 {
-        "<$0.01".to_string()
-    } else {
-        format!("${cost:.2}")
     })
 }
 

@@ -501,6 +501,7 @@ pub(in crate::tui::ui) fn draw(frame: &mut Frame, app: &App) {
     if let Some(prompt) = app.permission_prompts.first() {
         crate::tui::ui::permission_prompt::draw(frame, prompt);
     }
+    crate::tui::ui::draw_panels(frame, app, body);
     if app.show_dashboard {
         crate::tui::ui::draw_dashboard(frame, app);
     }
@@ -559,7 +560,17 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
     let total = stack.rows();
     let max_scroll = total.saturating_sub(height);
     app.transcript.measured(max_scroll, height);
-    let start = if app.transcript.follow || max_scroll == 0 {
+    // An open search shows its match a third of the way down; only an open
+    // search reads every row. The view goes back to its own place when the
+    // search closes, unless Enter kept it.
+    let found = app
+        .find
+        .is_some()
+        .then(|| crate::tui::ui::find_in(app, &stack.window(0, total).lines, height))
+        .flatten();
+    let start = if let Some((_, start)) = found {
+        start
+    } else if app.transcript.follow || max_scroll == 0 {
         max_scroll
     } else {
         (app.transcript.scroll as usize).min(max_scroll)
@@ -588,6 +599,18 @@ fn draw_transcript(frame: &mut Frame, app: &App, area: Rect) {
 
     let first_row_width = visible.first().map(|line| line.width() as u16).unwrap_or(0);
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
+    if let Some((line, _)) = found {
+        let y = area.y + (line - start) as u16;
+        crate::tui::ui::paint_found(
+            frame.buffer_mut(),
+            Rect {
+                y,
+                height: 1,
+                ..area
+            },
+            app,
+        );
+    }
 
     if !crate::tui::ui::overlay_open(app) {
         crate::tui::ui::paint_images(frame, area, &shown.tags, &shown.images, &mut cache);
@@ -3188,7 +3211,7 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
-        assert_eq!(body, "› hello");
+        assert_eq!(body.trim_end(), "› hello");
     }
 
     #[test]

@@ -1269,7 +1269,7 @@ mod tests {
             gateway_token_env: None,
             gateway_allowed_chat_ids: Vec::new(),
             mode: Mode::Genie,
-            skin: Some(Skin::Wizard),
+            skin: Some(Skin::Rune),
             web_search_backend: "duckduckgo".to_string(),
             web_search_api_key: None,
             gateway_bot_token: None,

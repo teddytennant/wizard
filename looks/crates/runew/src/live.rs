@@ -125,6 +125,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
     if !hide {
         cursor = Some((base + cr, cc));
     }
+    bottom.extend(app.statusline_rows());
     bottom.push(footer(app));
     if app.pending.is_some() {
         // with room for it, a row of the conversation and a blank one stay above the question
@@ -194,7 +195,7 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
                 calls.extend(running_command(app, call, clock, room));
                 continue;
             }
-            if transcript::may_be_routine(call, &app.cwd) {
+            if transcript::may_be_routine(call) {
                 going.push((call.clone(), elapsed.unwrap_or_default()));
                 continue;
             }
@@ -223,34 +224,6 @@ pub fn build(app: &mut App) -> (Vec<Line>, Option<(usize, usize)>, usize) {
         } else {
             calls.splice(0..0, transcript::fold_row(&app.fold, cols, &app.cwd));
         }
-    }
-    for (i, s) in app.shells.iter().enumerate() {
-        // with no turn there is no other row that moves, and no other clock
-        let alone = app.turn.is_none() && i + 1 == app.shells.len();
-        let glyph = match alone {
-            true => span(feel::spinner(ms, reduced), Style::default()),
-            false => span(STILL, style::dim()),
-        };
-        let mut rows = transcript::command_rows(glyph, "shell", &s.cmd, cols);
-        cut_rows(&mut rows, room, cols);
-        let ran = s.started.elapsed();
-        let clock = match &app.turn {
-            Some(turn) => call_clock(ran, turn),
-            None => Some(ran),
-        };
-        let mut said = vec![if s.stopping {
-            "stopping"
-        } else {
-            "esc stops it"
-        }
-        .to_string()];
-        said.splice(0..0, clock.filter(|_| !s.stopping).map(feel::duration));
-        if let Some(last) = rows.last_mut() {
-            last.push(span(format!("  {}", said.join(" · ")), style::dim()));
-        }
-        let left = room.saturating_sub(rows.len()).clamp(1, 8);
-        rows.extend(transcript::tail_rows(&s.output, cols, left));
-        calls.extend(rows);
     }
     if !calls.is_empty() {
         let first = app.turn.as_ref().and_then(|t| t.order.first());
@@ -1450,14 +1423,16 @@ fn status_panel(app: &App) -> Vec<Line> {
 fn help_rows(cols: usize) -> Vec<Line> {
     const KEYS: &[(&str, &str)] = &[
         ("↵", "send · queue while busy"),
-        ("shift+↵ alt+↵", "new line"),
+        ("shift+↵ ctrl+j", "new line"),
         ("esc", "stop the turn · close"),
         ("esc esc", "rewind to an earlier message"),
         ("↑ ↓", "earlier messages · ↑ edits the queue"),
         ("ctrl+r", "search what you sent"),
         ("/  @  !", "commands · files · shell"),
         ("ctrl+o", "the whole session, nothing cut"),
-        ("ctrl+y", "copy the last reply"),
+        ("ctrl+f", "search the session"),
+        ("ctrl+w k u", "cut a word · to the end · to the start"),
+        ("ctrl+y", "put back what was cut · copy the last reply"),
         ("ctrl+g", "write in $EDITOR"),
         ("alt+p", "switch model"),
         ("shift+tab", "plan mode"),

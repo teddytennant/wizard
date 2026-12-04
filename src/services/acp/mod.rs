@@ -67,8 +67,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::agent::session::{self, Session};
 use crate::agent::{
-    self, Agent, AgentEvent, CancelHandle, DoneReason, PermissionAnswer, PermissionGate, PlanGate,
-    PlanVerdict,
+    self, Agent, AgentEvent, CancelHandle, DoneReason, InterviewGate, InterviewQuestion,
+    PermissionAnswer, PermissionGate, PlanGate, PlanVerdict,
 };
 use crate::config::Config;
 use crate::config::defaults::DefaultPick;
@@ -128,6 +128,8 @@ pub async fn run(config: Config) -> Result<()> {
         connection: std::sync::Mutex::new(None),
         answer_unknown: std::sync::atomic::AtomicBool::new(false),
         subagent_rows: std::sync::atomic::AtomicBool::new(false),
+        questions: std::sync::atomic::AtomicBool::new(false),
+        prompting: std::sync::Mutex::new(None),
     });
     if refresh_due {
         // Each provider's list goes in as it arrives, and every open session
@@ -191,6 +193,9 @@ pub async fn run(config: Config) -> Result<()> {
                 init_state
                     .subagent_rows
                     .store(asked("subagents"), Ordering::Relaxed);
+                if asked("questions") && !init_state.questions.swap(true, Ordering::Relaxed) {
+                    listen_to_extensions(Arc::clone(&init_state));
+                }
                 // Echo the client's protocol version; advertise Wizard with
                 // text prompts, the sign-ins `auth` can run, no client-side
                 // fs/terminal needed (Wizard does its own I/O), `session/load`,
@@ -453,6 +458,11 @@ struct State {
     answer_unknown: std::sync::atomic::AtomicBool,
     /// The client asked the same way (`wizard.subagents`) to be told about subagent runs.
     subagent_rows: std::sync::atomic::AtomicBool,
+    /// The client asked (`wizard.questions`) to be put the `interview` tool's
+    /// questions and pi extensions' dialogs. Other clients have them declined.
+    questions: std::sync::atomic::AtomicBool,
+    /// The session whose prompt came last, where an extension's dialog goes.
+    prompting: std::sync::Mutex<Option<SessionId>>,
 }
 
 impl State {
@@ -643,8 +653,13 @@ async fn open_session(
 /// for its session only, since Wizard GUI and editors set each thread's
 /// options again whenever they open it.
 fn saves_default(meta: Option<&Meta>) -> bool {
+    wizard_flag(meta, "saveDefault")
+}
+
+/// `"_meta": {"wizard": {key: true}}` on a request.
+fn wizard_flag(meta: Option<&Meta>, key: &str) -> bool {
     meta.and_then(|meta| meta.get("wizard"))
-        .and_then(|wizard| wizard.get("saveDefault"))
+        .and_then(|wizard| wizard.get(key))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
@@ -1037,8 +1052,12 @@ async fn run_prompt(
     responder: Responder<PromptResponse>,
 ) -> Result<(), acp::Error> {
     let session_id = args.session_id.clone();
+    *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let text = prompt_text(&args.prompt);
-    if let Some(line) = command::command_line(&text) {
+    // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
+    // user's own `execute` call, through the same permission rules and hooks as the model's.
+    let shell = wizard_flag(args.meta.as_ref(), "shell");
+    if !shell && let Some(line) = command::command_line(&text) {
         let save = saves_default(args.meta.as_ref());
         return run_slash_command(state, &session_id, line, save, connection, responder).await;
     }
@@ -1070,7 +1089,9 @@ async fn run_prompt(
     // `@file` references; a `/name` nothing runs is answered without a model call.
     let custom = crate::commands::load(&cwd);
     let answer_unknown = state.answer_unknown.load(Ordering::Relaxed);
-    if let Some(name) = crate::commands::unknown(&text, &custom).filter(|_| answer_unknown) {
+    if let Some(name) =
+        crate::commands::unknown(&text, &custom).filter(|_| answer_unknown && !shell)
+    {
         connection.send_notification(SessionNotification::new(
             session_id.clone(),
             SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(format!(
@@ -1079,7 +1100,11 @@ async fn run_prompt(
         ))?;
         return responder.respond(PromptResponse::new(StopReason::EndTurn));
     }
-    let prepared = crate::commands::preprocess(&text, &custom, &cwd);
+    let prepared = if shell {
+        crate::commands::Preprocessed::text_only(text)
+    } else {
+        crate::commands::preprocess(&text, &custom, &cwd)
+    };
 
     // pi extensions start with the first prompt rather than with `session/new`.
     let (_, failed) = crate::ext::pi::ext::start_deferred().await;
@@ -1139,6 +1164,7 @@ async fn run_prompt(
         next_call_id: Arc::clone(&state.next_call_id),
         open_calls: HashMap::new(),
         ask: true,
+        questions: state.questions.load(Ordering::Relaxed),
         asked: HashMap::new(),
     };
 
@@ -1187,6 +1213,21 @@ async fn run_prompt(
                         tracing::warn!("acp: permission request failed: {err}");
                     }
                 }
+                Outgoing::Interview(request, gate) => {
+                    let sent = connection.send_request(request);
+                    let cancel = cancel.clone();
+                    let spawned = connection.spawn(async move {
+                        let answers = tokio::select! {
+                            answer = sent.block_task() => interview_answers(answer),
+                            () = cancel.cancelled() => None,
+                        };
+                        let _ = gate.answer(answers);
+                        Ok(())
+                    });
+                    if let Err(err) = spawned {
+                        tracing::warn!("acp: interview request failed: {err}");
+                    }
+                }
                 Outgoing::Subagents(rows) => send_rows(connection, &session_id, rows),
             }
         }
@@ -1200,10 +1241,18 @@ async fn run_prompt(
             }
             translator.handle(event);
         };
-        let (mut text, mut images) = (prepared.text, prepared.images);
+        let (mut text, mut images, mut shell) = (prepared.text, prepared.images, shell);
         let result = loop {
             let result = {
-                let run = agent.run_turn_with_images(&text, images, events_tx.clone());
+                let events = events_tx.clone();
+                let agent = &mut *agent;
+                let run = async move {
+                    if shell {
+                        agent.run_shell(&text, events).await
+                    } else {
+                        agent.run_turn_with_images(&text, images, events).await
+                    }
+                };
                 tokio::pin!(run);
                 // Stream while the turn runs: the bounded channel back-pressures, so
                 // draining concurrently is required. The turn ending is what stops
@@ -1228,7 +1277,7 @@ async fn run_prompt(
             for message in &unread {
                 forward(AgentEvent::UserMessageRead(message.clone()));
             }
-            (text, images) = (unread.join("\n\n"), Vec::new());
+            (text, images, shell) = (unread.join("\n\n"), Vec::new(), false);
         };
         // No turn runs now, so a row still open is a background run or stale.
         if let Some(board) = &board {
@@ -1445,6 +1494,109 @@ enum Outgoing {
     /// A tool call waiting for approval, and the gate its answer goes back
     /// through.
     AskTool(RequestPermissionRequest, PermissionGate),
+    /// The `interview` tool's questions, and the gate the answers go back through.
+    Interview(RequestPermissionRequest, InterviewGate),
+}
+
+const ANSWER: &str = "answer";
+const SKIP: &str = "skip";
+
+/// Questions put to the client as a permission request on a call named
+/// `interview`: the questions and their choices are its input, and the answers
+/// come back in the response's `_meta.answers`, one per question.
+fn interview_request(
+    session: SessionId,
+    call: String,
+    questions: &[InterviewQuestion],
+) -> RequestPermissionRequest {
+    let questions: Vec<Value> = questions
+        .iter()
+        .map(|q| serde_json::json!({ "question": q.question, "options": q.options }))
+        .collect();
+    let call = ToolCallUpdate::new(
+        ToolCallId::new(call),
+        ToolCallUpdateFields::new()
+            .title(crate::tools::interview::INTERVIEW_TOOL_NAME.to_string())
+            .kind(ToolKind::Other)
+            .raw_input(serde_json::json!({ "questions": questions })),
+    );
+    let options = vec![
+        PermissionOption::new(ANSWER, "Answer", PermissionOptionKind::AllowOnce),
+        PermissionOption::new(SKIP, "Skip", PermissionOptionKind::RejectOnce),
+    ];
+    RequestPermissionRequest::new(session, call, options)
+}
+
+/// The answers to [`interview_request`]. `None` (the questions declined) when
+/// the person skipped them, the request was cancelled, or the client failed.
+fn interview_answers(
+    answer: Result<agent_client_protocol::schema::v1::RequestPermissionResponse, acp::Error>,
+) -> Option<Vec<String>> {
+    let response = answer.ok()?;
+    match &response.outcome {
+        RequestPermissionOutcome::Selected(picked) if picked.option_id.0.as_ref() == ANSWER => {}
+        _ => return None,
+    }
+    let answers = response.meta.as_ref()?.get("answers")?.as_array()?;
+    Some(
+        answers
+            .iter()
+            .map(|a| a.as_str().unwrap_or_default().to_string())
+            .collect(),
+    )
+}
+
+/// pi extensions' `ctx.ui` dialogs, put to the session whose prompt came last
+/// the way the `interview` tool's questions are, and their notes, said in it.
+fn listen_to_extensions(state: Arc<State>) {
+    use crate::ext::pi::ext::ToUser;
+    let (inbox, mut items) = mpsc::unbounded_channel();
+    crate::ext::pi::ext::set_inbox(inbox);
+    tokio::spawn(async move {
+        while let Some(item) = items.recv().await {
+            let connection = state
+                .connection
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let session = state
+                .prompting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let (Some(connection), Some(session)) = (connection, session) else {
+                if let ToUser::Ask(_, gate) = item {
+                    gate.decline();
+                }
+                continue;
+            };
+            match item {
+                ToUser::Ask(questions, gate) => {
+                    let id = state.next_call_id.fetch_add(1, Ordering::Relaxed);
+                    let request = interview_request(session, format!("call-{id}"), &questions);
+                    let sent = connection.send_request(request);
+                    let spawned = connection.spawn(async move {
+                        let _ = gate.answer(interview_answers(sent.block_task().await));
+                        Ok(())
+                    });
+                    if let Err(err) = spawned {
+                        tracing::warn!("acp: extension dialog failed: {err}");
+                    }
+                }
+                ToUser::Notice(text) => {
+                    let _ = connection.send_notification(SessionNotification::new(
+                        session,
+                        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(
+                            format!("{text}\n"),
+                        ))),
+                    ));
+                }
+                ToUser::Message(_) => {
+                    tracing::warn!("acp: an extension's message for the next turn was dropped");
+                }
+            }
+        }
+    });
 }
 
 const ALLOW_ONCE: &str = "allow";
@@ -1535,6 +1687,8 @@ struct Translator {
     open_calls: HashMap<String, VecDeque<(String, Value)>>,
     /// A finished plan is put to the client; off, it is approved here.
     ask: bool,
+    /// The `interview` tool's questions are put to the client; off, declined.
+    questions: bool,
     /// Ids handed out to approval requests, per tool, for the `ToolStarted`
     /// that follows to reuse: the client sees one call, not two.
     asked: HashMap<String, VecDeque<String>>,
@@ -1716,8 +1870,9 @@ impl Translator {
                 )));
             }
             // `/plan` turns plan mode on over ACP too, and a finished plan waits
-            // for a verdict: the client is asked. The interview tool has no
-            // ACP shape, so it is declined and the turn cannot wedge on it.
+            // for a verdict: the client is asked. The interview tool's
+            // questions go to a client that asked for them and are declined
+            // for any other, so the turn cannot wedge on them.
             // The todo list goes out as an ACP plan: every update replaces the whole list. The
             // present-tense phrasing rides in `_meta.active_form`, for a client that shows it.
             AgentEvent::TodoUpdated(items) => self.send(SessionUpdate::Plan(Plan::new(
@@ -1731,6 +1886,15 @@ impl Translator {
             AgentEvent::PlanReady { plan, gate } if self.ask => self.ask_about_plan(plan, gate),
             AgentEvent::PlanReady { gate, .. } => {
                 gate.answer(PlanVerdict::approve());
+            }
+            AgentEvent::Interview { questions, gate } if self.questions => {
+                let request =
+                    interview_request(self.session_id.clone(), self.alloc_call_id(), &questions);
+                if let Err(mpsc::error::SendError(Outgoing::Interview(_, gate))) =
+                    self.updates.send(Outgoing::Interview(request, gate))
+                {
+                    gate.decline();
+                }
             }
             AgentEvent::Interview { gate, .. } => {
                 gate.decline();
@@ -1915,7 +2079,7 @@ impl Plugin for AcpPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::ResourceLink;
+    use agent_client_protocol::schema::v1::{ResourceLink, SelectedPermissionOutcome};
     use serde_json::json;
 
     #[test]
@@ -1993,6 +2157,7 @@ mod tests {
             next_call_id: Arc::new(AtomicU64::new(1)),
             open_calls: HashMap::new(),
             ask: true,
+            questions: false,
             asked: HashMap::new(),
         };
         translator.handle(AgentEvent::StreamRetrying);
@@ -2020,6 +2185,7 @@ mod tests {
             next_call_id: Arc::new(AtomicU64::new(1)),
             open_calls: HashMap::new(),
             ask: true,
+            questions: false,
             asked: HashMap::new(),
         };
         translator.handle(AgentEvent::ToolStarted {
@@ -2052,6 +2218,58 @@ mod tests {
         assert!(!verdict.try_recv().expect("the verdict").approved);
     }
 
+    /// The interview tool's questions reach a client that asked for them, and
+    /// its answers come back to the tool; any other client has them declined.
+    #[test]
+    fn interview_questions_go_to_a_client_that_asked() {
+        for asked in [true, false] {
+            let (updates, mut rx) = mpsc::unbounded_channel();
+            let mut translator = Translator {
+                session_id: SessionId::new("session-1"),
+                updates,
+                next_call_id: Arc::new(AtomicU64::new(1)),
+                open_calls: HashMap::new(),
+                ask: true,
+                questions: asked,
+                asked: HashMap::new(),
+            };
+            let (gate, answers) = InterviewGate::open();
+            let questions = vec![InterviewQuestion {
+                question: "Which database?".to_string(),
+                options: vec!["sqlite".to_string(), "postgres".to_string()],
+            }];
+            translator.handle(AgentEvent::Interview { questions, gate });
+            let mut answers = answers;
+            if !asked {
+                assert_eq!(answers.try_recv().expect("declined"), None);
+                continue;
+            }
+            let Ok(Outgoing::Interview(request, gate)) = rx.try_recv() else {
+                panic!("the questions go to the client");
+            };
+            assert_eq!(request.tool_call.fields.title.as_deref(), Some("interview"));
+            let input = request.tool_call.fields.raw_input.expect("input");
+            assert_eq!(input["questions"][0]["question"], "Which database?");
+            assert_eq!(input["questions"][0]["options"][1], "postgres");
+            let mut response = agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(ANSWER)),
+            );
+            response.meta = Some(Meta::from_iter([(
+                "answers".to_string(),
+                serde_json::json!(["postgres"]),
+            )]));
+            gate.answer(interview_answers(Ok(response)));
+            assert_eq!(
+                answers.try_recv().expect("answered"),
+                Some(vec!["postgres".to_string()])
+            );
+        }
+        let skipped = agent_client_protocol::schema::v1::RequestPermissionResponse::new(
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(SKIP)),
+        );
+        assert_eq!(interview_answers(Ok(skipped)), None);
+    }
+
     /// The todo list goes out as an ACP plan, the in-progress phrasing in `_meta.active_form`.
     #[test]
     fn a_todo_update_is_sent_as_a_plan() {
@@ -2063,6 +2281,7 @@ mod tests {
             next_call_id: Arc::new(AtomicU64::new(1)),
             open_calls: HashMap::new(),
             ask: true,
+            questions: false,
             asked: HashMap::new(),
         };
         let item = |content: &str, status, form: Option<&str>| TodoItem {
@@ -2108,6 +2327,7 @@ mod tests {
             next_call_id: Arc::new(AtomicU64::new(1)),
             open_calls: HashMap::new(),
             ask: true,
+            questions: false,
             asked: HashMap::new(),
         };
         let mut texts = |output: crate::tools::ToolOutput| {

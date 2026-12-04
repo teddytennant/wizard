@@ -163,11 +163,10 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 /// writing the file. A failed write is reported and the switch still stands
 /// for this session, the user asked to see it, and they can see it.
 ///
-/// A full look (`codex`, `grok`, `opencode`, `pi`, `jcode`, `claude`) is a different
-/// process.
-/// The binary is found before the config is written, then the TUI quits the
-/// way `/quit` does and the look starts once the terminal is restored. A
-/// missing binary is an error and the house UI stays.
+/// Every look is a different process (`wizard-ui-*`). The binary is found
+/// before the config is written, then the TUI quits the way `/quit` does and
+/// the look starts once the terminal is restored. Codex and grok without
+/// their binary are drawn here instead; any other missing binary is an error.
 ///
 /// Switching brings the new skin's palette with it, unconditionally. It used
 /// to do so only for a user who had never set `[ui] theme` or `WIZARD_THEME`,
@@ -185,9 +184,8 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
 
     // A full look with no in-process frame has to leave. Codex and Grok leave
     // only when their binary is installed; otherwise they stay drawn here.
-    if let Some(bin) = switched.companion_bin()
-        && (!switched.in_process() || skin::launch::companion_installed(bin))
-    {
+    let bin = switched.companion_bin();
+    if !switched.in_process() || skin::launch::companion_installed(bin) {
         let wizard = match std::env::current_exe() {
             Ok(path) => path,
             Err(err) => return format!("error: finding this wizard binary: {err}"),

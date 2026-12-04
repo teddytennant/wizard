@@ -26,6 +26,22 @@
             pkgs.llama-cpp
             pkgs.ollama
           ];
+          # rune, the look `wizard` opens, built from the looks workspace. It
+          # reads one file of the main tree (`src/tui/vim.rs`), so the source is
+          # the whole repository.
+          rune = pkgs.rustPlatform.buildRustPackage {
+            pname = "wizard-ui-rune";
+            version = cargoToml.package.version;
+            src = ./.;
+            cargoRoot = "looks";
+            buildAndTestSubdir = "looks";
+            cargoLock.lockFile = ./looks/Cargo.lock;
+            cargoBuildFlags = [
+              "-p"
+              "runew"
+            ];
+            doCheck = false;
+          };
         in
         pkgs.rustPlatform.buildRustPackage {
           pname = "wizard";
@@ -47,7 +63,9 @@
           # Put the optional runtime helpers on PATH so the default loadout
           # (Playwright MCP via npx, local models via llama-server/ollama)
           # works out of the box.
+          # `wizard` looks for its looks beside itself.
           postInstall = ''
+            ln -s ${rune}/bin/runew $out/bin/wizard-ui-rune
             wrapProgram $out/bin/wizard \
               --prefix PATH : ${lib.makeBinPath runtimeBins}
           '';

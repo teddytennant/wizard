@@ -422,8 +422,10 @@ fn the_transcript_view_holds_every_call_whole_and_searches() {
     app.on_event(Event::Tool(call));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
     // the conversation only names what worked
+    // the conversation keeps how the command began
     let sb = scrollback(&mut app);
-    assert!(sb.contains("ran seq 40") && !sb.contains("line 1"), "{sb}");
+    assert!(sb.contains("seq 40") && sb.contains("line 4"), "{sb}");
+    assert!(!sb.contains("line 5") && sb.contains("+36 lines"), "{sb}");
     keys::on_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
@@ -1054,12 +1056,13 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
     for f in ["a.rs", "b.rs", "a.rs"] {
         call(&mut app, ToolKind::Read, "read_file", f, true);
     }
-    call(&mut app, ToolKind::Execute, "execute", "git status", true);
     // it grows on screen before it is done
     let (rows, _, flow) = runew::live::build(&mut app);
     let live: Vec<String> = rows[..flow].iter().map(|l| l.text()).collect();
-    let fold = "used manual, listed src, read 2 files, ran git status";
+    let fold = "used manual, listed src, read 2 files";
     assert!(live.iter().any(|r| r.trim() == fold), "{live:?}");
+    // a command ends it and keeps a row of its own
+    call(&mut app, ToolKind::Execute, "execute", "git status", true);
     call(&mut app, ToolKind::Execute, "execute", "cargo test", true);
     call(&mut app, ToolKind::Read, "read_file", "gone.rs", false);
     call(&mut app, ToolKind::Read, "read_file", "c.rs", true);
@@ -1069,6 +1072,7 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
     let at = |s: &str| sb.find(s).unwrap_or_else(|| panic!("no {s:?} in {sb}"));
     let order = [
         fold,
+        "run  git status",
         "run  cargo test",
         "read  gone.rs",
         "read c.rs",
@@ -1078,8 +1082,8 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
     assert!(order.is_sorted(), "{order:?} {sb}");
     assert_eq!(
         sb.matches("Process, not slogans").count(),
-        1,
-        "the failure's only: {sb}"
+        3,
+        "the two commands' and the failure's, and no read's: {sb}"
     );
     assert!(!sb.contains("thought"), "{sb}");
     // nothing is lost: ctrl+o has every output
@@ -1129,7 +1133,7 @@ fn finished(mut call: agent_core::ToolCall) -> agent_core::ToolCall {
 fn a_call_ends_on_the_row_it_ran_on() {
     use agent_core::ToolKind::*;
     for (kind, name, title, after) in [
-        (Execute, "execute", "sleep 3", "ran sleep 3"),
+        (Execute, "execute", "sleep 3", "sleep 3"),
         (Execute, "execute", "cargo test", "cargo test"),
         (Read, "read_file", "a.rs", "read a.rs"),
     ] {
@@ -1435,47 +1439,57 @@ fn the_footer_says_plan_only_once_wizard_does() {
 }
 
 #[test]
-fn a_shell_command_is_shown_and_can_be_stopped() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _in = rt.enter();
+fn a_bang_command_goes_to_wizard_and_waits_its_turn() {
     let (mut app, mut rx) = app();
-    let id = app.shell_started("sleep 5; echo done");
-    app.shells[0].push("one\ntwo\n", 0);
-    assert!(app.animating());
-    assert_eq!(app.tab_status().state, agent_core::status::State::Working);
-    let rows = shown(&mut app, &mut Vec::new());
-    let at = row_of(&rows, "sleep 5; echo done");
-    assert!(row_of(&rows[at..], "two") > 0, "{rows:#?}");
-    let all: String = app
-        .transcript_rows(80)
-        .iter()
-        .map(|l| l.text() + "\n")
-        .collect();
-    assert!(all.contains("sleep 5") && all.contains("two"), "{all}");
-    // it comes back to the composer, and what it printed is kept
-    key(&mut app, KeyCode::Esc);
-    assert!(app.shells[0].stopping && app.editor.text() == "!sleep 5; echo done");
-    assert!(app.quit_armed.is_none());
-    app.shell_done(id, None);
-    assert!(app.shells.is_empty() && !app.animating() || app.flash.is_some());
-    let sb = scrollback(&mut app);
-    assert!(sb.contains("stopped") && sb.contains("one"), "{sb}");
-    // with a turn running, the one that started last goes first
-    app.editor.clear();
-    typed(&mut app, "go");
+    typed(&mut app, "!seq 1 10");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Shell("seq 1 10".into())]);
+    assert!(app.turn.is_some());
+    // while it runs, the next one is queued like any message
+    typed(&mut app, "!ls");
+    key(&mut app, KeyCode::Enter);
+    assert!(sent(&mut rx).is_empty() && app.queue == ["!ls"]);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    assert_eq!(sent(&mut rx), [Request::Shell("ls".into())]);
+}
+
+#[test]
+fn ctrl_y_puts_back_a_cut_and_ctrl_c_keeps_the_draft() {
+    let (mut app, mut rx) = app();
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    typed(&mut app, "alpha beta");
+    keys::on_key(&mut app, ctrl('w'));
+    keys::on_key(&mut app, ctrl('a'));
+    keys::on_key(&mut app, ctrl('y'));
+    assert_eq!(app.editor.text(), "betaalpha ");
+    // a cleared draft is one ↑ away
+    keys::on_key(&mut app, ctrl('c'));
+    assert!(app.editor.is_empty() && app.quit_armed.is_none());
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.editor.text(), "betaalpha ");
+    // once sent, nothing is cut, and ctrl+y copies the last reply again
     key(&mut app, KeyCode::Enter);
     sent(&mut rx);
-    app.shell_started("later");
+    assert!(!app.editor.has_kill());
+}
+
+#[test]
+fn ctrl_f_opens_the_session_with_a_search() {
+    let (mut app, _rx) = app();
     keys::on_key(
         &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
     );
-    assert!(sent(&mut rx).is_empty() && app.shells[0].stopping);
+    assert!(app.view.is_none(), "nothing to search yet");
+    app.echo_user("hello");
     keys::on_key(
         &mut app,
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
     );
-    assert_eq!(sent(&mut rx), [Request::Cancel]);
+    assert_eq!(
+        app.view.as_ref().and_then(|v| v.typing.as_deref()),
+        Some("")
+    );
 }
 
 #[test]
@@ -1906,12 +1920,8 @@ fn the_transcript_has_what_is_being_written_and_keeps_up_without_starting_over()
     check(&app, "its end");
     app.on_event(Event::Tool(finished(step)));
     check(&app, "a step that ended after it");
-    let id = app.shell_started("make");
-    app.shells[0].push("built\n", 0);
-    check(&app, "a shell command");
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    app.shell_done(id, Some(0));
-    check(&app, "the end of both");
+    check(&app, "the end of the turn");
 }
 
 fn plan_arrives(app: &mut App) {
@@ -2149,11 +2159,6 @@ fn one_thing_moves_and_one_clock_runs() {
         "{rows:#?}"
     );
     assert!(!rows.concat().contains('↓') && !rows.concat().contains("writing"));
-    // a command of the user's with no turn is what moves
-    let (mut app, _rx) = self::app();
-    app.shell_started("one");
-    app.shell_started("two");
-    assert_eq!(moons(&shown(&mut app, &mut Vec::new())), 1);
 }
 
 #[test]
@@ -3111,4 +3116,37 @@ fn a_provider_is_removed_on_a_second_delete() {
     // and the list comes back
     answered(&mut app, "removed down");
     assert_eq!(sent(&mut rx), [Request::Prompt("/provider".into())]);
+}
+
+#[test]
+fn the_status_line_command_draws_above_the_footer() {
+    let dir = std::env::temp_dir().join(format!("runew-statusline-{}", std::process::id()));
+    let (home, project) = (dir.join("home"), dir.join("project"));
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"statusLine": {"type": "command", "command": "printf 'on %s\n' \"$(cat | head -c 1)\""}}"#,
+    )
+    .unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let mut app = App::new(Caps::from_lookup(&|_| None), project, tx);
+    app.cols = 80;
+    app.load_status_line(&home);
+    let began = std::time::Instant::now();
+    while app
+        .statusline_rows()
+        .iter()
+        .all(|l| !l.text().contains("on {"))
+    {
+        app.statusline_tick();
+        assert!(began.elapsed().as_secs() < 10, "the command never drew");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (rows, ..) = runew::live::build(&mut app);
+    let text: Vec<String> = rows.iter().map(|l| l.text()).collect();
+    let line = text.iter().position(|r| r.contains("on {")).expect("drawn");
+    assert_eq!(text[line], "  on {", "indented by two: {text:#?}");
+    assert!(line + 1 < text.len(), "the footer is under it: {text:#?}");
+    std::fs::remove_dir_all(&dir).ok();
 }

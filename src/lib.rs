@@ -590,7 +590,7 @@ fn saved_sovereign_opens_the_tui(config: &Config, cli: &cli::Cli, terminal: bool
     terminal && cli.mode.is_none() && cli.prompt.is_none() && !cli.continuous && !config.continuous
 }
 
-/// The house TUI, or the full look `[ui] skin` names, until one of them quits
+/// The look `[ui] skin` names, or the in-process TUI, until one of them quits
 /// for good. `/ui` in the TUI quits into a look. A look that changed
 /// `[ui] skin` while it ran (`/ui` over its `wizard acp`) hands over to what
 /// that now names when it exits; otherwise its exit code is this process's.
@@ -600,15 +600,21 @@ async fn run_interactive(
     mut first_run: Option<tui::onboarding::FirstRun>,
 ) -> Result<i32> {
     print_company_announcement();
-    let mut look = startup_look(&config, &cli);
-    let mut handoff = None;
+    let (mut look, mut args) = startup_look(&config, &cli).unzip();
+    let mut handoff = look.and_then(|_| start_handoff(&config, &cli));
     loop {
         if let Some(skin) = look.take() {
             let saved = config.ui.skin.clone();
             // Only what this look leaves on its way out counts.
             let _ = tui::skin::handoff::Handoff::take();
-            match tui::skin::launch::run(skin, handoff.take().as_ref(), cli.provider.as_deref())
-                .await
+            let args = args.take().unwrap_or_default();
+            match tui::skin::launch::run(
+                skin,
+                &args,
+                handoff.take().as_ref(),
+                cli.provider.as_deref(),
+            )
+            .await
             {
                 Ok(code) => {
                     config = apply_provider_flag(Config::load()?, &cli).await?;
@@ -625,7 +631,8 @@ async fn run_interactive(
                 Err(err) => {
                     eprintln!("warning: {err:#}");
                     eprintln!(
-                        "starting the house UI instead. /ui switches once that look is installed."
+                        "using the codex look until it is installed: curl -fsSL \
+                         https://raw.githubusercontent.com/teddytennant/wizard/main/install.sh | bash"
                     );
                 }
             }
@@ -640,7 +647,7 @@ async fn run_interactive(
         {
             tui::app::TuiExit::Quit(code) => return Ok(code),
             tui::app::TuiExit::Look(skin, from_tui) => {
-                // The prompt was this TUI's first message; the next house TUI
+                // The prompt was this TUI's first message; the next TUI
                 // starts clean rather than sending it again.
                 cli.prompt = None;
                 config = apply_provider_flag(Config::load()?, &cli).await?;
@@ -652,23 +659,49 @@ async fn run_interactive(
     }
 }
 
-/// The full look to start in, if any. A look is started with no arguments,
-/// so a subcommand (`wizard agents`), a prompt, `--resume` or a mode flag
-/// keeps the house TUI that knows what to do with them.
-fn startup_look(config: &Config, cli: &cli::Cli) -> Option<tui::skin::Skin> {
-    let asks_the_house = cli.command.is_some()
-        || cli.prompt.is_some()
-        || cli.resume
-        || cli.mode.is_some()
-        || cli.plan
-        || cli.omakase
-        || cli.completion_review
-        || cli.no_completion_review;
-    if asks_the_house {
+/// The look to start in, and the arguments it gets. A subcommand
+/// (`wizard agents`) or a completion-review flag keeps the in-process TUI,
+/// which knows what to do with them, and so does a prompt for any look but
+/// rune, the one that takes `--prompt`.
+fn startup_look(config: &Config, cli: &cli::Cli) -> Option<(tui::skin::Skin, Vec<String>)> {
+    if cli.command.is_some() || cli.completion_review || cli.no_completion_review {
         return None;
     }
     let env = std::env::var(tui::skin::ENV_SKIN).ok();
-    full_look(chosen_skin(config, env.as_deref()))
+    let skin = full_look(chosen_skin(config, env.as_deref()))?;
+    let args = match &cli.prompt {
+        Some(prompt) if skin == tui::skin::Skin::Rune => vec!["--prompt".into(), prompt.clone()],
+        Some(_) => return None,
+        None => Vec::new(),
+    };
+    Some((skin, args))
+}
+
+/// What the look started from this command line resumes and runs in: the
+/// session `--resume` or `-c` names (the newest one here when it names none),
+/// plan mode and the mode. `None` when the command line asks for none of it.
+fn start_handoff(config: &Config, cli: &cli::Cli) -> Option<tui::skin::handoff::Handoff> {
+    if !(cli.resume || cli.plan || cli.omakase || cli.mode.is_some()) {
+        return None;
+    }
+    let session = match &cli.claude.resume_id {
+        Some(id) => Some(id.clone()),
+        None if cli.resume => Config::sessions_dir()
+            .ok()
+            .and_then(|dir| agent::session::Session::open_latest(&dir).ok().flatten())
+            .map(|session| session.id),
+        None => None,
+    };
+    let active = config.active();
+    Some(tui::skin::handoff::Handoff {
+        session,
+        provider: active.name,
+        model: active.model,
+        mode: config.mode,
+        effort: config.reasoning_effort,
+        plan: cli.plan || cli.omakase,
+        omakase: cli.omakase,
+    })
 }
 
 /// The skin `[ui] skin` and `WIZARD_SKIN` pick between them, in the order
@@ -686,12 +719,12 @@ fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
 }
 
 /// `skin` when it starts another process. Codex and Grok do only when their
-/// binary is installed; otherwise this process draws them. Opencode, Pi,
-/// Jcode, Claude and Rune always do, and a missing binary is the warning in [`run_interactive`].
+/// binary is installed; otherwise this process draws them. The others always
+/// do, and a missing binary is the warning in [`run_interactive`].
 fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
     let skin = skin?;
-    let bin = skin.companion_bin()?;
-    (!skin.in_process() || tui::skin::launch::companion_installed(bin)).then_some(skin)
+    (!skin.in_process() || tui::skin::launch::companion_installed(skin.companion_bin()))
+        .then_some(skin)
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.
@@ -880,18 +913,46 @@ mod tests {
     }
 
     #[test]
-    fn arguments_a_look_would_drop_keep_the_house_tui() {
+    fn arguments_a_look_would_drop_keep_the_tui() {
         let mut config = Config::default();
         config.ui.skin = Some("pi".to_string());
         for args in [
             &["wizard", "agents"][..],
             &["wizard", "-p", "fix the build"],
-            &["wizard", "--resume"],
-            &["wizard", "--plan"],
-            &["wizard", "--mode", "chat"],
+            &["wizard", "--completion-review"],
         ] {
             assert_eq!(startup_look(&config, &parse(args)), None, "{args:?}");
         }
+        let pi = Some((tui::skin::Skin::Pi, Vec::new()));
+        assert_eq!(startup_look(&config, &parse(&["wizard", "--plan"])), pi);
+    }
+
+    #[test]
+    fn rune_opens_by_default_and_takes_the_prompt() {
+        let config = Config::default();
+        let rune = |args: &[&str]| {
+            Some((
+                tui::skin::Skin::Rune,
+                args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(startup_look(&config, &parse(&["wizard"])), rune(&[]));
+        assert_eq!(
+            startup_look(&config, &parse(&["wizard", "--prompt", "fix it"])),
+            rune(&["--prompt", "fix it"])
+        );
+    }
+
+    #[test]
+    fn resume_plan_and_mode_reach_the_look_in_its_handoff() {
+        let config = Config::default();
+        assert_eq!(start_handoff(&config, &parse(&["wizard"])), None);
+        let mut cli = parse(&["wizard", "--plan"]);
+        cli.claude.resume_id = Some("s1".into());
+        cli.resume = true;
+        let handoff = start_handoff(&config, &cli).expect("a handoff");
+        assert_eq!(handoff.session.as_deref(), Some("s1"));
+        assert!(handoff.plan && !handoff.omakase);
     }
 
     #[test]

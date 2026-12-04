@@ -43,10 +43,6 @@ fn each_skin_marks_the_transcript_with_its_own_glyphs() {
     // at in a screenshot of the product being borrowed from.
     for (skin, needles) in [
         (
-            crate::tui::skin::Skin::Wizard,
-            ["◆ weighing options", "● inspect"],
-        ),
-        (
             crate::tui::skin::Skin::Codex,
             ["• weighing options", "└ output line"],
         ),
@@ -72,7 +68,6 @@ fn each_skin_marks_the_transcript_with_its_own_glyphs() {
 #[test]
 fn the_user_prompt_takes_the_skins_own_marker() {
     for (skin, marker) in [
-        (crate::tui::skin::Skin::Wizard, "❯ show me the theme"),
         (crate::tui::skin::Skin::Codex, "› show me the theme"),
         // A Grok Build user prompt has no rail of its own, the accent column
         // is reserved and cleared, so what marks it is the `❯` hanging in the
@@ -186,17 +181,9 @@ fn the_grok_shortcut_bar_names_keys_the_way_grok_build_does() {
 
 #[test]
 fn the_composer_is_framed_the_way_the_skin_asks() {
-    // Rules, a box, or nothing, and the draft has to be inside whichever it
+    // A box or nothing, and the draft has to be inside whichever it
     // is. A boxed composer whose text started a column left of its border was
     // the first thing this feature got wrong.
-    let rules = skinned_screen(crate::tui::skin::Skin::Wizard, 60, 24);
-    assert!(
-        rules.iter().any(|row| row.starts_with("───")),
-        "wizard rules the composer:\n{}",
-        rules.join("\n")
-    );
-    assert!(rules.iter().any(|row| row.starts_with(" ❯ ")));
-
     let boxed = skinned_screen(crate::tui::skin::Skin::Grok, 60, 24);
     assert!(
         boxed.iter().any(|row| row.starts_with("  │ ❯ ")),
@@ -285,7 +272,6 @@ fn every_skin_survives_a_terminal_too_small_to_draw_in() {
 #[test]
 fn the_status_line_narrates_a_turn_in_every_skins_words() {
     for (skin, needle) in [
-        (crate::tui::skin::Skin::Wizard, "step 3"),
         (crate::tui::skin::Skin::Codex, "Working"),
         (crate::tui::skin::Skin::Grok, "Thinking…"),
     ] {
@@ -314,11 +300,11 @@ fn the_status_line_narrates_a_turn_in_every_skins_words() {
 
 #[test]
 fn ui_command_lists_the_skins_and_marks_the_active_one() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let mut app = app();
     let listing = command::ui_command(&mut app, None);
-    assert!(listing.contains("● wizard"), "{listing}");
-    for other in ["codex", "grok", "opencode", "pi", "jcode", "claude", "rune"] {
+    assert!(listing.contains("● codex"), "{listing}");
+    for other in ["rune", "grok", "opencode", "pi", "jcode", "claude"] {
         assert!(listing.contains(&format!("· {other}")), "{listing}");
     }
     assert!(listing.contains("restarts"), "{listing}");
@@ -326,7 +312,7 @@ fn ui_command_lists_the_skins_and_marks_the_active_one() {
 
 #[test]
 fn ui_command_switches_brings_its_palette_and_persists_the_choice() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _theme = theme::pin(theme::minimal());
     let mut app = app();
     // Grok has an in-process frame, and this test binary has no companion
@@ -344,12 +330,12 @@ fn ui_command_switches_brings_its_palette_and_persists_the_choice() {
 
 #[test]
 fn a_full_look_with_no_in_process_frame_refuses_when_its_binary_is_missing() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let mut app = app();
     let notice = command::ui_command(&mut app, Some("pi"));
     assert!(notice.starts_with("error:"), "{notice}");
     assert!(notice.contains("wizard-ui-pi"), "{notice}");
-    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Wizard);
+    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Codex);
     assert_ne!(app.config.ui.skin.as_deref(), Some("pi"));
 }
 
@@ -366,7 +352,7 @@ fn installed_looks(names: &[&str]) -> (tempfile::TempDir, crate::tui::skin::laun
 
 #[test]
 fn a_full_look_quits_the_tui_and_starts_once_the_terminal_is_back() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _looks = installed_looks(&["wizard-ui-pi"]);
     let mut app = app();
     let notice = command::ui_command(&mut app, Some("pi"));
@@ -374,12 +360,12 @@ fn a_full_look_quits_the_tui_and_starts_once_the_terminal_is_back() {
     assert!(app.should_quit);
     assert_eq!(app.look, Some(crate::tui::skin::Skin::Pi));
     assert_eq!(app.config.ui.skin.as_deref(), Some("pi"));
-    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Wizard);
+    assert_eq!(crate::tui::skin::active(), crate::tui::skin::Skin::Codex);
 }
 
 #[test]
 fn the_claude_look_starts_its_own_binary() {
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _looks = installed_looks(&["wizard-ui-claude"]);
     let mut app = app();
     let notice = command::ui_command(&mut app, Some("claude code"));
@@ -402,7 +388,7 @@ fn an_unknown_ui_name_is_an_error_and_changes_nothing() {
 #[test]
 fn the_settings_menu_cycles_the_interface_in_place() {
     // The menu stays open and the row updates, so cycling is its own preview.
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
+    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
     let _theme = theme::pin(theme::minimal());
     let _looks = installed_looks(&["wizard-ui-codex", "wizard-ui-grok"]);
     let mut app = app();
@@ -418,11 +404,7 @@ fn the_settings_menu_cycles_the_interface_in_place() {
 
     // The menu cycles looks this process can draw, even with their full UIs
     // installed. Leaving the process out of a menu is /ui's job.
-    for expected in [
-        crate::tui::skin::Skin::Codex,
-        crate::tui::skin::Skin::Grok,
-        crate::tui::skin::Skin::Wizard,
-    ] {
+    for expected in [crate::tui::skin::Skin::Grok, crate::tui::skin::Skin::Codex] {
         app.picker.as_mut().unwrap().selected = row;
         press(&mut app, KeyCode::Enter);
         assert_eq!(crate::tui::skin::active(), expected);
@@ -677,11 +659,7 @@ fn a_drag_copy_leaves_the_transcript_gutter_behind_in_every_skin() {
     // Drag from the screen edge across a notice and a wrapped reply. Each skin
     // puts a different marker or rail in front of the text; none of it, and
     // none of the blank columns under it, belongs in the clipboard.
-    for skin in [
-        crate::tui::skin::Skin::Wizard,
-        crate::tui::skin::Skin::Codex,
-        crate::tui::skin::Skin::Grok,
-    ] {
+    for skin in [crate::tui::skin::Skin::Codex, crate::tui::skin::Skin::Grok] {
         let _skin = crate::tui::skin::pin(skin);
         let theme = Arc::new(theme::load(skin.companion_theme()).expect("companion theme loads"));
         let _theme = theme::pin(theme);

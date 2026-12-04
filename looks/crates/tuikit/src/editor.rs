@@ -448,6 +448,17 @@ impl Editor {
         self.kill_range(start, self.cursor);
     }
 
+    /// Something was cut that [`Editor::yank`] would put back.
+    pub fn has_kill(&self) -> bool {
+        !self.kill.is_empty() || !self.pi.ring.is_empty()
+    }
+
+    /// Drop what was cut, so the next yank has nothing to put back.
+    pub fn forget_kill(&mut self) {
+        self.kill.clear();
+        self.pi.ring.clear();
+    }
+
     pub fn yank(&mut self) {
         if self.pi_keys {
             return self.pi_yank();

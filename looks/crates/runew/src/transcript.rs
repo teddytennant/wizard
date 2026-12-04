@@ -16,6 +16,8 @@ pub const INDENT: usize = 2;
 
 /// Rows of a failed command's output: the end of it, where the error is.
 const FAILED_ROWS: usize = 6;
+/// Rows of a command's output shown under it once it worked: how it began.
+const OUTPUT_ROWS: usize = 4;
 /// Rows of an edit's diff shown in the scrollback.
 const DIFF_ROWS: usize = 14;
 
@@ -451,18 +453,18 @@ fn near_target(call: &ToolCall, cwd: &Path) -> String {
 
 /// A call that worked and changed no file rune knows of: a read, a search, a plain command. A
 /// check keeps its row, since it is why the end of the turn says what it says.
-pub fn is_routine(call: &ToolCall, cwd: &Path) -> bool {
-    call.status == ToolStatus::Completed && may_be_routine(call, cwd)
+pub fn is_routine(call: &ToolCall) -> bool {
+    call.status == ToolStatus::Completed && may_be_routine(call)
 }
 
 /// `is_routine`, of a call that has not ended, if it works.
-pub fn may_be_routine(call: &ToolCall, cwd: &Path) -> bool {
+pub fn may_be_routine(call: &ToolCall) -> bool {
     if call.diff.is_some() || is_agent(call) {
         return false;
     }
     match call.kind {
-        ToolKind::Edit => false,
-        ToolKind::Execute => crate::checks::parse(&command(call), cwd).is_none(),
+        // a command keeps its row and the start of what it printed
+        ToolKind::Edit | ToolKind::Execute => false,
         _ => true,
     }
 }
@@ -472,9 +474,6 @@ pub fn command(call: &ToolCall) -> String {
     let cmd = call.input.get("command").and_then(|v| v.as_str());
     cmd.map_or_else(|| target(call), str::to_string)
 }
-
-/// How many rows of a `!` command's output the conversation shows.
-const SHELL_ROWS: usize = 24;
 
 /// `cmd`, whole, after a glyph and a word.
 pub fn command_rows(glyph: text::Span, word: &str, cmd: &str, cols: usize) -> Vec<Line> {
@@ -521,30 +520,6 @@ pub fn tail_rows(output: &str, cols: usize, max: usize) -> Vec<Line> {
     rows.extend(lines[skip..].iter().map(|l| {
         Line::new(vec![plain(pad.clone()), span(l.to_string(), style::dim())]).truncate(cols)
     }));
-    rows
-}
-
-pub fn shell_rows(c: &crate::piece::CallPiece, code: Option<i32>, cols: usize) -> Vec<Line> {
-    let (glyph, how) = match (c.quiet, code) {
-        (Some(q), _) => (span("◼", style::dim()), format!("  {q}")),
-        (_, Some(0)) => (span("●", style::ok()), String::new()),
-        (_, Some(n)) => (span("✕", style::err()), format!("  exit {n}")),
-        (_, None) => (span("✕", style::err()), "  killed".to_string()),
-    };
-    let mut rows = command_rows(glyph, "shell", &command(&c.call), cols);
-    if let Some(last) = rows.last_mut() {
-        let st = if c.quiet.is_some() {
-            style::dim()
-        } else {
-            style::err()
-        };
-        last.push(span(how, st));
-    }
-    rows.extend(tail_rows(
-        c.call.output.as_deref().unwrap_or(""),
-        cols,
-        SHELL_ROWS,
-    ));
     rows
 }
 
@@ -634,9 +609,10 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     if call.diff.is_some() {
         return change_rows(call, cols, if full { usize::MAX } else { DIFF_ROWS });
     }
-    // what worked says so on its row; its output is in the pop-out
-    let show_output = full || call.status == ToolStatus::Failed;
-    if !show_output {
+    // a failure shows how it ended, a command how it began; anything else that worked says
+    // so on its row, and its output is in the pop-out
+    let failed = call.status == ToolStatus::Failed;
+    if !(full || failed || call.kind == ToolKind::Execute) {
         return Vec::new();
     }
     let raw = call.output.as_deref().unwrap_or("");
@@ -650,7 +626,7 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     }
     let out = text::clean(raw);
     // the exit code is on the header already
-    let out = if call.status == ToolStatus::Failed {
+    let out = if failed {
         let mut it = out.splitn(2, '\n');
         let first = it.next().unwrap_or("");
         if exit_code(first).is_some() && first.trim().len() < 24 {
@@ -668,24 +644,37 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
     if lines.is_empty() {
         return Vec::new();
     }
-    // a failure says what went wrong at its end
-    let keep = if full { lines.len() } else { FAILED_ROWS };
+    // a failure says what went wrong at its end, a command's output starts with what it did
+    let keep = match (full, failed) {
+        (true, _) => lines.len(),
+        (false, true) => FAILED_ROWS,
+        (false, false) => OUTPUT_ROWS,
+    };
     let hidden = lines.len().saturating_sub(keep);
-    let shown = &lines[hidden..];
+    let shown = if failed {
+        &lines[hidden..]
+    } else {
+        &lines[..lines.len() - hidden]
+    };
     // the column the output's text starts in, under `╰ `
     let pad = INDENT + 3;
+    let more = Line::new(vec![
+        plain(" ".repeat(pad)),
+        span(
+            format!("… +{}", count(hidden, "line", "lines")),
+            style::dim(),
+        ),
+    ]);
     let mut rows = Vec::new();
-    if hidden > 0 {
-        rows.push(Line::new(vec![
-            plain(" ".repeat(pad)),
-            span(
-                format!("… +{}", count(hidden, "line", "lines")),
-                style::dim(),
-            ),
-        ]));
+    if hidden > 0 && failed {
+        rows.push(more.clone());
     }
     for (i, l) in shown.iter().enumerate() {
-        let lead = if i == 0 && hidden == 0 { "╰ " } else { "  " };
+        let lead = if i == 0 && (hidden == 0 || !failed) {
+            "╰ "
+        } else {
+            "  "
+        };
         let line = Line::new(vec![
             plain(" ".repeat(INDENT + 1)),
             span(lead, style::dim()),
@@ -696,6 +685,9 @@ pub fn tool_body(call: &ToolCall, cols: usize, full: bool) -> Vec<Line> {
         } else {
             rows.push(line.truncate(cols));
         }
+    }
+    if hidden > 0 && !failed {
+        rows.push(more);
     }
     rows
 }
@@ -977,10 +969,23 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_command_is_quiet_and_a_failed_one_shows_its_tail() {
+    fn a_finished_command_shows_its_start_and_a_failed_one_its_tail() {
         let mut c = call(ToolKind::Execute, "execute", "make");
         c.output = Some((1..=10).map(|i| format!("line {i}\n")).collect());
-        assert!(tool_body(&c, 80, false).is_empty());
+        let rows: Vec<String> = tool_body(&c, 80, false).iter().map(Line::text).collect();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(rows[0].contains("╰ line 1") && rows[3].contains("line 4"));
+        assert!(rows[4].contains("+6 lines"));
+        let mut read = call(ToolKind::Read, "read_file", "a.rs");
+        read.output = c.output.clone();
+        assert!(
+            tool_body(&read, 80, false).is_empty(),
+            "a read says so on its row"
+        );
+        assert!(
+            is_routine(&read) && !is_routine(&c),
+            "a command keeps its row"
+        );
         assert_eq!(
             tool_body(&c, 80, true).len(),
             10,

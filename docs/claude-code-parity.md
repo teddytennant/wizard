@@ -498,7 +498,7 @@ used by `wizard-ui-rune`), keybindings reader (`src/claude/keybindings.rs`) and 
 
 `editorMode: "vim"` in `~/.claude/settings.json`, the project's `.claude/settings.json` or its
 `settings.local.json` turns it on in both UIs; so does `/vim`, which also keeps the choice (`[ui] vim` in the
-house UI, `editorMode` in `~/.claude/settings.json` in the claude look). The prompt starts in INSERT, Esc goes to
+other looks, `editorMode` in `~/.claude/settings.json` in the claude look). The prompt starts in INSERT, Esc goes to
 NORMAL, Enter submits from either.
 
 Present: `h j k l`, `w b e W B E`, `0 ^ $`, `gg G` with a count, `f F t T` and `; ,`, `%`; the operators `d c y`
@@ -529,7 +529,7 @@ default stays.
 
 What runs: `app:exit`, `app:toggleTodos`, `app:toggleTranscript`, `history:search`, `history:previous`,
 `history:next`, `chat:cancel`, `chat:cycleMode`, `chat:modelPicker`, `chat:submit`, `chat:newline`,
-`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the house UI; the claude look also has `chat:undo`,
+`chat:externalEditor`, `chat:clearInput`, `command:<name>` in the codex and grok frames `wizard` draws itself; the claude look also has `chat:undo`,
 `chat:stash`, `chat:sendNow`, the autocomplete and confirm actions and `transcript:exit`. An action Wizard has no
 use for is accepted and does nothing. The `?` panel shows a key as rebound. Not read: `Footer`, `Agents`, `Pane`
 and the other contexts of screens Wizard does not have.
@@ -547,11 +547,11 @@ says what is set. The claude look reads the settings again when a turn ends.
 
 The rows sit between the lower rule of the prompt and the mode line, in the subtle grey under the command's own
 colours, with blank lines dropped. The text is inset two columns plus `padding` on each side; a longer line ends
-in `…`. The claude look draws every row the command prints, as 2.1.314 does; the house UI keeps four. A status
+in `…`. The claude look draws every row the command prints, as 2.1.314 does; it is the only look that draws them. A status
 line takes `? for shortcuts` off the mode line. A command that fails, times out or prints nothing leaves one blank
 row; one that exits non-zero shows nothing even if it printed. The shortcut table replaces the rows, the slash
 menu leaves them, and a picker or permission prompt covers them. Not in the payload: rate limits, `prompt_cache`, PR or worktree fields, `prompt_id`. `cost.total_cost_usd` is the
-running cost in the claude look when the backend reports one, and 0 in the house UI.
+running cost when the backend reports one.
 
 ### Footer, cursor, placeholder
 

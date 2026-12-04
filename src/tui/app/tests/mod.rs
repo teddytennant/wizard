@@ -252,16 +252,10 @@ fn spinner_verb_is_deterministic_and_stable_within_a_busy_period() {
     b.roll_spinner_verb();
     // Same tick and roll count -> same verb.
     assert_eq!(a.spinner_verb, b.spinner_verb);
-    assert_eq!(a.spinner_ix, b.spinner_ix);
-    assert_eq!(a.spinner_phase, b.spinner_phase);
-    // Ticks advancing mid-turn must not change the verb or the cycle.
+    // Ticks advancing mid-turn must not change the verb.
     let during = a.spinner_verb.clone();
-    let ix = a.spinner_ix;
-    let phase = a.spinner_phase;
     a.tick += 5;
     assert_eq!(a.spinner_verb, during);
-    assert_eq!(a.spinner_ix, ix);
-    assert_eq!(a.spinner_phase, phase);
 }
 
 #[test]
@@ -274,31 +268,6 @@ fn spinner_verb_rerolls_across_busy_periods() {
         seen.insert(app.spinner_verb.clone());
     }
     assert!(seen.len() > 1, "verb never varied across busy periods");
-}
-
-#[test]
-fn thinking_cycle_changes_every_turn_and_does_not_repeat_until_the_deck_is_spent() {
-    let mut app = app();
-    let n = crate::tui::ui::motion::thinking_count();
-    let mut seen = Vec::new();
-    for i in 0..n {
-        app.tick = i as u64;
-        app.roll_spinner_verb();
-        seen.push(app.spinner_ix);
-    }
-    let unique: std::collections::HashSet<_> = seen.iter().copied().collect();
-    assert_eq!(
-        unique.len(),
-        n,
-        "a deck should visit every cycle once: {seen:?}"
-    );
-    let last = *seen.last().unwrap();
-    app.tick = 99;
-    app.roll_spinner_verb();
-    assert_ne!(
-        app.spinner_ix, last,
-        "a new deck does not reopen on the last cycle"
-    );
 }
 
 #[test]
@@ -2101,48 +2070,6 @@ fn mouse_down(app: &mut App, column: u16, row: u16) -> Option<AppAction> {
 }
 
 #[test]
-fn the_jump_pill_shows_only_when_scrolled_up_and_a_click_or_ctrl_end_returns() {
-    const PILL: &str = "↓ jump to bottom (ctrl-end)";
-    let _skin = crate::tui::skin::pin(crate::tui::skin::Skin::Wizard);
-    let mut app = app();
-    app.welcome_dismissed = true;
-    for n in 0..60 {
-        app.transcript.assistant(format!("line {n}"));
-    }
-    let pill_row = |app: &App| {
-        let buf = screen(app, 80, 24);
-        (0..24).find(|y| row_text(&buf, *y).contains(PILL))
-    };
-    assert_eq!(pill_row(&app), None);
-    assert_eq!(app.jump_hit.get(), None);
-
-    app.scroll_transcript(5);
-    let row = pill_row(&app).expect("the pill is drawn while scrolled up");
-    let pill = app.jump_hit.get().expect("and has a hit area");
-    assert_eq!(pill.y, row);
-    assert!(
-        pill.bottom()
-            <= crate::tui::ui::regions(&app, screen(&app, 80, 24).area)
-                .body
-                .bottom()
-    );
-
-    // A click beside it is a plain click.
-    mouse_down(&mut app, pill.x - 1, pill.y);
-    assert!(!app.transcript.follow);
-    mouse_down(&mut app, pill.x, pill.y);
-    assert!(app.transcript.follow);
-    assert_eq!(pill_row(&app), None);
-    assert_eq!(app.jump_hit.get(), None);
-
-    app.scroll_transcript(5);
-    assert!(pill_row(&app).is_some());
-    press_mod(&mut app, KeyCode::End, KeyModifiers::CONTROL);
-    assert!(app.transcript.follow);
-    assert_eq!(pill_row(&app), None);
-}
-
-#[test]
 fn double_click_asks_the_loop_to_copy_the_word() {
     let mut app = app();
     assert!(mouse_down(&mut app, 5, 3).is_none());
@@ -2365,7 +2292,8 @@ fn a_scrolled_image_is_clipped_to_the_transcript_and_leaves_nothing_behind() {
     // Scroll it back into view a row at a time. However the block straddles
     // the edge of the viewport, its pixels stay inside the transcript body,
     // never in the composer, the rail or the status bar below it.
-    let body = crate::tui::ui::regions(&app, ratatui::layout::Rect::new(0, 0, width, height)).body;
+    // codex keeps the composer, a blank row and the footer under the transcript
+    let body_bottom = height - 3;
     let mut ever_drawn = false;
     for _ in 0..20 {
         app.scroll_transcript(1);
@@ -2374,9 +2302,8 @@ fn a_scrolled_image_is_clipped_to_the_transcript_and_leaves_nothing_behind() {
         ever_drawn |= !rows.is_empty();
         for row in rows {
             assert!(
-                row < body.bottom(),
-                "row {row} has pixels below the transcript body (which ends at {})",
-                body.bottom()
+                row < body_bottom,
+                "row {row} has pixels below the transcript body (which ends at {body_bottom})"
             );
         }
     }
@@ -4447,7 +4374,7 @@ use std::sync::Arc;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
-use crate::tui::theme::{self, ColorDepth, Theme, Token};
+use crate::tui::theme::{self, ColorDepth, Token};
 
 /// One frame of state that paints every element type the TUI has: each
 /// transcript entry kind, the tool-card lifecycle (running / done / failed),
@@ -4630,179 +4557,6 @@ fn palette(buf: &Buffer) -> Vec<String> {
     seen
 }
 
-/// Foreground color of the cell `offset` columns into the first occurrence of
-/// `needle` on screen. Panics with the screen contents when the needle is not
-/// there, because a fixture that stopped rendering an element would otherwise
-/// pass a color assertion vacuously.
-fn fg_at(buf: &Buffer, needle: &str, offset: u16) -> Color {
-    for y in 0..buf.area.height {
-        let row = row_text(buf, y);
-        if let Some(byte) = row.find(needle) {
-            let column = row[..byte].chars().count() as u16 + offset;
-            return buf.cell((column, y)).expect("cell on screen").fg;
-        }
-    }
-    let screen: Vec<String> = (0..buf.area.height).map(|y| row_text(buf, y)).collect();
-    panic!("'{needle}' is not on screen:\n{}", screen.join("\n"));
-}
-
-/// Every element of the fixture that carries a token, as
-/// `(needle, offset, token)`. Shared by both theme snapshots so the two are
-/// the same test with a different palette behind it.
-const TOKEN_SITES: &[(&str, u16, Token)] = &[
-    ("show me the theme", 0, Token::Text),
-    ("Heading", 0, Token::Heading),
-    ("Body prose.", 0, Token::Text),
-    ("wizardry", 0, Token::Code),
-    ("(http://x.test)", 0, Token::Link),
-    ("quoted line", 0, Token::Quote),
-    ("weighing options", 0, Token::Faint),
-    ("│ probe", 0, Token::ToolRunning),
-    ("● inspect", 0, Token::Success),
-    ("✕ explode", 0, Token::ToolFailed),
-    ("output line", 0, Token::Muted),
-    ("plain notice", 0, Token::Faint),
-    ("✗ something broke", 0, Token::Error),
-    ("sovereign", 0, Token::Warning),
-    ("≡", 0, Token::Accent),
-    ("git diff", 0, Token::Muted),
-    ("file.txt", 0, Token::DiffMeta),
-    ("@@ -1,2", 0, Token::DiffHunk),
-    ("+added line", 0, Token::DiffAdd),
-    ("-removed line", 0, Token::DiffDel),
-];
-
-/// Render the fixture under `name` and assert every element took its token's
-/// color from the theme file rather than from a literal in the renderer.
-fn assert_fixture_paints_tokens(name: &str) -> Buffer {
-    let theme = Arc::new(theme::load(name).expect("theme loads"));
-    let _pinned = theme::pin(theme.clone());
-    let app = themed_fixture();
-    let buf = screen(&app, 100, 42);
-    for (needle, offset, token) in TOKEN_SITES {
-        assert_eq!(
-            fg_at(&buf, needle, *offset),
-            theme.color(*token),
-            "'{needle}' should paint with the '{}' token under {name}",
-            token.key()
-        );
-    }
-    buf
-}
-
-#[test]
-fn minimal_theme_snapshot_over_the_fixture_transcript() {
-    let buf = assert_fixture_paints_tokens("minimal");
-    // The default look: greys, with the accent following the terminal
-    // (`Reset`) so the same frame reads on a light background. Hues only
-    // where a diff makes them conventional. Code is colored from the same
-    // tokens, so it adds nothing to the list.
-    assert_eq!(
-        palette(&buf),
-        [
-            "DarkGray".to_string(),
-            "Gray".to_string(),
-            "Green".to_string(),
-            "Red".to_string(),
-            "Reset".to_string(),
-        ]
-    );
-    // Borders are theme data too, not only colors.
-    let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
-    assert!(
-        rows.iter().any(|row| row.contains('╭')),
-        "minimal draws rounded borders"
-    );
-}
-
-#[test]
-fn a_skin_palette_snapshot_over_the_fixture_transcript() {
-    let buf = assert_fixture_paints_tokens("codex");
-    // Same renderer, same fixture, an entirely different palette: this is the
-    // whole claim of the token layer, and nothing in `ui.rs` changed to get it.
-    assert_eq!(
-        palette(&buf),
-        [
-            "Blue".to_string(),
-            "Cyan".to_string(),
-            "DarkGray".to_string(),
-            "Gray".to_string(),
-            "Green".to_string(),
-            "Red".to_string(),
-            "Reset".to_string(),
-            "White".to_string(),
-            "Yellow".to_string(),
-        ],
-        "every color the palette defines reaches the screen, and no color it \
-         does not define does: a token that stopped being asked for would drop \
-         out of this list rather than fail somewhere only the eye would catch it"
-    );
-    let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
-    // The palette carries the border style too, so this is the same claim as
-    // the colors above in a different medium: codex draws plain corners where
-    // minimal draws rounded ones, and neither renderer knows the difference.
-    assert!(
-        rows.iter().any(|row| row.contains('┌')),
-        "codex draws plain borders"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains('╭')),
-        "and none of minimal's rounded ones survive the swap"
-    );
-}
-
-/// 80×24 is the floor a terminal is allowed to be, and the fixture is a busy
-/// frame: a diff sidebar, a todo band, a three-run rail and a status bar all
-/// competing for the same 24 rows. Every one of those is a *reserved* layout
-/// band rather than a floating panel, so the failure this catches is not
-/// ugliness, it is a band claiming rows that no longer exist and the
-/// transcript rendering into nothing.
-///
-/// Checked against 100×40 rather than asserted in the abstract, so "it still
-/// renders" cannot pass by rendering an empty screen.
-#[test]
-fn the_fixture_survives_the_smallest_terminal_under_both_themes() {
-    for name in ["minimal", "codex"] {
-        let _pinned = theme::pin(Arc::new(theme::load(name).expect("theme loads")));
-        let app = themed_fixture();
-        let buf = screen(&app, 80, 24);
-        let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
-        let screen_text = rows.join("\n");
-
-        // Nothing painted outside the 80 columns it was given.
-        assert_eq!(buf.area.width, 80);
-        assert!(
-            rows.iter().all(|row| row.chars().count() == 80),
-            "{name} at 80×24 produced a ragged frame:\n{screen_text}"
-        );
-        // Every layout band still has its say: the chat (pinned to its live
-        // tail, so it is the newest rows that have to be there, not the
-        // prompt that has scrolled off), the diff beside it, the todos, the
-        // rail, the composer, the status line.
-        for needle in [
-            "✗ something broke",
-            "✕ explode",
-            "git diff",
-            "todos",
-            "running",
-            "❯",
-            "sovereign",
-        ] {
-            assert!(
-                screen_text.contains(needle),
-                "{name} at 80×24 lost '{needle}':\n{screen_text}"
-            );
-        }
-        // And it is a different frame from the roomy one, so the assertions
-        // above are about this size rather than about the fixture.
-        let wide: Vec<String> = {
-            let buf = screen(&app, 100, 40);
-            (0..buf.area.height).map(|y| row_text(&buf, y)).collect()
-        };
-        assert_ne!(rows, wide, "{name} ignored the terminal size");
-    }
-}
-
 #[test]
 fn the_low_color_fallback_paints_only_sixteen_color_values() {
     // What Windows ConHost gets. Every cell of a full frame, including the
@@ -4823,28 +4577,6 @@ fn the_low_color_fallback_paints_only_sixteen_color_values() {
                 cell.bg
             );
         }
-    }
-}
-
-#[test]
-fn no_color_paints_nothing_but_still_renders_every_element() {
-    // `NO_COLOR` / `TERM=dumb`: meaning has to survive on glyphs and bold
-    // alone, so the elements must all still be on screen.
-    let theme = theme::load("codex")
-        .expect("loads")
-        .with_depth(ColorDepth::Mono);
-    let _pinned = theme::pin(Arc::new(theme));
-    let app = themed_fixture();
-    let buf = screen(&app, 100, 42);
-    for cell in buf.content() {
-        assert_eq!(cell.fg, Color::Reset);
-    }
-    for (needle, _, _) in TOKEN_SITES {
-        let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
-        assert!(
-            rows.iter().any(|row| row.contains(needle)),
-            "'{needle}' vanished with the colors"
-        );
     }
 }
 
@@ -4886,23 +4618,6 @@ fn the_theme_a_session_starts_with_follows_the_resolution_order() {
         );
     }
     assert_eq!(app.transcript.len(), 0, "a loadable theme says nothing");
-}
-
-/// A theme with no `[tokens]` table at all still renders: it inherits the
-/// default's whole palette, which is what lets a user theme be three lines.
-#[test]
-fn a_theme_may_override_only_what_it_cares_about() {
-    let source = "name = \"squint\"\ndescription = \"one change\"\n[tokens]\naccent = \"blue\"\n";
-    let theme = Theme::parse("squint", source, &theme::minimal()).expect("parses");
-    let _pinned = theme::pin(Arc::new(theme));
-    let app = themed_fixture();
-    let buf = screen(&app, 100, 40);
-    assert_eq!(fg_at(&buf, "≡", 0), Color::Blue);
-    assert_eq!(
-        fg_at(&buf, "+added line", 0),
-        theme::minimal().color(Token::DiffAdd),
-        "an unspecified token still comes from the default"
-    );
 }
 
 // ---------------------------------------------------------------------------

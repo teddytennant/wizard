@@ -85,10 +85,12 @@ fn press(app: &mut App, mut key: KeyEvent) {
     match key.code {
         KeyCode::Char('c') if ctrl => {
             // while a turn runs, ctrl+c stops it, first and whatever else is on screen
-            if app.stop_shell() {
-            } else if app.stoppable() {
+            if app.stoppable() {
                 app.hard_stop();
             } else if !app.editor.is_empty() {
+                // the draft goes into the history, where ↑ finds it
+                let draft = app.editor.text().to_string();
+                app.editor.history_push(&draft);
                 app.editor.clear();
                 app.menu = None;
             } else if app.quit_armed.is_some() {
@@ -103,8 +105,7 @@ fn press(app: &mut App, mut key: KeyEvent) {
             return;
         }
         KeyCode::Esc => {
-            if app.stop_shell() {
-            } else if app.stoppable() {
+            if app.stoppable() {
                 app.interrupt();
             } else if app
                 .esc_at
@@ -119,8 +120,11 @@ fn press(app: &mut App, mut key: KeyEvent) {
         }
         KeyCode::Up if take_queued(app) => return,
         KeyCode::Char('o') if ctrl => return app.pop_out(),
+        KeyCode::Char('f') if ctrl => return app.find(),
         KeyCode::Char('v') if ctrl => return app.effects.push(Effect::PasteImage),
-        KeyCode::Char('y') if ctrl => return app.copy_reply(),
+        // what ctrl+w, ctrl+k or ctrl+u cut from this draft comes back; with nothing cut, the
+        // last reply is copied
+        KeyCode::Char('y') if ctrl && !app.editor.has_kill() => return app.copy_reply(),
         KeyCode::Char('g') if ctrl => {
             app.effects.push(Effect::EditDraft);
             return;

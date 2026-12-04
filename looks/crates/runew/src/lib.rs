@@ -20,7 +20,9 @@ pub mod provider;
 pub mod run;
 pub mod screen;
 pub mod select;
-pub mod shell;
+pub mod statusline;
+#[path = "../../../../src/claude/statusline.rs"]
+pub mod statusline_run;
 pub mod style;
 pub mod termcap;
 pub mod text;

@@ -207,6 +207,24 @@ impl MockBackend {
                             scenario(&text, ev, d, opts.todo_tool).await
                         }));
                     }
+                    Request::Shell(cmd) => {
+                        // the command is not run: it says what it would have printed
+                        let _ = ev_tx.send(Event::TurnStart);
+                        let input = serde_json::json!({ "command": cmd });
+                        let out = format!("mock output of {cmd}");
+                        let done = ToolStatus::Completed;
+                        let call = tool(
+                            "sh",
+                            "execute",
+                            ToolKind::Execute,
+                            &cmd,
+                            input,
+                            done,
+                            Some(&out),
+                        );
+                        let _ = ev_tx.send(Event::Tool(call));
+                        let _ = ev_tx.send(Event::TurnEnd(StopReason::EndTurn));
+                    }
                     Request::Cancel => {
                         if let Some(h) = running.take() {
                             h.abort();

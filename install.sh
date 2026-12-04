@@ -43,8 +43,9 @@
 #                     no prompts. You choose the model: Wizard does not ship,
 #                     endorse, or maintain third-party model weights; you are
 #                     responsible for their licenses.
-#   WIZARD_MINIMAL=1  binary only — like the default but also skips the
-#                     loadout; the first `wizard` run starts onboarding
+#   WIZARD_MINIMAL=1  wizard and its rune look only — like the default but
+#                     also skips the loadout and the other looks; the first
+#                     `wizard` run starts onboarding
 #
 # Environment variables:
 #   WIZARD_INSTALL_DIR           where to place the binary    (default /usr/local/bin;
@@ -1995,12 +1996,14 @@ install_bundled_looks() {
 }
 
 install_looks() {
+    # rune is the look wizard opens, so a minimal install still gets it
+    local wanted="codex grok jcode opencode pi claude rune"
     if [ "$WIZARD_MINIMAL" = "1" ]; then
-        say "Minimal install: skipping the full looks (wizard-ui-*)"
-        return
+        say "Minimal install: only the rune look (wizard-ui-rune)"
+        wanted="rune"
     fi
     local missing=0 name
-    for name in opencode pi codex grok jcode claude rune; do
+    for name in $wanted; do
         look_bundled "$name" || missing=1
     done
     if [ "$missing" = 0 ]; then
@@ -2032,13 +2035,21 @@ install_looks() {
             return
         fi
     fi
-    say "Building the full looks (codex, grok, jcode, opencode, pi, claude, rune) ..."
-    if ! ( cd "${src}/looks" && cargo build --release -p codexw -p grokw -p jcodew -p openw -p piw -p claudew -p runew ); then
-        warn "the full looks failed to build; wizard is installed without them"
+    local packages=""
+    for name in $wanted; do
+        case "$name" in
+            opencode) packages="$packages -p openw" ;;
+            *) packages="$packages -p ${name}w" ;;
+        esac
+    done
+    say "Building the looks ($wanted) ..."
+    # shellcheck disable=SC2086 # one word per package flag
+    if ! ( cd "${src}/looks" && cargo build --release $packages ); then
+        warn "the looks failed to build; wizard is installed without them and draws the codex look"
         return
     fi
-    local name bin
-    for name in codex grok jcode opencode pi claude rune; do
+    local bin
+    for name in $wanted; do
         if look_bundled "$name"; then
             continue
         fi
