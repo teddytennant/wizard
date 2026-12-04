@@ -631,13 +631,11 @@ mod tests {
 
     /// The documentation about this tool says what the code does.
     ///
-    /// Three places claimed `computer` "opts into the approval gate" and that
-    /// "the surfaces prompt before it runs". No such gate exists: every
-    /// `.access()` call site drives plan mode, checkpointing and read-only
-    /// subagent scoping, and `ToolAccess`'s own doc says "never prompting".
-    /// Of everything Wizard ships this is the tool where an imagined
-    /// safeguard costs the most, it moves the reader's mouse and types on
-    /// their keyboard, so the claim is asserted rather than trusted.
+    /// Permission prompts are opt-in, so by default nothing asks before a click
+    /// or a keystroke; `.access()` only drives plan mode, checkpointing and
+    /// read-only subagent scoping. Of everything Wizard ships this is the tool
+    /// where an imagined safeguard costs the most, it moves the reader's mouse
+    /// and types on their keyboard, so the docs' claim is asserted.
     #[test]
     fn the_docs_do_not_promise_an_approval_gate_this_tool_does_not_have() {
         assert_eq!(
@@ -650,8 +648,8 @@ mod tests {
         let guide = std::fs::read_to_string(root.join("docs/computer-use.md"))
             .expect("read docs/computer-use.md");
         assert!(
-            guide.contains("There is no per-action approval gate"),
-            "docs/computer-use.md has to say the gate does not exist"
+            guide.contains("Nothing asks before an action unless you turn on"),
+            "docs/computer-use.md has to say nothing asks unless prompts are on"
         );
 
         // README.md and SECURITY.md already state the general rule; the threat
