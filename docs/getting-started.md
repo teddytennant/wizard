@@ -155,17 +155,32 @@ Shift+Enter inserts a newline (Alt+Enter, Ctrl+J or `\` then Enter on terminals 
 
 ## Providers
 
-`/provider` in the TUI lists your providers (Enter switches) and has an **Add provider…** entry for each kind: xAI (key or sign-in), OpenRouter, Cloudflare Workers AI, OpenAI, Anthropic, Claude and Cursor subscriptions, the OpenAI-compatible presets (Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras) and any custom OpenAI-compatible endpoint. A key typed there is stored in `~/.wizard/credentials.toml` (mode 0600).
+`/provider` lists your providers with their state (ready, needs key, signed out, not installed, not running). Enter switches to one and Del removes it, along with its stored key. Below them is whatever is already on the machine and not added yet: an exported key such as `OPENAI_API_KEY`, a running Ollama, an installed `claude` or `cursor-agent`. Enter on one of those adds it with nothing to type. The last row, **Add provider…**, has the sign-ins, every provider that needs only a key (xAI, Anthropic, OpenAI, OpenRouter, Cloudflare Workers AI, Google Gemini, DeepSeek, Groq, Mistral, Moonshot AI, Z.AI, MiniMax, Together AI, Fireworks AI, Cerebras), Ollama, and any OpenAI-compatible server by its URL.
 
-### Using a cloud or remote provider
+A key is the only thing asked for. The model starts as the provider's default and `/model` changes it; a server is asked for its model list. Wizard sends one request before saving, so a key the provider refuses is never stored, and a server that doesn't answer is saved with a note saying so. Keys go to `~/.wizard/credentials.toml` (mode 0600).
 
-`/provider add <name> <kind> <base_url> <model> [API_KEY_ENV]` does the same from a script. The last argument names the variable that holds the key; the key itself isn't written to disk.
+### From the command line
+
+The same thing, typed. It works in every look and over ACP:
 
 ```
-/provider add xai xai https://api.x.ai/v1 grok-4.7 XAI_API_KEY
-/provider add openai openai https://api.openai.com/v1 gpt-5.6-sol OPENAI_API_KEY
+/provider add openai sk-...            a name from the list and its key
+/provider add openai                   uses $OPENAI_API_KEY when it is exported
+/provider add claude sk-ant-... claude-haiku-4-5
+/provider add ollama                   the Ollama on this machine ($OLLAMA_HOST)
+/provider add http://127.0.0.1:8080/v1 any OpenAI-compatible server, key optional
+/provider add cloudflare <token> <account id>
+/provider use openai
+/provider remove openai
+/provider list
+```
+
+`/provider add` alone lists the names. A server added by URL is never sent an exported `OPENAI_API_KEY`: it gets the key you give it, or none. A look's history keeps `/provider add openai` and drops the key.
+
+The long form names every field, and takes the name of the variable that holds the key instead of the key:
+
+```
 /provider add gemini openai https://generativelanguage.googleapis.com/v1beta/openai gemini-3.5-flash GEMINI_API_KEY
-/provider use xai
 ```
 
 When a provider has both, the exported variable wins over the stored key.

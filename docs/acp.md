@@ -137,7 +137,7 @@ Advertised:
 | `/fork <task>` | background side quest; its report lands on the next turn |
 | `/agents` | list the subagents |
 | `/evolve [--deep] <desc>`, `/publish [branch]` | as in the TUI |
-| `/provider` | list configured providers (list only) |
+| `/provider`, `/provider add <name> [key]`, `/provider use <name>`, `/provider remove <name>` | list providers with their state, add one (checked with one request first), switch this session, remove one and its stored key |
 | `/fusion`, `/ultra` | toggle, per session. A model switch leaves fusion |
 | `/server [status\|start\|stop]` | local model server |
 | `/diff` | the working tree's git diff, as text |
@@ -146,6 +146,11 @@ Advertised:
 | `/memory [read\|forget <name>]`, `/turing`, `/goal [text\|clear\|resume]` | as in the TUI, except that no critic loop runs here: the goal is saved or cleared, and the next message starts the work |
 | `/reload` | skills and scripted tools (MCP servers stay connected) |
 | `/help` | this list |
+
+A session starts even when its provider does not answer, so `/provider` can be
+typed to leave it. A prompt on a provider with no key, no sign-in, or a local
+server that is not running is answered at once with what is wrong and the
+provider list, without a request to the model.
 
 Not run over ACP, and refused by name if typed: `/clear` (start a new thread
 instead; the client owns the session id), `/resume` and `/resume-claude` (use
