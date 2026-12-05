@@ -915,8 +915,10 @@ fn footer(app: &App) -> Line {
     } else if !mode.is_empty() {
         parts.push(plain(mode.trim_start().to_string()));
     }
-    if !app.cfg.permission_mode.is_empty() && app.cfg.permission_mode != "default" {
-        parts.push(plain(app.cfg.permission_mode.clone()));
+    match app.cfg.permission_mode.as_str() {
+        "" => {}
+        "default" => parts.push(plain("ask".to_string())),
+        other => parts.push(plain(other.to_string())),
     }
     if !app.branch.is_empty() {
         parts.push(plain(format!("⎇ {}", app.branch)));

@@ -409,9 +409,32 @@ fn wizards_exit_plan_shows_the_plan_in_full_and_asks_about_it() {
     ));
 }
 
+/// Shift+Tab has an ask stop first, as the docs say, even with permissions off: ask, accept
+/// edits, plan, ask.
+#[test]
+fn shift_tab_starts_at_asking_then_accepts_edits_then_plans() {
+    let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+    let (mut app, mut rx) = app();
+    keys::on_key(&mut app, back_tab);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::SetPermissionMode("default".into())]
+    );
+    app.cfg.permission_mode = "default".into();
+    keys::on_key(&mut app, back_tab);
+    assert_eq!(
+        sent(&mut rx),
+        [Request::SetPermissionMode("acceptEdits".into())]
+    );
+    app.cfg.permission_mode = "acceptEdits".into();
+    keys::on_key(&mut app, back_tab);
+    assert_eq!(sent(&mut rx), [Request::Prompt("/plan".into())]);
+}
+
 #[test]
 fn shift_tab_toggles_plan_mode_without_a_payout() {
     let (mut app, mut rx) = app();
+    app.cfg.permission_mode = "acceptEdits".into();
     keys::on_key(
         &mut app,
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
@@ -748,6 +771,7 @@ fn the_file_list_sees_files_made_after_launch() {
 #[test]
 fn a_command_sent_for_a_key_mid_turn_never_ends_the_message_after_it() {
     let (mut app, mut rx) = app();
+    app.cfg.permission_mode = "acceptEdits".into();
     typed(&mut app, "first");
     key(&mut app, KeyCode::Enter);
     typed(&mut app, "second");
@@ -1495,6 +1519,7 @@ fn the_footer_says_plan_only_once_wizard_does() {
         });
     };
     let (mut app, mut rx) = app();
+    app.cfg.permission_mode = "acceptEdits".into();
     typed(&mut app, "edit things");
     key(&mut app, KeyCode::Enter);
     sent(&mut rx);

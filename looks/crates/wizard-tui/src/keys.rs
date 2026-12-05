@@ -172,7 +172,7 @@ fn press(app: &mut App, mut key: KeyEvent) {
             return;
         }
         KeyCode::BackTab => {
-            app.toggle_plan();
+            app.cycle_mode();
             return;
         }
         KeyCode::Char('?') if app.editor.is_empty() && !ctrl && !alt => {

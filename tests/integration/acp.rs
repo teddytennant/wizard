@@ -347,6 +347,7 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
     let port = spawn_fake_ollama();
     write_config(&home.0, port);
     let mut modes = Vec::new();
+    let mut afterwards = None;
     for run_mode in [None, Some("default")] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
         cmd.arg("acp")
@@ -396,8 +397,22 @@ fn acp_asks_when_the_run_names_a_permission_mode() {
                 .find(|o| o["id"] == "permission_mode")
                 .map(|o| o["currentValue"].clone()),
         );
+        if run_mode.is_none() {
+            // Shift+Tab's first stop in a look: asking is turned on from the session
+            let set = request(
+                &mut stdin,
+                &lines,
+                3,
+                "session/set_config_option",
+                serde_json::json!({"sessionId": session["result"]["sessionId"], "configId": "permission_mode", "value": "default"}),
+            );
+            afterwards = Some(
+                option(&set["result"]["configOptions"], "permission_mode")["currentValue"].clone(),
+            );
+        }
     }
     assert_eq!(modes, [None, Some(serde_json::json!("default"))]);
+    assert_eq!(afterwards, Some(serde_json::json!("default")));
 }
 
 /// A client picks the model, effort, and mode per session through config

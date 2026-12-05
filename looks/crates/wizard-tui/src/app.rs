@@ -2238,6 +2238,28 @@ impl App {
             .then_some(!self.plan)
     }
 
+    /// shift+tab: ask first (which turns permissions on, if they were off), then accept edits,
+    /// then plan, then back to asking, as in Claude Code.
+    pub fn cycle_mode(&mut self) {
+        let ask = |app: &mut Self, mode: &str, said: &str| {
+            app.send(Request::SetPermissionMode(mode.into()));
+            app.flash(said);
+        };
+        // a plan change that has not landed: the press takes it back
+        if self.plan_next().is_some() {
+            return self.toggle_plan();
+        }
+        match (self.plan, self.cfg.permission_mode.as_str()) {
+            (true, _) => {
+                self.toggle_plan();
+                ask(self, "default", "leaving plan mode, asking first");
+            }
+            (false, "default") => ask(self, "acceptEdits", "accept edits"),
+            (false, "acceptEdits") => self.toggle_plan(),
+            (false, _) => ask(self, "default", "asking before edits and commands"),
+        }
+    }
+
     /// What the footer says is what wizard last said, never what was asked for.
     pub fn toggle_plan(&mut self) {
         if let Some(i) = self.quiet_queue.iter().position(|c| c == "/plan") {
