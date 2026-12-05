@@ -1852,8 +1852,8 @@ build_from_source() {
 
 # --- full looks ---------------------------------------------------------
 #
-# Current releases ship wizard-ui-pi, wizard-ui-grok, wizard-ui-claude
-# and wizard-tui in the same tarball as
+# Current releases ship wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
+# wizard-ui-grok, wizard-ui-claude and wizard-tui in the same tarball as
 # wizard. install_bundled_looks places those. The clone-and-build below is only the fallback for an old release, a
 # source install, or a tarball that did not contain them. A missing toolchain
 # or a failed build is a warning: wizard itself is already installed, and /ui
@@ -1871,6 +1871,7 @@ look_bin() {
 look_pkg() {
     case "$1" in
         tui) echo "wizard-tui" ;;
+        opencode) echo "openw" ;;
         *) echo "${1}w" ;;
     esac
 }
@@ -1888,7 +1889,7 @@ look_bundled() {
 
 install_bundled_looks() {
     local unpack="$1" name bin
-    for name in pi grok claude tui; do
+    for name in opencode pi codex grok claude tui; do
         bin="$(find "$unpack" -type f -name "$(look_bin "$name")" | head -n1 || true)"
         if [ -z "$bin" ]; then
             continue
@@ -1906,7 +1907,7 @@ install_bundled_looks() {
 
 install_looks() {
     # the TUI is the look wizard opens, so a minimal install still gets it
-    local wanted="grok pi claude tui"
+    local wanted="codex grok opencode pi claude tui"
     if [ "$WIZARD_MINIMAL" = "1" ]; then
         say "Minimal install: only the Wizard TUI (wizard-tui)"
         wanted="tui"
@@ -1920,7 +1921,7 @@ install_looks() {
     fi
     if ! cargo_works; then
         warn "this release did not include every look, and cargo is not available to build the rest."
-        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-grok, wizard-ui-pi, wizard-ui-claude, wizard-tui next to wizard."
+        warn "wizard still runs. /ui names the missing look. Re-run the installer against a current release, or build looks/ in ${WIZARD_REPO} and copy wizard-ui-codex, wizard-ui-grok, wizard-ui-opencode, wizard-ui-pi, wizard-ui-claude, wizard-tui next to wizard."
         return
     fi
     # A source install has already cloned the tree the looks are in.

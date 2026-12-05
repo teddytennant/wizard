@@ -35,7 +35,7 @@ use futures_util::Stream;
 use serde::Deserialize;
 
 /// Boxed stream of [`ChatChunk`]s yielded by every provider's `chat_stream`.
-/// Shared by [`wire`] and by every provider plugin.
+/// Shared by [`wire`] and by every provider.
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatChunk>> + Send>>;
 
 /// Conservative `max_tokens` for an Anthropic-compatible model this table

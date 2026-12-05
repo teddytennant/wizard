@@ -62,6 +62,9 @@ return {
     ctx:tool { name = "p_delegate", execute = function(args)
       return wizard.agent.spawn(args.task)
     end }
+    ctx:tool { name = "p_truncate", execute = function(args)
+      return wizard.truncate(string.rep("x", args.bytes), 1000)
+    end }
     ctx:tool { name = "p_tables", execute = function()
       return table.concat({
         tostring(wizard.http ~= nil), tostring(wizard.model ~= nil),
@@ -199,6 +202,24 @@ fn local_web(dir: &TempDir) -> ToolContext {
 // ---------------------------------------------------------------------------
 // The capability table, as absence
 // ---------------------------------------------------------------------------
+
+/// `wizard.truncate` spills into the bound session's sink, like a native tool.
+#[tokio::test]
+async fn a_plugins_truncate_spills_into_the_sessions_sink() {
+    let dir = TempDir::new("host-truncate");
+    let (kernel, host) = fixture(&dir).await;
+    let sink = crate::tools::spill::SpillSink::in_dir(dir.path.join("spill"));
+    host.bind(binding(ToolContext::new(&dir.path).with_spill(sink), "").0);
+
+    let out = call(&kernel, "p_truncate", json!({ "bytes": 50_000 }))
+        .await
+        .unwrap();
+    assert!(out.contains("full result is at "), "{out:.300}");
+    assert_eq!(
+        std::fs::read_dir(dir.path.join("spill")).unwrap().count(),
+        1
+    );
+}
 
 #[tokio::test]
 async fn a_plugin_that_declared_everything_gets_everything() {

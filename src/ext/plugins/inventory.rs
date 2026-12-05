@@ -174,7 +174,6 @@ fn registers_summary(report: &PluginReport) -> String {
             parts.push(format!("{n} {many}"));
         }
     };
-    add(report.providers.len(), "provider", "providers");
     add(report.tools.len(), "tool", "tools");
     add(report.commands.len(), "command", "commands");
     add(
@@ -228,7 +227,6 @@ fn report_json(report: &PluginReport) -> Value {
             .collect::<Vec<_>>(),
         "tools": report.tools,
         "commands": report.commands,
-        "providers": report.providers,
         "entrypoints": surfaces(report.id.as_str())
             .iter()
             .map(|name| json!({ "name": name, "about": surface_about(name) }))
@@ -321,10 +319,6 @@ fn show_text(report: &PluginReport) {
     println!();
     println!("registers");
     let mut any = false;
-    for provider in &report.providers {
-        println!("  provider    kind = \"{provider}\"");
-        any = true;
-    }
     for tool in &report.tools {
         println!("  tool        {tool}");
         any = true;

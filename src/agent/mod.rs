@@ -1076,8 +1076,7 @@ pub fn provider_is_xai(config: &Config) -> bool {
 /// nothing else. No file, shell, edit, subagent or computer tool, and no
 /// `exit_plan`, `interview` or `tool_search` either, so the model is not even
 /// told they exist. `x_search` stays only when `x_search` is true (the active
-/// provider is xAI). A tool the build left out (`--no-default-features`) is
-/// simply absent.
+/// provider is xAI). A tool the registry lacks is simply absent.
 pub fn chat_registry(full: &ToolRegistry, x_search: bool) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in CHAT_TOOLS {
@@ -1173,7 +1172,7 @@ impl Agent {
         native_tools: bool,
         hooks: Arc<HookEngine>,
     ) -> Result<Self> {
-        let agents_md = crate::agent::instructions::load_with_style(&project_root);
+        let agents_md = crate::agent::instructions::load_with_style(&project_root, &hooks);
         let memory_index = read_memory_index(&project_root);
         let model = config.active().model;
         let mut load_warning = None;
@@ -1254,6 +1253,11 @@ impl Agent {
             .with_vision(config.active().vision.unwrap_or(true))
             .with_checkpoints(Arc::clone(&checkpoints))
             .with_usage(Arc::clone(&usage))
+            .with_env(hooks.env())
+            // Oversized tool output spills to a file this session owns, so the
+            // model can `read` or `grep` the part that did not fit instead of
+            // rerunning the command that produced it.
+            .with_spill(crate::tools::spill::SpillSink::for_session(&session.id))
             .with_cancel(cancel.clone());
         if let Ok(mut todos) = ctx.todos.lock() {
             *todos = crate::tools::todo::last_written(&prior);
@@ -1264,13 +1268,6 @@ impl Agent {
         if let Some(drafts) = open_draft_store(&session.id) {
             ctx = ctx.with_drafts(drafts);
         }
-        // Oversized tool output spills to a file this session owns, so the model
-        // can `read` or `grep` the part that did not fit instead of rerunning the
-        // command that produced it. Installed here, beside the image store, for
-        // the same reason: both are per-session, and a sink left pointing at the
-        // previous conversation would write one session's output into another's
-        // directory.
-        crate::tools::spill::install(crate::tools::spill::SpillSink::for_session(&session.id));
 
         let mut agent = Self {
             client,
@@ -1602,10 +1599,14 @@ impl Agent {
         // directory, and the old one's files stay where its transcript points.
         self.ctx.images = open_image_store(&self.session.id);
         self.ctx.drafts = open_draft_store(&self.session.id);
-        crate::tools::spill::install(crate::tools::spill::SpillSink::for_session(
-            &self.session.id,
-        ));
+        self.ctx = self
+            .ctx
+            .clone()
+            .with_spill(crate::tools::spill::SpillSink::for_session(
+                &self.session.id,
+            ));
         self.hooks.set_session_id(self.session.id.clone());
+        crate::ext::pi::ext::set_session(&self.session.id);
         self.history.truncate(1);
         self.dispatcher.reset_failures();
         self.usage.clear_session();
@@ -1662,6 +1663,11 @@ impl Agent {
             self.llm_breaker.clone(),
         );
         self.subagent_model = Some(handle);
+    }
+
+    /// The context its tools run in: command environment, spill sink.
+    pub fn tool_context(&self) -> &ToolContext {
+        &self.ctx
     }
 
     /// The lifecycle-hook engine this agent fires (shared for `/reload`
@@ -2120,12 +2126,12 @@ impl Agent {
             "requested_model": model,
             "source": "command",
         });
-        crate::ext::hooks::emit_detached(
+        self.hooks.emit_detached(
             crate::ext::hooks::event::HookEvent::PreModelSwitch,
             Some(model.clone()),
             switch.clone(),
         );
-        crate::ext::hooks::emit_detached(
+        self.hooks.emit_detached(
             crate::ext::hooks::event::HookEvent::PostModelSwitch,
             Some(model.clone()),
             switch,
@@ -2964,7 +2970,8 @@ pub async fn assemble_agent(
         project_root,
         session.id.clone(),
     ));
-    crate::ext::hooks::set_ambient(&hooks);
+    crate::ext::hooks::register(&hooks);
+    crate::ext::pi::ext::set_session(&session.id);
     let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, mcp).await?;
     crate::ext::hooks::backend::attach(
         &hooks,

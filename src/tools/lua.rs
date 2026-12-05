@@ -38,7 +38,7 @@ use mlua::{Lua, LuaOptions, LuaSerdeExt, StdLib, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
 use super::shell::MAX_TIMEOUT;
-use super::{MAX_OUTPUT_BYTES, ToolError, ToolOutput, truncate_output};
+use super::{ToolError, ToolOutput};
 use crate::ext::registry::Trust;
 
 /// Which Lua standard libraries a script gets, and the whole of Wizard's
@@ -739,7 +739,6 @@ fn run_lua_blocking(
     // line that starts with "error:".
     let trimmed = content.trim_start();
     let is_error = trimmed.starts_with("error:") || trimmed.starts_with("Error:");
-    let content = truncate_output(content, MAX_OUTPUT_BYTES);
     if is_error {
         Ok(ToolOutput::error(content))
     } else {

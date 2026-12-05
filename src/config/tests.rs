@@ -1150,9 +1150,7 @@ model = "gpt-4o"
         Err(err) => err.to_string(),
     };
     assert!(message.contains("some-provider-plugin"), "{message}");
-    // The valid list is generated from what is installed rather than typed
-    // out, which means on a build with no provider plugins there is nothing
-    // in it to check.
+    // The valid list is the table, not typed out.
     assert!(message.contains("openai"), "{message}");
 }
 
@@ -1739,8 +1737,8 @@ fn a_real_config_file_round_trips_through_serialization() {
 /// warning is about a value core parses on every build, and a build that left
 /// the gateway out must still be able to tell an operator that the allow-list
 /// they are looking at authorises a room rather than a person. Asserting it
-/// from inside the plugin's own test module meant the `--no-default-features`
-/// leg compiled no assertion about it at all.
+/// from inside the plugin's own test module would have hidden it from this
+/// suite.
 #[test]
 fn a_group_id_in_the_allow_list_is_warned_about_and_a_direct_chat_is_not() {
     let warning = group_chat_warning(&[-1001234567890]).expect("a negative id is a group");

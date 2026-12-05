@@ -279,10 +279,10 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # The four full looks (wizard-ui-pi, wizard-ui-grok,
-      # wizard-ui-claude, wizard-tui) ship in the same tarball as wizard. install.sh and
+      # The six full looks (wizard-ui-opencode, wizard-ui-pi, wizard-ui-codex,
+      # wizard-ui-grok, wizard-ui-claude, wizard-tui) ship in the same tarball as wizard. install.sh and
       # wizard update place them beside it, so a machine without cargo still
-      # gets /ui pi and the rest. They are built from looks/, their own
+      # gets /ui opencode and the rest. They are built from looks/, their own
       # cargo workspace in this tree.
       #
       # The looks print their own crate version in the header, the footer and
@@ -305,7 +305,7 @@ jobs:
           RUSTFLAGS: ${{ contains(matrix.target, '-musl') && '-C target-feature=+crt-static' || '' }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked --target ${{ matrix.target }} -p piw -p grokw -p claudew -p wizard-tui
+        run: cargo build --release --locked --target ${{ matrix.target }} -p openw -p piw -p codexw -p grokw -p claudew -p wizard-tui
 
       - name: Package
         run: |
@@ -316,13 +316,15 @@ jobs:
           release="target/${{ matrix.target }}/release"
           looks="looks/target/${{ matrix.target }}/release"
           cp "$release/wizard" "$stage/wizard"
+          cp "$looks/openw" "$stage/wizard-ui-opencode"
           cp "$looks/piw" "$stage/wizard-ui-pi"
+          cp "$looks/codexw" "$stage/wizard-ui-codex"
           cp "$looks/grokw" "$stage/wizard-ui-grok"
           cp "$looks/claudew" "$stage/wizard-ui-claude"
           cp "$looks/wizard-tui" "$stage/wizard-tui"
           strip "$stage"/*
           tar -C "$stage" -czf "wizard-${{ matrix.target }}.tar.gz" \
-            wizard wizard-ui-pi wizard-ui-grok wizard-ui-claude wizard-tui
+            wizard wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-claude wizard-tui
 
       # Start what we are about to ship. Deliberately the unpacked tarball and
       # not target/release/wizard: strip and tar are the last two things that
@@ -349,7 +351,7 @@ jobs:
           rm -rf musl-check && mkdir musl-check
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C musl-check
           found=0
-          for bin in musl-check/wizard musl-check/wizard-ui-pi musl-check/wizard-ui-grok musl-check/wizard-ui-claude musl-check/wizard-tui; do
+          for bin in musl-check/wizard musl-check/wizard-ui-opencode musl-check/wizard-ui-pi musl-check/wizard-ui-codex musl-check/wizard-ui-grok musl-check/wizard-ui-claude musl-check/wizard-tui; do
             test -f "$bin"
             found=$((found + 1))
             if readelf -l "$bin" | grep -q INTERP; then
@@ -370,8 +372,8 @@ jobs:
           tar -xzf "wizard-${{ matrix.target }}.tar.gz" -C smoke
           ./smoke/wizard --version
           version="$(grep -m1 '^version' Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
-          for look in opencode pi grok jcode codex claude; do
-            ./smoke/wizard-ui-$look --version | grep -F " ${version}"
+          for look in wizard-ui-opencode wizard-ui-pi wizard-ui-codex wizard-ui-grok wizard-ui-claude wizard-tui; do
+            ./smoke/$look --version | grep -F " ${version}"
           done
           # The carried GUI unpacks to exactly the bytes it was built from.
           # Not started: the Linux GUI is built on a newer glibc than this

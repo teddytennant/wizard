@@ -203,19 +203,8 @@ fn provider_choices(installed: &[ProviderKind]) -> Vec<ProviderChoice> {
 /// Drive the full sequence of steps. Returns `Ok(None)` as soon as any step
 /// is cancelled.
 fn collect_full_answers(terminal: &mut Tui) -> Result<Option<Answers>> {
-    // Step 1, provider, xAI first, and only the ones this build can reach.
+    // Step 1, provider, xAI first.
     let choices = provider_choices(&crate::llm::registry::kinds());
-    if choices.is_empty() {
-        anyhow::bail!(
-            "this build has no provider backends compiled in, so there is nothing to \
-             onboard to.\n\
-             \n\
-             Every backend is a plugin behind a cargo feature (`provider-xai`, \
-             `provider-openai`, `provider-llamacpp`, …) and all of them are on by \
-             default. Rebuild with the ones you want, or install a stock release \
-             binary, which has all of them. See docs/plugins.md."
-        );
-    }
     let options: Vec<Opt> = choices
         .iter()
         .map(|choice| Opt::new(choice.label, choice.detail.clone()))

@@ -481,7 +481,7 @@ fn a_long_transcript_costs_a_frame_by_its_items_not_its_rows() {
     let cx = h.app.cx(100);
     // the fastest of several runs: load on the machine only ever adds to the time
     let time = |f: &mut dyn FnMut()| {
-        (0..9)
+        (0..3)
             .map(|_| {
                 let t0 = std::time::Instant::now();
                 f();
@@ -490,13 +490,17 @@ fn a_long_transcript_costs_a_frame_by_its_items_not_its_rows() {
             .min()
             .unwrap()
     };
-    let shared = time(&mut || {
-        let c = h.app.transcript_chunks(&cx);
-        assert!(c.len() > 20_000, "{} rows", c.len());
-    });
-    let copied = time(&mut || {
-        let _ = h.app.transcript_lines(&cx);
-    });
+    // the two are timed in turns so a burst of load lands on both, not on one
+    let (mut shared, mut copied) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..9 {
+        shared = shared.min(time(&mut || {
+            let c = h.app.transcript_chunks(&cx);
+            assert!(c.len() > 20_000, "{} rows", c.len());
+        }));
+        copied = copied.min(time(&mut || {
+            let _ = h.app.transcript_lines(&cx);
+        }));
+    }
     // before, every frame was the second: all the rows copied out of the cache
     assert!(shared * 4 < copied, "shared {shared:?}, copied {copied:?}");
     let draw = time(&mut || {

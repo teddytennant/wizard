@@ -1,14 +1,15 @@
 # UI skins
 
-`/ui` switches between five looks: `wizard` (Wizard's own TUI, the default), `codex`, `grok`,
-`pi` and `claude`. A saved `opencode` or `jcode` opens `wizard` with a one-line notice. [usage.md](usage.md#the-interface) has what each
+`/ui` switches between six looks: `wizard` (Wizard's own TUI, the default), `codex`, `grok`,
+`opencode`, `pi` and `claude`. A saved `jcode` opens `wizard` with a one-line notice. [usage.md](usage.md#the-interface) has what each
 looks like, how to switch, and where the choice is saved. This page covers what a look controls,
 the commands the full looks add, and where the borrowed looks come from.
 
 Each look is its own program, `wizard-ui-<name>` (`wizard-tui` for `wizard`), built from the cargo workspace in `looks/`,
 which `wizard` starts and which talks to `wizard acp`. `codex` is also drawn by the TUI inside
-`wizard` itself (`src/tui/ui/looks/codex.rs`); a missing or unstartable program of any look, `grok`
-and `wizard` included, falls back to that `codex` frame with a one-line warning.
+`wizard` itself (`src/tui/ui/looks/codex.rs`), for when its program is missing; an unstartable
+program of any look, `grok` and `wizard` included, falls back to that `codex` frame with a
+one-line warning.
 
 ## What a skin controls
 
@@ -49,13 +50,15 @@ its process or its screen:
 
 Anything else typed as `/name` goes to Wizard as typed, which runs it or answers
 `Unknown slash command`. With no argument, `/effort`, `/mode` and `/rewind` open a picker in the
-looks that have one (codex: rewind; grok and pi: effort; claude: all
+looks that have one (opencode: effort and mode; codex: rewind; grok and pi: effort; claude: all
 three); elsewhere Wizard answers with the choices.
 
 Each look also keeps a few commands that change only how it draws or takes input:
 
 | Look | Its own commands |
 |------|------------------|
+| `opencode` | `/theme`, `/timestamps`, `/thinking` (show or collapse thinking), `/copy` |
+| `codex` | `/theme`, `/raw`, `/vim`, `/statusline`, `/title`, `/keymap`, `/copy` |
 | `grok` | `/theme`, `/timestamps`, `/compact-mode`, `/scroll-keys` (vim keys in the scrollback), `/multiline`, `/copy` |
 | `pi` | `/scoped-models`, `/copy` |
 | `claude` | `/vim` (editor mode, kept in `~/.claude/settings.json`) |
@@ -82,6 +85,29 @@ Ported from `codex-rs/tui/src/` into the in-process skin:
 | `exec_cell/render.rs`: the `  └ ` output arm and the head/tail elision | `src/tui/ui/looks/codex.rs` (`arm`, `truncate_rows_middle`) |
 | `bottom_pane/chat_composer.rs`: the unframed composer, `LIVE_PREFIX_COLS = 2`, the bold and dim `›` prompt | `src/tui/ui/looks/codex.rs::draw_composer` |
 | `status_indicator_widget.rs`: `Working (… • esc to interrupt)` | `src/tui/ui/looks/codex.rs` (the status row) |
+
+The codex full look (`looks/crates/codexw`, `wizard-ui-codex`) follows Codex 0.174.0-alpha.6
+(`openai/codex` commit `06f334aa`); its rows and colors are still checked against captures of
+0.147.0 where the two did not change. Its screen layer came from the newer release:
+
+| Upstream (`codex-rs/`) | Here (`looks/crates/codexw/src/`) |
+|---|---|
+| `tui/src/lib.rs` (`determine_alt_screen_mode`), `protocol/src/config_types.rs` (`AltScreenMode`), `tui/src/transcript_mode.rs` | `term/alt_screen.rs` |
+| `tui/src/tui/alternate_screen.rs`: entry and leave order, the screen's own keyboard frame, pointer capture, release for an editor, restore from the panic hook | `term/alt_screen.rs`, `term/inline.rs`, `term/modes.rs` |
+| `tui/src/tui.rs`: `enter_alt_screen`, `leave_alt_screen`, `leave_alt_screen_for_handoff` | `term/inline.rs`, `app.rs` |
+| `tui/src/transcript_view.rs`, `transcript_view/input.rs`, `transcript_view/follow_control.rs`: reading position, scrolling, wheel accumulation, the `↓ Back to bottom` control | `ui/transcript_view.rs` |
+| `tui/src/app/owned_transcript.rs`: composer at the bottom, gap row, transcript above | `app.rs` (`draw_owned`) |
+| `tui/src/terminal_capabilities.rs` and its `terminal_identity.rs`, `tmux_clipboard.rs`, `terminal_probe.rs`: Terminal.app over SSH, clipboard route, OSC 52 targets | `term/capabilities.rs`, `term/probe.rs`, `clipboard.rs` |
+| `terminal-detection/src/color.rs`: `ansi_color_level` (Ghostty over SSH is truecolor without `COLORTERM`) | `term/capabilities.rs`, `style.rs` |
+
+By default the codex full look owns the alternate screen and scrolls its own transcript (wheel,
+PgUp/PgDn, Ctrl+Home/Ctrl+End or Alt+</Alt+>, Esc or `↓ Back to bottom` to return). The inline
+renderer from 0.147 is kept for `--no-alt-screen`, `alternate_screen = "never"` in
+`~/.config/codexw/config.toml` (also read under `[tui]`), or `-c tui.alternate_screen=never`.
+`auto` also stays inline for Terminal.app over SSH, and `fullscreen_transcript = false` keeps the
+chat inline but opens overlays on the alternate screen. Dragging over the transcript selects text
+and copies it when the button comes up. Not ported: upstream's search, copy mode, collapsed turn
+details, the sidebar, OSC 22 pointer shapes and tmux mouse-policy sampling.
 
 ### xAI Grok Build, <https://github.com/xai-org/grok-build> (Apache-2.0)
 

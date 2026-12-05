@@ -29,7 +29,7 @@ wizard --print "what does src/main.rs do" # headless: print the answer and exit
 wizard resume                             # reopen this project's last session
 ```
 
-The first run asks for a provider: an API key (xAI, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, anything OpenAI-compatible), a ChatGPT, Grok, Claude or Cursor subscription, or a local model through llama.cpp or Ollama. Inside the TUI, `/help` lists the commands, `/ui` switches between Wizard's own TUI, `wizard`, and ones modeled on `codex`, `grok`, `opencode`, `pi`, `jcode` and `claude`, and `/setup` changes anything the first run asked.
+The first run asks for a provider: an API key (xAI, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, anything OpenAI-compatible), a ChatGPT, Grok, Claude or Cursor subscription, or a local model through llama.cpp or Ollama. Inside the TUI, `/help` lists the commands, `/ui` switches between Wizard's own TUI, `wizard`, and ones modeled on `codex`, `grok`, `opencode`, `pi` and `claude`, and `/setup` changes anything the first run asked.
 
 Coming from Claude Code: `CLAUDE.md`, skills, subagents, MCP servers in `~/.claude.json`, Claude-format hooks, permission rules and plugins are read as they are, the tools answer to Claude's names (`Read`, `Bash`, `Agent`, ...), and `wizard resume --claude` continues a Claude Code conversation. [Claude Code parity](docs/claude-code-parity.md) lists every tool, flag, command and setting.
 

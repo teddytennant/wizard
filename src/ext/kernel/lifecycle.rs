@@ -91,7 +91,6 @@ impl fmt::Debug for Effect {
 pub struct Ledger {
     tools: Vec<String>,
     commands: Vec<String>,
-    providers: Vec<String>,
     handlers: Vec<HandlerId>,
     services: Vec<String>,
     children: Vec<PluginId>,
@@ -109,10 +108,6 @@ impl Ledger {
 
     pub(crate) fn record_command(&mut self, name: impl Into<String>) {
         self.commands.push(name.into());
-    }
-
-    pub(crate) fn record_provider(&mut self, name: impl Into<String>) {
-        self.providers.push(name.into());
     }
 
     pub(crate) fn record_handler(&mut self, id: HandlerId) {
@@ -139,10 +134,6 @@ impl Ledger {
         &self.commands
     }
 
-    pub fn providers(&self) -> &[String] {
-        &self.providers
-    }
-
     pub fn services(&self) -> &[String] {
         &self.services
     }
@@ -165,7 +156,6 @@ impl Ledger {
     pub fn len(&self) -> usize {
         self.tools.len()
             + self.commands.len()
-            + self.providers.len()
             + self.handlers.len()
             + self.services.len()
             + self.children.len()
@@ -191,7 +181,6 @@ impl fmt::Debug for Ledger {
         f.debug_struct("Ledger")
             .field("tools", &self.tools)
             .field("commands", &self.commands)
-            .field("providers", &self.providers)
             .field("services", &self.services)
             .field("handlers", &self.handlers.len())
             .field("children", &self.children)
@@ -211,7 +200,6 @@ pub struct DisposalReport {
     pub plugin: String,
     pub tools: usize,
     pub commands: usize,
-    pub providers: usize,
     pub handlers: usize,
     pub services: usize,
     pub effects: usize,
@@ -225,7 +213,7 @@ pub struct DisposalReport {
 impl DisposalReport {
     /// Everything this unload took out, children included.
     pub fn total(&self) -> usize {
-        self.tools + self.commands + self.providers + self.handlers + self.services + self.effects
+        self.tools + self.commands + self.handlers + self.services + self.effects
     }
 
     /// Fold a child's report into the parent's, so one unload reports one
@@ -233,7 +221,6 @@ impl DisposalReport {
     fn absorb(&mut self, child: DisposalReport) {
         self.tools += child.tools;
         self.commands += child.commands;
-        self.providers += child.providers;
         self.handlers += child.handlers;
         self.services += child.services;
         self.effects += child.effects;
@@ -359,7 +346,6 @@ pub(crate) fn dispose(
 
     report.tools = slots.remove_tools(ledger.tools());
     report.commands = slots.remove_commands(ledger.commands());
-    report.providers = slots.remove_providers(ledger.providers());
 
     for name in ledger.services() {
         if slots.services.withdraw_owned(plugin, name).is_some() {
@@ -419,7 +405,6 @@ mod tests {
         assert_eq!(ledger.effect_count(), 0);
         assert!(ledger.tools().is_empty());
         assert!(ledger.commands().is_empty());
-        assert!(ledger.providers().is_empty());
         assert!(ledger.services().is_empty());
         assert!(ledger.handlers().is_empty());
         assert!(ledger.children().is_empty());
@@ -430,17 +415,15 @@ mod tests {
         let mut ledger = Ledger::new();
         ledger.record_tool("todo");
         ledger.record_command("todo");
-        ledger.record_provider("local");
         ledger.record_service("todo");
         ledger.record_child(PluginId::new("todo-ui"));
         ledger.record_effect(Effect::new("close the socket", || {}));
-        assert_eq!(ledger.len(), 6);
+        assert_eq!(ledger.len(), 5);
         assert!(!ledger.is_empty());
         // The Debug impl is what a stuck unload gets read through, so it has
         // to name what is in the ledger rather than its size alone.
         let rendered = format!("{ledger:?}");
         assert!(rendered.contains("todo"), "{rendered}");
-        assert!(rendered.contains("local"), "{rendered}");
     }
 
     #[test]

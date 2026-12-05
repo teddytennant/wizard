@@ -1159,6 +1159,26 @@ fn acp_a_path_goes_to_the_model() {
     );
 }
 
+/// `token_profile` in `config.toml` reaches an editor session too, not only
+/// the TUI: `min` swaps the system prompt for the short one.
+#[test]
+fn acp_applies_the_configured_token_profile() {
+    let min =
+        "You are Wizard, a coding agent in the user's terminal. Tool calls are auto-approved.";
+    let system_prompt_has_min = |tag: &str, profile: Option<&str>| {
+        let mut acp = AcpSession::start_in(tag, serde_json::Value::Null, |home| {
+            let path = home.join(".wizard/config.toml");
+            let rest = std::fs::read_to_string(&path).unwrap();
+            let top = profile.map_or(String::new(), |p| format!("token_profile = \"{p}\"\n"));
+            std::fs::write(&path, format!("{top}{rest}")).unwrap();
+        });
+        acp.prompt("hello");
+        acp.model_turns().iter().any(|body| body.contains(min))
+    };
+    assert!(!system_prompt_has_min("profile-default", None));
+    assert!(system_prompt_has_min("profile-min", Some("min")));
+}
+
 /// A client with no terminal to run `wizard --login` in signs in over ACP:
 /// `initialize` lists the methods, and `api-key` makes the key's provider the
 /// active one, with the key in `credentials.toml` and not in `config.toml`.

@@ -11,9 +11,7 @@ use serde_json::{Value, json};
 
 use crate::agent::memory::{MemoryStore, MemoryType};
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Arguments for [`MemoryTool`].
 #[derive(Debug, Deserialize)]
@@ -125,7 +123,7 @@ impl Tool for MemoryTool {
             "read" => match store.read(&args.name) {
                 Ok(contents) => {
                     let output = format!("{contents}{}", link_trailer(&store, &contents));
-                    Ok(ToolOutput::ok(truncate_output(output, MAX_OUTPUT_BYTES)))
+                    Ok(ToolOutput::ok(ctx.truncate(output, MAX_OUTPUT_BYTES)))
                 }
                 Err(err) => Ok(ToolOutput::error(format!("{err:#}"))),
             },

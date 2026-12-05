@@ -37,7 +37,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 
-use crate::llm::registry::{self, ProviderDescriptor};
 use crate::tools::Tool;
 use crate::tools::registry::ToolRegistry;
 
@@ -78,6 +77,12 @@ pub trait HostBridge: Send + Sync {
     /// keeps a failing command's output, and an argv has no quoting for a
     /// model-supplied path to break out of.
     async fn exec(&self, plugin: &str, request: ExecRequest) -> anyhow::Result<ExecOutcome>;
+    /// `wizard.truncate`: `text` cut to `max_bytes` with head and tail kept.
+    /// A host with a session spills the rest to the session's spill sink;
+    /// the default only cuts.
+    fn truncate(&self, text: String, max_bytes: usize) -> String {
+        crate::tools::truncate_output_without_spill(text, max_bytes)
+    }
 }
 
 /// One program to run, from a plugin.
@@ -188,7 +193,6 @@ pub(crate) struct Slots {
     pub(crate) services: ServiceRegistry,
     tools: Mutex<HashMap<String, Owned<Arc<dyn Tool>>>>,
     commands: Mutex<HashMap<String, Owned<PluginCommand>>>,
-    providers: Mutex<HashMap<String, Owned<ProviderDescriptor>>>,
 }
 
 impl Slots {
@@ -198,7 +202,6 @@ impl Slots {
             services: ServiceRegistry::new(),
             tools: Mutex::new(HashMap::new()),
             commands: Mutex::new(HashMap::new()),
-            providers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -251,55 +254,6 @@ impl Slots {
         Ok(name)
     }
 
-    /// Register a provider, in both places it has to exist.
-    ///
-    /// A provider was the first registration whose *consumer* is not the kernel
-    /// ([`Slots::insert_command`] is the other, and followed this one).
-    /// A tool is read out of the kernel and copied into the agent's registry;
-    /// a provider is read out of `config.toml`, by `ProviderConfig::build`,
-    /// which runs in places that hold no kernel handle at all (unit tests,
-    /// `wizard doctor`, the settings sheet's probe). So it lands in the
-    /// process-wide [`registry`] as well as in this kernel's slot, and the two
-    /// are written and swept together here rather than by a separate publish
-    /// step, a publish step is a window in which an unloaded plugin's
-    /// provider is still selectable, and "unload has to be exact" is the
-    /// reason there is a kernel.
-    pub(crate) fn insert_provider(
-        &self,
-        owner: &PluginId,
-        descriptor: ProviderDescriptor,
-    ) -> Result<String, KernelError> {
-        // The kind is the name, taken from the descriptor rather than passed
-        // alongside it, for the same reason a tool's name comes off the tool:
-        // a plugin must not be able to register under one id and answer to
-        // another.
-        let name = descriptor.kind().to_string();
-        let mut map = self
-            .providers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        claim(
-            &mut map,
-            "provider",
-            owner,
-            name.clone(),
-            descriptor.clone(),
-        )?;
-        // The global can refuse where the slot did not: a built-in already
-        // holds the kind, or another kernel does. Roll the slot back so the
-        // two never disagree about who owns a name.
-        if let Err(taken) = registry::install(descriptor) {
-            map.remove(&name);
-            return Err(KernelError::NameTaken {
-                kind: "provider",
-                name: taken.kind.to_string(),
-                holder: "a provider registered outside this kernel".to_string(),
-                claimant: owner.to_string(),
-            });
-        }
-        Ok(name)
-    }
-
     pub(crate) fn remove_tools(&self, names: &[String]) -> usize {
         let mut map = self.tools.lock().unwrap_or_else(PoisonError::into_inner);
         names
@@ -321,27 +275,6 @@ impl Slots {
                 let owned = map.remove(*name).is_some();
                 if owned {
                     crate::commands::plugin::uninstall(name);
-                }
-                owned
-            })
-            .count()
-    }
-
-    pub(crate) fn remove_providers(&self, names: &[String]) -> usize {
-        let mut map = self
-            .providers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        names
-            .iter()
-            .filter(|name| {
-                // Only kinds this kernel actually holds are withdrawn from the
-                // process registry. Sweeping by name alone would let a plugin
-                // that failed to claim `anthropic` still uninstall the
-                // built-in one on its way out.
-                let owned = map.remove(*name).is_some();
-                if owned {
-                    registry::uninstall(&crate::llm::registry::ProviderKind::new(name.as_str()));
                 }
                 owned
             })
@@ -838,7 +771,6 @@ impl Kernel {
             parent: loaded.parent.clone(),
             tools: loaded.ledger.tools().to_vec(),
             commands: loaded.ledger.commands().to_vec(),
-            providers: loaded.ledger.providers().to_vec(),
             services: loaded.ledger.services().to_vec(),
             handlers: loaded.ledger.handlers().len(),
             children: loaded
@@ -911,20 +843,6 @@ impl Kernel {
         sorted_keys(&self.inner.slots.commands)
     }
 
-    pub fn provider(&self, name: &str) -> Option<ProviderDescriptor> {
-        self.inner
-            .slots
-            .providers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .map(|owned| owned.value.clone())
-    }
-
-    pub fn provider_names(&self) -> Vec<String> {
-        sorted_keys(&self.inner.slots.providers)
-    }
-
     /// Copy every plugin tool into a [`ToolRegistry`], and say how many went.
     ///
     /// The one-way bridge between the kernel's registries and the agent's,
@@ -959,13 +877,6 @@ impl Kernel {
                 .inner
                 .slots
                 .commands
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .len(),
-            providers: self
-                .inner
-                .slots
-                .providers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .len(),
@@ -1004,7 +915,6 @@ pub struct PluginReport {
     pub parent: Option<PluginId>,
     pub tools: Vec<String>,
     pub commands: Vec<String>,
-    pub providers: Vec<String>,
     /// Service names: values a plugin `provide`d for core to inject by name.
     pub services: Vec<String>,
     /// Event subscriptions, as a count. The ids mean nothing outside the bus.
@@ -1019,7 +929,6 @@ impl PluginReport {
     pub fn registration_count(&self) -> usize {
         self.tools.len()
             + self.commands.len()
-            + self.providers.len()
             + self.services.len()
             + self.handlers
             + self.children.len()
@@ -1035,7 +944,6 @@ pub struct Residue {
     pub plugins: usize,
     pub tools: usize,
     pub commands: usize,
-    pub providers: usize,
     pub handlers: usize,
     pub services: usize,
 }

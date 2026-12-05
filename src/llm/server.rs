@@ -1,63 +1,19 @@
-//! The seam `/server` goes through, when some plugin owns a model server's
-//! process.
+//! What `/server` manages: the process of a local model server.
 //!
 //! The lifecycle itself, finding `llama-server`, downloading a GGUF, spawning
 //! the process detached in its own group, recording its PID so a later stop
-//! kills that process and never an unrelated one, is llama.cpp's plugin
-//! (`crate::llm::providers::llamacpp::server`). What
-//! stays here is the two things core needs to hold: the *shape* of "something
-//! that starts and stops a local model server", and the lookup that finds one
-//! without naming the plugin that registered it.
-//!
-//! # Why the lifecycle lives in the provider's plugin rather than beside it
-//!
-//! The lifecycle is not a general local-server manager. Every line of it is
-//! llama.cpp's: `probe` reads `llama-server`'s native `GET /health`, whose
-//! 503 means "still loading the GGUF"; `spawn` passes `--ctx-size`,
-//! `--n-gpu-layers` and a `.gguf` path; the installer downloads from
-//! `ggml-org/llama.cpp`'s release assets; `stop` refuses to signal a PID whose
-//! process name is not `llama-server`; and `/server` answers "the active
-//! provider is X, /server only manages a local llama.cpp server" to everything
-//! else.
-//!
-//! So there is no edge from the provider plugin into core for
-//! `ensure_running`: the provider and the server are one thing. A separate
-//! `local-server` feature would be worse in a specific way rather than merely
-//! less tidy: a `provider-llamacpp` built without it would still register
-//! `kind = "llamacpp"` and would simply stop starting the server, so the user's
-//! symptom would be a connection refused rather than the named "that kind is
-//! not in this build" every other absent plugin produces. Degrading in
-//! *behaviour* instead of in *presence* is the one degrade path this
-//! architecture does not have.
-//!
-//! # What is left, and who asks
-//!
-//! Three questions and a name. The `/server` command is a built-in in
-//! `COMMANDS` and stays one, its row is core's, its verbs are core's, and it
-//! keeps parsing on every build, and its *body* on all three surfaces that
-//! have one (the TUI, the window, the gateway) is: ask the registry whether
-//! the active provider owns a server, then ask this lookup for the thing that
-//! runs it, then print what that thing said.
-//!
-//! Every word about llama.cpp comes back from the plugin. That is the rule
-//! `crate::tui::app::tee` follows, for the same reason: core printing
-//! "llama-server at …: ready" would be core knowing what is on the other end of
-//! this lookup, and the second backend to register one would make the sentence
-//! wrong. The sentences core does own name no server at all.
+//! kills that process and never an unrelated one, is llama.cpp's
+//! (`crate::llm::providers::llamacpp::server`). What stays here is the
+//! *shape* of "something that starts and stops a local model server" and the
+//! sentences core owns: [`not_managed`] for a provider with no such process.
+//! A descriptor says whether its backend has one
+//! (`ProviderDescriptor::manages_local_server`); [`local_server`] is the one
+//! that runs it.
 
 use async_trait::async_trait;
 
 use crate::config::ProviderConfig;
 use crate::platform::progress::Progress;
-
-/// The name a plugin registers its process manager under, and the one
-/// [`installed`] looks up.
-///
-/// A `const` because the two ends are core's `/server` dispatch and a
-/// feature-gated plugin, and a typo in either compiles into a build where
-/// `/server status` reports that this binary manages no server while the whole
-/// spawner sits in it.
-pub const LOCAL_SERVER: &str = "local-server";
 
 /// Something that owns a local model server's process.
 ///
@@ -119,19 +75,12 @@ pub trait LocalServer: Send + Sync {
     fn stop(&self) -> String;
 }
 
-/// The registered [`LocalServer`], boxed into something the service registry
-/// can hand back.
-///
-/// A newtype for a mechanical reason: `inject_as` is an `Arc<dyn Any>` downcast and
-/// `Arc::downcast` needs a `Sized` target, so publishing an
-/// `Arc<dyn LocalServer>` would mean the injector naming
-/// `Arc<Arc<dyn LocalServer>>` to get it back. There is nothing to build
-/// here: a process manager reads a PID file and probes a URL, so the wrapper is
-/// the whole of it.
+/// A [`LocalServer`], boxed. A process manager reads a PID file and probes a
+/// URL, so there is nothing to build.
 pub struct LocalServerHandle(Box<dyn LocalServer>);
 
 impl LocalServerHandle {
-    /// Wrap a plugin's implementation for registration.
+    /// Wrap an implementation.
     pub fn new(server: impl LocalServer + 'static) -> Self {
         Self(Box::new(server))
     }
@@ -151,22 +100,11 @@ impl std::fmt::Debug for LocalServerHandle {
     }
 }
 
-/// The process manager some plugin registered, or [`None`] on a build that
-/// compiled none in.
-///
-/// [`None`] is the whole contract, exactly as it is for a tee.
-/// In practice a surface reaches this only after `manages_local_server` has
-/// already said the active backend owns a server, and that descriptor comes
-/// from the same plugin, so the two answers agree by construction and the
-/// [`None`] arm is defensive. It is still written out rather than `expect`ed,
-/// because "defensive" and "unreachable" are different claims and only one of
-/// them is true here: a second backend could register a descriptor with
-/// `with_local_server` and no manager, and the honest outcome for that is a
-/// sentence.
-pub fn installed() -> Option<std::sync::Arc<LocalServerHandle>> {
-    crate::ext::plugins::kernel()
-        .services()
-        .inject_as::<LocalServerHandle>(LOCAL_SERVER)
+/// The process manager for the one backend that has one.
+pub fn local_server() -> std::sync::Arc<LocalServerHandle> {
+    std::sync::Arc::new(LocalServerHandle::new(
+        super::providers::llamacpp::server::LlamaCppServer,
+    ))
 }
 
 /// What `/server` says when the active provider is not one whose process
@@ -188,27 +126,9 @@ pub fn not_managed(name: &str, kind: &str) -> String {
     )
 }
 
-/// What `/server` says when the active provider claims to own a server and
-/// nothing registered one.
-///
-/// Unreachable on every build this tree ships, since the descriptor and the
-/// manager come from the same plugin. It exists because the alternative to a
-/// sentence is a panic, and `docs/plugins.md`'s rule about an absent plugin is
-/// that it is never either.
-pub fn absent() -> String {
-    "the active provider says it manages a local server, but this build has no code that \
-     runs one."
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_local_server_is_registered() {
-        assert!(installed().is_some());
-    }
 
     /// The sentence core owns names no backend, which is the property that lets
     /// core own it. A second local backend registering here must not make it

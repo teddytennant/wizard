@@ -13,8 +13,7 @@ use tokio::process::Command;
 use super::shell::{render_command_result, run_command};
 use super::{
     MAX_ERROR_BYTES, MAX_LISTING_BYTES, MAX_OUTPUT_BYTES, MAX_SEARCH_BYTES, Tool, ToolAccess,
-    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output,
-    truncate_output_without_spill,
+    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output_without_spill,
 };
 
 /// Maximum number of lines a single `read_file` call returns.
@@ -555,6 +554,24 @@ impl Tool for EditFileTool {
     }
 }
 
+/// `old` and `new` with the line endings of `content`, judged by its first
+/// line break. `read_file` shows every file with LF, so a model sends LF to a
+/// CRLF file; the text as sent is the fallback for files that mix both.
+fn in_line_endings_of(content: &str, old: &str, new: &str) -> (String, String) {
+    let crlf = content
+        .find('\n')
+        .is_some_and(|i| content[..i].ends_with('\r'));
+    let convert = |s: &str| {
+        let lf = s.replace("\r\n", "\n");
+        if crlf { lf.replace('\n', "\r\n") } else { lf }
+    };
+    if content.contains(&convert(old)) {
+        (convert(old), convert(new))
+    } else {
+        (old.to_string(), new.to_string())
+    }
+}
+
 /// An edit worked out against the file and not yet written.
 struct PlannedEdit {
     path: PathBuf,
@@ -595,7 +612,9 @@ impl EditFileTool {
             }
         };
 
-        let count = content.matches(&args.old_string).count();
+        let (old_string, new_string) =
+            in_line_endings_of(&content, &args.old_string, &args.new_string);
+        let count = content.matches(&old_string).count();
         if count == 0 {
             let lines: Vec<&str> = content.lines().collect();
             let old: Vec<&str> = args.old_string.lines().collect();
@@ -614,14 +633,14 @@ impl EditFileTool {
 
         // Line of the first match, for the confirmation message.
         let first_line = content
-            .find(&args.old_string)
+            .find(&old_string)
             .map(|idx| content[..idx].matches('\n').count() + 1)
             .unwrap_or(1);
 
         let updated = if args.replace_all {
-            content.replace(&args.old_string, &args.new_string)
+            content.replace(&old_string, &new_string)
         } else {
-            content.replacen(&args.old_string, &args.new_string, 1)
+            content.replacen(&old_string, &new_string, 1)
         };
         let message = if count == 1 {
             format!(
@@ -691,7 +710,7 @@ impl Tool for ListFilesTool {
         }
 
         match args.glob {
-            None => list_single_level(self.name(), &dir),
+            None => list_single_level(self.name(), &dir, ctx),
             Some(glob) => {
                 let matcher = Glob::new(&glob)
                     .map_err(|err| ToolError::InvalidArgs {
@@ -699,7 +718,7 @@ impl Tool for ListFilesTool {
                         message: format!("invalid glob '{glob}': {err}"),
                     })?
                     .compile_matcher();
-                list_recursive(self.name(), &dir, &glob, &matcher).await
+                list_recursive(self.name(), &dir, &glob, &matcher, ctx).await
             }
         }
     }
@@ -707,7 +726,7 @@ impl Tool for ListFilesTool {
 
 /// Plain single-level listing (no glob): directories first with a trailing
 /// `/`, then files, both alphabetical.
-fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
+fn list_single_level(tool: &str, dir: &Path, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
     let entries = std::fs::read_dir(dir).map_err(|err| ToolError::Execution {
         tool: tool.to_string(),
         source: anyhow::Error::new(err).context(format!("reading {}", dir.display())),
@@ -741,7 +760,7 @@ fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// Recursive glob listing. Prefers `git ls-files` (which respects
@@ -752,6 +771,7 @@ async fn list_recursive(
     dir: &Path,
     glob: &str,
     matcher: &GlobMatcher,
+    ctx: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
     let mut matches = match git_tracked_files(tool, dir).await {
         Some(files) => files
@@ -777,7 +797,7 @@ async fn list_recursive(
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// `git ls-files --cached --others --exclude-standard` relative to `dir`.
@@ -935,15 +955,14 @@ impl Tool for SearchFilesTool {
 
         // A timed-out search still reports the matches found so far.
         if result.timed_out.is_some() {
-            return Ok(render_command_result(&result));
+            return Ok(render_command_result(&result, ctx));
         }
 
         // Both rg and grep: 0 = matches, 1 = no matches, >1 = error.
         match result.code {
-            Some(0) => Ok(ToolOutput::ok(truncate_output(
-                result.stdout.trim_end().to_string(),
-                MAX_SEARCH_BYTES,
-            ))),
+            Some(0) => Ok(ToolOutput::ok(
+                ctx.truncate(result.stdout.trim_end().to_string(), MAX_SEARCH_BYTES),
+            )),
             Some(1) => Ok(ToolOutput::ok(format!(
                 "No matches for pattern '{}'.",
                 args.pattern
@@ -955,10 +974,9 @@ impl Tool for SearchFilesTool {
                 } else {
                     stderr
                 };
-                Ok(ToolOutput::error(truncate_output(
-                    detail.to_string(),
-                    MAX_ERROR_BYTES,
-                )))
+                Ok(ToolOutput::error(
+                    ctx.truncate(detail.to_string(), MAX_ERROR_BYTES),
+                ))
             }
         }
     }
@@ -1150,6 +1168,43 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("not found"));
+    }
+
+    /// Edit `f.txt` in `tmp` and return its bytes.
+    async fn edit_bytes(tmp: &TempDir, old: &str, new: &str) -> Vec<u8> {
+        let out = EditFileTool
+            .execute(
+                json!({ "path": "f.txt", "old_string": old, "new_string": new }),
+                &tmp.ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        std::fs::read(tmp.0.join("f.txt")).unwrap()
+    }
+
+    /// `read_file` shows a CRLF file with LF endings, so the model sends LF.
+    /// The edit still matches, and what it writes keeps the file's endings.
+    #[tokio::test]
+    async fn edit_file_keeps_crlf() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("f.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        // Two lines sent with LF.
+        assert_eq!(edit_bytes(&tmp, "a\nb", "x\ny").await, b"x\r\ny\r\nc\r\n");
+        // Two lines sent with CRLF.
+        assert_eq!(
+            edit_bytes(&tmp, "x\r\ny", "a\r\nb").await,
+            b"a\r\nb\r\nc\r\n"
+        );
+        // One line in, two lines out.
+        assert_eq!(
+            edit_bytes(&tmp, "c", "c1\nc2").await,
+            b"a\r\nb\r\nc1\r\nc2\r\n"
+        );
+
+        // An LF file stays LF even when the model sends CRLF.
+        std::fs::write(tmp.0.join("f.txt"), "a\nb\nc\n").unwrap();
+        assert_eq!(edit_bytes(&tmp, "a\r\nb", "x\r\ny").await, b"x\ny\nc\n");
     }
 
     /// A miss answers with the text that is there, so the retry needs no read.

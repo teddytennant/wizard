@@ -1,14 +1,20 @@
 //! Syntax highlighting with the *theme's* syntax tokens for colour.
 //!
-//! Each scope on the stack is classified once into a small set of roles (keyword, string,
+//! Two engines. With [`set_opencode_parity`] on (openw), languages opencode highlights and we
+//! ship a grammar for go through tree-sitter ([`crate::ts`]) with opencode's own queries and
+//! scope table, so the colours match cell for cell, and a language opencode has no parser for
+//! stays plain. Otherwise, and for languages without a shipped grammar, syntect's grammars are
+//! used: each scope on the stack is classified once into a small set of roles (keyword, string,
 //! function, ...) and the role picks a token from [`Theme`], with the italic/bold choices
 //! opencode makes in `getSyntaxRules`. Streaming code fences highlight one line at a time
-//! ([`LineHighlighter`]).
+//! ([`LineHighlighter`]), which tree-sitter cannot do, so they stay on syntect.
 
 use crate::theme::Theme;
+use crate::ts;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
@@ -17,9 +23,46 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
 const MAX_LINE_BYTES: usize = 2000;
 
+static PARITY: AtomicBool = AtomicBool::new(false);
+
+/// Draw code as opencode does: tree-sitter with its queries, and a language it has no parser
+/// for stays in the plain text colour instead of being coloured by the fallback grammar. Off by
+/// default, so other frontends keep highlighting everything syntect knows.
+pub fn set_opencode_parity(on: bool) {
+    PARITY.store(on, Ordering::Relaxed);
+}
+
+fn parity() -> bool {
+    PARITY.load(Ordering::Relaxed)
+}
+
 /// A grammar to highlight with.
 #[derive(Clone, Copy)]
-pub struct Syntax(&'static SyntaxReference);
+pub struct Syntax(Inner);
+
+#[derive(Clone, Copy)]
+enum Inner {
+    Ts(&'static ts::Lang),
+    Sublime(&'static SyntaxReference),
+}
+
+impl Syntax {
+    /// Name of the tree-sitter grammar in use, `None` for the syntect fallback.
+    pub fn tree_sitter(&self) -> Option<&'static str> {
+        match self.0 {
+            Inner::Ts(l) => Some(l.name),
+            Inner::Sublime(_) => None,
+        }
+    }
+
+    /// The syntect grammar for the same language, for the one-line-at-a-time path.
+    fn sublime(&self) -> Option<&'static SyntaxReference> {
+        match self.0 {
+            Inner::Sublime(s) => Some(s),
+            Inner::Ts(l) => sublime_syntax(l.name),
+        }
+    }
+}
 
 fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
@@ -149,7 +192,16 @@ fn role_style(role: Option<Role>, t: &Theme) -> Style {
 
 /// Resolve a fence info string or file extension to a grammar.
 pub fn find_syntax(token: &str) -> Option<Syntax> {
-    sublime_syntax(token).map(Syntax)
+    if parity() {
+        let ft = ts::filetype_for_info(token);
+        if let Some(l) = ft.as_deref().and_then(ts::lang) {
+            return Some(Syntax(Inner::Ts(l)));
+        }
+        if !ft.as_deref().is_some_and(ts::opencode_has_parser) {
+            return None;
+        }
+    }
+    sublime_syntax(token).map(|s| Syntax(Inner::Sublime(s)))
 }
 
 fn sublime_syntax(token: &str) -> Option<&'static SyntaxReference> {
@@ -187,7 +239,16 @@ fn sublime_syntax(token: &str) -> Option<&'static SyntaxReference> {
 
 /// Grammar for a path, by extension or well-known file name.
 pub fn find_syntax_for_path(path: &str) -> Option<Syntax> {
-    sublime_for_path(path).map(Syntax)
+    if parity() {
+        let ft = ts::filetype_for_path(path);
+        if let Some(l) = ft.and_then(ts::lang) {
+            return Some(Syntax(Inner::Ts(l)));
+        }
+        if !ft.is_some_and(ts::opencode_has_parser) {
+            return None;
+        }
+    }
+    sublime_for_path(path).map(|s| Syntax(Inner::Sublime(s)))
 }
 
 fn sublime_for_path(path: &str) -> Option<&'static SyntaxReference> {
@@ -214,7 +275,7 @@ pub struct LineHighlighter {
 impl LineHighlighter {
     pub fn new(syntax: Option<Syntax>) -> Self {
         LineHighlighter {
-            state: syntax.map(|s| ParseState::new(s.0)),
+            state: syntax.and_then(|s| s.sublime()).map(ParseState::new),
             stack: ScopeStack::new(),
             roles: HashMap::new(),
         }
@@ -297,6 +358,13 @@ pub fn highlight(syntax: Option<Syntax>, code: &str, theme: &Theme) -> Vec<Vec<S
     let code = code.strip_suffix('\n').unwrap_or(code);
     let syntax = syntax.filter(|_| code.len() <= MAX_HIGHLIGHT_BYTES);
     let mut hl = LineHighlighter::new(syntax);
+    if let Some(Syntax(Inner::Ts(l))) = syntax {
+        // a block too big to parse is drawn plain, never half in another engine's colours
+        hl = LineHighlighter::new(None);
+        if let Some(lines) = ts::highlight(l, code, theme) {
+            return lines;
+        }
+    }
     code.split('\n').map(|raw| hl.line(raw, theme)).collect()
 }
 
