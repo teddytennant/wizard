@@ -41,7 +41,7 @@ const ANSWER_CAP: usize = super::TOOL_OUTPUT_CAP * 4;
 
 /// The commands an ACP session advertises: every row of the table and every
 /// plugin command this surface runs, with the argument hint as the input hint.
-/// `/providers` is listed too, so a client treats it as the command it is.
+/// `/providers` is not listed: it parses as `/provider`, one command with an alias.
 pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand> {
     let mut commands: Vec<AvailableCommand> = crate::commands::available(Surface::Acp)
         .into_iter()
@@ -59,11 +59,6 @@ pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand>
             }
         })
         .collect();
-    if let Some(provider) = commands.iter().find(|c| c.name == "provider") {
-        let mut alias = provider.clone();
-        alias.name = "providers".into();
-        commands.push(alias);
-    }
     // The user's own `/commands` (global, then the project's) and the skills, marked in
     // `_meta` because a prompt naming one goes to the model, where a built-in is answered here.
     let mut custom = serde_json::Map::new();
@@ -907,17 +902,7 @@ mod tests {
             .map(|c| c.name)
             .collect();
         for name in [
-            "model",
-            "effort",
-            "mode",
-            "plan",
-            "compact",
-            "usage",
-            "help",
-            "diff",
-            "ui",
-            "provider",
-            "providers",
+            "model", "effort", "mode", "plan", "compact", "usage", "help", "diff", "ui", "provider",
         ] {
             assert!(
                 names.iter().any(|n| n == name),
@@ -925,7 +910,14 @@ mod tests {
             );
         }
         for name in [
-            "vim", "view", "quit", "clear", "resume", "settings", "login",
+            "vim",
+            "view",
+            "quit",
+            "clear",
+            "resume",
+            "settings",
+            "login",
+            "providers",
         ] {
             assert!(
                 !names.iter().any(|n| n == name),

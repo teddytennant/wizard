@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use crate::claude::import::ImportSelection;
 use crate::config::providers::{
     CHECK_TIMEOUT, Check, KeyProvider, OPENAI_BASE_URL, OPENAI_KEY_ENV, XAI_MODELS, key_providers,
-    rejection, url_host,
+    rejection, server_models, url_host,
 };
 use crate::config::{
     Config, Credentials, GatewayConfig, GatewayKind, Mode, ProviderConfig, ProviderKind,
@@ -781,10 +781,11 @@ fn first_api_key(terminal: &mut Tui, reason: Option<&str>) -> Result<Option<Firs
     }))
 }
 
-/// The compat row: base URL, model id, then a key the server may not want
-/// (enter skips it). The same one-request check runs against that URL; a
-/// 200 from `/models` passes, key or no key. Esc at any step goes back to
-/// the list.
+/// The compat row: base URL, then a key the server may not want (enter skips it),
+/// then the model, picked from what the server lists under `/models` as `/provider
+/// add` does, or typed when it lists none. The same one-request check runs against
+/// that URL; a 200 from `/models` passes, key or no key. Esc at any step goes back
+/// to the list.
 fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
     let base_url = match text_input(
         terminal,
@@ -795,18 +796,6 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
         Some(value) => value.trim_end_matches('/').to_string(),
         None => return Ok(None),
     };
-    let model = loop {
-        match text_input(
-            terminal,
-            "Model id",
-            "As the server lists it under /models.",
-            "",
-        )? {
-            Some(value) if !value.trim().is_empty() => break value.trim().to_string(),
-            Some(_) => continue,
-            None => return Ok(None),
-        }
-    };
     let title = "Endpoint API key".to_string();
     let pasted = match secret_input(
         terminal,
@@ -816,19 +805,102 @@ fn first_compat(terminal: &mut Tui) -> Result<Option<FirstRunPick>> {
         Some(value) => Some(value.trim().to_string()).filter(|key| !key.is_empty()),
         None => return Ok(None),
     };
+    let Some(model) = pick_endpoint_model(terminal, &base_url, pasted.as_deref())? else {
+        return Ok(None);
+    };
     Ok(Some(FirstRunPick {
-        answers: ProviderAnswers {
-            provider_name: "custom".to_string(),
-            kind: ProviderKind::OPENAI,
-            base_url,
-            model,
-            api_key_env: None,
-            api_key: pasted,
-            gguf_path: None,
-        },
+        answers: endpoint_answers(base_url, model, pasted),
         login: None,
         title,
     }))
+}
+
+fn endpoint_answers(base_url: String, model: String, api_key: Option<String>) -> ProviderAnswers {
+    ProviderAnswers {
+        provider_name: "custom".to_string(),
+        kind: ProviderKind::OPENAI,
+        base_url,
+        model,
+        api_key_env: None,
+        api_key,
+        gguf_path: None,
+    }
+}
+
+/// The endpoint's model: one of the server's own, or an id typed in.
+fn pick_endpoint_model(
+    terminal: &mut Tui,
+    base_url: &str,
+    key: Option<&str>,
+) -> Result<Option<String>> {
+    let provider = Answers::first_run(endpoint_answers(base_url.to_string(), String::new(), None))
+        .into_config()
+        .active();
+    let name = provider.name.clone();
+    let models = while_waiting(
+        terminal,
+        "Model id",
+        &format!("reading the model list from {}…", url_host(base_url)),
+        &name,
+        key,
+        async move { server_models(&provider).await },
+    )?;
+    if !models.is_empty() {
+        let mut options: Vec<Opt> = models.iter().map(|id| Opt::new(id, "")).collect();
+        options.push(Opt::new("Another model id…", "type it"));
+        return match select(
+            terminal,
+            "Model id",
+            "As the server lists it under /models.",
+            &options,
+            0,
+        )? {
+            Some(at) if at < models.len() => Ok(Some(models[at].clone())),
+            Some(_) => typed_model(terminal),
+            None => Ok(None),
+        };
+    }
+    typed_model(terminal)
+}
+
+fn typed_model(terminal: &mut Tui) -> Result<Option<String>> {
+    loop {
+        match text_input(
+            terminal,
+            "Model id",
+            "As the server lists it under /models.",
+            "",
+        )? {
+            Some(value) if !value.trim().is_empty() => return Ok(Some(value.trim().to_string())),
+            Some(_) => continue,
+            None => return Ok(None),
+        }
+    }
+}
+
+/// Run `work` on the runtime with the spinner turning and `what` on the screen. The key, if
+/// any, is staged under `name` for the length of it.
+fn while_waiting<T: Send + 'static>(
+    terminal: &mut Tui,
+    title: &str,
+    what: &str,
+    name: &str,
+    key: Option<&str>,
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T> {
+    if let Some(key) = key {
+        crate::platform::credentials::stage(name, key);
+    }
+    let handle = tokio::runtime::Handle::current();
+    let task = handle.spawn(work);
+    let mut tick = 0u64;
+    while !task.is_finished() {
+        terminal.draw(|frame| widgets::draw_checking(frame, title, what, "", tick))?;
+        std::thread::sleep(CHECK_FRAME);
+        tick += 1;
+    }
+    crate::platform::credentials::unstage(name);
+    handle.block_on(task).context("the model list task failed")
 }
 
 /// Check the credential, then save. The pasted key is staged in memory for
@@ -973,6 +1045,15 @@ const CHECK_FRAME: std::time::Duration = std::time::Duration::from_millis(80);
 async fn check_credential(screen: &mut Screen, config: &Config, title: &str, shown: &str) -> Check {
     let provider = config.active();
     let host = url_host(&provider.base_url);
+    let what = format!("checking with {host}…");
+    let draw = |screen: &mut Screen, tick| {
+        let _ = screen
+            .terminal
+            .draw(|frame| widgets::draw_checking(frame, title, &what, shown, tick));
+    };
+    // The paste screen is still up while the client is built, which can take a moment on a
+    // cold start, so the spinner is on before that.
+    draw(screen, 0);
     let client = match provider.build() {
         Ok(client) => client,
         Err(err) => return Check::Unreachable(format!("could not build the provider: {err:#}")),
@@ -982,9 +1063,7 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
     let mut tick = 0u64;
     let started = std::time::Instant::now();
     let outcome = loop {
-        let _ = screen
-            .terminal
-            .draw(|frame| widgets::draw_checking(frame, title, &host, shown, tick));
+        draw(screen, tick);
         tokio::select! {
             outcome = &mut check => break outcome,
             _ = tokio::time::sleep(CHECK_FRAME) => tick += 1,

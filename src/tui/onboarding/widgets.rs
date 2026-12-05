@@ -461,14 +461,14 @@ fn draw_input(
 pub(super) fn draw_checking(
     frame: &mut ratatui::Frame,
     title: &str,
-    host: &str,
+    what: &str,
     shown: &str,
     tick: u64,
 ) {
     draw_input_with_footer(
         frame,
         title,
-        &format!("checking with {host}…"),
+        what,
         shown,
         "",
         false,

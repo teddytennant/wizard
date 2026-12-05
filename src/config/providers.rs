@@ -738,6 +738,18 @@ pub async fn check(add: &mut Add) -> Check {
     }
 }
 
+/// What a server lists under `/models`: empty when it lists none or says nothing in
+/// [`CHECK_TIMEOUT`]. The first-run setup offers these, where [`check`] takes the first.
+pub async fn server_models(provider: &ProviderConfig) -> Vec<String> {
+    let Ok(client) = provider.build() else {
+        return Vec::new();
+    };
+    match tokio::time::timeout(CHECK_TIMEOUT, client.list_models()).await {
+        Ok(Ok(models)) => models,
+        _ => Vec::new(),
+    }
+}
+
 async fn ask(provider: &mut ProviderConfig) -> Check {
     let host = url_host(&provider.base_url);
     let client = match provider.build() {
