@@ -335,6 +335,29 @@ fn retries_stay_on_the_reel_line_unless_the_turn_fails() {
 }
 
 #[test]
+fn a_retry_replaces_the_partial_answer_and_a_give_up_has_no_retry_after_it() {
+    let (mut app, _rx) = app();
+    app.on_event(Event::TurnStart);
+    let n = |t: &str| Event::Notice {
+        level: agent_core::NoticeLevel::Warn,
+        text: t.into(),
+    };
+    for attempt in 1..=2 {
+        app.on_event(Event::TextDelta("partial answer".into()));
+        app.on_event(n(&format!(
+            "LLM unavailable (HTTP 500); sleeping 5.0s then retrying (attempt {attempt})"
+        )));
+    }
+    app.on_event(Event::TextDelta("partial answer".into()));
+    app.on_event(n("giving up after 3 attempts"));
+    app.on_event(Event::TurnEnd(StopReason::Error));
+    let sb = scrollback(&mut app);
+    assert_eq!(sb.matches("partial answer").count(), 1, "{sb}");
+    assert!(sb.contains("giving up"), "{sb}");
+    assert!(!sb.contains("then retrying"), "{sb}");
+}
+
+#[test]
 fn streamed_text_reaches_the_scrollback_block_by_block() {
     let (mut app, _rx) = app();
     app.on_event(Event::TurnStart);
