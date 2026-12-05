@@ -612,6 +612,49 @@ pub fn draw_ask(buf: &mut Buffer, app: &App, lay: &Layout) {
     tuikit::paint::fill(buf, Rect::new(0, y, lay.w, 1), Style::new().bg(th.bg_base));
     let x = put(buf, lay.hpad, y, &what, bold(th.warning).bg(th.bg_base));
     put(buf, x, y, app.asks.keys(), st(th.gray).bg(th.bg_base));
+    // the change it would make, on the rows above, newest at the bottom
+    let Some(preview) = app
+        .asks
+        .preview(usize::from(y.saturating_sub(lay.view.y) / 2).min(12))
+    else {
+        return;
+    };
+    let digits = preview
+        .rows
+        .iter()
+        .map(|r| r.line)
+        .max()
+        .unwrap_or(0)
+        .to_string()
+        .len();
+    let mut lines = vec![(preview.heading(), th.gray)];
+    for row in &preview.rows {
+        let color = match row.mark {
+            agent_core::permit::Mark::Add => th.accent_success,
+            agent_core::permit::Mark::Del => th.accent_error,
+            agent_core::permit::Mark::Context => th.gray,
+        };
+        lines.push((row.line(digits), color));
+    }
+    if preview.more > 0 {
+        lines.push((format!("... {} more lines", preview.more), th.gray));
+    }
+    let top = y.saturating_sub(lines.len() as u16);
+    for (i, (text, color)) in lines.iter().enumerate() {
+        let row = top + i as u16;
+        tuikit::paint::fill(
+            buf,
+            Rect::new(0, row, lay.w, 1),
+            Style::new().bg(th.bg_base),
+        );
+        put(
+            buf,
+            lay.hpad,
+            row,
+            &tuikit::width::truncate(text, room),
+            st(*color).bg(th.bg_base),
+        );
+    }
 }
 
 pub fn draw_toast(buf: &mut Buffer, app: &App, lay: &Layout) {

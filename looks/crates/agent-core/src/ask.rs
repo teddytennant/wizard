@@ -53,6 +53,12 @@ impl Asks {
         })
     }
 
+    /// The change the prompt would make to its file, cut at `room` rows, when it is an edit or a
+    /// write: the same lines in every look.
+    pub fn preview(&self, room: usize) -> Option<crate::permit::Preview> {
+        crate::permit::preview(self.waiting.front()?, room)
+    }
+
     /// The keys that answer it. `a` is offered only when wizard has a rule to remember.
     pub fn keys(&self) -> &'static str {
         match self.waiting.front() {

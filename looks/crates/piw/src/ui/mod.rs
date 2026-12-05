@@ -50,6 +50,9 @@ pub struct Cx {
     pub version: String,
 }
 
+/// Lines of a file change shown above a permission prompt.
+const ASK_ROWS: usize = 12;
+
 impl Cx {
     pub fn th(&self) -> &PiTheme {
         &self.theme
@@ -318,6 +321,35 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
     // widgets above the editor: only the spacer
     out.push(blank());
     if let Some(what) = tuikit::ask::what(&app.asks, (w as usize).saturating_sub(1)) {
+        if let Some(preview) = app.asks.preview(ASK_ROWS) {
+            let digits = preview
+                .rows
+                .iter()
+                .map(|r| r.line)
+                .max()
+                .unwrap_or(0)
+                .to_string()
+                .len();
+            out.push(Line::from(span(
+                format!(" {}", preview.heading()),
+                th.fg(Tok::Dim),
+            )));
+            for row in &preview.rows {
+                let tok = match row.mark {
+                    agent_core::permit::Mark::Add => Tok::ToolDiffAdded,
+                    agent_core::permit::Mark::Del => Tok::ToolDiffRemoved,
+                    agent_core::permit::Mark::Context => Tok::ToolDiffContext,
+                };
+                let line = Line::from(span(format!(" {}", row.line(digits)), th.fg(tok)));
+                out.push(truncate_dots(line, w as usize, th.fg(tok)));
+            }
+            if preview.more > 0 {
+                out.push(Line::from(span(
+                    format!(" ... {} more lines", preview.more),
+                    th.fg(Tok::Dim),
+                )));
+            }
+        }
         out.push(Line::from(vec![
             span(format!(" {what}"), th.fg(Tok::Warning)),
             span(app.asks.keys(), th.fg(Tok::Dim)),

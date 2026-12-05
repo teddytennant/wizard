@@ -9,6 +9,7 @@ pub mod commands;
 pub mod export;
 pub mod flags;
 pub mod mock;
+pub mod permit;
 pub mod procs;
 pub mod provider_flow;
 pub mod providers;

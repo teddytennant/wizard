@@ -517,7 +517,7 @@ fn a_snippet_edit_is_shown_where_it_is_in_the_file() {
     );
     // before the edit, for a permission prompt
     std::fs::write(dir.join("f.py"), &body).unwrap();
-    let placed = wizard_tui::edits::proposed("edit_file", &swap, &dir).0;
+    let placed = agent_core::permit::proposed("edit_file", &swap, &dir).0;
     let placed = placed.expect("found");
     assert!(
         placed.new.contains("line thirty-seven") && placed.old.unwrap().contains("    line 37\n")
