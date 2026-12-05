@@ -1,16 +1,14 @@
-//! Anthropic, as a plugin: a streaming HTTP client for the **Messages** API
-//! (`POST {base_url}/v1/messages`), registered through `Ctx::provider`.
+//! Anthropic: a streaming HTTP client for the **Messages** API
+//! (`POST {base_url}/v1/messages`).
 //!
 //! Nothing else in `src/llm/` reaches into this module, and it reaches out
 //! only for the streaming helpers every adapter shares
 //! (`chat_http_builder`, `retry_after_from_headers`, `ensure_tool_call_ids`).
 //! Everything Anthropic-shaped, the block translation, the SSE decoder, the
-//! cache-breakpoint arithmetic, is in this file and nowhere else, which is
-//! what makes `--no-default-features` a build that simply does not have
-//! Anthropic rather than a build with a hole in it.
+//! cache-breakpoint arithmetic, is in this file and nowhere else.
 //!
-//! `kind = "anthropic"` in `config.toml` resolves to this descriptor; see
-//! [`crate::ext::plugins`] for how and when it is registered.
+//! `kind = "anthropic"` in `config.toml` resolves to this descriptor through
+//! [`crate::llm::registry`].
 //!
 //! Thin `reqwest` wrapper with manual SSE parsing. Wizard's native
 //! [`ChatRequest`] is translated to the Messages request shape (block-array
@@ -1360,11 +1358,8 @@ where
     .boxed()
 }
 
-/// How `kind = "anthropic"` is registered.
-///
-/// Public because the plugin below is the only caller and a descriptor is
-/// worth asserting on directly from a test: it is the whole of what core
-/// learns about this backend.
+/// How `kind = "anthropic"` is built: the whole of what core learns about
+/// this backend.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(
         ProviderKind::ANTHROPIC,

@@ -1318,8 +1318,7 @@ impl App {
         });
     }
 
-    /// Open the add-provider menu: the rows of [`provider_types`], which
-    /// leaves out a backend this build was compiled without.
+    /// Open the add-provider menu: the rows of [`provider_types`].
     pub fn open_provider_type_picker(&mut self) {
         let items: Vec<PickerItem> =
             provider_types(&self.config, &crate::config::providers::process_env)
@@ -1330,16 +1329,6 @@ impl App {
                     current: false,
                 })
                 .collect();
-        // Every backend is a plugin, so a build can have none of them, and
-        // an empty picker looks like a hung key rather than an answer.
-        if items.is_empty() {
-            self.notice(
-                "this build has no provider backends compiled in: every one of them is a \
-                 plugin behind a cargo feature, and all are on by default. Install a stock \
-                 release binary, or rebuild with the ones you want.",
-            );
-            return;
-        }
         self.picker = Some(Picker {
             kind: PickerKind::ProviderType,
             title: " add provider ".to_string(),

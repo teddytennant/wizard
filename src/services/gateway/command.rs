@@ -505,9 +505,7 @@ impl CommandSurface for GatewaySurface<'_, '_> {
                 provider.kind.as_str(),
             ));
         }
-        let Some(managed) = crate::llm::server::installed() else {
-            return self.say(crate::llm::server::absent());
-        };
+        let managed = crate::llm::server::local_server();
         let text = match action {
             ServerAction::Status => managed.status(&provider).await,
             ServerAction::Start => {

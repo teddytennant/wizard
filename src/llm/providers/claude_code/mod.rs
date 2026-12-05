@@ -1,4 +1,4 @@
-//! Claude on a Pro or Max subscription, as a plugin: `kind = "claudecode"`.
+//! Claude on a Pro or Max subscription: `kind = "claudecode"`.
 //!
 //! Anthropic allows subscription sign-in only through Claude Code itself, so
 //! this provider never holds a credential and never opens a connection. Each

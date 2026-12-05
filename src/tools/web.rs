@@ -19,12 +19,9 @@
 //! (`src/ext/plugins/host/mod.rs`) is that client and that guard reached from another
 //! caller, and `generate_image` (`src/tools/image.rs`) walks the same redirect
 //! chain with a stricter hop rule. Neither has anything to do with whether the
-//! model can call `web_fetch`, and a build with `--no-default-features` still
-//! grants `Capability::Network` and still downloads images. Moving the
-//! plumbing here would mean those two silently lost their SSRF guard on the
-//! day somebody left this feature out, which is exactly the failure the
-//! plugin boundary is supposed to make impossible rather than merely
-//! unlikely.
+//! model can call `web_fetch`, and `Capability::Network` and image downloads
+//! need the guard whether or not this plugin loads. Moving the plumbing here
+//! would tie them to it.
 //!
 //! This is the same split `src/llm/wire.rs` and `src/llm/providers/openai/` already
 //! made: protocol machinery several unrelated callers share is core, and the

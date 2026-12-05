@@ -10,9 +10,9 @@
 //! **search** API with these tokens and `tools/image.rs` its **image** API,
 //! both core tools, both reaching for xAI whatever backend is configured,
 //! `sync.rs` backs the token file up, and onboarding and `app/prompts.rs` ask
-//! whether a session exists. Moving the store into the plugin would mean a
-//! build without `provider-xai` lost web search and image generation, which
-//! have nothing to do with which model answers a turn.
+//! whether a session exists. Moving the store into the provider would tie
+//! those to it, though they have nothing to do with which model answers a
+//! turn.
 //!
 //! So the token store is a credential subsystem that a chat provider happens
 //! to be one consumer of. What is provider-shaped, the two descriptors

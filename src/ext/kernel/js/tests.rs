@@ -1111,7 +1111,6 @@ async fn a_provider_cannot_be_registered_from_js() {
             .contains("cannot be registered from JavaScript"),
         "{err}"
     );
-    assert!(kernel.provider_names().is_empty());
 }
 
 #[tokio::test]

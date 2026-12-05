@@ -1076,8 +1076,7 @@ pub fn provider_is_xai(config: &Config) -> bool {
 /// nothing else. No file, shell, edit, subagent or computer tool, and no
 /// `exit_plan`, `interview` or `tool_search` either, so the model is not even
 /// told they exist. `x_search` stays only when `x_search` is true (the active
-/// provider is xAI). A tool the build left out (`--no-default-features`) is
-/// simply absent.
+/// provider is xAI). A tool the registry lacks is simply absent.
 pub fn chat_registry(full: &ToolRegistry, x_search: bool) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in CHAT_TOOLS {

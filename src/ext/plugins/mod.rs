@@ -19,7 +19,6 @@ mod bench;
 pub mod bundled;
 pub mod host;
 pub mod inventory;
-pub mod providers;
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -31,21 +30,18 @@ use serde_json::Value;
 use crate::ext::kernel::{Kernel, KernelOptions, Plugin, PluginSource};
 use crate::tools::registry::ToolRegistry;
 
-/// Every Rust plugin this build ships, in load order. Providers register their
-/// `kind`, `web` three tools, `mcp` the connector every surface's `McpManager`
-/// dials through, and `llamacpp` the local server. The command-line surfaces
+/// Every Rust plugin this build ships, in load order. `web` registers three tools and `mcp` the connector every surface's
+/// `McpManager` dials through. The command-line surfaces
 /// (`wizard acp`, `fleet`, `gateway`, `mcp-serve`) are called directly from
 /// [`crate::run`]; their plugins only carry a manifest for `wizard builtins`.
 fn compiled_in() -> Vec<Arc<dyn Plugin>> {
-    let mut plugins: Vec<Arc<dyn Plugin>> = vec![
+    vec![
         Arc::new(crate::services::acp::AcpPlugin::new()),
         Arc::new(crate::services::fleet::FleetPlugin::new()),
         Arc::new(crate::services::gateway::plugin::GatewayPlugin::new()),
         Arc::new(crate::ext::mcp::protocol::plugin::McpPlugin::new()),
         Arc::new(crate::tools::web::WebPlugin::new()),
-    ];
-    plugins.extend(providers::all());
-    plugins
+    ]
 }
 
 static KERNEL: OnceLock<Kernel> = OnceLock::new();
@@ -264,32 +260,10 @@ pub(crate) fn host_bridge() -> Option<Arc<host::WizardHost>> {
 /// True on the thread that is currently inside the kernel's initializer.
 ///
 /// The one thing anybody outside this module needs to know about [`LOADING`],
-/// and it is needed for the same reason [`ensure_providers`] checks it:
-/// [`kernel`] is a `OnceLock::get_or_init`, so a call that re-enters it from
+/// and it is needed because [`kernel`] is a `OnceLock::get_or_init`, so a call that re-enters it from
 /// inside its own closure deadlocks.
 pub(crate) fn loading() -> bool {
     LOADING.get()
-}
-
-/// Make sure the compiled-in plugins have registered before a provider kind is
-/// resolved.
-///
-/// Called by [`crate::llm::registry`] and by nothing else. It exists because a
-/// provider plugin's registration has to be visible to `ProviderConfig::build`
-/// no matter who calls it, including callers that run long before [`boot`],
-/// or in a process where `run` is never entered at all, which is every unit
-/// test in the tree.
-///
-/// Safe to call from anywhere in the registry, reads and writes alike: the
-/// one call that would otherwise re-enter, a loading plugin's own
-/// `registry::install` — is short-circuited by [`LOADING`], because that
-/// thread is already inside the initializer and the plugins it is waiting on
-/// are itself.
-pub(crate) fn ensure_providers() {
-    if LOADING.get() {
-        return;
-    }
-    let _ = kernel();
 }
 
 #[cfg(test)]
@@ -308,50 +282,6 @@ mod tests {
             assert!(
                 kernel.loaded().iter().any(|id| id.as_str() == name),
                 "plugin '{name}' is in the table but did not load"
-            );
-        }
-    }
-
-    /// Every provider kind is present because a plugin registered it, and the
-    /// kernel holds nothing that no row here accounts for.
-    ///
-    /// Written out rather than derived from [`compiled_in`], so a plugin that
-    /// quietly stopped registering one of its kinds still fails.
-    #[test]
-    fn every_provider_kind_comes_from_a_plugin() {
-        const EXPECTED: &[(&str, &[ProviderKind])] = &[
-            ("anthropic", &[ProviderKind::ANTHROPIC]),
-            ("chatgpt", &[ProviderKind::CHATGPT_OAUTH]),
-            ("claude-code", &[ProviderKind::CLAUDE_CODE]),
-            ("cloudflare", &[ProviderKind::CLOUDFLARE]),
-            ("cursor", &[ProviderKind::CURSOR]),
-            ("llamacpp", &[ProviderKind::LLAMACPP]),
-            ("ollama", &[ProviderKind::OLLAMA]),
-            ("openai", &[ProviderKind::OPENAI, ProviderKind::OPENROUTER]),
-            ("xai", &[ProviderKind::XAI, ProviderKind::XAI_OAUTH]),
-        ];
-
-        let loaded = kernel().provider_names();
-        for (name, kinds) in EXPECTED {
-            for kind in *kinds {
-                assert!(
-                    loaded.iter().any(|n| n == kind.as_str()),
-                    "the kernel should hold the kind plugin '{name}' registered: {kind}"
-                );
-                let descriptor =
-                    registry::installed(kind).expect("a config can select an installed kind");
-                assert_eq!(descriptor.kind(), kind);
-                assert!(!descriptor.display_name().is_empty(), "{kind}");
-            }
-        }
-        // Swept over the kernel's slot rather than `registry::kinds()`: the
-        // process registry is shared with every other test in the binary.
-        for name in &loaded {
-            assert!(
-                EXPECTED
-                    .iter()
-                    .any(|(_, kinds)| kinds.iter().any(|k| k.as_str() == name)),
-                "kind '{name}' is in the process kernel but no plugin claims it"
             );
         }
     }
@@ -452,24 +382,5 @@ mod tests {
                 "{kind}"
             );
         }
-    }
-
-    /// `manages_local_server` is a claim on a descriptor and
-    /// [`crate::llm::server::LOCAL_SERVER`] is the code that makes it true;
-    /// one plugin registers both in one `apply`.
-    #[test]
-    fn the_local_server_seam_ships_with_the_descriptor_that_claims_it() {
-        let claimed = registry::kinds()
-            .into_iter()
-            .filter_map(|kind| registry::installed(&kind))
-            .any(|descriptor| descriptor.manages_local_server());
-        let registered = kernel()
-            .services()
-            .inject_as::<crate::llm::server::LocalServerHandle>(crate::llm::server::LOCAL_SERVER)
-            .is_some();
-        assert!(
-            claimed && registered,
-            "claimed {claimed}, registered {registered}"
-        );
     }
 }

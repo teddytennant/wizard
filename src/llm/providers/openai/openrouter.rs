@@ -5,13 +5,7 @@
 //! module only supplies `kind = "openrouter"` and the attribution headers
 //! OpenRouter recommends on every request. The defaults, base URL, model, key
 //! env var, are in `llm::registry::defaults`, because onboarding and the
-//! settings sheet prefill a form with them and have to do so on a build
-//! compiled without this plugin.
-//!
-//! It ships inside `provider-openai` rather than under a feature of its own:
-//! this is the `openai` kind with a fixed base URL and two headers, and a
-//! cargo feature whose whole content is a `with_headers` call is a build
-//! combination nobody wants and everybody has to test.
+//! settings sheet prefill a form with them.
 
 use std::sync::Arc;
 
