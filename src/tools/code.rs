@@ -74,7 +74,7 @@ use crate::tools::lua::{self as luahost, BoundsHandle, Stdlib, StopReason};
 use crate::tools::registry::ToolRegistry;
 use crate::tools::{
     CommandDispatch, ConsoleAccess, MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError,
-    ToolKind, ToolOutput, truncate_output,
+    ToolKind, ToolOutput,
 };
 
 /// The tool's advertised name.
@@ -475,7 +475,14 @@ impl Tool for RunCodeTool {
         let denial = denial.lock().unwrap_or_else(PoisonError::into_inner).take();
         let kind = classify(&outcome, reason, denial.is_some());
         let compute = started.elapsed().saturating_sub(parked_total);
-        render(kind, outcome, &ledger, denial.as_ref(), compute, budget)
+        render(
+            kind,
+            outcome,
+            &ledger,
+            denial.as_ref(),
+            (compute, budget),
+            ctx,
+        )
     }
 }
 
@@ -937,15 +944,15 @@ fn render(
     outcome: ProgramOutcome,
     ledger: &[CallRecord],
     denial: Option<&Denial>,
-    compute: Duration,
-    budget: Duration,
+    (compute, budget): (Duration, Duration),
+    ctx: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
     let (printed, returned, message) = match outcome {
         ProgramOutcome::Compiled(message) => (String::new(), String::new(), message),
         ProgramOutcome::Threw { printed, message } => (printed, String::new(), message),
         ProgramOutcome::Ok { printed, returned } => (printed, returned, String::new()),
     };
-    let printed = truncate_output(printed, MAX_OUTPUT_BYTES);
+    let printed = ctx.truncate(printed, MAX_OUTPUT_BYTES);
 
     let calls = ledger.len();
     let header = match kind {
@@ -983,10 +990,9 @@ fn render(
             // Truncated here rather than beside `printed` so a program that
             // printed its results does not also spill an unread return value
             // to disk.
-            Some(std::borrow::Cow::Owned(truncate_output(
-                returned,
-                MAX_OUTPUT_BYTES,
-            )))
+            Some(std::borrow::Cow::Owned(
+                ctx.truncate(returned, MAX_OUTPUT_BYTES),
+            ))
         } else if ledger.is_empty() {
             Some(std::borrow::Cow::Borrowed("(nothing printed)"))
         } else {
@@ -1999,10 +2005,8 @@ mod tests {
         let tmp = TempDir::new("overflow");
         let sink = crate::tools::spill::SpillSink::in_dir(tmp.path("spill"));
         let dir = sink.dir().to_path_buf();
-        let _hold = crate::tools::spill::hold_sink(Some(sink));
-
         let tool = RunCodeTool::new(registry(Vec::new()), hooks(&tmp.0, Vec::new()));
-        let ctx = ToolContext::new(&tmp.0);
+        let ctx = ToolContext::new(&tmp.0).with_spill(sink);
         let result = run(&tool, &ctx, "print(string.rep('x', 60000))\nprint('TAIL')").await;
 
         let output = result.expect("an overflowing program still succeeds");

@@ -114,7 +114,10 @@ impl ScriptedBackend {
         if out.is_error {
             bail!("computer_driver: {}", out.content.trim());
         }
-        Ok(out.content)
+        Ok(crate::tools::truncate_output_without_spill(
+            out.content,
+            crate::tools::MAX_OUTPUT_BYTES,
+        ))
     }
 }
 

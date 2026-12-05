@@ -1,8 +1,6 @@
 //! The bundled scripted plugins, exercised as tools.
 //!
-//! One module per plugin, each behind that plugin's own cargo feature, because
-//! the thing being tested is the plugin and a build without it has nothing to
-//! assert. What is shared lives here: a kernel rooted in a temp directory with
+//! One module per plugin. What is shared lives here: a kernel rooted in a temp directory with
 //! the bundled plugins loaded into it, and the two-line call that runs a tool
 //! the way the dispatcher would. The fixtures say nothing about which language
 //! a plugin is written in, which is the point, `git` and `publish` are Lua,

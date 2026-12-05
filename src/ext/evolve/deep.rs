@@ -343,6 +343,17 @@ impl Evolver {
         Ok(dir)
     }
 
+    /// The rustup installer, with the session's settings `env`. A pipeline, so
+    /// it needs a shell rather than an argv vector.
+    fn installer_command(&self) -> Command {
+        let mut command = shell::command(
+            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+             | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path",
+        );
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
+        command
+    }
+
     /// Ensure a Rust toolchain is available, installing just-in-time via
     /// `rustup --profile minimal` when `cargo` is absent. Errors when it
     /// cannot be provisioned (the caller then falls back to Tier 1).
@@ -388,13 +399,9 @@ impl Evolver {
                 .status()
                 .context("running rustup toolchain install")?
         } else if command_exists("curl") {
-            // A pipeline, so it needs a shell rather than an argv vector.
-            shell::command(
-                "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-                 | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path",
-            )
-            .status()
-            .context("running the rustup installer")?
+            self.installer_command()
+                .status()
+                .context("running the rustup installer")?
         } else {
             bail!("no Rust toolchain, and neither `rustup` nor `curl` is available to install one");
         };
@@ -720,6 +727,21 @@ fn source_file_listing(root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The toolchain installer runs with the session's settings `env`
+    /// (a proxy, say), like every other command the session runs.
+    #[test]
+    fn the_toolchain_installer_gets_the_sessions_env() {
+        let evolver =
+            Evolver::new(Config::default()).with_env(&[("HTTPS_PROXY".into(), "p".into())]);
+        let command = evolver.installer_command();
+        let env: Vec<_> = command.get_envs().collect();
+        assert!(
+            env.iter()
+                .any(|(k, v)| *k == "HTTPS_PROXY" && *v == Some(std::ffi::OsStr::new("p"))),
+            "{env:?}"
+        );
+    }
+
     use super::*;
     use crate::ext::evolve::gate::{CargoRun, test_verdict};
     use crate::ext::evolve::history::read_events;

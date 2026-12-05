@@ -26,9 +26,7 @@ pub async fn run(
     handoff: Option<&Handoff>,
     provider: Option<&str>,
 ) -> Result<i32> {
-    let name = skin
-        .companion_bin()
-        .with_context(|| format!("the {} look is drawn by wizard itself", skin.key()))?;
+    let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
     let mut cmd = tokio::process::Command::new(&program);
@@ -165,6 +163,14 @@ impl Drop for IgnoreInterrupts {
             libc::signal(libc::SIGQUIT, self.quit);
         }
     }
+}
+
+/// True when `wizard-ui-*` is beside this binary or on `PATH`.
+pub fn companion_installed(name: &str) -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|wizard| find_companion(&wizard, name).ok())
+        .is_some()
 }
 
 /// `wizard-ui-*` beside `wizard`, then on `PATH`.

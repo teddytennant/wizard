@@ -12,20 +12,26 @@ looks and `/ui <name>` switches:
 | Look | What it is |
 |------|------------|
 | `wizard` (default) | Wizard's own TUI (`wizard-tui`); see [the Wizard TUI](#the-wizard-tui) |
-| `codex` | OpenAI Codex's: a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
+| `codex` | OpenAI Codex's, as its own program (`wizard-ui-codex`): a `>_` banner, `›` for you and `•` for the agent, `Ran <cmd>` headers with a `└` output arm, no composer frame, and `Working (step 3 • 12s • esc to interrupt)` |
 | `grok` | Grok Build's, as its own program (`wizard-ui-grok`): a `┃` bar down the left of every block, colored by whose block it is, a boxed composer, and `Thinking… step 3 · 12s` |
+| `opencode` | OpenCode's layout, as its own program (`wizard-ui-opencode`) |
 | `pi` | Pi's layout (`wizard-ui-pi`) |
 | `claude` | Claude Code's layout (`wizard-ui-claude`): the three-line header, the prompt box held at the bottom with the mode line under it, folded tool rows and colored diffs |
 
-Every look but `codex` is its own program next to `wizard` that talks to `wizard acp`; the installer
-puts them there from the release tarball. `codex` is drawn by `wizard` itself, and any look whose
-program is missing falls back to it with a line saying how to install it. A saved `opencode` or
-`jcode` (those looks are gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
+Every look is its own program next to `wizard` that talks to `wizard acp`; the installer puts all
+six there from the release tarball. `codex` is also drawn by `wizard` itself when its program is
+missing, and any look whose program cannot start falls back to `codex` with a line saying how to
+install it. A saved `jcode` (that look is gone) opens `wizard`. Inside a look, `/ui <name>` saves the choice and quitting the look starts
 the new one.
 
 `wizard --prompt "task"` opens the Wizard TUI with that first message, and `--resume`, `-c`, `--plan` and
 `--mode` reach whichever look starts. `wizard agents` and the completion-review flags open the
 in-process TUI.
+
+The `codex` full look runs full screen, as current Codex does: the chat takes the alternate screen
+and scrolls its own transcript (wheel, PgUp/PgDn, Esc back to the bottom; drag to select and copy).
+For the inline mode, which leaves the conversation in your terminal's scrollback, start it with
+`--no-alt-screen` or put `alternate_screen = "never"` in `~/.config/codexw/config.toml`.
 
 A look changes the screen and nothing else. The commands, onboarding, the provider and your keys
 stay Wizard's, and the status line still reports Wizard's state (mode, the `ULTRA ×N` multiplier,
@@ -242,7 +248,7 @@ setting:
 
 | Palette | Looks | What it is |
 |---------|-------|------------|
-| `minimal` | `pi`, `claude`, `wizard` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
+| `minimal` | `opencode`, `pi`, `claude`, `wizard` | Monochrome, all ANSI-16 names, so it renders the same over SSH and on a serial console |
 | `codex` | `codex` | Near-monochrome with one cyan |
 | `grok` | `grok` | Violet and steel on neutral gray |
 

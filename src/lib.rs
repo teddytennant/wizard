@@ -153,12 +153,9 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
         } else {
             llm::oauth_callback::PasteChannel::Disabled
         };
-        // `chatgpt` is gated because its whole sign-in lives in the plugin
-        // (`crate::llm::providers::chatgpt::oauth`) and a build without that feature
-        // has nothing to sign into. `xai` is not, because its token store is
-        // core: `web_search` and `generate_image` authenticate with it whatever
-        // chat backend is configured, so signing in stays useful even where
-        // `kind = "xai"` resolves to nothing. See `src/llm/providers/xai.rs`.
+        // `xai`'s token store is core: `web_search` and `generate_image`
+        // authenticate with it whatever chat backend is configured. See
+        // `src/llm/providers/xai.rs`.
         return match provider.as_str() {
             "xai" => llm::xai_oauth::login(|line: &str| println!("{line}"), paste, false)
                 .await
@@ -467,6 +464,7 @@ async fn acp() -> Result<i32> {
     // Same resolution as the TUI: an editor session should not keep running a
     // stamped Grok the account has moved past.
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
+    agent::token_profile::init(config.token_profile.as_deref());
     platform::logging::timing::decide(config.timing);
     services::acp::run(config).await.map(|()| 0)
 }
@@ -650,10 +648,13 @@ fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
         .and_then(tui::skin::Skin::from_key)
 }
 
-/// `skin` when it starts another process; codex is drawn by this one. A missing
-/// binary is the warning in [`run_interactive`].
+/// `skin` when it starts another process. Codex does only when its binary is
+/// installed; otherwise this process draws it. The others always do, and a
+/// missing binary is the warning in [`run_interactive`].
 fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
-    skin.filter(|skin| !skin.in_process())
+    let skin = skin?;
+    (!skin.in_process() || tui::skin::launch::companion_installed(skin.companion_bin()))
+        .then_some(skin)
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.

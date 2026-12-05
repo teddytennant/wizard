@@ -203,7 +203,7 @@ impl Tool for ScriptedTool {
                         self.script_path.display()
                     )),
                 })?;
-            return luajit::run_scripted_async(
+            let mut output = luajit::run_scripted_async(
                 self.name(),
                 &source,
                 &self.script_path,
@@ -211,7 +211,9 @@ impl Tool for ScriptedTool {
                 &ctx.cwd,
                 timeout,
             )
-            .await;
+            .await?;
+            output.content = ctx.truncate(output.content, super::MAX_OUTPUT_BYTES);
+            return Ok(output);
         }
 
         let args_json = serde_json::to_string(&args).map_err(|err| ToolError::InvalidArgs {
@@ -237,7 +239,7 @@ impl Tool for ScriptedTool {
         command.arg(&args_json).current_dir(&ctx.cwd);
 
         let result = run_command(self.name(), command, timeout).await?;
-        Ok(render_command_result(&result))
+        Ok(render_command_result(&result, ctx))
     }
 }
 
@@ -397,6 +399,30 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("hi from"), "{}", out.content);
         assert!(out.content.contains("luajit"), "{}", out.content);
+    }
+
+    /// A Lua scripted tool's oversized output goes to the session's spill
+    /// sink, like a native tool's.
+    #[tokio::test]
+    async fn a_luajit_scripted_tool_spills_into_the_sessions_sink() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("big.lua"), "print(string.rep('x', 60000))\n").unwrap();
+        std::fs::write(
+            tmp.0.join("big.toml"),
+            "name = \"big\"\ndescription = \"big output\"\nscript = \"big.lua\"\n",
+        )
+        .unwrap();
+        let sink = crate::tools::spill::SpillSink::in_dir(tmp.0.join("spill"));
+        let ctx = ToolContext::new(&tmp.0).with_spill(sink);
+
+        let tool = ScriptedTool::load(&tmp.0.join("big.toml")).unwrap();
+        let out = tool.execute(serde_json::json!({}), &ctx).await.unwrap();
+        assert!(
+            out.content.contains("full result is at "),
+            "{:.300}",
+            out.content
+        );
+        assert_eq!(std::fs::read_dir(tmp.0.join("spill")).unwrap().count(), 1);
     }
 
     #[tokio::test]

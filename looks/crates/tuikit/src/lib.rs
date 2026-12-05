@@ -45,6 +45,8 @@ pub mod term;
 pub mod testing;
 pub mod theme;
 pub mod toast;
+pub mod ts;
+mod ts_rules;
 pub mod width;
 
 pub use theme::{Mode, Theme, Variant};

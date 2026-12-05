@@ -1,4 +1,4 @@
-//! Cursor models on a Cursor subscription, as a plugin: `kind = "cursor"`.
+//! Cursor models on a Cursor subscription: `kind = "cursor"`.
 //!
 //! Cursor allows subscription sign-in only through its own tools, so this
 //! provider never holds a credential and never opens a connection. Each model

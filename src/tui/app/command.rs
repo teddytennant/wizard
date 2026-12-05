@@ -164,7 +164,8 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 ///
 /// Every look is a different process (`wizard-ui-*`). The binary is found
 /// before the config is written, then the TUI quits the way `/quit` does and
-/// the look starts once the terminal is restored. Codex is drawn here; any other missing binary is an error.
+/// the look starts once the terminal is restored. Codex without its binary is
+/// drawn here instead; any other missing binary is an error.
 ///
 /// Switching brings the new skin's palette with it, unconditionally: a skin
 /// owns its colors outright, so there is no setting to defer to.
@@ -177,11 +178,13 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
         return format!("error: unknown skin '{name}'. /ui lists them.");
     };
 
-    // A full look with no in-process frame has to leave.
     if let Some(gone) = skin::retired(name) {
         return format!("error: the {gone} look is gone. /ui lists the rest.");
     }
-    if let Some(bin) = switched.companion_bin() {
+    // A full look with no in-process frame has to leave. Codex leaves only
+    // when its binary is installed; otherwise it stays drawn here.
+    let bin = switched.companion_bin();
+    if !switched.in_process() || skin::launch::companion_installed(bin) {
         let wizard = match std::env::current_exe() {
             Ok(path) => path,
             Err(err) => return format!("error: finding this wizard binary: {err}"),
@@ -1148,7 +1151,12 @@ impl CommandContext<'_> {
         // The explicit `/evolve` command is the user's consent; the outcome
         // notice reports exactly what was added.
         let request = EvolveRequest { description, tier };
-        let mut evolver = Evolver::new(self.app.config.clone());
+        let env = self
+            .agent_slot
+            .as_ref()
+            .map(|agent| agent.tool_context().env.to_vec())
+            .unwrap_or_default();
+        let mut evolver = Evolver::new(self.app.config.clone()).with_env(&env);
         let notify = self.events.sender();
         tokio::spawn(async move {
             let message = match evolver.run(request).await {
@@ -1211,8 +1219,7 @@ impl CommandContext<'_> {
         if provider
             .descriptor()
             .is_some_and(|descriptor| descriptor.manages_local_server())
-            && let Some(managed) = server::installed()
-            && managed.is_down(&provider).await
+            && server::local_server().is_down(&provider).await
         {
             self.start_server_task(provider.clone());
         }
@@ -1655,16 +1662,8 @@ impl CommandContext<'_> {
         }
     }
 
-    /// The active provider and the thing that manages its process, when both
-    /// exist; otherwise a notice saying why `/server` has nothing to act on.
-    ///
-    /// Two questions, and neither of them names a backend. The descriptor's
-    /// `manages_local_server` is the registry's answer to "does this kind bring
-    /// a process with it", and [`server::installed`] is the kernel's answer to
-    /// "is the thing that runs it in this build". They come from the same
-    /// plugin, so they agree; the second is checked anyway, because a `None`
-    /// that reads as a sentence costs one line and an `expect` that fires reads
-    /// as a crash.
+    /// The active provider and the thing that manages its process, when it has
+    /// one; otherwise a notice saying why `/server` has nothing to act on.
     fn local_server(&mut self) -> Option<(ProviderConfig, Arc<server::LocalServerHandle>)> {
         let provider = self.app.config.active();
         if !provider
@@ -1675,13 +1674,7 @@ impl CommandContext<'_> {
                 .notice(server::not_managed(&provider.name, provider.kind.as_str()));
             return None;
         }
-        match server::installed() {
-            Some(managed) => Some((provider, managed)),
-            None => {
-                self.app.notice(server::absent());
-                None
-            }
-        }
+        Some((provider, server::local_server()))
     }
 
     async fn server_status(&mut self) {
@@ -1894,18 +1887,13 @@ impl CommandContext<'_> {
     /// bring the local server up for `provider`, streaming progress into the
     /// transcript as notices.
     ///
-    /// The lookup happens inside the task rather than being passed in, so the
-    /// two callers do not each have to carry a handle for something that might
-    /// take minutes. Both have already been through
-    /// [`local_server`](Self::local_server) and so the `None` here is only
-    /// reachable if the plugin unloaded between the two, which is a case with
-    /// nothing to say about it.
+    /// The handle is taken inside the task rather than passed in, so the two
+    /// callers do not each have to carry one for something that might take
+    /// minutes.
     fn start_server_task(&self, provider: ProviderConfig) {
         let notify = self.events.sender();
         tokio::spawn(async move {
-            let Some(managed) = server::installed() else {
-                return;
-            };
+            let managed = server::local_server();
             let progress = NoticeProgress {
                 notify: notify.clone(),
             };

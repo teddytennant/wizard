@@ -40,7 +40,7 @@ impl DefaultPick {
     pub fn save(&self) -> Result<()> {
         let path = Config::path()?;
         if self.save_to(&path)? {
-            crate::ext::hooks::emit_detached(
+            crate::ext::hooks::broadcast_detached(
                 crate::ext::hooks::event::HookEvent::ConfigChange,
                 Some("user_settings".to_string()),
                 serde_json::json!({ "source": "user_settings", "file_path": path }),

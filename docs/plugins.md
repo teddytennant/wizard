@@ -1,8 +1,9 @@
 # Plugins
 
-Every model backend, MCP, the web tools and the `git`, `publish` and `json`
-tools are kernel plugins. A kernel plugin is either a Rust module compiled into
-the binary (`src/llm/providers/`, `src/services/`, `src/tools/web.rs`,
+MCP, the web tools and the `git`, `publish` and `json` tools are kernel
+plugins. Model backends are plain modules in `src/llm/providers/`, found by
+`kind` in `src/llm/registry.rs`. A kernel plugin is either a Rust module compiled into
+the binary (`src/services/`, `src/tools/web.rs`,
 `src/ext/mcp/protocol/`), or a script (a LuaJIT `plugin.lua` or a QuickJS
 `plugin.js`) bundled in the binary or loaded from `~/.wizard/plugins/<name>/`.
 They register through the same `ctx` API. `wizard acp`, `fleet`, `gateway` and
@@ -183,7 +184,7 @@ Every subcommand takes `--json`.
 | Command | Shows |
 | --- | --- |
 | `wizard plugin builtins` or `wizard plugin builtins list` | One row per loaded plugin: backend (`rust`, `lua`, `js`), source (`first-party`, `installed`), what it registered, and the plugin directory |
-| `wizard plugin builtins show <name>` | Version, backend, bounds, each capability and what it grants, every tool, command, provider and entrypoint. Exits 1 if no plugin has that name |
+| `wizard plugin builtins show <name>` | Version, backend, bounds, each capability and what it grants, every tool, command and entrypoint. Exits 1 if no plugin has that name |
 
 ## One build
 

@@ -1621,7 +1621,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // `.wizard/gates.toml`). `None` when none are configured, which is the
     // default and must cost nothing. See [`crate::agent::gates`] for why a run that
     // finishes is not the same thing as a run that succeeded.
-    let gates = crate::agent::gates::Gates::for_run(&config, &cli.gate, &project_root);
+    let gates = crate::agent::gates::Gates::for_run(
+        &config,
+        &cli.gate,
+        &project_root,
+        agent.tool_context(),
+    );
     // `--plan` / `plan_first = true`: the first turn starts in plan mode.
     // The model investigates read-only, presents a plan via exit_plan, the
     // printer below auto-approves it, and the same turn proceeds to execute

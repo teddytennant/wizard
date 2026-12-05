@@ -1,0 +1,35 @@
+
+
+
+
+
+
+
+
+
+
+                                  Select model                                     esc
+
+                                  Search
+
+                                  Providers
+                                  Connect a provider (add one, then pick a model)
+
+                       ┃          View all providers ctrl+a
+                       ┃  Ask
+                       ┃
+                       ┃  Build · No provider selected Connect a provider
+                       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                                       tab agents  ctrl+p commands
+
+
+
+                                ● Tip Run /provider to add an AI provider and start coding
+
+
+
+
+
+
+
+  /home/me/proj:main                                                                                               0.0

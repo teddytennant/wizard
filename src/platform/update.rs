@@ -1130,7 +1130,9 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
 
 /// Extract the single `wizard` file from a gzip+tar `tarball` to `dest`.
 const LOOK_BINS: &[&str] = &[
+    "wizard-ui-opencode",
     "wizard-ui-pi",
+    "wizard-ui-codex",
     "wizard-ui-grok",
     "wizard-ui-claude",
     "wizard-tui",
@@ -1945,7 +1947,8 @@ mod tests {
             let mut builder = tar::Builder::new(enc);
             for name in [
                 "wizard",
-                "wizard-ui-claude",
+                "wizard-ui-opencode",
+                "wizard-ui-codex",
                 "not-a-look",
                 "wizard-ui-pi.exe",
             ] {
@@ -1967,7 +1970,10 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, ["wizard-ui-claude", "wizard-ui-pi.exe"]);
+        assert_eq!(
+            names,
+            ["wizard-ui-codex", "wizard-ui-opencode", "wizard-ui-pi.exe"]
+        );
         assert!(!looks.join("not-a-look").exists());
         assert!(!looks.join("wizard").exists());
         let _ = std::fs::remove_dir_all(&dir);

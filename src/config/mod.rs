@@ -310,7 +310,7 @@ pub struct UiConfig {
     #[serde(default = "default_compact", skip_serializing_if = "is_true")]
     pub compact: bool,
     /// Which coding agent's terminal chrome the TUI wears: `wizard` (default),
-    /// `codex`, `grok`, `pi`, or `claude` (`opencode` and `jcode` open the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
+    /// `codex`, `grok`, `opencode`, `pi`, or `claude` (`jcode` opens the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
     ///
     /// A skin brings its own palette ([`crate::tui::skin::PALETTE`]),
@@ -1775,7 +1775,7 @@ impl Config {
         let raw = toml::to_string_pretty(self).context("serializing config")?;
         crate::platform::secrets::write_atomic(&path, raw.as_bytes())
             .with_context(|| format!("writing {}", path.display()))?;
-        crate::ext::hooks::emit_detached(
+        crate::ext::hooks::broadcast_detached(
             crate::ext::hooks::event::HookEvent::ConfigChange,
             Some("user_settings".to_string()),
             serde_json::json!({ "source": "user_settings", "file_path": path }),

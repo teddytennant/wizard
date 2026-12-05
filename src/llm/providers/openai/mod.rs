@@ -1,4 +1,4 @@
-//! The OpenAI-compatible family, as a plugin: `https://api.openai.com`'s own
+//! The OpenAI-compatible family: `https://api.openai.com`'s own
 //! Chat Completions endpoint, whatever else a user configures as
 //! `kind = "openai"`, and [`openrouter`].
 //!
@@ -7,8 +7,7 @@
 //! and the model-family field rules are the *protocol*, shared by every
 //! adapter in this family, and they live in [`crate::llm::wire`]. This module
 //! is what is left when those are taken out, and it is deliberately small:
-//! `wire` is in core because five backends build on it, so it is
-//! infrastructure and not this plugin's property.
+//! `wire` is shared because five backends build on it.
 //!
 //! What is left is one request field. OpenAI's Chat Completions API accepts a
 //! `prompt_cache_key` that routes a turn to the cache the previous turn
@@ -22,7 +21,7 @@
 //! reasoning families refuse function tools on Chat Completions once a
 //! reasoning effort is set, and answer them on `/v1/responses`. So on that
 //! host alone, [`Routed`] sends those models through the Responses client the
-//! `provider-chatgpt` plugin already has, authorized by the same API key.
+//! ChatGPT provider already has, authorized by the same API key.
 
 pub mod openrouter;
 
