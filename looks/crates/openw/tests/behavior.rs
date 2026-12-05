@@ -792,3 +792,82 @@ fn a_command_wizard_runs_beside_the_turn_is_sent_at_once_and_a_message_waits() {
     assert_eq!(h.sent(), vec![Request::Prompt("and then this".into())]);
     assert!(h.text().contains("QUEUED"), "{}", h.text());
 }
+
+const USAGE: &str = "plan limits\n5h window 12%\nweek 40%";
+
+fn with_usage(h: &mut Harness) {
+    h.event(Event::Commands(vec![SlashCommand {
+        name: "usage".into(),
+        during_turn: DuringTurn::Now,
+        ..Default::default()
+    }]));
+}
+
+fn usage_beside_a_turn(h: &mut Harness) {
+    with_usage(h);
+    running(h);
+    h.sent();
+    typed(h, "/usage");
+    assert_eq!(h.sent(), vec![Request::Prompt("/usage".into())]);
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+}
+
+#[test]
+fn a_reply_that_comes_during_a_turn_opens_a_panel() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TextDelta(" and more".into()));
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && t.contains("esc to close"),
+        "{t}"
+    );
+}
+
+#[test]
+fn escape_closes_the_panel_without_arming_the_interrupt() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.key(KeyCode::Esc, NONE);
+    let t = h.text();
+    assert!(
+        !t.contains("5h window") && !t.contains("esc again to interrupt"),
+        "{t}"
+    );
+    assert!(h.sent().is_empty());
+    h.key(KeyCode::Esc, NONE);
+    assert!(h.text().contains("esc again to interrupt"));
+    h.key(KeyCode::Esc, NONE);
+    assert!(h.sent().contains(&Request::Cancel));
+}
+
+#[test]
+fn typing_or_the_turn_ending_closes_the_panel() {
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.type_str("x");
+    assert!(!h.text().contains("5h window"));
+    let mut h = Harness::new(120, 36);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(!h.text().contains("5h window"));
+}
+
+#[test]
+fn outside_a_turn_the_reply_goes_in_the_transcript() {
+    let mut h = Harness::new(120, 36);
+    with_usage(&mut h);
+    typed(&mut h, "/usage");
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && !t.contains("esc to close"),
+        "{t}"
+    );
+}

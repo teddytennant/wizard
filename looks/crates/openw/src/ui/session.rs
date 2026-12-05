@@ -1149,10 +1149,44 @@ pub fn draw(buf: &mut Buffer, app: &mut App) -> Option<(u16, u16)> {
     } else {
         app.draw_ask(buf, g.prompt)
     };
+    draw_reply(buf, app, &g);
     if let Some(sb) = g.sidebar {
         sidebar::draw(buf, app, sb, g.overlay);
     }
     cursor
+}
+
+/// A command's reply that came during a turn, over the foot of the transcript, above the prompt.
+/// Esc closes it.
+fn draw_reply(buf: &mut Buffer, app: &App, g: &Geometry) {
+    let Some(text) = app.reply.text() else { return };
+    let w = g.col_w.saturating_sub(2) as usize;
+    let mut rows: Vec<String> = text
+        .lines()
+        .flat_map(|l| tuikit::width::wrap(l, w.max(1)))
+        .collect();
+    let most = (g.transcript.height as usize).saturating_sub(2).max(1);
+    let cut = rows.len() > most;
+    rows.truncate(most);
+    rows.push(
+        if cut {
+            "... esc to close"
+        } else {
+            "esc to close"
+        }
+        .into(),
+    );
+    let h = rows.len() as u16;
+    let top = g.prompt.y.saturating_sub(h);
+    let area = Rect::new(g.transcript.x, top, g.col_w, h);
+    let th = &app.theme;
+    tuikit::paint::fill(buf, area, Style::new().bg(th.background_panel));
+    let last = rows.len() - 1;
+    for (i, row) in rows.iter().enumerate() {
+        let fg = if i == last { th.text_muted } else { th.text };
+        let style = Style::new().fg(fg).bg(th.background_panel);
+        tuikit::paint::put_str(buf, area.x + 1, top + i as u16, row, style, area);
+    }
 }
 
 /// Cells of text inside the selection, one `(row, from, to)` per row. Padding on either side

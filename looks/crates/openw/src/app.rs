@@ -438,6 +438,8 @@ pub struct App {
     pub dialogs: DialogStack,
     /// Permissions and questions waiting for an answer; the first one is shown.
     pub asks: std::collections::VecDeque<dialogs::ask::Ask>,
+    /// A command's reply that came during a turn, shown over the prompt.
+    pub reply: agent_core::reply::ReplyPanel,
     /// Keeps what was being typed from answering a prompt that opens under it.
     pub quiet: agent_core::quiet::Quiet,
     /// Questions answered or dismissed, for whoever sent them (`agent-core` has no event or
@@ -568,6 +570,7 @@ impl App {
             prompt,
             dialogs: DialogStack::default(),
             asks: std::collections::VecDeque::new(),
+            reply: Default::default(),
             quiet: Default::default(),
             question_results: Vec::new(),
             toasts: ToastState::default(),
@@ -1011,6 +1014,7 @@ impl App {
                 self.quit = true;
                 self.switched = true;
             }
+            Event::Notice { level, text } if self.reply.reply(*level, text) => {}
             Event::Notice { level, text } => match level {
                 NoticeLevel::Info => {
                     if text.to_lowercase().contains("nothing to compact") {
@@ -1057,6 +1061,7 @@ impl App {
                 }
             },
             Event::Fatal(text) => {
+                self.reply.end();
                 self.transcript.apply(&ev);
                 self.settle_tools();
                 self.interrupt_at = None;
@@ -1072,6 +1077,7 @@ impl App {
                 self.transcript.apply(&ev);
             }
             Event::TurnEnd(reason) => {
+                self.reply.end();
                 self.transcript.apply(&ev);
                 self.esc_at = None;
                 self.interrupt_at = None;
@@ -1320,6 +1326,10 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        if key.code == KeyCode::Esc && self.reply.esc() {
+            return;
+        }
+        self.reply.close();
         if self.providers.key(key) {
             return self.pump_providers();
         }
@@ -1868,6 +1878,7 @@ impl App {
         if self.transcript.busy
             && agent_core::commands::during_turn(&self.menu, &sent) != DuringTurn::Wait
         {
+            self.reply.sent(&self.menu, &sent, true);
             self.send(Request::Prompt(sent));
             return;
         }
