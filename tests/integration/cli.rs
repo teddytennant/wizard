@@ -55,9 +55,9 @@ fn run_wizard(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 #[test]
 fn help_prints_usage_and_documented_flags() {
     let home = TempDir::new();
-    let output = run_wizard(&home.0, &["--help"], &[]);
+    let output = run_wizard(&home.0, &["help", "all"], &[]);
 
-    assert!(output.status.success(), "--help must exit 0");
+    assert!(output.status.success(), "help all must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Usage:"), "help shows usage:\n{stdout}");
     for flag in [
@@ -77,7 +77,7 @@ fn help_prints_usage_and_documented_flags() {
     }
     assert!(
         !home.0.join(".wizard").exists(),
-        "--help must not create state"
+        "help must not create state"
     );
 }
 
@@ -107,8 +107,23 @@ fn short_help_is_a_screen_and_points_to_the_long_one() {
     assert!(output.status.success(), "-h must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.lines().count() <= 35, "-h is too long:\n{stdout}");
-    assert!(stdout.contains("wizard --help"), "{stdout}");
+    assert!(stdout.contains("wizard help all"), "{stdout}");
     assert!(!stdout.contains("--evolve"), "{stdout}");
+}
+
+#[test]
+fn long_help_is_the_short_one_with_flags_first() {
+    let home = TempDir::new();
+    let output = run_wizard(&home.0, &["--help"], &[]);
+    assert!(output.status.success(), "--help must exit 0");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.lines().count() <= 35,
+        "--help is too long:\n{stdout}"
+    );
+    let (flags, commands) = (stdout.find("Options:"), stdout.find("Commands:"));
+    assert!(flags < commands, "flags come before commands:\n{stdout}");
+    assert!(!stdout.contains("teleport"), "{stdout}");
 }
 
 #[test]
@@ -159,6 +174,7 @@ fn help_wraps_where_there_is_no_terminal_to_ask() {
     let home = TempDir::new();
     for args in [
         &["--help"][..],
+        &["help", "all"],
         &["schedule", "--help"],
         &["doctor", "--help"],
     ] {
@@ -911,11 +927,11 @@ fn mcp_serve_answers_a_handshake() {
     assert!(stdout.contains(r#""name":"wizard""#), "{stdout}");
 }
 
-/// `--help` lists the subcommands that used to be optional.
+/// `help all` lists the subcommands that used to be optional.
 #[test]
 fn help_lists_every_subcommand() {
     let home = TempDir::new();
-    let output = run_wizard(&home.0, &["--help"], &[]);
+    let output = run_wizard(&home.0, &["help", "all"], &[]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let listed = |name: &str| {
@@ -924,7 +940,7 @@ fn help_lists_every_subcommand() {
             .any(|line| line.trim_start().starts_with(&format!("{name} ")))
     };
     for name in ["acp", "fleet", "mcp-serve", "gui"] {
-        assert!(listed(name), "`{name}` in --help:\n{stdout}");
+        assert!(listed(name), "`{name}` in help all:\n{stdout}");
     }
     assert!(!listed("peers"), "{stdout}");
 }

@@ -69,7 +69,7 @@ wizard/
 
 ### CLI (`cli/`)
 
-Parses arguments with clap and picks the surface: the TUI, a headless run, or a subcommand. `wizard --help` lists them.
+Parses arguments with clap and picks the surface: the TUI, a headless run, or a subcommand. `wizard help all` lists them.
 
 ### Config (`config/`)
 

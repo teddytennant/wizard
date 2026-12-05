@@ -972,8 +972,9 @@ pub enum ScheduleCmd {
 /* Help, built from what this build actually has                          */
 /* ---------------------------------------------------------------------- */
 
-/// What `wizard -h` lists. Everything else is still there under `--help`;
-/// the short text is for a first look, so it names a dozen things, not eighty.
+/// What `wizard -h` and `wizard --help` list. Everything else is still there under
+/// `wizard help all`; the short text is for a first look, so it names a dozen
+/// things, not eighty.
 const SHORT_COMMANDS: &[(&str, &str)] = &[
     ("resume", "Reopen a conversation"),
     ("agents", "See the sessions running on this machine"),
@@ -1009,8 +1010,9 @@ const SHORT_FLAGS: &[(&str, &str)] = &[
     ("max_hours", "Time limit for a sovereign run"),
 ];
 
-/// `command` cut down for `-h`: the lines in [`SHORT_COMMANDS`] and
-/// [`SHORT_FLAGS`], each on one line, and a pointer to `--help`.
+/// `command` cut down for `-h` and `--help`: the lines in [`SHORT_COMMANDS`] and
+/// [`SHORT_FLAGS`], each on one line, flags before commands, and a pointer to
+/// `wizard help all`.
 fn short_command() -> clap::Command {
     let help_of = |table: &'static [(&str, &str)], key: &str| {
         table
@@ -1028,23 +1030,52 @@ fn short_command() -> clap::Command {
             Some(help) => arg.help(help),
             None => arg.hide(true),
         })
-        .after_help("Run `wizard --help` for every command and flag.")
+        .help_template(
+            "{about}\n\n{usage-heading} {usage}\n\nArguments:\n{positionals}\n\n\
+             Options:\n{options}\n\nCommands:\n{subcommands}\n\n{after-help}",
+        )
+        .after_help("Run `wizard help all` for every command and flag.")
 }
 
-/// Parse this process's arguments. `-h` gets the short listing, `--help` the full one.
+/// Whether `argv` asks for the top level help (`wizard -h`, `--help`, `help`) and
+/// not a subcommand's. `wizard help all` is the full listing.
+fn top_level_help(argv: &[std::ffi::OsString]) -> Option<bool> {
+    let words: Vec<_> = argv
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+    match words[..] {
+        [] | ["help"] => Some(false),
+        ["help", "all"] => Some(true),
+        _ => None,
+    }
+}
+
+/// Parse this process's arguments. `-h` and `--help` get the short listing,
+/// `wizard help all` the full one; a subcommand's help is its own.
 pub fn parse() -> Cli {
     use clap::CommandFactory;
 
     let argv = normalize(std::env::args_os().collect());
+    if top_level_help(&argv) == Some(true) {
+        let _ = Cli::command().print_long_help();
+        std::process::exit(0);
+    }
     match Cli::command().try_get_matches_from(argv.clone()) {
         Ok(matches) => from_matches(&matches),
-        Err(err) if displays_help(&err) => {
-            if argv.iter().skip(1).any(|arg| arg == "-h") {
+        Err(err) if displays_help(&err) => match top_level_help(&argv) {
+            // `--help` asks clap for each flag's long text; the short listing is one line a flag
+            Some(_) => {
+                let argv = argv.into_iter().map(|arg| match arg.to_str() {
+                    Some("--help") => "-h".into(),
+                    _ => arg,
+                });
                 from_matches(&short_command().get_matches_from(argv))
-            } else {
-                from_matches(&Cli::command().get_matches_from(argv))
             }
-        }
+            None => from_matches(&Cli::command().get_matches_from(argv)),
+        },
         Err(err) => err.exit(),
     }
 }
@@ -1469,7 +1500,7 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Plugins { .. })));
     }
 
-    /// What `wizard --help` lists: every name in `shown`, none in `hidden`.
+    /// What `wizard help all` lists: every name in `shown`, none in `hidden`.
     fn assert_listed(shown: &[&str], hidden: &[&str]) {
         let listed: Vec<String> = Cli::command()
             .get_subcommands()
@@ -1939,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn short_help_is_a_screen_and_long_help_still_has_everything() {
+    fn short_help_is_a_screen_and_help_all_still_has_everything() {
         let short = short_command().render_help().to_string();
         assert!(short.lines().count() <= 35, "{short}");
         assert!(short.contains("--help"), "{short}");
