@@ -8,6 +8,7 @@
 //! at all in `agent-core`, so it is built from [`QuestionInfo`] by whoever has questions to ask
 //! and answers through [`AskOutcome::Answer`].
 
+use agent_core::permit;
 use agent_core::{DecideScope, FileDiff, PermissionRequest, Request, ToolKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
@@ -280,8 +281,10 @@ impl PermissionPrompt {
 
     fn buttons(&self) -> Vec<&'static str> {
         match self.stage {
-            Stage::Permission if self.req.rule.is_empty() => vec!["Allow once", "Reject"],
-            Stage::Permission => vec!["Allow once", "Allow always", "Reject"],
+            Stage::Permission => permit::choices(&self.req)
+                .into_iter()
+                .map(|(answer, ..)| answer.label())
+                .collect(),
             Stage::Always => vec!["Confirm", "Cancel"],
             Stage::Reject => vec![],
         }
@@ -376,6 +379,19 @@ impl PermissionPrompt {
                 _ => self.choose(n - 1),
             },
             KeyCode::Enter => self.choose(self.sel),
+            // the keys every look takes: y a n, and the numbers of the buttons
+            KeyCode::Char(c) if !ctrl && self.stage == Stage::Permission => {
+                let at = match c.to_digit(10) {
+                    Some(d) => (d as usize).checked_sub(1),
+                    None => permit::choices(&self.req)
+                        .iter()
+                        .position(|(_, key, _)| *key == c.to_ascii_lowercase()),
+                };
+                match at.filter(|i| *i < n) {
+                    Some(i) => self.choose(i),
+                    None => AskOutcome::Stay,
+                }
+            }
             _ => AskOutcome::Stay,
         }
     }
@@ -384,13 +400,13 @@ impl PermissionPrompt {
         let id = self.req.id.clone();
         let label = self.buttons().get(i).copied().unwrap_or("");
         match (self.stage, label) {
-            (Stage::Permission, "Allow once") => AskOutcome::Send(Request::Decide {
+            (Stage::Permission, "allow") => AskOutcome::Send(Request::Decide {
                 id,
                 allow: true,
                 scope: DecideScope::Once,
                 note: String::new(),
             }),
-            (Stage::Permission, "Allow always") => {
+            (Stage::Permission, "always allow") => {
                 self.stage = Stage::Always;
                 self.sel = 0;
                 AskOutcome::Stay
@@ -1127,6 +1143,31 @@ mod tests {
     }
 
     #[test]
+    fn letters_and_numbers_answer_as_in_every_look() {
+        let sent = |c: char, rule: &str| {
+            PermissionPrompt::new(bash(rule)).handle_key(key(KeyCode::Char(c)))
+        };
+        for c in ['y', '1'] {
+            assert!(matches!(
+                sent(c, ""),
+                AskOutcome::Send(Request::Decide { allow: true, .. })
+            ));
+        }
+        for c in ['n', '2'] {
+            assert!(matches!(
+                sent(c, ""),
+                AskOutcome::Send(Request::Decide { allow: false, .. })
+            ));
+        }
+        assert_eq!(
+            sent('a', "cargo test *"),
+            AskOutcome::Stay,
+            "always asks to confirm"
+        );
+        assert_eq!(sent('a', ""), AskOutcome::Stay, "no rule, no always");
+    }
+
+    #[test]
     fn always_goes_through_a_confirm_stage() {
         let mut p = PermissionPrompt::new(bash("cargo test *"));
         p.handle_key(key(KeyCode::Right));
@@ -1147,7 +1188,7 @@ mod tests {
     #[test]
     fn escape_rejects_and_a_missing_rule_hides_always() {
         let mut p = PermissionPrompt::new(bash(""));
-        assert_eq!(p.buttons(), vec!["Allow once", "Reject"]);
+        assert_eq!(p.buttons(), vec!["allow", "deny"]);
         match p.handle_key(key(KeyCode::Esc)) {
             AskOutcome::Send(Request::Decide { allow, .. }) => assert!(!allow),
             o => panic!("{o:?}"),

@@ -185,10 +185,21 @@ pub enum Answer {
     Deny,
 }
 
+impl Answer {
+    /// What the option is called, in every look.
+    pub fn label(self) -> &'static str {
+        match self {
+            Answer::Allow => "allow",
+            Answer::Always => "always allow",
+            Answer::Deny => "deny",
+        }
+    }
+}
+
 /// The options of a permission prompt, in the order they are numbered, with the key of each:
 /// `y`, `a` (only when wizard has a rule to remember) and `n`.
 pub fn choices(request: &PermissionRequest) -> Vec<(Answer, char, String)> {
-    let mut all = vec![(Answer::Allow, 'y', "allow".to_string())];
+    let mut all = vec![(Answer::Allow, 'y', Answer::Allow.label().to_string())];
     if !request.rule.is_empty() {
         let rule = request
             .rule
@@ -199,11 +210,11 @@ pub fn choices(request: &PermissionRequest) -> Vec<(Answer, char, String)> {
         let label = if rule.starts_with("allow ") {
             format!("always {rule}")
         } else {
-            format!("always allow {rule}")
+            format!("{} {rule}", Answer::Always.label())
         };
         all.push((Answer::Always, 'a', label));
     }
-    all.push((Answer::Deny, 'n', "deny".to_string()));
+    all.push((Answer::Deny, 'n', Answer::Deny.label().to_string()));
     all
 }
 

@@ -31,5 +31,5 @@
   ┃
   ┃
   ┃
-  ┃   Allow once   Allow always   Reject                                     ctrl+f minimize  ⇆ select  enter confirm
+  ┃   allow   always allow   deny                                            ctrl+f minimize  ⇆ select  enter confirm
   ┃

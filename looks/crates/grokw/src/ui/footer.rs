@@ -611,7 +611,7 @@ pub fn draw_ask(buf: &mut Buffer, app: &App, lay: &Layout) {
     let y = lay.view.bottom().saturating_sub(1);
     tuikit::paint::fill(buf, Rect::new(0, y, lay.w, 1), Style::new().bg(th.bg_base));
     let x = put(buf, lay.hpad, y, &what, bold(th.warning).bg(th.bg_base));
-    put(buf, x, y, app.asks.keys(), st(th.gray).bg(th.bg_base));
+    put(buf, x, y, &app.asks.keys(), st(th.gray).bg(th.bg_base));
     // the change it would make, on the rows above, newest at the bottom
     let Some(preview) = app
         .asks

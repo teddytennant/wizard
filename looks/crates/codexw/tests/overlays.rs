@@ -275,11 +275,9 @@ fn exec_approval_replaces_the_composer_and_y_approves() {
     );
     assert!(text.contains("  Environment: local"));
     assert!(text.contains("  $ touch approved.txt && echo created"));
-    assert!(text.contains("› 1. Yes, proceed (y)"));
-    assert!(text.contains(
-        "2. Yes, and don't ask again for commands that start with `touch approved.txt` (p)"
-    ));
-    assert!(text.contains("3. No, and tell Wizard what to do differently (esc)"));
+    assert!(text.contains("› 1. allow (y)"));
+    assert!(text.contains("2. always allow touch approved.txt (a)"));
+    assert!(text.contains("3. deny (esc)"));
     assert!(text.contains("  Press enter to confirm or esc to cancel"));
     assert!(
         !text.contains("Improve documentation"),
@@ -370,12 +368,12 @@ fn keys_typed_as_an_approval_opens_do_not_answer_it() {
 }
 
 #[test]
-fn approval_keys_not_on_the_list_do_nothing_and_p_always_allows() {
+fn approval_keys_not_on_the_list_do_nothing_and_a_always_allows() {
     let mut h = harness(120, 36, 6);
     ready(&mut h);
     h.app.on_backend(Event::Permission(bash_request()));
     h.draw();
-    for c in ['d', 'a', 'c'] {
+    for c in ['d', 'p', 'c'] {
         h.key(KeyCode::Char(c));
     }
     h.draw();
@@ -473,7 +471,7 @@ fn patch_approval_has_two_blank_rows_and_ctrl_a_shows_the_diff() {
         .unwrap();
     assert_eq!(rows[at + 1], "");
     assert_eq!(rows[at + 2], "");
-    assert!(rows[at + 3].starts_with("› 1. Yes, proceed (y)"));
+    assert!(rows[at + 3].starts_with("› 1. allow (y)"));
     h.ctrl('a');
     h.draw();
     assert!(h.screen.in_alt_screen());

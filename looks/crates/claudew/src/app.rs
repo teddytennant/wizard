@@ -2680,6 +2680,17 @@ impl App {
                     KeyCode::Char(c @ '1'..='4') if (c as usize - '1' as usize) < n => {
                         self.decide(req, options[c as usize - '1' as usize].1)
                     }
+                    // the letters every look takes: y allow, a always allow, n deny
+                    KeyCode::Char(c @ ('y' | 'a' | 'n')) => {
+                        let want = match c {
+                            'y' => Choice::Yes,
+                            'a' => Choice::Always,
+                            _ => Choice::No,
+                        };
+                        if options.iter().any(|(_, o)| *o == want) {
+                            self.decide(req, want)
+                        }
+                    }
                     KeyCode::Enter => self.decide(req, options[sel].1),
                     KeyCode::Tab => self.amend = Some(String::new()),
                     _ => {}
