@@ -664,6 +664,13 @@ fn usage_parser_reads_status_and_cost_text() {
 }
 
 #[test]
+fn usage_parser_counts_the_background_shells() {
+    let u = wire::parse_usage("usage: 1 prompt + 2 completion tokens\nbackground tasks: 3 running")
+        .unwrap();
+    assert_eq!(u.background_tasks, 3);
+}
+
+#[test]
 fn frontend_only_list_matches_the_server_doc() {
     for c in [
         "clear",

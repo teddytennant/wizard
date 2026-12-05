@@ -921,6 +921,20 @@ fn footer(app: &App) -> Line {
     if !app.branch.is_empty() {
         parts.push(plain(format!("⎇ {}", app.branch)));
     }
+    if app.usage.background_tasks > 0 {
+        parts.push(span(
+            format!(
+                "{} shell{}",
+                app.usage.background_tasks,
+                if app.usage.background_tasks == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            style::dim(),
+        ));
+    }
     if let Some(mode) = app.vim.label().filter(|_| crate::modal::active(app)) {
         let st = match crate::modal::commands(app) {
             true => style::bold(),

@@ -48,6 +48,7 @@ fn footer_rows_at_every_width_are_pis() {
             context_tokens: (pct * 2000.0).round() as u64,
             context_window: 200_000,
             cost_usd: Some(u["cost"].as_f64().unwrap()),
+            background_tasks: 0,
         }));
         h.app.size = (w, 15);
         let cx = h.app.cx(w);

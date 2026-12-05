@@ -1114,10 +1114,13 @@ fn one_passing_test_does_not_win_over_a_failing_suite() {
 }
 
 #[test]
-fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
-    use agent_core::{ToolKind, ToolStatus};
-    let (mut app, _rx) = app();
-    typed(&mut app, "fix it");
+fn the_footer_counts_background_shells_and_ctrl_b_leaves_no_note_behind() {
+    let (mut app, mut rx) = app();
+    ready_in(&mut app, "bg");
+    let mut screen = Screen::new(&mut app, 100, 30);
+    let footer = |app: &mut App, screen: &mut Screen| screen.rows(app).join("\n");
+    assert!(!footer(&mut app, &mut screen).contains("shell"));
+    typed(&mut app, "hang");
     key(&mut app, KeyCode::Enter);
     let mut n = 0;
     let mut call = |app: &mut App, kind, name: &str, title: &str, ok: bool| {

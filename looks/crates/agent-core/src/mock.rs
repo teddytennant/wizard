@@ -408,6 +408,7 @@ async fn scenario(
         let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
         return;
     }
+            background_tasks: 0,
     if p.contains("gallery") {
         let calls = gallery_calls();
         let live = p.contains("live");
@@ -1034,6 +1035,7 @@ async fn scenario(
     let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
 }
 
+        background_tasks: 0,
 async fn rich(ev: &mpsc::UnboundedSender<Event>) {
     stream(ev, "Running a few things. ").await;
     let send = |t: ToolCall| {

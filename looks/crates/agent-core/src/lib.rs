@@ -192,6 +192,9 @@ pub struct Usage {
     pub context_window: u64,
     /// Running cost in USD, `None` if unknown.
     pub cost_usd: Option<f64>,
+    /// Background shell commands still running, when the backend says.
+    #[serde(default)]
+    pub background_tasks: usize,
 }
 
 /// A tool call waiting for a person's decision. Answer it with [`Request::Decide`] using the

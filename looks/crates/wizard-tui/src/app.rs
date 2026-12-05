@@ -1609,7 +1609,12 @@ const COMMAND_ROWS_KEPT: usize = 3;
         } else {
             Progress::Error
         });
-        if stop == StopReason::Cancelled {
+        // the command is on its way, and the footer says how many shells run
+        let moving = self
+            .flash
+            .as_ref()
+            .is_some_and(|(f, _)| f == MOVING_TO_BACKGROUND);
+        if stop == StopReason::Cancelled || moving {
             self.flash = None;
         }
         self.branch = tuikit::git::head(&self.cwd).map_or_else(String::new, |h| h.short());
@@ -1809,7 +1814,7 @@ const COMMAND_ROWS_KEPT: usize = 3;
     /// ctrl+b: the command the turn waits on keeps running as a background task.
     pub fn background(&mut self) {
         self.send(Request::Background);
-        self.flash("moving the running command to the background");
+        self.flash(MOVING_TO_BACKGROUND);
     }
 
     /// The queued messages reach the running turn at its next step; queued commands stay.

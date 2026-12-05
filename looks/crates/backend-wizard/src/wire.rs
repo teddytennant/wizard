@@ -680,6 +680,12 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
                 }
             }
         }
+        if toks.starts_with(&["background", "tasks:"]) {
+            if let Some(Ok(n)) = toks.get(2).map(|t| t.parse::<usize>()) {
+                u.background_tasks = n;
+                found = true;
+            }
+        }
         if toks.first() == Some(&"context:") {
             if let Some(Ok(n)) = toks.get(1).map(|t| t.parse::<u64>()) {
                 u.context_tokens = n;
