@@ -176,6 +176,21 @@ fn the_result_has_claudes_keys_and_wizards() {
     assert!(result["modelUsage"]["grok-test"]["costUSD"].is_number());
 }
 
+/// A model nobody has a price for is billed at the fallback rate to keep
+/// `--max-budget-usd` safe, but the result must not report that guess.
+#[test]
+fn an_unpriced_model_reports_no_cost() {
+    let mut run = ClaudeRun::new(RunInfo {
+        model: "fake-model".into(),
+        ..RunInfo::default()
+    });
+    frames(&mut run, &echo_run());
+    assert!(run.cost_usd() > 0.0, "the budget still counts it");
+    let result = run.result("completed", Map::new());
+    assert!(result["total_cost_usd"].is_null(), "{result}");
+    assert!(result["modelUsage"]["fake-model"]["costUSD"].is_null());
+}
+
 /// `claude -p` reports the uncached prompt as `input_tokens` and each cache
 /// count beside it. Wizard's prompt count includes the cache, and stream-json
 /// must not put all of it in `input_tokens` with both cache counts at 0, or

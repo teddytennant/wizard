@@ -210,6 +210,11 @@ impl ClaudeRun {
         self.meter.cost_usd()
     }
 
+    /// The cost a result reports: absent when the model has no known price.
+    fn reported_cost(&self) -> Option<f64> {
+        self.meter.known_cost_usd()
+    }
+
     fn base(&self, kind: &str) -> Map<String, Value> {
         let mut map = Map::new();
         map.insert("type".into(), json!(kind));
@@ -652,7 +657,7 @@ impl ClaudeRun {
                 "cacheReadInputTokens": total.cache_read,
                 "cacheCreationInputTokens": total.cache_write,
                 "webSearchRequests": 0,
-                "costUSD": self.cost_usd(),
+                "costUSD": self.reported_cost(),
                 "contextWindow": 0,
                 "maxOutputTokens": 0,
                 "thinkingTokens": 0,
@@ -685,7 +690,7 @@ impl ClaudeRun {
             }),
         );
         map.insert("session_id".into(), json!(self.info.session_id));
-        map.insert("total_cost_usd".into(), json!(self.cost_usd()));
+        map.insert("total_cost_usd".into(), json!(self.reported_cost()));
         map.insert(
             "usage".into(),
             json!({

@@ -1,7 +1,7 @@
 //! Token and cost accounting for `--max-budget-usd`.
 
 use crate::agent::CancelHandle;
-use crate::llm::usage::{PriceInputs, TurnTokens, estimate_cost};
+use crate::llm::usage::{PriceInputs, PriceSource, PricedTurn, TurnTokens, estimate_cost};
 
 use super::Price;
 
@@ -37,8 +37,7 @@ impl Meter {
         self.exceeded
     }
 
-    /// Estimated cost so far, in USD.
-    pub fn cost_usd(&self) -> f64 {
+    fn priced(&self) -> PricedTurn {
         estimate_cost(
             self.total,
             &PriceInputs {
@@ -49,7 +48,19 @@ impl Meter {
                 self_hosted: self.price.self_hosted,
             },
         )
-        .usd
+    }
+
+    /// Estimated cost so far, in USD. A model with no known price is billed at
+    /// the fallback rate, an over-estimate, which is the safe side for
+    /// `--max-budget-usd` and the wrong one to report.
+    pub fn cost_usd(&self) -> f64 {
+        self.priced().usd
+    }
+
+    /// The cost to report: `None` when the price is the fallback's guess.
+    pub fn known_cost_usd(&self) -> Option<f64> {
+        let priced = self.priced();
+        (priced.source != PriceSource::Fallback).then_some(priced.usd)
     }
 
     /// Count one model call. Returns true the moment the limit is crossed.
