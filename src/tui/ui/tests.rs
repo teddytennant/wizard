@@ -457,6 +457,16 @@ fn markdown_table_renders_as_aligned_grid() {
 }
 
 #[test]
+fn markdown_single_newlines_stay_line_breaks() {
+    let text = render_markdown_at("a\nb\n\n- c\nd\n\n> q\nr", 80);
+    let rows: Vec<String> = flats(&text.lines)
+        .iter()
+        .map(|r| r.trim().to_string())
+        .collect();
+    assert_eq!(rows, ["a", "b", "", "• c", "d", "", "▌ q", "▌ r"]);
+}
+
+#[test]
 fn markdown_table_right_aligns_column_by_padding_left() {
     let text = render_markdown_at("| a | num |\n|---|--:|\n| b | 7 |\n", usize::MAX);
     assert_eq!(flats(&text.lines), vec!["a │ num", "──┼────", "b │   7"]);

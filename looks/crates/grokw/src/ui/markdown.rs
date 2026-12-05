@@ -154,7 +154,7 @@ fn parse(src: &str, th: &Theme) -> Vec<Block> {
         in_head: false,
         code: None,
     };
-    for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
+    for ev in Parser::new_ext(src, opts) {
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {}
@@ -320,17 +320,7 @@ fn parse(src: &str, th: &Theme) -> Vec<Block> {
                 let s = b.cur().fg(th.md_code).add_modifier(Modifier::BOLD);
                 b.inline.push(Span::styled(t.to_string(), s));
             }
-            Event::SoftBreak => {
-                // a soft break stays a line break when the next line starts with an indent, a
-                // quote marker or a table bar (a block continuation); otherwise it is a space
-                let next = src.as_bytes().get(range.end);
-                if matches!(next, Some(b' ' | b'\t' | b'>' | b'|')) {
-                    b.push_text("\n");
-                } else {
-                    b.push_text(" ");
-                }
-            }
-            Event::HardBreak => b.push_text("\n"),
+            Event::SoftBreak | Event::HardBreak => b.push_text("\n"),
             Event::Rule => {
                 b.flush_para();
                 b.container().push(Block::Rule);
@@ -634,6 +624,12 @@ mod tests {
     fn headings_run_together_and_paragraph_follows_a_blank() {
         let r = render("# One\n## Two\n\ntext", 80, 100, &th(), false);
         assert_eq!(plain(&r), ["One", "Two", "", "text"]);
+    }
+
+    #[test]
+    fn single_newlines_stay_line_breaks() {
+        let r = render("a\nb\n\n- c\nd\n\n> q\nr", 80, 100, &th(), false);
+        assert_eq!(plain(&r), ["a", "b", "", "• c", "  d", "", "│ q", "│ r"]);
     }
 
     #[test]

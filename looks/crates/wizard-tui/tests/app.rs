@@ -402,7 +402,11 @@ fn streamed_text_reaches_the_scrollback_block_by_block() {
     );
     app.on_event(Event::TextDelta(" more.".into()));
     app.on_event(Event::TurnEnd(StopReason::EndTurn));
-    assert!(scrollback(&mut app).contains("Second line and more."));
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.contains("Second line") && sb.contains("and more."),
+        "{sb}"
+    );
 }
 
 #[test]

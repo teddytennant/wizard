@@ -385,6 +385,14 @@ mod tests {
     }
 
     #[test]
+    fn single_newlines_stay_line_breaks() {
+        let mut links = Vec::new();
+        let md = "a\nb\n\n- c\nd\n\n> q\n> r";
+        let rows = render(&Theme::dark(), md, 117, &mut links);
+        assert_eq!(texts(&rows), ["a", "b", "", "- c", "d", "", "▎ q", "▎ r"]);
+    }
+
+    #[test]
     fn a_pipe_table_is_drawn_with_box_characters() {
         let mut links = Vec::new();
         let md = "|file|lines|\n|---|---|\n|a.rs|3|\n|b.rs|120|";
