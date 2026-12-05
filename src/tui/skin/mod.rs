@@ -1,9 +1,9 @@
 //! Which look Wizard starts in.
 //!
-//! `wizard` is the default and starts its own TUI; `codex`, `grok`, `pi` and `claude`
-//! are the other looks. Each is a `wizard-ui-*` binary next to this one, which `wizard`
-//! starts and `/ui` switches to. This process draws only codex's frame itself, when its
-//! look is chosen or a binary is missing, so that frame is a set of constants below
+//! `wizard` is the default and starts its own TUI; `codex`, `grok`, `opencode`, `pi` and
+//! `claude` are the other looks. Each is a `wizard-ui-*` binary next to this one, which
+//! `wizard` starts and `/ui` switches to. This process draws only codex's frame itself,
+//! when its binary is missing or cannot start, so that frame is a set of constants below
 //! rather than a table to look up.
 //!
 //! A look changes how Wizard looks, never what it is: the agent, the session store and
@@ -56,6 +56,8 @@ pub enum Skin {
     Codex,
     /// Grok Build's layout, as a full UI.
     Grok,
+    /// OpenCode's layout, as a full UI.
+    Opencode,
     /// Pi's layout, as a full UI.
     Pi,
     /// Claude Code's layout, as a full UI.
@@ -64,10 +66,11 @@ pub enum Skin {
 
 impl Skin {
     /// Every skin, in the order pickers and listings show them.
-    pub const ALL: [Skin; 5] = [
+    pub const ALL: [Skin; 6] = [
         Skin::Wizard,
         Skin::Codex,
         Skin::Grok,
+        Skin::Opencode,
         Skin::Pi,
         Skin::Claude,
     ];
@@ -78,6 +81,7 @@ impl Skin {
             Skin::Wizard => "wizard",
             Skin::Codex => "codex",
             Skin::Grok => "grok",
+            Skin::Opencode => "opencode",
             Skin::Pi => "pi",
             Skin::Claude => "claude",
         }
@@ -89,25 +93,28 @@ impl Skin {
             Skin::Wizard => "wizard's own TUI (default)",
             Skin::Codex => "the codex layout: >_ banner, › prompts, a bare composer",
             Skin::Grok => "the grok layout, as its own UI (restarts into it)",
+            Skin::Opencode => "the opencode layout, as its own UI (restarts into it)",
             Skin::Pi => "the pi layout, as its own UI (restarts into it)",
             Skin::Claude => "the claude code layout, as its own UI (restarts into it)",
         }
     }
 
-    /// Binary that replaces this process for the look; codex has none, this process draws it.
-    pub fn companion_bin(self) -> Option<&'static str> {
+    /// Binary that replaces this process for the look. Codex is also drawn here, so `/ui`
+    /// and startup only exec it when it is installed.
+    pub fn companion_bin(self) -> &'static str {
         match self {
-            Skin::Wizard => Some("wizard-tui"),
-            Skin::Codex => None,
-            Skin::Grok => Some("wizard-ui-grok"),
-            Skin::Pi => Some("wizard-ui-pi"),
-            Skin::Claude => Some("wizard-ui-claude"),
+            Skin::Wizard => "wizard-tui",
+            Skin::Codex => "wizard-ui-codex",
+            Skin::Grok => "wizard-ui-grok",
+            Skin::Opencode => "wizard-ui-opencode",
+            Skin::Pi => "wizard-ui-pi",
+            Skin::Claude => "wizard-ui-claude",
         }
     }
 
-    /// True when this look can be drawn without leaving the process.
+    /// True when this process can draw the look without starting its binary.
     pub fn in_process(self) -> bool {
-        self.companion_bin().is_none()
+        self == Skin::Codex
     }
 
     /// Parse a skin name. Generous about spelling because the names people
@@ -122,10 +129,9 @@ impl Skin {
             }
             "codex" | "openai" | "openai-codex" => Some(Skin::Codex),
             "grok" | "grok-build" | "grokbuild" | "xai" => Some(Skin::Grok),
-            // looks that were removed: the config still loads and opens the Wizard TUI
-            "opencode" | "open-code" | "openw" | "jcode" | "j-code" | "jcodew" => {
-                Some(Skin::Wizard)
-            }
+            "opencode" | "open-code" | "openw" => Some(Skin::Opencode),
+            // a look that was removed: the config still loads and opens the Wizard TUI
+            "jcode" | "j-code" | "jcodew" => Some(Skin::Wizard),
             "pi" | "piw" => Some(Skin::Pi),
             "claude" | "claude-code" | "claudecode" | "claudew" => Some(Skin::Claude),
             _ => None,
@@ -133,8 +139,8 @@ impl Skin {
     }
 }
 
-/// The look a saved name asked for, if it is one that was removed (`opencode`, `jcode`).
-/// [`Skin::from_key`] opens the Wizard TUI for these, and this is what says so.
+/// The look a saved name asked for, if it is one that was removed (`jcode`).
+/// [`Skin::from_key`] opens the Wizard TUI for it, and this is what says so.
 pub fn retired(name: &str) -> Option<&'static str> {
     match name
         .trim()
@@ -142,7 +148,6 @@ pub fn retired(name: &str) -> Option<&'static str> {
         .replace([' ', '_'], "-")
         .as_str()
     {
-        "opencode" | "open-code" | "openw" => Some("opencode"),
         "jcode" | "j-code" | "jcodew" => Some("jcode"),
         _ => None,
     }
@@ -273,6 +278,8 @@ mod tests {
             ("OpenAI Codex", Skin::Codex),
             ("grok build", Skin::Grok),
             ("grok_build", Skin::Grok),
+            ("OpenCode", Skin::Opencode),
+            ("open-code", Skin::Opencode),
             ("Claude Code", Skin::Claude),
             ("default", Skin::Wizard),
             ("wizard", Skin::Wizard),
@@ -296,14 +303,16 @@ mod tests {
 
     #[test]
     fn a_config_naming_a_removed_look_still_loads_and_opens_the_wizard_tui() {
-        for gone in ["opencode", "jcode", "OpenCode", "j-code"] {
+        for gone in ["jcode", "JCode", "j-code"] {
             let cfg: crate::config::UiConfig =
                 toml::from_str(&format!("skin = \"{gone}\"")).expect("old config parses");
             let name = resolve_name(cfg.skin.as_deref(), None);
             assert_eq!(Skin::from_key(&name), Some(Skin::Wizard), "{gone}");
             assert!(retired(&name).is_some(), "{gone} is announced");
         }
-        assert_eq!(retired("grok"), None);
+        for kept in ["grok", "opencode", "OpenCode", "codex"] {
+            assert_eq!(retired(kept), None, "{kept}");
+        }
     }
 
     #[test]

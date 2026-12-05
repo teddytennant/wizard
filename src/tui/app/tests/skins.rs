@@ -219,7 +219,7 @@ fn ui_command_lists_the_skins_and_marks_the_active_one() {
     let mut app = app();
     let listing = command::ui_command(&mut app, None);
     assert!(listing.contains("● codex"), "{listing}");
-    for other in ["wizard", "grok", "pi", "claude"] {
+    for other in ["wizard", "grok", "opencode", "pi", "claude"] {
         assert!(listing.contains(&format!("· {other}")), "{listing}");
     }
     assert!(listing.contains("restarts"), "{listing}");
@@ -251,6 +251,45 @@ fn the_grok_look_is_its_own_binary() {
     assert_eq!(notice, "starting wizard-ui-grok");
     assert_eq!(app.look, Some(crate::tui::skin::Skin::Grok));
     assert_eq!(app.config.ui.skin.as_deref(), Some("grok"));
+}
+
+#[test]
+fn the_codex_look_starts_its_own_binary_when_it_is_installed() {
+    let _looks = installed_looks(&["wizard-ui-codex"]);
+    let mut app = app();
+    let notice = command::ui_command(&mut app, Some("codex"));
+    assert_eq!(notice, "starting wizard-ui-codex");
+    assert!(app.should_quit);
+    assert_eq!(app.look, Some(crate::tui::skin::Skin::Codex));
+    assert_eq!(app.config.ui.skin.as_deref(), Some("codex"));
+}
+
+#[test]
+fn the_opencode_look_is_its_own_binary() {
+    let mut app = app();
+    let notice = command::ui_command(&mut app, Some("opencode"));
+    assert!(
+        notice.starts_with("error:") && notice.contains("wizard-ui-opencode"),
+        "{notice}"
+    );
+    assert_ne!(app.config.ui.skin.as_deref(), Some("opencode"));
+
+    let _looks = installed_looks(&["wizard-ui-opencode"]);
+    let notice = command::ui_command(&mut app, Some("open-code"));
+    assert_eq!(notice, "starting wizard-ui-opencode");
+    assert_eq!(app.look, Some(crate::tui::skin::Skin::Opencode));
+    assert_eq!(app.config.ui.skin.as_deref(), Some("opencode"));
+}
+
+#[test]
+fn the_jcode_look_is_gone() {
+    let mut app = app();
+    let notice = command::ui_command(&mut app, Some("jcode"));
+    assert!(
+        notice.starts_with("error:") && notice.contains("gone"),
+        "{notice}"
+    );
+    assert_ne!(app.config.ui.skin.as_deref(), Some("jcode"));
 }
 
 #[test]

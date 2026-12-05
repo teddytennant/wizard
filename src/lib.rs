@@ -650,10 +650,13 @@ fn config_skin(config: &Config) -> Option<tui::skin::Skin> {
         .and_then(tui::skin::Skin::from_key)
 }
 
-/// `skin` when it starts another process; codex is drawn by this one. A missing
-/// binary is the warning in [`run_interactive`].
+/// `skin` when it starts another process. Codex does only when its binary is
+/// installed; otherwise this process draws it. The others always do, and a
+/// missing binary is the warning in [`run_interactive`].
 fn full_look(skin: Option<tui::skin::Skin>) -> Option<tui::skin::Skin> {
-    skin.filter(|skin| !skin.in_process())
+    let skin = skin?;
+    (!skin.in_process() || tui::skin::launch::companion_installed(skin.companion_bin()))
+        .then_some(skin)
 }
 
 /// A prompt run with no human at it: sovereign, chat or continuous with `-p`.
