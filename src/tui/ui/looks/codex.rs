@@ -93,7 +93,7 @@ use crate::config::Mode;
 use crate::tui::app::{App, InputMode, PaneStatus};
 use crate::tui::image_view::{ImageBox, ImageCache};
 use crate::tui::skin::blend::{Tint, terminal_bg};
-use crate::tui::skin::{self, motion};
+use crate::tui::skin::motion;
 use crate::tui::theme::{self, ColorDepth, Token};
 
 use crate::tui::ui::{RowTag, accent, dim, muted, warning};
@@ -1082,8 +1082,7 @@ fn tool_cell(tool: &ToolItem, folded: bool, tick: u64, width: usize) -> Vec<Line
         Shape::Call => {
             // `tool(args)`, appended inline when it fits on the header line and
             // hung off the arm when it does not, `mcp.rs:149-162`.
-            let (label, summary) =
-                crate::tui::ui::tool_label(&tool.name, &tool.args, skin::ToolLabel::Plain);
+            let (label, summary) = crate::tui::ui::tool_label(&tool.name, &tool.args);
             let invocation = if summary.is_empty() {
                 label
             } else {
@@ -3381,7 +3380,6 @@ mod tests {
 
     /// The screen of `app` in this skin, one string a row.
     fn screen(app: &App, width: u16, height: u16) -> Vec<String> {
-        let _pinned = crate::tui::skin::pin(crate::tui::skin::Skin::Codex);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal

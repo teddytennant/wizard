@@ -8,7 +8,7 @@
 //! background**, which is how both upstreams do it.
 //!
 //! [`blend`] and [`is_light`] are ports of `codex-rs/tui/src/color.rs` from
-//! <https://github.com/openai/codex> (Apache-2.0); [`tint`]'s alphas are the
+//! <https://github.com/openai/codex> (Apache-2.0); `tint`'s alphas are the
 //! ones `style.rs` uses there. See `docs/ui-skins.md` for the full attribution.
 //!
 //! **When the background is unknown, nothing is tinted.** That is not a

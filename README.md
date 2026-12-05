@@ -56,22 +56,6 @@ Measured 2026-09-26 with Wizard 3.5 (`safe` token profile) and pi 0.87.1, both o
 
 Eight tasks from a real project's history, each a commit that adds failing tests followed by the commit that makes them pass, two tries each, graded on the original tests. Wizard was 1.8x faster on average and up to 3x on one task, and wrote 43% fewer output tokens. It sent 38% more prompt tokens, most of them cache reads at a quarter of the price, so it cost 25% more on average and less than pi on the two longest tasks. The row predates deferred MCP tools, so the current default sends less than it shows. [Harness engineering](docs/harness-engineering.md) has how the defaults were chosen, and [Token profiles](docs/token-profiles.md) has `--token-profile min`, whose first request (1,724 tokens) is smaller than pi's (1,817).
 
-## Startup
-
-<!-- BENCH:startup -->
-| agent | warm start | cold start | RSS at the prompt | install |
-|---|---:|---:|---:|---:|
-| wizard | 6 ms | 135 ms | 20 MB | 26 MB |
-| Codex CLI 0.154.0 | 34 ms | 511 ms | 179 MB | 553 MB |
-| Goose 1.50.0 | 54 ms | 414 ms | 72 MB | 315 MB |
-| Crush 0.93.1 | 80 ms | 445 ms | 81 MB | 96 MB |
-| Claude Code 2.1.268 | 268 ms | 1035 ms | 241 MB | 219 MB |
-| Aider 0.86.2 | 822 ms | 6747 ms | 200 MB | 664 MB |
-| OpenCode 1.18.30 | 2847 ms | 6230 ms | 786 MB | 185 MB |
-<!-- /BENCH -->
-
-Measured 2026-09-11: ten pty starts per agent, each in its own ubuntu:24.04 container, page cache dropped before the first. [Method, per-agent notes and the script](bench/startup/results.md).
-
 ## Terminal-Bench
 
 <!-- BENCH:tbench -->

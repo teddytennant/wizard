@@ -34,6 +34,7 @@ mod plugin;
 
 pub use plugin::FleetPlugin;
 
+use crate::platform::text::clip;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::IsTerminal;
@@ -429,7 +430,7 @@ pub fn synthesis_prompt(mission: &str, results: &[TaskResult]) -> String {
             .summary
             .as_ref()
             .and_then(|value| value["result"].as_str())
-            .map(|text| truncate_chars(text, 600))
+            .map(|text| clip(text, 600, "…"))
             .unwrap_or_else(|| "(no summary)".to_string());
         let _ = writeln!(
             p,
@@ -455,17 +456,6 @@ fn describe_exit(result: &TaskResult) -> String {
         Some(code) => format!("exit {code}"),
         None if result.timed_out => "killed (timeout)".to_string(),
         None => "killed".to_string(),
-    }
-}
-
-/// First `max` characters of `text` (with an ellipsis when truncated).
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_string()
-    } else {
-        let mut s: String = text.chars().take(max).collect();
-        s.push('…');
-        s
     }
 }
 

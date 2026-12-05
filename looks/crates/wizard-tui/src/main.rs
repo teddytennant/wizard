@@ -99,9 +99,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Result<Opts, String>,
         prompt: f.task(),
         mock: env("BACKEND").is_some_and(|v| v == "mock"),
         inline: f.has("--inline") || env("INLINE").is_some_and(|v| v != "0"),
-        // wizard sets every look's variable when it starts one; a person sets only this one
-        by_wizard: env("WIZARD_BIN").is_some()
-            && std::env::var_os("CLAUDEW_WIZARD_BIN").is_some_and(|b| !b.is_empty()),
+        // wizard sets WIZARD_BIN when it starts a look; a person sets only the look's own variable
+        by_wizard: std::env::var_os("WIZARD_BIN").is_some_and(|b| !b.is_empty()),
     }))
 }
 
@@ -210,8 +209,10 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
 
 /// `wizard --version`'s number, or nothing if it does not answer within a second.
 fn wizard_version() -> Option<String> {
-    let bin = std::env::var_os("OPENW_WIZARD_BIN")
-        .filter(|b| !b.is_empty())
+    let bin = ["WIZARD_BIN", "OPENW_WIZARD_BIN"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|b| !b.is_empty())
         .unwrap_or_else(|| "wizard".into());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

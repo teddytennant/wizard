@@ -15,7 +15,7 @@
 //! - **host, native, Linux** ([`linux`]): `ydotool` for input (works on
 //!   Wayland and X11 via the kernel uinput interface) and `grim`/`maim`/
 //!   ImageMagick for capture. `wizard desktop-setup` installs these.
-//! - **host, native, macOS** ([`macos`]): the CoreGraphics event API
+//! - **host, native, macOS** (`macos`): the CoreGraphics event API
 //!   (`CGEvent`) for input and `screencapture` for capture. Requires
 //!   Accessibility and Screen Recording permission for the terminal running
 //!   Wizard.

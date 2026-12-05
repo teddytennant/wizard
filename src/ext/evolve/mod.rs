@@ -6,7 +6,7 @@
 //! `evolution.jsonl` line format. Both cross the boundary as *data* rather
 //! than as a call, which is what let it go: the plugin asks `wizard.paths` for
 //! the two paths and writes a line marked with the `"event"` key
-//! [`read_events`] already skips.
+//! `read_events` already skips.
 //!
 //! Tier 1 (runtime, default): write a skill, MCP server entry, scripted
 //! tool, or subagent under `~/.wizard/` and activate via `/reload`.
@@ -279,15 +279,6 @@ fn prompt_for_description() -> Result<String> {
         bail!("no evolution description provided");
     }
     Ok(description)
-}
-
-fn truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let head: String = text.chars().take(max_chars).collect();
-        format!("{head}…")
-    }
 }
 
 /// What an [`EvolveOutcome`] means, in the one line every surface reports it

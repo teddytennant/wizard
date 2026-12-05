@@ -415,7 +415,7 @@ pub fn forget(project_root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// [`record_at`] without taking [`STORE`]; the caller must already hold it.
+/// `record_at` without taking [`STORE`]; the caller must already hold it.
 ///
 /// `fingerprint` is passed in rather than computed here so that what gets
 /// written is the surface the decision was *about*: [`gate_with`] reads the

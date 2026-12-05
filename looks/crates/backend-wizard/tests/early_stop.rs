@@ -1,6 +1,6 @@
 //! Wizard answers one request at a time, so one that is slow holds up the prompt and the cancel
 //! behind it, and a cancel it reads before a turn has begun is forgotten when that turn begins.
-//! Its own test binary: it sets `OPENW_WIZARD_BIN`.
+//! Its own test binary: it sets `WIZARD_BIN`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -46,8 +46,8 @@ async fn a_slow_list_holds_nothing_up_and_a_forgotten_cancel_is_sent_again() {
     let bin = dir.join("wizard");
     std::fs::write(&bin, FAKE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
-    std::env::set_var("OPENW_CANCEL_GRACE_MS", "9000");
+    std::env::set_var("WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_CANCEL_GRACE_MS", "9000");
 
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     while !matches!(next(&mut h).await, Event::Ready { .. }) {}

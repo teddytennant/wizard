@@ -422,7 +422,7 @@ fn parse_block(block: &Value) -> ClaudeBlock {
 
 /// Accumulates lines into a [`ClaudeSession`]. Split out from
 /// [`ClaudeSession::load`] so the streaming reader and the in-memory
-/// [`ClaudeSession::parse`] share one ingest path and cannot drift.
+/// `ClaudeSession::parse` share one ingest path and cannot drift.
 #[derive(Default)]
 struct Builder {
     nodes: Vec<ClaudeNode>,
@@ -828,7 +828,7 @@ impl ClaudeSession {
     /// A parent that is not itself in the file still counts. Compaction drops
     /// the fork point while keeping both children, and a picker that ignored
     /// those would show a compacted-then-rewound session as unbranched while
-    /// [`Self::leaves`] offered two tips.
+    /// `Self::leaves` offered two tips.
     pub fn branch_points(&self) -> Vec<BranchPoint> {
         let mut children: HashMap<&str, Vec<String>> = HashMap::new();
         // Parallel tool calls are written as a run of assistant lines, and the
@@ -962,13 +962,10 @@ const TITLE_CHARS: usize = 80;
 /// Collapse whitespace and clip to [`TITLE_CHARS`], so a multi-line prompt
 /// still renders as one row.
 fn clip(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= TITLE_CHARS {
-        return flat;
-    }
-    let mut out: String = flat.chars().take(TITLE_CHARS - 1).collect();
-    out.push('\u{2026}');
-    out
+    crate::platform::text::fit(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        TITLE_CHARS,
+    )
 }
 
 /// Tag prefixes Claude Code wraps around things the user did *not* type: slash
@@ -1012,7 +1009,7 @@ pub struct ProjectSlug {
     /// False for a working directory long enough that Claude Code truncated
     /// the slug and appended `-<hash>`. That hash is Bun's wyhash over the
     /// original path, which is not reproducible here, so long paths are
-    /// matched on the prefix instead (see [`project_dir`]).
+    /// matched on the prefix instead (see `project_dir`).
     pub exact: bool,
 }
 

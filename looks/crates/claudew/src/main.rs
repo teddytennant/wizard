@@ -173,8 +173,10 @@ async fn real_main(opts: AppOpts) -> Result<()> {
 
 /// `wizard --version`'s number, or nothing if it does not answer within a second.
 fn wizard_version() -> Option<String> {
-    let bin = std::env::var_os("OPENW_WIZARD_BIN")
-        .filter(|b| !b.is_empty())
+    let bin = ["WIZARD_BIN", "OPENW_WIZARD_BIN"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|b| !b.is_empty())
         .unwrap_or_else(|| "wizard".into());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -195,7 +197,7 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
-    // the shared wizard backend reads OPENW_WIZARD_BIN
+    // the shared wizard backend reads the old name, OPENW_WIZARD_BIN
     if let Some(bin) = std::env::var_os("CLAUDEW_WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }

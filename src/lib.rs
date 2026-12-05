@@ -63,11 +63,11 @@ pub async fn run(mut cli: cli::Cli) -> Result<i32> {
     prune_old_sessions(cli.claude.resume_id.as_deref());
 
     // Bring the plugin kernel up before anything can dispatch. It is here,
-    // above the chain rather than inside a surface, because the seventeen arms
+    // above the chain rather than inside a surface, because the arms
     // below are every way into Wizard there is, the TUI, `wizard -p`, the
     // gateway, ACP, `mcp serve`, fleet, doctor, the scheduler, and they must
     // all get the same plugin set. Wiring each one separately would be
-    // seventeen places to forget, and the forgotten ones are the headless
+    // a place to forget per arm, and the forgotten ones are the headless
     // surfaces nobody watches.
     //
     // `--cwd` is passed rather than applied: each arm does its own chdir
@@ -341,7 +341,7 @@ async fn run_standalone(cli: &cli::Cli) -> Result<Option<i32>> {
         }
         // Before the config load, so it works on a build with no provider to
         // load a config against, which is the build somebody most needs to
-        // inspect. A bare `wizard builtins` is the listing.
+        // inspect. A bare `wizard plugin` is the listing.
         C::Plugin { cmd } => {
             let cmd = cmd.clone().unwrap_or(cli::PluginCmd::List { json: false });
             ext::plugins::inventory::run(cmd).await?

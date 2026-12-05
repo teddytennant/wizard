@@ -230,7 +230,6 @@ pub struct App {
     pub vim: VimState,
     /// The bindings from `keybindings.json` (empty until `load_claude_input`).
     pub keymap: Keymap,
-    /// Claude's `statusLine`: a user command whose output is drawn under the composer.
     /// The conversation, its uncommitted streaming tail, this screen's fold
     /// flags and its scroll position. One [`crate::agent::transcript::TranscriptModel`]
     /// and no copy of it: see [`transcript`].
@@ -628,12 +627,8 @@ impl App {
         // theme` are the config half of each; passing them here is what makes
         // the documented precedence real.
         //
-        // Skin first, because it is the theme's last resort: a skin names a
-        // companion palette, and that name is only consulted when the user has
-        // chosen no theme at all. Resolving the theme first would leave every
-        // skin looking like `minimal` on a fresh install.
-        let (skin, skin_warning) = crate::tui::skin::init(config.ui.skin.as_deref());
-        let theme_warning = theme::init(skin.companion_theme());
+        let skin_warning = crate::tui::skin::warning(config.ui.skin.as_deref());
+        let theme_warning = theme::init(crate::tui::skin::PALETTE);
         let mode = config.mode;
         // Omakase implies plan mode (the read-only exploration phase).
         let omakase = config.omakase;
@@ -1250,7 +1245,7 @@ impl App {
     ///
     /// What the messages *mean* is [`crate::agent::transcript`]'s reading, the same
     /// one the GUI's replay and a live turn use; all this does is project it
-    /// into the rows the TUI draws ([`transcript::replayed_entries`]). A
+    /// into the rows the TUI draws ([`transcript`]). A
     /// reading kept per surface drifts: one surface drops system notes the GUI
     /// shows, or reports every failed tool call as a success because the
     /// session file does not record the failure flag.
@@ -1716,7 +1711,7 @@ impl App {
         self.retire_finished_panes();
     }
 
-    /// Scroll the pane at `index` by `delta` lines, per [`scroll_step`].
+    /// Scroll the pane at `index` by `delta` lines, per `scroll_step`.
     fn scroll_pane(&mut self, index: usize, delta: i16) {
         if let Some(pane) = self.panes.get_mut(index) {
             pane.transcript.scroll_by(delta);
@@ -1741,7 +1736,7 @@ impl App {
         }
     }
 
-    /// Scroll the main transcript by `delta` lines, per [`scroll_step`].
+    /// Scroll the main transcript by `delta` lines, per `scroll_step`.
     fn scroll_transcript(&mut self, delta: i16) {
         self.transcript.scroll_by(delta);
     }

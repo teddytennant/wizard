@@ -7,6 +7,7 @@
 //! client) is no answer, and no answer means the call goes to whoever asks
 //! about permissions, never to the tool.
 
+use crate::platform::text::clip;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -53,8 +54,8 @@ pub fn prompt(request: &str, tool: &str, args: &Value) -> String {
          request.\n\
          Reply with one line: ALLOW, or DENY: followed by a reason of a few words addressed \
          to the agent.",
-        request = clip(request.trim(), REQUEST_CHARS),
-        call = clip(&call, CALL_CHARS),
+        request = clip(request.trim(), REQUEST_CHARS, " [cut]"),
+        call = clip(&call, CALL_CHARS, " [cut]"),
     )
 }
 
@@ -67,15 +68,6 @@ fn call_detail(tool: &str, args: &Value) -> String {
         return format!(" on {}", paths.join(", "));
     }
     format!(" with arguments: {args}")
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(limit).collect();
-    out.push_str(" [cut]");
-    out
 }
 
 /// Read the judge's answer: its first non-empty line, `ALLOW` or
@@ -102,7 +94,7 @@ pub fn parse(answer: &str) -> Option<Verdict> {
         } else {
             reason
         };
-        return Some(Verdict::Deny(clip(reason, REASON_CHARS)));
+        return Some(Verdict::Deny(clip(reason, REASON_CHARS, " [cut]")));
     }
     None
 }

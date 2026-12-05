@@ -41,7 +41,7 @@
 //!   a `Cancel` the backend kills the process groups of the `execute` tools that
 //!   are still running (wizard starts each as `sh -c <command>` in a group of
 //!   its own; MCP servers are not touched), which makes the tool fail and the
-//!   turn end. If the turn is still open `OPENW_CANCEL_GRACE_MS` (10 s) after
+//!   turn end. If the turn is still open `WIZARD_CANCEL_GRACE_MS` (10 s) after
 //!   the cancel, or a second `Cancel` comes three seconds after the first, wizard
 //!   is killed and started again on the same session (`History`, `Ready`, then a
 //!   `Notice(Warn)` saying so).
@@ -168,11 +168,14 @@ fn handoff_session(value: Option<&str>) -> Option<String> {
     handoff["session"].as_str().map(str::to_string)
 }
 
+/// `WIZARD_BIN`, or its old name `OPENW_WIZARD_BIN`, which the looks still set from their own
+/// `*_WIZARD_BIN`.
 fn wizard_bin() -> OsString {
-    match std::env::var_os("OPENW_WIZARD_BIN") {
-        Some(v) if !v.is_empty() => v,
-        _ => OsString::from("wizard"),
-    }
+    ["WIZARD_BIN", "OPENW_WIZARD_BIN"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| OsString::from("wizard"))
 }
 
 /// `wizard --version` prints `wizard 3.7.1`. Empty when it fails or takes longer than two
@@ -202,10 +205,11 @@ async fn wizard_version(bin: &OsString) -> String {
 /// How long an interrupted turn may keep running before wizard is restarted. A cooperative
 /// cancel only lands at the next stream or tool boundary, so a stalled provider stream or a
 /// tool that ignores its group being killed would otherwise leave the turn open forever.
-/// `OPENW_CANCEL_GRACE_MS` overrides it (tests).
+/// `WIZARD_CANCEL_GRACE_MS` (or its old name `OPENW_CANCEL_GRACE_MS`) overrides it (tests).
 fn cancel_grace() -> Duration {
-    std::env::var("OPENW_CANCEL_GRACE_MS")
-        .ok()
+    ["WIZARD_CANCEL_GRACE_MS", "OPENW_CANCEL_GRACE_MS"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
         .and_then(|v| v.parse().ok())
         .map_or(Duration::from_secs(10), Duration::from_millis)
 }
@@ -249,7 +253,7 @@ fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
         .spawn()
         .with_context(|| {
             format!(
-                "could not start `{} acp` (set OPENW_WIZARD_BIN to the wizard binary)",
+                "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
                 bin.to_string_lossy()
             )
         })?;

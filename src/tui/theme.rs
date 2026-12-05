@@ -13,7 +13,7 @@
 //!   table, two renderers.
 //!
 //! There is nothing to *choose* here. The palette is whichever one the active
-//! UI skin came with ([`crate::tui::skin::Skin::companion_theme`]), and
+//! UI skin came with ([`crate::tui::skin::PALETTE`]), and
 //! `minimal` when a name does not load, because a skin
 //! owns its colors the same way it owns its frame. What this module still owns
 //! is the token vocabulary the renderers ask in, and the degradation to what
@@ -55,7 +55,7 @@ const CODEX_TOML: &str = include_str!("../../assets/themes/codex.toml");
 /// The palettes compiled into the binary: one per UI skin, and nothing else.
 ///
 /// There is no theme *catalog* to pick from. A skin owns its colors the same
-/// way it owns its frame ([`crate::tui::skin::Skin::companion_theme`]), so
+/// way it owns its frame ([`crate::tui::skin::PALETTE`]), so
 /// these are reachable by name only so that a skin can name the one it came
 /// with.
 const BUILTINS: [(&str, &str); 2] = [("minimal", MINIMAL_TOML), ("codex", CODEX_TOML)];
@@ -658,14 +658,11 @@ pub fn load(name: &str) -> Result<Theme> {
     }
 }
 
-/// Install the active palette at process start: load the one the active skin
+/// Install the active palette at process start: load the one the frame
 /// came with and degrade it to whatever the terminal can render.
 ///
-/// `name` is the active skin's companion palette
-/// ([`crate::tui::skin::Skin::companion_theme`]). The palette follows the
-/// skin rather than a separate setting, because a skin that draws Codex's
-/// frame in someone else's colors is not the thing anyone asked for. Call this
-/// *after* [`crate::tui::skin::init`] so it is the skin the user actually has.
+/// `name` is the frame's own palette ([`crate::tui::skin::PALETTE`]), used when the
+/// user chose none.
 ///
 /// Returns a warning to show the user when the named theme could not be
 /// loaded; the default is installed in that case, because a typo in a config
@@ -974,10 +971,7 @@ mod tests {
     #[test]
     fn a_skin_gets_the_palette_it_came_with() {
         // The whole of the selection order: whatever the skin names.
-        let (theme, warning) = init_theme(
-            crate::tui::skin::Skin::Codex.companion_theme(),
-            ColorDepth::TrueColor,
-        );
+        let (theme, warning) = init_theme(crate::tui::skin::PALETTE, ColorDepth::TrueColor);
         assert_eq!(theme.name, "codex");
         assert!(warning.is_none(), "{warning:?}");
     }
@@ -1180,7 +1174,7 @@ mod tests {
         // TUI. Asserted on the value `init` would install rather than on the
         // process-wide slot, which every other test thread writes too.
         let depth = ColorDepth::Ansi256;
-        let (theme, warning) = init_theme(crate::tui::skin::Skin::Codex.companion_theme(), depth);
+        let (theme, warning) = init_theme(crate::tui::skin::PALETTE, depth);
         assert_eq!(theme.name, "codex");
         assert_eq!(warning, None);
         assert_eq!(theme.depth(), depth, "degraded to what the terminal has");
@@ -1259,11 +1253,8 @@ mod tests {
         // nothing can reach.
         for (name, _) in BUILTINS {
             assert!(
-                name == DEFAULT_THEME
-                    || crate::tui::skin::Skin::ALL
-                        .iter()
-                        .any(|skin| skin.companion_theme() == name),
-                "{name} is not any skin's companion palette"
+                name == DEFAULT_THEME || name == crate::tui::skin::PALETTE,
+                "{name} is not the default or the codex palette"
             );
         }
     }

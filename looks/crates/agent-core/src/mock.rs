@@ -1,6 +1,7 @@
 //! Scripted backend for screenshots and UI tests: no process, no model.
 //!
-//! Selected with `OPENW_BACKEND=mock`. A prompt picks a
+//! Selected with `<LOOK>_BACKEND=mock`, for
+//! example `GROKW_BACKEND=mock`. A prompt picks a
 //! scenario by keyword, so a test can ask for exactly the screen it wants:
 //!
 //! - `tools`: bash, read, grep, edit with a diff, write, todos, then prose

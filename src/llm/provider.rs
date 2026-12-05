@@ -2,8 +2,8 @@
 //! agent loop, the tool registry, and the TUI are decoupled from any specific
 //! API (llama.cpp, Ollama, OpenAI-compatible, Anthropic, ...).
 //!
-//! Concrete implementations live in sibling modules ([`super::llamacpp`],
-//! [`super::ollama`], [`super::openai`], and the provider plugins). A provider is
+//! Concrete implementations live in sibling modules (`super::llamacpp`,
+//! `super::ollama`, `super::openai`, and the provider plugins). A provider is
 //! built from a [`crate::config::ProviderConfig`] and handed to the agent as
 //! an `Arc<dyn LlmProvider>`.
 

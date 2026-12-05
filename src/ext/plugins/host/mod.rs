@@ -551,7 +551,7 @@ impl HostBridge for WizardHost {
 /// Bind the running agent to the process host bridge.
 ///
 /// Called from the agent, not from a surface, for the same reason
-/// [`super::boot`] is called from `crate::run`: `src/lib.rs` has seventeen
+/// [`super::boot`] is called from `crate::run`: `src/lib.rs` has many
 /// entrypoints and the ones that would be forgotten are the headless ones.
 /// Every agent-bearing surface builds an [`crate::agent::Agent`]; binding
 /// there covers all of them and costs a few `Arc` clones.

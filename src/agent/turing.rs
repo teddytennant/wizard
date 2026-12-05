@@ -4,6 +4,7 @@
 //! github.com/teddytennant/turing). Compile is offline (keyword overlap, then
 //! recency). This is not a persona and not [`crate::agent::memory`].
 
+use crate::platform::text::fit;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -427,7 +428,7 @@ fn status(log: &Log) -> Result<String> {
     out.push_str(&format!("open questions: {}\n", open.len()));
     for row in open.iter().take(5) {
         if let Row::Question { id, text, .. } = row {
-            out.push_str(&format!("  {id}: {}\n", truncate(text, 80)));
+            out.push_str(&format!("  {id}: {}\n", fit(text.trim(), 80)));
         }
     }
     Ok(out)
@@ -613,16 +614,6 @@ fn parse_ts(ts: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(ts)
         .map(|dt| dt.timestamp())
         .unwrap_or(0)
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 /// Point [`log_path`] at a tempfile for the life of the guard.

@@ -1,7 +1,7 @@
 //! Esc has to stop the command that is running whatever `ps` calls it. `sh -c` becomes the
 //! program it runs when that is all there is to do, without the quotes and the environment of
 //! the command, and a program can start others in groups of their own. Its own test binary: it
-//! sets `OPENW_WIZARD_BIN`.
+//! sets `WIZARD_BIN`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -64,8 +64,8 @@ async fn esc_stops_a_command_whose_text_ps_does_not_have_and_all_it_started() {
     let bin = dir.join("wizard");
     std::fs::write(&bin, FAKE).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
-    std::env::set_var("OPENW_CANCEL_GRACE_MS", "8000");
+    std::env::set_var("WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_CANCEL_GRACE_MS", "8000");
 
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     while !matches!(next(&mut h).await, Event::Ready { .. }) {}

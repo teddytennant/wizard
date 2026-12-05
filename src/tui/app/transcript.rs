@@ -463,7 +463,7 @@ impl TranscriptView {
     /// Replay a stored session, `/resume`, or the truncated conversation a
     /// `/rewind` leaves behind, one record at a time.
     ///
-    /// One record at a time rather than [`TranscriptModel::seed`]'s
+    /// One record at a time rather than `TranscriptModel::seed`'s
     /// all-at-once, because that is what puts the fold flags through the same
     /// per-change bookkeeping a live turn uses. A session in which a tool
     /// returned an image splices that image in *behind* the row that produced

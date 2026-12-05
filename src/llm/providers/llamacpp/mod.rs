@@ -4,40 +4,13 @@
 //! is two things: a chat client ([`LlamaCppProvider`], this file) and a process
 //! manager ([`server`], with the on-demand installer under it in [`setup`]).
 //!
-//! # Why those are one plugin and not two
-//!
-//! The process manager was `src/llm/server.rs` and the installer was
-//! `src/local_setup.rs`, both core, and the descriptor's `prepare` hook reached
-//! into them, plugin to core, which the boundary allows. Moving them out of
-//! core turned that into an edge between two plugins, which it does not.
-//!
-//! Three ways out were on the table: a kernel service the provider injects, a
-//! feature dependency in the shape of `tool-json = ["plugin-js"]`, or one
-//! feature over both. The third won because the first two both answer a
-//! question that turns out not to be asked: a dependency audit of what actually
-//! crossed found that
-//! *nothing* in the process manager is about local servers in general. It
-//! probes `llama-server`'s own `/health`, whose 503 means the GGUF is still
-//! loading; it spawns with `--ctx-size` and `--n-gpu-layers`; it downloads
-//! `ggml-org/llama.cpp` release assets; it refuses to signal a PID whose
-//! process name is not `llama-server`. A seam between that and this file would
-//! be a cargo flag choosing which half of llama.cpp you get, and a build that
-//! chose wrong would keep answering to `kind = "llamacpp"` while quietly no
-//! longer starting anything, degrading in behaviour rather than in presence,
-//! which is the one degrade path `docs/plugins.md` does not have.
-//!
-//! What genuinely was shared went the other way, into core, where the other
-//! callers already were: [`crate::platform::progress::Progress`] (the Ollama plugin
-//! reports a model pull through it, and three surfaces implement it),
-//! `platform::host::on_path` (onboarding asks it about `ollama`) and
-//! `platform::host::local_port` (Ollama asks it whether a `base_url` is this
-//! machine's). None of the three had anything to do with llama.cpp, and leaving
-//! them here would have been the `src/tools/http.rs` mistake: a build without
-//! this plugin losing something that was never its.
-//!
-//! What core kept of the seam itself is [`crate::llm::server`], a three-method
-//! trait and a name, so `/server` still works on every surface without any of
-//! them naming this plugin.
+//! The process manager knows only `llama-server`: it probes its `/health` (a 503 means the
+//! GGUF is still loading), spawns it with `--ctx-size` and `--n-gpu-layers`, downloads
+//! `ggml-org/llama.cpp` release assets and refuses to signal a PID whose process name is
+//! not `llama-server`. What is not about llama.cpp lives in core:
+//! [`crate::platform::progress::Progress`], `platform::host::on_path` and
+//! `platform::host::local_port`. [`crate::llm::server`] is the three-method trait and the
+//! name that let `/server` work on every surface.
 //!
 //! `llama-server` exposes the OpenAI-compatible Chat Completions API under
 //! `/v1`, so chat streaming, model listing, and tool support all delegate to
@@ -253,8 +226,7 @@ impl LlmProvider for LlamaCppProvider {
 ///
 /// The `prepare` hook is the interesting half. `llama-server` is a process on
 /// this machine, and Wizard starts it when nothing answers.
-/// `app::session::try_provider` and `agent::build_client` just run the
-/// descriptor's hook, so the knowledge that llama.cpp needs a spawn lives here
+/// [`crate::agent::ready_client`] just runs the descriptor's hook, so the knowledge that llama.cpp needs a spawn lives here
 /// with the backend it is about.
 pub fn descriptor() -> ProviderDescriptor {
     ProviderDescriptor::new(

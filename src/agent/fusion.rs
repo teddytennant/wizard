@@ -35,7 +35,6 @@
 //! * **`max_tokens`, `temperature`, `seed`.** The Wizard [`ChatRequest`] is
 //!   built with `options: None`, so none of the three reaches a wire. Panel
 //!   members answer under the same sampling settings as any other Wizard turn.
-//! * **Paper mode.** `/fusion` always passes `paper_mode: false`.
 //! * **Progress events.** `/fusion` passes a no-op event sink. The panel is
 //!   invisible mid-turn by design: the user sees the synthesizer's stream.
 //!

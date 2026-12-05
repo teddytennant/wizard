@@ -4,7 +4,7 @@
 //! `~/.wizard/running/<id>.json`, refreshed every few seconds. The
 //! `/dashboard` reads the directory to list every live session on the machine.
 //! Records whose last heartbeat is
-//! older than [`STALE`] are treated as exited and pruned, a clean exit removes
+//! older than `STALE` are treated as exited and pruned, a clean exit removes
 //! its own file, and a crash ages out.
 
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ pub fn write(record: &SessionRecord) {
     write_to(&dir, record);
 }
 
-/// [`write`] into an explicit directory (the GUI's task manager holds its own
+/// [`write()`] into an explicit directory (the GUI's task manager holds its own
 /// handle to it; tests use a temp dir).
 pub(crate) fn write_to(dir: &Path, record: &SessionRecord) {
     if std::fs::create_dir_all(dir).is_err() {

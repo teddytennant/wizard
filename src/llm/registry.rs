@@ -90,7 +90,7 @@ impl ProviderKind {
 //     no descriptor is asked.
 //   - `tools/image.rs` picks an image endpoint per backend. That belongs on a
 //     capability the descriptor does not have; see the module docs there.
-//   - `plugins/web.rs` and `tools/image.rs` reach xAI's search and image APIs,
+//   - `tools/web.rs` and `tools/image.rs` reach xAI's search and image APIs,
 //     which are not chat and so are not behind a `kind` at all.
 //
 // Every provider is a plugin, so each of these constants names a kind that

@@ -157,7 +157,7 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 /// `/ui [name]`: wear another agent's terminal chrome, or list what is
 /// available.
 ///
-/// Unlike [`theme_command`] this one *persists*: `[ui] skin` exists, so a
+/// Unlike `/theme` this one *persists*: `[ui] skin` exists, so a
 /// switch that only lasted until the next launch would be a worse answer than
 /// writing the file. A failed write is reported and the switch still stands
 /// for this session, the user asked to see it, and they can see it.
@@ -170,7 +170,7 @@ async fn git_diff_untracked(root: &Path, file: &str) -> String {
 /// owns its colors outright, so there is no setting to defer to.
 pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     let Some(name) = name else {
-        return skin::listing(skin::active());
+        return skin::listing(skin::Skin::Codex);
     };
 
     let Some(switched) = skin::Skin::from_key(name) else {
@@ -181,8 +181,7 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     if let Some(gone) = skin::retired(name) {
         return format!("error: the {gone} look is gone. /ui lists the rest.");
     }
-    let bin = switched.companion_bin();
-    if !switched.in_process() {
+    if let Some(bin) = switched.companion_bin() {
         let wizard = match std::env::current_exe() {
             Ok(path) => path,
             Err(err) => return format!("error: finding this wizard binary: {err}"),
@@ -201,20 +200,19 @@ pub(super) fn ui_command(app: &mut App, name: Option<&str>) -> String {
     wear(app, switched)
 }
 
-/// Draw `switched` in this process and persist it. Never starts another UI,
+/// Persist `switched`, which this process draws itself. Never starts another UI,
 /// so the settings menu can cycle through it without leaving.
 pub(super) fn wear(app: &mut App, switched: skin::Skin) -> String {
     if !switched.in_process() {
         return format!(
             "error: {} is its own UI. /ui {} starts it.",
-            switched.label(),
+            switched.key(),
             switched.key()
         );
     }
-    skin::set_active(switched);
 
-    let mut text = format!("ui: {} — {}", switched.label(), switched.description());
-    if let Ok(theme) = theme::set_active_by_name(switched.companion_theme()) {
+    let mut text = format!("ui: {} — {}", switched.key(), switched.description());
+    if let Ok(theme) = theme::set_active_by_name(skin::PALETTE) {
         text.push_str(&format!("\npalette: {} (came with the skin)", theme.name));
     }
 

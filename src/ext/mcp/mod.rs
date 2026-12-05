@@ -206,7 +206,7 @@ pub async fn probe(server: &McpServerConfig) -> Result<String> {
 /// deliberately: it is still the thing that owns a process's connections and
 /// still what a surface holds for the life of a session. The protocol lives
 /// elsewhere. `docs/plugins.md` calls this shape "the shape
-/// stays, the thing moves", after `src/tui/app/tee.rs`.
+/// stays, the thing moves", after the old `src/tui/app/tee.rs`.
 ///
 /// One per process by convention rather than by construction, the TUI, the
 /// window and the ACP server each build exactly one and share it, because

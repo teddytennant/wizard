@@ -1,5 +1,5 @@
 //! Anthropic, as a plugin: a streaming HTTP client for the **Messages** API
-//! (`POST {base_url}/v1/messages`), registered through [`Ctx::provider`].
+//! (`POST {base_url}/v1/messages`), registered through `Ctx::provider`.
 //!
 //! Nothing else in `src/llm/` reaches into this module, and it reaches out
 //! only for the streaming helpers every adapter shares
@@ -1835,7 +1835,7 @@ mod tests {
     /// The cache-correctness trap this release exists to avoid, in the exact
     /// shape `turn.rs` produces.
     ///
-    /// `Agent::inject_pressure_signal` pushes the context-pressure note as a
+    /// The agent loop (`turn.rs`) pushes the context-pressure note as a
     /// **user** message carrying a live token count, sends the completion, and
     /// pops it again. A breakpoint on that message would write a prefix ending
     /// in a number that never occurs in another request: the cache would never

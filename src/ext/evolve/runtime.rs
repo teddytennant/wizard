@@ -8,12 +8,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::reply::extract_json_object;
-use super::{EvolveOutcome, EvolveRequest, Evolver, truncate};
+use super::{EvolveOutcome, EvolveRequest, Evolver};
 use crate::agent::subagent::{DEFAULT_MAX_STEPS, SubagentConfig};
 use crate::config::{Config, StepBudget};
 use crate::ext::mcp::{McpConfig, McpServerConfig, McpTransport};
 use crate::llm::ChatMessage;
 use crate::platform::exe_swap;
+use crate::platform::text::clip;
 use crate::tools::scripted::ScriptManifest;
 
 /// A Tier-1 extension proposed by the model: one channel plus the artifact
@@ -370,7 +371,7 @@ fn proposal_summary(proposal: &ChannelProposal) -> String {
             "skill '{}' — {}\n\n{}",
             skill.name,
             skill.description.as_deref().unwrap_or("(no description)"),
-            truncate(&skill.body, 2000)
+            clip(&skill.body, 2000, "…")
         ),
         ChannelProposal::McpServer(server) => format!(
             "MCP server '{}':\n{}",
@@ -381,13 +382,13 @@ fn proposal_summary(proposal: &ChannelProposal) -> String {
             "scripted tool '{}' — {}\n\n{}",
             tool.name,
             tool.description,
-            truncate(&tool.script_content, 2000)
+            clip(&tool.script_content, 2000, "…")
         ),
         ChannelProposal::Subagent(subagent) => format!(
             "subagent '{}' — {}\n\nsystem prompt:\n{}",
             subagent.name,
             subagent.description,
-            truncate(&subagent.system_prompt, 2000)
+            clip(&subagent.system_prompt, 2000, "…")
         ),
     }
 }

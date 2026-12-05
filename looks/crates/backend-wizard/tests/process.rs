@@ -31,7 +31,7 @@ done
 echo closed > "$marker"
 "#;
 
-// One test: it sets OPENW_WIZARD_BIN, which is process-wide.
+// One test: it sets WIZARD_BIN, which is process-wide.
 #[tokio::test]
 async fn ready_shutdown_and_death() {
     let dir = std::env::temp_dir().join(format!("openw-fake-{}", std::process::id()));
@@ -40,7 +40,7 @@ async fn ready_shutdown_and_death() {
 
     // Handshake, version from `--version`, and stdin closed on Shutdown.
     let bin = fake(&dir, SERVE);
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_BIN", &bin);
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     let e = timeout(Duration::from_secs(5), h.rx.recv())
         .await
@@ -76,7 +76,7 @@ async fn ready_shutdown_and_death() {
 
     // The process dying is a Fatal that carries its stderr.
     let bin = fake(&dir, "echo 'auth: token expired' >&2\nexit 3");
-    std::env::set_var("OPENW_WIZARD_BIN", &bin);
+    std::env::set_var("WIZARD_BIN", &bin);
     let mut h = WizardBackend::spawn(dir.clone(), None).unwrap();
     let e = timeout(Duration::from_secs(5), h.rx.recv())
         .await
@@ -89,11 +89,11 @@ async fn ready_shutdown_and_death() {
     assert!(msg.contains("token expired"), "{msg}");
 
     // A missing binary is a spawn error, not a hang.
-    std::env::set_var("OPENW_WIZARD_BIN", dir.join("nope"));
+    std::env::set_var("WIZARD_BIN", dir.join("nope"));
     let err = WizardBackend::spawn(dir.clone(), None)
         .err()
         .expect("spawn should fail")
         .to_string();
-    assert!(err.contains("OPENW_WIZARD_BIN"), "{err}");
+    assert!(err.contains("WIZARD_BIN"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

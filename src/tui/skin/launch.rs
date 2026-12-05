@@ -13,16 +13,8 @@ use super::handoff::{self, Handoff};
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
 
-/// Env vars the full UIs read to find the wizard binary they should spawn as
-/// `wizard acp`. Set all of them so a renamed binary still finds this one.
-const WIZARD_BIN_ENVS: [&str; 6] = [
-    "OPENW_WIZARD_BIN",
-    "PIW_WIZARD_BIN",
-    "GROKW_WIZARD_BIN",
-    "CLAUDEW_WIZARD_BIN",
-    "WIZARD_TUI_WIZARD_BIN",
-    "RUNEW_WIZARD_BIN",
-];
+/// The looks run this binary as `wizard acp`, and read its path from here.
+const WIZARD_BIN: &str = "WIZARD_BIN";
 
 /// Run the `wizard-ui-*` binary for `skin` with `args` and wait for it,
 /// carrying `handoff` into it. Returns its exit code.
@@ -34,14 +26,14 @@ pub async fn run(
     handoff: Option<&Handoff>,
     provider: Option<&str>,
 ) -> Result<i32> {
-    let name = skin.companion_bin();
+    let name = skin
+        .companion_bin()
+        .with_context(|| format!("the {} look is drawn by wizard itself", skin.key()))?;
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
     let program = find_companion(&wizard, name)?;
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(args);
-    for var in WIZARD_BIN_ENVS {
-        cmd.env(var, &wizard);
-    }
+    cmd.env(WIZARD_BIN, &wizard);
     // The look must not see WIZARD_SKIN: its own `wizard acp` children would
     // inherit it, and the choice it already made is the one being run.
     cmd.env_remove(super::ENV_SKIN);
@@ -175,18 +167,14 @@ impl Drop for IgnoreInterrupts {
     }
 }
 
-/// `wizard-ui-*` beside `wizard`, then on `PATH`. An install that has not been brought up to date
-/// still has the Wizard TUI under its old name, `wizard-ui-rune`, and that starts too.
+/// `wizard-ui-*` beside `wizard`, then on `PATH`.
 pub fn find_companion(wizard: &Path, name: &str) -> Result<PathBuf> {
-    let old = (name == "wizard-tui").then_some("wizard-ui-rune");
-    for name in std::iter::once(name).chain(old) {
-        if let Some(found) = search_dirs(wizard)
-            .into_iter()
-            .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
-        {
-            return Ok(found);
-        }
+    if let Some(found) = search_dirs(wizard)
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+    {
+        return Ok(found);
     }
     let look = name
         .strip_prefix("wizard-ui-")
@@ -343,16 +331,11 @@ mod tests {
     }
 
     #[test]
-    fn an_install_with_only_the_old_wizard_tui_name_still_finds_it() {
+    fn a_look_is_found_beside_wizard() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
         let wizard = dir.path().join("wizard");
         assert!(find_companion(&wizard, "wizard-tui").is_err());
-        std::fs::write(dir.path().join("wizard-ui-rune"), "").expect("write");
-        assert_eq!(
-            find_companion(&wizard, "wizard-tui").expect("found"),
-            dir.path().join("wizard-ui-rune")
-        );
         std::fs::write(dir.path().join("wizard-tui"), "").expect("write");
         assert_eq!(
             find_companion(&wizard, "wizard-tui").expect("found"),

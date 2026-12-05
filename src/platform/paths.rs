@@ -4,8 +4,8 @@
 //! sessions, logs, models, the deep-evolve checkout, the update staging area.
 //! The XDG split (`~/.config`, `~/.local/state`, `~/.cache`) is not used,
 //! because adopting it would move every existing install's state out from
-//! under it. So on Unix [`state_dir`], [`config_dir`] and
-//! [`cache_dir`] all answer with the same path.
+//! under it. So on Unix [`state_dir`], `config_dir` and
+//! `cache_dir` all answer with the same path.
 //!
 //! They are still three functions, because Windows is where they diverge:
 //! roaming config belongs in `%APPDATA%`, machine-local state and re-fetchable

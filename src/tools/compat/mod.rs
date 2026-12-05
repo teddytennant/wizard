@@ -9,7 +9,7 @@
 //!
 //! Three kinds of tool live here:
 //!
-//! - **Aliases** ([`alias`], [`files`]): `Read`, `Write`, `Edit`, `Bash`,
+//! - **Aliases** (`alias`, `files`): `Read`, `Write`, `Edit`, `Bash`,
 //!   `WebFetch`, `WebSearch`, `Agent`, `TodoWrite`, `AskUserQuestion`,
 //!   `ExitPlanMode`, `ToolSearch`. Claude's argument names in, Wizard's tool
 //!   underneath, Claude's error wording where a prompt might key on it.

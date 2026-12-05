@@ -89,30 +89,13 @@ pub async fn run_tui(
 
     let project_root = std::env::current_dir().context("resolving project root")?;
 
-    // Settle the per-project trust question here, and only here.
-    //
-    // This is the one moment of the TUI's life when the terminal is genuinely
-    // ours: the `is_terminal` checks above have passed, `setup_terminal` has
-    // not run (no raw mode, no alternate screen), and `EventLoop`, whose task
-    // owns crossterm's `EventStream` and drains stdin, is not started until
-    // after it. So a blocking `read_line` is safe *here* and catastrophic
-    // three hundred lines further down, which is why `trust` takes the
-    // capability as a declaration from the caller rather than probing for a
-    // tty (see `crate::claude::trust::Console`).
-    //
-    // Everything downstream keeps declaring nothing: `build_agent` below and
-    // every mid-session rebuild (`/model`, a provider switch, `/fusion`, crash
-    // recovery) go through `hooks::load_specs`, which refuses rather than asks.
-    // They find the answer this call recorded and ask nothing.
-    //
-    // The refusal is *not* printed. The alternate screen wipes the terminal a
-    // moment later, so anything written here is invisible; it goes into the
-    // transcript as a notice instead, once `App` exists (below). Routing the
-    // question itself through the TUI's own modal path (the `PlanReady` /
-    // `Interview` shape) would mean the rebuild tasks blocking on a `oneshot`
-    // back through the event loop, and a rebuild is not a turn: nothing owns
-    // its answer, `/model` would hang behind a modal, and it would re-ask on
-    // every branch switch. One question, before the TUI, is the smaller design.
+    // Settle the per-project trust question here, and only here: the terminal is still
+    // ours (no raw mode, and the event loop that drains stdin has not started), so a
+    // blocking `read_line` is safe, which `trust` takes as a declaration from the caller
+    // (see `crate::claude::trust::Console`). Every later rebuild (`/model`, a provider
+    // switch, crash recovery) goes through `hooks::load_specs`, which refuses rather than
+    // asks, and finds this answer recorded. The refusal is not printed, since the
+    // alternate screen would wipe it; it becomes a notice once `App` exists.
     let trust_refusal = crate::claude::trust::preflight(&project_root);
     crate::ext::pi::found::preflight(&project_root);
 

@@ -189,7 +189,7 @@ async fn real_main(opts: AppOpts) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    // the shared wizard backend reads OPENW_WIZARD_BIN
+    // the shared wizard backend reads the old name, OPENW_WIZARD_BIN
     if let Some(bin) = std::env::var_os("GROKW_WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }

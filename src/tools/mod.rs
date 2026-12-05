@@ -1,5 +1,5 @@
 //! Tool system: the [`Tool`] trait implemented by native tools
-//! ([`file`], [`shell`]), agent-authored [`scripted`] tools, MCP tools
+//! ([`mod@file`], [`shell`]), agent-authored [`scripted`] tools, MCP tools
 //! (`crate::ext::mcp`) and plugin tools (`crate::ext::plugins`, Rust, Lua or
 //! JavaScript). All four present a uniform interface through
 //! [`registry::ToolRegistry`], so the model calls them identically.
@@ -404,7 +404,7 @@ pub struct ToolOutput {
     /// ([`AgentEvent::Images`](crate::agent::AgentEvent::Images)), and feeds
     /// them back to the model on a following user message, a `tool`-role
     /// message cannot carry image blocks on OpenAI, but a user message can
-    /// everywhere (see [`ChatMessage::user_with_images`]).
+    /// everywhere (see `ChatMessage::user_with_images`).
     pub images: Vec<Image>,
 }
 
@@ -673,13 +673,13 @@ fn spill_and_frame(text: &str, max_bytes: usize, sink: &spill::SpillSink) -> Opt
 /// It says *result* rather than *output* on purpose, and the difference is not
 /// pedantry. The file holds everything the tool handed back, which is not
 /// always everything the underlying command produced: `execute` bounds its own
-/// capture at [`shell::CAPTURE_HEAD_BYTES`] + [`shell::CAPTURE_TAIL_BYTES`]
+/// capture at `shell::CAPTURE_HEAD_BYTES` + `shell::CAPTURE_TAIL_BYTES`
 /// while the child is still running, so a command that outruns 2 MiB reaches
 /// this function already missing its middle. Saying "full output" there sends
 /// the model looking for lines that were never captured, observed costing a
 /// run half a minute of reconciling a line count against the script that
 /// printed it. The bytes the capture dropped are marked in the middle of the
-/// file by [`shell::CappedBuffer::into_string`], so the text stays honest to
+/// file by `shell::CappedBuffer::into_string`, so the text stays honest to
 /// anyone who reads it; this notice does not promise otherwise.
 fn spill_notice(omitted: usize, location: &str) -> String {
     format!(

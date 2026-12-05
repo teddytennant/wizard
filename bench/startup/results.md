@@ -1,5 +1,7 @@
 # Startup benchmark
 
+The wizard row measures the in-process TUI, which was the default look on this date. The default look now starts `wizard`, `wizard-tui` and `wizard acp` (three processes), so the row no longer describes `wizard` and the README does not quote it. Re-run `run.sh` on a release build before citing any number here.
+
 Measured 2026-09-11 on 11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz, 16 CPUs, kernel 7.0.0, Docker version 29.4.0, build v29.4.0. One ubuntu:24.04 container per agent, 10 pty starts each, container network bridge.
 
 Rule for every agent: installed as its README says, default config, phone-home switched off where the agent offers a switch, model endpoint pointed at a dead local port (127.0.0.1:9). What each one was told is under its row.
