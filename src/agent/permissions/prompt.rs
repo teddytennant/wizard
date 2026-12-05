@@ -96,7 +96,7 @@ pub fn offer(tool: &str, args: &Value, cwd: &Path) -> Option<Offer> {
             })
         }
         ToolClass::Edit => Some(Offer {
-            label: "Yes, allow all edits during this session".to_string(),
+            label: "Yes, allow all edits and file commands during this session".to_string(),
             rules: Vec::new(),
             scope: Scope::Session,
         }),

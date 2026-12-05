@@ -14,7 +14,14 @@ use tuikit::term::{TermGuard, TermOptions};
 
 const LOOK: Look = Look {
     name: "wizard-ui-opencode",
-    takes: &["--prompt", "--continue", "--resume", "--model", "--cwd"],
+    takes: &[
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--cwd",
+        "--permission-mode",
+    ],
     extras: &[Extra {
         flag: "--theme",
         value: Some("NAME"),

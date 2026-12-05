@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 
 use super::Skin;
 use super::handoff::{self, Handoff};
+use crate::agent::permissions::PermissionMode;
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
 
@@ -25,6 +26,7 @@ pub async fn run(
     args: &[String],
     handoff: Option<&Handoff>,
     provider: Option<&str>,
+    permission_mode: Option<PermissionMode>,
 ) -> Result<i32> {
     let name = skin.companion_bin();
     let wizard = std::env::current_exe().context("finding this wizard binary")?;
@@ -39,6 +41,10 @@ pub async fn run(
     match provider {
         Some(name) => cmd.env(super::ENV_PROVIDER, name),
         None => cmd.env_remove(super::ENV_PROVIDER),
+    };
+    match permission_mode {
+        Some(mode) => cmd.env(super::ENV_PERMISSION_MODE, mode.as_str()),
+        None => cmd.env_remove(super::ENV_PERMISSION_MODE),
     };
     match handoff {
         Some(handoff) => cmd.env(handoff::ENV, handoff.to_env()),
@@ -256,7 +262,7 @@ mod tests {
         let _search = pin_search(dir.path());
         let args = ["--prompt".to_string(), "hi there".to_string()];
         assert_eq!(
-            run(Skin::Pi, &args, None, None)
+            run(Skin::Pi, &args, None, None, None)
                 .await
                 .expect("the look runs"),
             7
@@ -279,11 +285,38 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _search = pin_search(dir.path());
-        run(Skin::Claude, &[], None, Some("claude"))
+        run(Skin::Claude, &[], None, Some("claude"), None)
             .await
             .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "claude");
-        run(Skin::Claude, &[], None, None)
+        run(Skin::Claude, &[], None, None, None)
+            .await
+            .expect("the look runs");
+        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
+    }
+
+    #[tokio::test]
+    async fn the_runs_permission_mode_reaches_the_look() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let look = dir.path().join("wizard-ui-claude");
+        let seen = dir.path().join("seen");
+        std::fs::write(
+            &look,
+            format!(
+                "#!/bin/sh\nprintf %s \"$WIZARD_RUN_PERMISSION_MODE\" > {}\n",
+                seen.display()
+            ),
+        )
+        .expect("write the look");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&look, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let _search = pin_search(dir.path());
+        let mode = Some(PermissionMode::Default);
+        run(Skin::Claude, &[], None, None, mode)
+            .await
+            .expect("the look runs");
+        assert_eq!(std::fs::read_to_string(&seen).expect("written"), "default");
+        run(Skin::Claude, &[], None, None, None)
             .await
             .expect("the look runs");
         assert_eq!(std::fs::read_to_string(&seen).expect("written"), "");
@@ -314,7 +347,7 @@ mod tests {
             plan: false,
             omakase: false,
         };
-        run(Skin::Pi, &[], Some(&handoff), None)
+        run(Skin::Pi, &[], Some(&handoff), None, None)
             .await
             .expect("the look runs");
         let seen = std::fs::read_to_string(&seen).expect("the look wrote it");
@@ -325,7 +358,7 @@ mod tests {
     async fn a_missing_look_names_where_it_should_be() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _search = pin_search(dir.path());
-        let err = run(Skin::Grok, &[], None, None)
+        let err = run(Skin::Grok, &[], None, None, None)
             .await
             .expect_err("nothing is installed");
         assert!(format!("{err:#}").contains("wizard-ui-grok"), "{err:#}");

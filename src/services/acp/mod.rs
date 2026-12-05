@@ -13,7 +13,7 @@
 //! history reaches every Wizard conversation, from any surface, and a client
 //! that restarted this process picks the conversation up where it left off.
 //! Every session advertises `model`, `thought_level`, and `wizard_mode` config
-//! options, plus `permission_mode` while permissions are on, and
+//! options, plus `permission_mode` while permissions are on (setting it turns them on), and
 //! `session/set_config_option` changes them for that session alone; see
 //! [`models`]. It also advertises the slash commands this surface
 //! runs, and a prompt that is one is dispatched rather than sent to the model;
@@ -830,9 +830,6 @@ async fn set_config_option(
         }
         models::PERMISSION_OPTION => {
             let mode = models::parse_permission(&value).ok_or_else(acp::Error::invalid_params)?;
-            if selection.permission.is_none() {
-                return Err(acp::Error::invalid_params().data("permissions are off"));
-            }
             apply_permission(&agent, mode);
             selection.permission = Some(mode);
         }

@@ -8,7 +8,7 @@ use agent_core::{Event, PermissionRequest, Request, StopReason};
 use common::*;
 use crossterm::event::KeyCode;
 
-const LINE: &str = "? run rm -rf build && echo removed  y yes · n no";
+const LINE: &str = "? run rm -rf build && echo removed  y/1 allow · n/2 deny";
 
 fn rm_rf() -> Event {
     Event::Permission(PermissionRequest {

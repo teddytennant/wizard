@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 
+use crate::permit;
 use crate::quiet::Quiet;
 use crate::{DecideScope, PermissionRequest, Request};
 
@@ -53,12 +54,24 @@ impl Asks {
         })
     }
 
-    /// The keys that answer it. `a` is offered only when wizard has a rule to remember.
-    pub fn keys(&self) -> &'static str {
-        match self.waiting.front() {
-            Some(request) if !request.rule.is_empty() => "y yes · a always · n no",
-            _ => "y yes · n no",
-        }
+    /// The change the prompt would make to its file, cut at `room` rows, when it is an edit or a
+    /// write: the same lines in every look.
+    pub fn preview(&self, room: usize) -> Option<crate::permit::Preview> {
+        crate::permit::preview(self.waiting.front()?, room)
+    }
+
+    /// The keys that answer it, as every look words them: `y/1 allow · a/2 always allow · n/3 deny`.
+    /// `a` is offered only when wizard has a rule to remember.
+    pub fn keys(&self) -> String {
+        let Some(request) = self.waiting.front() else {
+            return String::new();
+        };
+        permit::choices(request)
+            .iter()
+            .enumerate()
+            .map(|(i, (answer, key, _))| format!("{key}/{} {}", i + 1, answer.label()))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// A key typed while the prompt is open. The answer to send, when the key gave one. Every
@@ -68,12 +81,16 @@ impl Asks {
         if !self.quiet.allows() {
             return None;
         }
-        let always = self.waiting.front().is_some_and(|r| !r.rule.is_empty());
-        match key.to_ascii_lowercase() {
-            'y' => self.answer(true, DecideScope::Once),
-            'a' if always => self.answer(true, DecideScope::Always),
-            'n' => self.answer(false, DecideScope::Once),
-            _ => None,
+        let choices = permit::choices(self.waiting.front()?);
+        let typed = key.to_ascii_lowercase();
+        let picked = match typed.to_digit(10) {
+            Some(n) => choices.get((n as usize).checked_sub(1)?),
+            None => choices.iter().find(|(_, k, _)| *k == typed),
+        }?;
+        match picked.0 {
+            permit::Answer::Allow => self.answer(true, DecideScope::Once),
+            permit::Answer::Always => self.answer(true, DecideScope::Always),
+            permit::Answer::Deny => self.answer(false, DecideScope::Once),
         }
     }
 
@@ -139,7 +156,7 @@ mod tests {
             asks.what().as_deref(),
             Some("run rm -rf build && echo removed")
         );
-        assert_eq!(asks.keys(), "y yes · n no");
+        assert_eq!(asks.keys(), "y/1 allow · n/2 deny");
         // with nothing to remember, `a` is not an answer
         assert!(asks.key('a').is_none() && asks.open());
         assert_eq!(
@@ -167,7 +184,7 @@ mod tests {
         let mut asks = Asks::new(Quiet::new(Duration::ZERO));
         asks.push(rm("1", "don't ask again for rm -rf build"));
         asks.push(rm("2", ""));
-        assert_eq!(asks.keys(), "y yes · a always · n no");
+        assert_eq!(asks.keys(), "y/1 allow · a/2 always allow · n/3 deny");
         assert_eq!(
             decided(asks.key('A')),
             ("1".to_string(), true, DecideScope::Always)
@@ -201,5 +218,19 @@ mod tests {
         asks.push(rm("1", ""));
         asks.clear();
         assert!(!asks.open() && asks.key('y').is_none());
+    }
+
+    #[test]
+    fn numbers_answer_like_letters() {
+        let mut asks = Asks::new(Quiet::new(Duration::ZERO));
+        asks.push(rm("a", "rm -rf build"));
+        assert_eq!(
+            decided(asks.key('2')),
+            ("a".into(), true, DecideScope::Always)
+        );
+        asks.push(rm("b", ""));
+        assert!(!decided(asks.key('2')).1, "without a rule, 2 is deny");
+        asks.push(rm("c", "x"));
+        assert!(asks.key('4').is_none() && asks.open());
     }
 }

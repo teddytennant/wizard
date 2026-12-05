@@ -13,7 +13,13 @@ use wizard_tui::termcap::Caps;
 
 const LOOK: Look = Look {
     name: "wizard-tui",
-    takes: &["--prompt", "--resume", "--model", "--cwd"],
+    takes: &[
+        "--prompt",
+        "--resume",
+        "--model",
+        "--cwd",
+        "--permission-mode",
+    ],
     extras: &[
         Extra {
             flag: "--inline",

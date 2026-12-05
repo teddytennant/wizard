@@ -5,37 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use agent_core::permit::{all, arg, resolve, text_of};
 use agent_core::{FileDiff, ToolCall, ToolKind, ToolStatus};
 use serde_json::Value;
-
-/// Files larger than this are not read.
-const LARGEST: u64 = 4 << 20;
-
-/// `path` as wizard finds it.
-fn resolve(path: &str, cwd: &Path) -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
-    match path.strip_prefix('~') {
-        Some("") => home().unwrap_or_else(|| cwd.join(path)),
-        Some(rest) if rest.starts_with('/') => {
-            home().map_or_else(|| cwd.join(path), |h| h.join(&rest[1..]))
-        }
-        _ => cwd.join(path),
-    }
-}
-
-fn text_of(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    (meta.is_file() && meta.len() <= LARGEST).then_some(())?;
-    std::fs::read_to_string(path).ok()
-}
-
-fn arg<'a>(input: &'a Value, name: &str) -> &'a str {
-    input.get(name).and_then(Value::as_str).unwrap_or("")
-}
-
-fn all(input: &Value) -> bool {
-    input.get("replace_all").and_then(Value::as_bool) == Some(true)
-}
 
 fn line_of(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count() + 1
@@ -126,39 +98,6 @@ fn change(call: &ToolCall, old: String, new: String) -> Option<FileDiff> {
     let path = call.diff.as_ref()?.path.clone();
     let old = Some(old);
     Some(FileDiff { path, old, new })
-}
-
-/// The change a call that has not run would make to its file as it is now, and whether it
-/// replaces a file whose text cannot be shown.
-pub fn proposed(tool: &str, input: &Value, cwd: &Path) -> (Option<FileDiff>, bool) {
-    let path = arg(input, "path");
-    let file = resolve(path, cwd);
-    let before = text_of(&file);
-    let of = |old: String, new: String| FileDiff {
-        path: path.to_string(),
-        old: Some(old),
-        new,
-    };
-    match (tool, before) {
-        _ if path.is_empty() => (None, false),
-        ("write_file", Some(b)) => (Some(of(b, arg(input, "content").to_string())), false),
-        ("write_file", None) => (None, file.symlink_metadata().is_ok()),
-        ("edit_file", Some(b)) => {
-            let old = arg(input, "old_string");
-            let n = if old.is_empty() {
-                0
-            } else {
-                b.matches(old).count()
-            };
-            if n == 1 || (n > 1 && all(input)) {
-                let after = b.replace(old, arg(input, "new_string"));
-                (Some(of(b, after)), false)
-            } else {
-                (None, false)
-            }
-        }
-        _ => (None, false),
-    }
 }
 
 /// A finished edit placed in its file as the file is now. `None` when it does not fit there in
@@ -624,7 +563,7 @@ mod tests {
     fn a_prompt_shows_what_would_really_change() {
         let p = Project::new("prompt");
         p.put("f", NAMES);
-        let of = |tool: &str, input: Value| proposed(tool, &input, &p.dir);
+        let of = |tool: &str, input: Value| agent_core::permit::proposed(tool, &input, &p.dir);
         let (d, hidden) = of("write_file", json!({"path": "f", "content": "x\n"}));
         assert_eq!((diff_counts(&d.unwrap()), hidden), ((1, 8), false));
         let swap =
@@ -634,7 +573,12 @@ mod tests {
         let swap = json!({"path": "f", "old_string": "foo", "new_string": "bar"});
         assert_eq!(of("edit_file", swap), (None, false));
         let new = json!({"path": "new", "content": "x"});
-        assert_eq!(of("write_file", new), (None, false));
+        let (d, hidden) = of("write_file", new);
+        assert_eq!(
+            (d.map(|d| d.old), hidden),
+            (Some(None), false),
+            "every line is new"
+        );
         std::fs::write(p.dir.join("binary"), [0xff, 0xfe, 0]).unwrap();
         let over = json!({"path": "binary", "content": "x"});
         assert_eq!(of("write_file", over), (None, true), "there, and not text");

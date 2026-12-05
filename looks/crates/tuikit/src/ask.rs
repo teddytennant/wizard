@@ -9,7 +9,7 @@ use crate::width::{display_width, truncate};
 /// The start of the prompt's line, `? run rm -rf build  `, cut so that the keys after it
 /// still fit in `width` columns. `None` when no prompt is up.
 pub fn what(asks: &Asks, width: usize) -> Option<String> {
-    let room = width.saturating_sub(display_width(asks.keys()) + 4);
+    let room = width.saturating_sub(display_width(&asks.keys()) + 4);
     Some(format!("? {}  ", truncate(&asks.what()?, room)))
 }
 
@@ -49,10 +49,10 @@ mod tests {
     #[test]
     fn a_long_command_is_cut_and_the_keys_stay() {
         let asks = asked(&"rm -rf build ".repeat(20));
-        let what = what(&asks, 40).unwrap();
+        let what = what(&asks, 70).unwrap();
         assert!(what.starts_with("? run rm -rf build"), "{what}");
         assert!(
-            display_width(&what) + display_width(asks.keys()) <= 40,
+            display_width(&what) + display_width(&asks.keys()) <= 70,
             "{what}"
         );
     }

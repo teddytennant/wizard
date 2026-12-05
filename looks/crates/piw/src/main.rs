@@ -23,6 +23,7 @@ const LOOK: Look = Look {
         "--model",
         "--effort",
         "--cwd",
+        "--permission-mode",
         "--name",
     ],
     extras: &[

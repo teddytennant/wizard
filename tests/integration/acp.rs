@@ -337,6 +337,84 @@ fn option<'a>(options: &'a serde_json::Value, id: &str) -> &'a serde_json::Value
         .unwrap_or_else(|| panic!("no {id} option in {options}"))
 }
 
+/// `wizard --permission-mode default` starts the look, and the look's `wizard acp` has to ask:
+/// the flag reaches it as `WIZARD_RUN_PERMISSION_MODE`. Without it permissions are off and the
+/// session offers no `permission_mode` option at all.
+#[cfg(unix)]
+#[test]
+fn acp_asks_when_the_run_names_a_permission_mode() {
+    let home = TempDir::new();
+    let port = spawn_fake_ollama();
+    write_config(&home.0, port);
+    let mut modes = Vec::new();
+    let mut afterwards = None;
+    for run_mode in [None, Some("default")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wizard"));
+        cmd.arg("acp")
+            .env("HOME", &home.0)
+            .env_remove("WIZARD_HOME")
+            .env_remove("WIZARD_RUN_PERMISSION_MODE")
+            .current_dir(&home.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(mode) = run_mode {
+            cmd.env("WIZARD_RUN_PERMISSION_MODE", mode);
+        }
+        let mut child = cmd.spawn().expect("wizard acp starts");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (lines_tx, lines) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                if lines_tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut server = Server(child);
+        let mut stdin = server.0.stdin.take().expect("piped stdin");
+        request(
+            &mut stdin,
+            &lines,
+            1,
+            "initialize",
+            serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        );
+        let session = request(
+            &mut stdin,
+            &lines,
+            2,
+            "session/new",
+            serde_json::json!({"cwd": home.0.display().to_string(), "mcpServers": []}),
+        );
+        let options = session["result"]["configOptions"]
+            .as_array()
+            .expect("config options");
+        modes.push(
+            options
+                .iter()
+                .find(|o| o["id"] == "permission_mode")
+                .map(|o| o["currentValue"].clone()),
+        );
+        if run_mode.is_none() {
+            // Shift+Tab's first stop in a look: asking is turned on from the session
+            let set = request(
+                &mut stdin,
+                &lines,
+                3,
+                "session/set_config_option",
+                serde_json::json!({"sessionId": session["result"]["sessionId"], "configId": "permission_mode", "value": "default"}),
+            );
+            afterwards = Some(
+                option(&set["result"]["configOptions"], "permission_mode")["currentValue"].clone(),
+            );
+        }
+    }
+    assert_eq!(modes, [None, Some(serde_json::json!("default"))]);
+    assert_eq!(afterwards, Some(serde_json::json!("default")));
+}
+
 /// A client picks the model, effort, and mode per session through config
 /// options, and a session it only opened to read them leaves no file behind
 /// when the server is stopped the way Zeron stops it (SIGTERM).
@@ -1362,6 +1440,11 @@ fn acp_commands_typed_during_a_turn_follow_the_table() {
             .map(|c| c["_meta"]["duringTurn"].clone())
     };
     assert_eq!(during("status"), Some(serde_json::json!("now")));
+    assert_eq!(
+        during("tasks"),
+        Some(serde_json::json!("now")),
+        "Claude's name for /bashes"
+    );
     assert_eq!(during("effort"), Some(serde_json::json!("at_end")));
     assert_eq!(during("compact"), Some(serde_json::json!("wait")));
 

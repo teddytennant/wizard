@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::time::Duration;
 
+use agent_core::permit::{self, Answer as Pick};
 use agent_core::{PermissionRequest, Request, ToolKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
@@ -669,6 +670,45 @@ fn reason_of(req: &PermissionRequest) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The choices every look offers, from `agent_core::permit::choices`: allow (`y`), always allow
+/// (`a`, when wizard has a rule), deny (`n`, Esc). `cell` is what the history prints for each.
+fn shared_choices(
+    req: &PermissionRequest,
+    always: bool,
+    cell: impl Fn(Pick) -> Option<DecisionCell>,
+) -> (Vec<Choice>, Decision) {
+    let mut cancel = Decision::plain(&req.id, false);
+    let choices = permit::choices(req)
+        .into_iter()
+        .filter(|(answer, ..)| always || *answer != Pick::Always)
+        .map(|(answer, key, label)| {
+            let decision = Decision {
+                always: answer == Pick::Always,
+                cancel_turn: answer == Pick::Deny,
+                cell: cell(answer),
+                ..Decision::plain(&req.id, answer != Pick::Deny)
+            };
+            if answer == Pick::Deny {
+                cancel = decision.clone();
+            }
+            Choice {
+                label,
+                shortcut: Some(if answer == Pick::Deny {
+                    "esc"
+                } else if key == 'y' {
+                    "y"
+                } else {
+                    "a"
+                }),
+                keys: vec![KeyCode::Char(key)],
+                desc: None,
+                decision,
+            }
+        })
+        .collect();
+    (choices, cancel)
+}
+
 fn exec_view(req: &PermissionRequest) -> ApprovalView {
     let cmd = command_of(req);
     let mut header = environment_rows();
@@ -676,41 +716,11 @@ fn exec_view(req: &PermissionRequest) -> ApprovalView {
         header.extend(reason_rows(&r));
     }
     header.extend(command_lines(&cmd));
-    let mut choices = vec![Choice {
-        label: "Yes, proceed".into(),
-        shortcut: Some("y"),
-        keys: vec![KeyCode::Char('y')],
-        desc: None,
-        decision: Decision {
-            cell: Some(DecisionCell::Approved(cmd.clone())),
-            ..Decision::plain(&req.id, true)
-        },
-    }];
     let prefix = rule_prefix(&req.rule);
-    if !prefix.is_empty() && !prefix.contains('\n') {
-        choices.push(Choice {
-            label: format!("Yes, and don't ask again for commands that start with `{prefix}`"),
-            shortcut: Some("p"),
-            keys: vec![KeyCode::Char('p')],
-            desc: None,
-            decision: Decision {
-                always: true,
-                cell: Some(DecisionCell::ApprovedPrefix(prefix)),
-                ..Decision::plain(&req.id, true)
-            },
-        });
-    }
-    let abort = Decision {
-        cancel_turn: true,
-        cell: Some(DecisionCell::Aborted(cmd.clone())),
-        ..Decision::plain(&req.id, false)
-    };
-    choices.push(Choice {
-        label: "No, and tell Wizard what to do differently".into(),
-        shortcut: Some("esc"),
-        keys: vec![KeyCode::Char('n')],
-        desc: None,
-        decision: abort.clone(),
+    let (choices, abort) = shared_choices(req, !prefix.contains('\n'), |answer| match answer {
+        Pick::Allow => Some(DecisionCell::Approved(cmd.clone())),
+        Pick::Always => Some(DecisionCell::ApprovedPrefix(prefix.clone())),
+        Pick::Deny => Some(DecisionCell::Aborted(cmd.clone())),
     });
     ApprovalView {
         kind: Kind::Exec,
@@ -738,36 +748,7 @@ fn patch_view(req: &PermissionRequest) -> ApprovalView {
         header.extend(reason_rows(&r));
         header.pop();
     }
-    let mut choices = vec![Choice {
-        label: "Yes, proceed".into(),
-        shortcut: Some("y"),
-        keys: vec![KeyCode::Char('y')],
-        desc: None,
-        decision: Decision::plain(&req.id, true),
-    }];
-    if !req.rule.is_empty() {
-        choices.push(Choice {
-            label: "Yes, and don't ask again for these files".into(),
-            shortcut: Some("a"),
-            keys: vec![KeyCode::Char('a')],
-            desc: None,
-            decision: Decision {
-                always: true,
-                ..Decision::plain(&req.id, true)
-            },
-        });
-    }
-    let cancel = Decision {
-        cancel_turn: true,
-        ..Decision::plain(&req.id, false)
-    };
-    choices.push(Choice {
-        label: "No, and tell Wizard what to do differently".into(),
-        shortcut: Some("esc"),
-        keys: vec![KeyCode::Char('n')],
-        desc: None,
-        decision: cancel.clone(),
-    });
+    let (choices, cancel) = shared_choices(req, true, |_| None);
     let full = req.diff.as_ref().map(|d| {
         (
             "P A T C H".to_string(),
@@ -1597,9 +1578,9 @@ mod tests {
             "",
             "  $ echo hello world",
             "",
-            "› 1. Yes, proceed (y)",
-            "  2. Yes, and don't ask again for commands that start with `echo hello world` (p)",
-            "  3. No, and tell Wizard what to do differently (esc)",
+            "› 1. allow (y)",
+            "  2. always allow echo hello world (a)",
+            "  3. deny (esc)",
             "",
             "  Press enter to confirm or esc to cancel",
         ];
@@ -1627,15 +1608,15 @@ mod tests {
                 (0..80)
                     .map(|x| buf[(x, y)].symbol().to_string())
                     .collect::<String>()
-                    .contains("3. No")
+                    .contains("3. deny")
             })
             .unwrap();
         assert!(
-            buf[(49, row3)].modifier.contains(Modifier::DIM),
+            buf[(13, row3)].modifier.contains(Modifier::DIM),
             "the key of an unselected row is dim"
         );
         assert!(
-            !buf[(46, row3)].modifier.contains(Modifier::DIM),
+            !buf[(10, row3)].modifier.contains(Modifier::DIM),
             "the parenthesis is not"
         );
         // the hint row is outside the band
@@ -1650,23 +1631,24 @@ mod tests {
         let v = build_view(&bash(""));
         let got = render(v.as_ref(), 100);
         assert!(!got.iter().any(|r| r.contains("don't ask again")));
-        assert!(got.iter().any(|r| r.contains("2. No, and tell Wizard")));
+        assert!(got.iter().any(|r| r.contains("2. deny")));
     }
 
     // 80x24 capture: the long option wraps under its text, five columns in
     #[test]
     fn long_option_wraps_with_hang() {
         dark();
-        let mut r = bash("touch approved.txt");
+        let mut r = bash("touch approved.txt && echo created and then more words to wrap the row");
         r.input = json!({"command": "touch approved.txt && echo created"});
-        let got = render(build_view(&r).as_ref(), 80);
+        let got = render(build_view(&r).as_ref(), 60);
+        let at = got
+            .iter()
+            .position(|r| r.starts_with("  2. always allow touch"))
+            .expect("row");
         assert!(
-            got.contains(
-                &"  2. Yes, and don't ask again for commands that start with `touch".to_string()
-            ),
+            got[at + 1].starts_with("     ") && got[at + 1].ends_with("(a)"),
             "{got:?}"
         );
-        assert!(got.contains(&"     approved.txt` (p)".to_string()));
     }
 
     // chatwidget__tests__approval_modal_patch: two blank rows when there is no reason
@@ -1690,9 +1672,9 @@ mod tests {
                 "  Would you like to make the following edits?",
                 "",
                 "",
-                "› 1. Yes, proceed (y)",
-                "  2. Yes, and don't ask again for these files (a)",
-                "  3. No, and tell Wizard what to do differently (esc)",
+                "› 1. allow (y)",
+                "  2. always allow src/** (a)",
+                "  3. deny (esc)",
                 "",
                 "  Press enter to confirm or esc to cancel",
             ]
@@ -1738,8 +1720,8 @@ mod tests {
     fn exec_keys_follow_the_offered_decisions() {
         dark();
         let mut v = build_view(&bash("cargo test *"));
-        // `d`, `a`, `c` do nothing on this prompt (xf-03-approval-key-*)
-        for c in ['d', 'a', 'c'] {
+        // `d`, `p`, `c` do nothing on this prompt (xf-03-approval-key-*)
+        for c in ['d', 'p', 'c'] {
             assert_eq!(v.handle_key(key(KeyCode::Char(c))), ViewResult::Pending);
         }
         let ViewResult::CloseWith(AppAction::Decision(d)) = v.handle_key(key(KeyCode::Char('y')))
@@ -1753,9 +1735,9 @@ mod tests {
         );
 
         let mut v = build_view(&bash("cargo test *"));
-        let ViewResult::CloseWith(AppAction::Decision(d)) = v.handle_key(key(KeyCode::Char('p')))
+        let ViewResult::CloseWith(AppAction::Decision(d)) = v.handle_key(key(KeyCode::Char('a')))
         else {
-            panic!("p decides");
+            panic!("a decides");
         };
         assert!(d.allow && d.always);
         assert_eq!(

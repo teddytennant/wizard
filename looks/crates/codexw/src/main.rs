@@ -19,7 +19,14 @@ use tuikit::term::EventPump;
 
 const LOOK: Look = Look {
     name: "wizard-ui-codex",
-    takes: &["--prompt", "--continue", "--resume", "--model", "--cwd"],
+    takes: &[
+        "--prompt",
+        "--continue",
+        "--resume",
+        "--model",
+        "--cwd",
+        "--permission-mode",
+    ],
     extras: &[
         Extra {
             flag: "--config",

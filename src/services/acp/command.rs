@@ -59,6 +59,19 @@ pub(super) fn available_commands(cwd: &std::path::Path) -> Vec<AvailableCommand>
             }
         })
         .collect();
+    // Claude Code's names (`/tasks` for `/bashes`) are listed as the command they run, so a menu
+    // finds them and a client knows what typing one mid-turn does.
+    for (alias, target, prefix) in crate::commands::claude::ALIASES {
+        let Some(real) = commands
+            .iter()
+            .find(|c| c.name == *target && prefix.is_empty())
+        else {
+            continue;
+        };
+        let mut row = real.clone();
+        row.name = (*alias).into();
+        commands.push(row);
+    }
     // The user's own `/commands` (global, then the project's) and the skills, marked in
     // `_meta` because a prompt naming one goes to the model, where a built-in is answered here.
     let mut custom = serde_json::Map::new();
@@ -887,7 +900,8 @@ mod tests {
             .map(|c| c.name)
             .collect();
         for name in [
-            "model", "effort", "mode", "plan", "compact", "usage", "help", "diff", "ui", "provider",
+            "tasks", "model", "effort", "mode", "plan", "compact", "usage", "help", "diff", "ui",
+            "provider",
         ] {
             assert!(
                 names.iter().any(|n| n == name),

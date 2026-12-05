@@ -5,6 +5,7 @@
 //! `lib.rs` wires it to a child process; the fixture tests drive it directly.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 
 use agent_core::{
     Config, DecideScope, DuringTurn, Event, HistoryItem, NoticeLevel, PermissionRequest, Request,
@@ -790,13 +791,15 @@ impl Core {
                 .unwrap_or_default()
                 .to_string();
             self.asks.insert(key.clone(), (id, options));
+            // every look shows what an edit or a write would do to its file
+            let diff = agent_core::permit::proposed(&tool, &input, Path::new(&self.cwd)).0;
             self.emit(Event::Permission(PermissionRequest {
                 id: key,
                 tool,
                 kind: wire::tool_kind(str_of(&call, "kind")),
                 title,
                 input,
-                diff: None,
+                diff,
                 rule,
             }));
             return;

@@ -37,5 +37,5 @@
   ┃  $ ls -la && wc -l util.py
   ┃
   ┃
-  ┃   Allow once   Allow always   Reject                                                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃   allow   always allow   deny                                                                        ctrl+f fullscreen  ⇆ select  enter confirm
   ┃

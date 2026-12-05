@@ -307,13 +307,7 @@ pub const ARM: Duration = Duration::from_millis(350);
 /// being written when it came.
 pub const PAUSE: Duration = Duration::from_millis(1000);
 
-/// What an option of a permission prompt does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Allow,
-    Always,
-    Deny,
-}
+pub use agent_core::permit::Answer;
 
 /// The options of a permission or plan prompt, in the order they are numbered.
 pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
@@ -323,15 +317,10 @@ pub fn answer_options(req: &PermissionRequest) -> Vec<(Answer, String)> {
             (Answer::Deny, "keep planning".into()),
         ];
     }
-    let mut v = vec![(Answer::Allow, "allow".into())];
-    if !req.rule.is_empty() {
-        v.push((
-            Answer::Always,
-            format!("always allow {}", crate::text::clean(&req.rule)),
-        ));
-    }
-    v.push((Answer::Deny, "deny".into()));
-    v
+    agent_core::permit::choices(req)
+        .into_iter()
+        .map(|(answer, _, label)| (answer, label))
+        .collect()
 }
 
 impl Pending {
@@ -1004,7 +993,8 @@ impl App {
             }
             Event::Permission(mut req) => {
                 self.flush_text(true);
-                let (diff, replaces) = edits::proposed(&req.tool, &req.input, &self.cwd);
+                let (diff, replaces) =
+                    agent_core::permit::proposed(&req.tool, &req.input, &self.cwd);
                 req.diff = diff.or(req.diff.take());
                 if is_plan_request(&req) {
                     let plan = plan_text(&req);
@@ -2281,7 +2271,29 @@ impl App {
             .then_some(!self.plan)
     }
 
-    /// shift+tab. What the footer says is what wizard last said, never what was asked for.
+    /// shift+tab: ask first (which turns permissions on, if they were off), then accept edits,
+    /// then plan, then back to asking, as in Claude Code.
+    pub fn cycle_mode(&mut self) {
+        let ask = |app: &mut Self, mode: &str, said: &str| {
+            app.send(Request::SetPermissionMode(mode.into()));
+            app.flash(said);
+        };
+        // a plan change that has not landed: the press takes it back
+        if self.plan_next().is_some() {
+            return self.toggle_plan();
+        }
+        match (self.plan, self.cfg.permission_mode.as_str()) {
+            (true, _) => {
+                self.toggle_plan();
+                ask(self, "default", "leaving plan mode, asking first");
+            }
+            (false, "default") => ask(self, "acceptEdits", "accept edits"),
+            (false, "acceptEdits") => self.toggle_plan(),
+            (false, _) => ask(self, "default", "asking before edits and commands"),
+        }
+    }
+
+    /// What the footer says is what wizard last said, never what was asked for.
     pub fn toggle_plan(&mut self) {
         if let Some(i) = self.quiet_queue.iter().position(|c| c == "/plan") {
             self.quiet_queue.remove(i);
