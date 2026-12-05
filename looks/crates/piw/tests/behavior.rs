@@ -523,3 +523,90 @@ fn ctrl_s_sends_the_queue_now_only_while_a_turn_runs() {
         [Request::Steer("also this".into()), Request::Background]
     );
 }
+
+/// What `/usage` prints on its own lines, and a turn that is writing when it is typed.
+const USAGE: &str = "plan limits\n5h window 12%\nweek 40%";
+
+fn usage_beside_a_turn(h: &mut Harness) {
+    h.event(Event::Commands(vec![SlashCommand {
+        name: "usage".into(),
+        during_turn: agent_core::DuringTurn::Now,
+        ..Default::default()
+    }]));
+    start_turn(h, "go");
+    h.sent();
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    assert_eq!(prompts(h), ["/usage"]);
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+}
+
+#[test]
+fn a_reply_that_comes_during_a_turn_opens_a_panel_the_stream_does_not_bury() {
+    let mut h = Harness::new(100, 30);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TextDelta(" and more".into()));
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && t.contains("esc to close"),
+        "{t}"
+    );
+    // over the editor, not a block of the transcript
+    assert!(
+        t.find("esc to close").unwrap() > t.find("streaming and more").unwrap(),
+        "{t}"
+    );
+}
+
+#[test]
+fn escape_closes_the_reply_panel_and_the_next_one_cancels() {
+    let mut h = Harness::new(100, 30);
+    usage_beside_a_turn(&mut h);
+    h.press(KeyCode::Esc);
+    assert!(!h.sent().contains(&Request::Cancel));
+    let t = h.text();
+    assert!(
+        !t.contains("5h window") && !t.contains("esc to close"),
+        "{t}"
+    );
+    h.press(KeyCode::Esc);
+    assert!(h.sent().contains(&Request::Cancel));
+}
+
+#[test]
+fn typing_or_the_turn_ending_closes_the_reply_panel() {
+    let mut h = Harness::new(100, 30);
+    usage_beside_a_turn(&mut h);
+    h.type_str("x");
+    assert!(!h.text().contains("5h window"));
+    assert_eq!(h.app.editor.text(), "x");
+    let mut h = Harness::new(100, 30);
+    usage_beside_a_turn(&mut h);
+    h.event(Event::TurnEnd(StopReason::EndTurn));
+    assert!(!h.text().contains("5h window"));
+}
+
+#[test]
+fn outside_a_turn_the_reply_goes_in_the_transcript() {
+    let mut h = Harness::new(100, 30);
+    h.event(Event::Commands(vec![SlashCommand {
+        name: "usage".into(),
+        during_turn: agent_core::DuringTurn::Now,
+        ..Default::default()
+    }]));
+    h.type_str("/usage");
+    h.press(KeyCode::Enter);
+    h.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: USAGE.into(),
+    });
+    h.press(KeyCode::Esc);
+    let t = h.text();
+    assert!(
+        t.contains("5h window 12%") && !t.contains("esc to close"),
+        "{t}"
+    );
+}

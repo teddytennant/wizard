@@ -323,6 +323,9 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
             span(app.asks.keys(), th.fg(Tok::Dim)),
         ]));
     }
+    if let Some(text) = app.reply.text() {
+        out.extend(reply_panel(text, cx, screen_h));
+    }
     match &mut app.dock {
         Dock::Editor => {
             let max_rows = ((screen_h as usize * 3) / 10).max(5);
@@ -341,6 +344,24 @@ pub fn dock_lines(app: &mut App, cx: &Cx, screen_h: u16) -> Lines {
         Dock::Selector(sel) => out.extend(sel.render(cx, screen_h)),
     }
     out.extend(footer::render(app, cx));
+    out
+}
+
+/// A command's reply that came during a turn, over the editor: what it said between two rules,
+/// cut to a third of the screen. Esc closes it.
+fn reply_panel(text: &str, cx: &Cx, screen_h: u16) -> Lines {
+    let th = &cx.theme;
+    let room = (screen_h as usize / 3).max(3);
+    let mut rows = wrap_text(text, cx.width.saturating_sub(2), th.fg(Tok::Text));
+    let cut = rows.len() > room;
+    rows.truncate(room);
+    let mut out = vec![rule(cx.width, th.fg(Tok::Border))];
+    out.extend(rows.into_iter().map(|l| indent(l, 1)));
+    let more = if cut { "... " } else { "" };
+    out.push(Line::from(span(
+        format!(" {more}esc to close"),
+        th.fg(Tok::Dim),
+    )));
     out
 }
 

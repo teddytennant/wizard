@@ -3246,3 +3246,35 @@ fn the_status_line_command_draws_above_the_footer() {
     assert!(line + 1 < text.len(), "the footer is under it: {text:#?}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A reply that comes during a turn goes in the scrollback where it came, and what the turn
+/// writes next goes under it: it is buried, so there is no panel, and Esc still stops the turn.
+#[test]
+fn a_reply_during_a_turn_is_buried_by_what_follows() {
+    let (mut app, mut rx) = app();
+    app.commands.push(agent_core::SlashCommand {
+        name: "usage".into(),
+        during_turn: agent_core::DuringTurn::Now,
+        ..Default::default()
+    });
+    typed(&mut app, "go");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TextDelta("streaming ".into()));
+    sent(&mut rx);
+    typed(&mut app, "/usage");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&mut rx), [Request::Prompt("/usage".into())]);
+    app.on_event(Event::Notice {
+        level: agent_core::NoticeLevel::Info,
+        text: "plan limits\nweek 40%".into(),
+    });
+    app.on_event(Event::TextDelta("and more.".into()));
+    key(&mut app, KeyCode::Esc);
+    assert!(sent(&mut rx).contains(&Request::Cancel));
+    app.on_event(Event::TurnEnd(StopReason::Cancelled));
+    let sb = scrollback(&mut app);
+    assert!(
+        sb.find("week 40%").unwrap() < sb.find("and more.").unwrap(),
+        "{sb}"
+    );
+}

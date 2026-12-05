@@ -362,6 +362,7 @@ fn forward(app: &mut App, text: String) {
         app.queue.push(text);
         return;
     }
+    app.reply.sent(&app.commands, &text, app.busy());
     app.send(Request::Prompt(text));
 }
 
