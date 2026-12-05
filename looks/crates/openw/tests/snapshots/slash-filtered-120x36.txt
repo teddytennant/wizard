@@ -1,0 +1,35 @@
+
+
+
+
+
+
+
+
+
+
+
+                                                     ▀                   █
+                       ┃ /mode         switch mode <genie|sovereign>                             ┃
+                       ┃ /model        switch model <provider>/<model>                           ┃
+                       ┃ /plan         toggle plan mode                                          ┃
+                       ┃ /compact      summarize older history                                   ┃
+                       ┃ /export       write the conversation to a markdown file [file]          ┃
+                       ┃
+                       ┃  /mo
+                       ┃
+                       ┃  Build · grok-4.6 xai-oauth
+                       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                                       tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+  /home/me/proj:main                                                                                               0.0
