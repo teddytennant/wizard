@@ -358,7 +358,6 @@ fn md_options(conceal: bool, t: &Theme) -> MarkdownOptions {
     MarkdownOptions {
         conceal,
         grid_tables: true,
-        soft_break_newline: true,
         opencode_inline: true,
         punct_wrap: true,
         opencode_blocks: true,
