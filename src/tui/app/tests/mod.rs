@@ -656,9 +656,7 @@ fn provider_add_accepts_xai_kinds() {
     assert!(message.contains("xai|xaioauth"), "got: {message}");
 }
 
-/// Gated on the plugin because `/provider add` validates the kind against
-/// the registry: without `provider-openai` there is no `openrouter` to add,
-/// and refusing it is the correct behaviour, not a failure of this test.
+/// `/provider add` validates the kind against the registry.
 #[test]
 fn provider_add_accepts_openrouter_kind() {
     let parsed = SlashCommand::parse(

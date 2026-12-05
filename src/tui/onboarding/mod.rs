@@ -503,14 +503,6 @@ fn collect_first_run(terminal: &mut Tui, retry: Option<String>) -> Result<Option
         local_plan().as_ref(),
         &crate::config::providers::process_env,
     );
-    if choices.is_empty() {
-        anyhow::bail!(
-            "this build has no provider backends compiled in, so there is nothing to \
-             onboard to. Every backend is a plugin behind a cargo feature and all of \
-             them are on by default; rebuild with the ones you want, or install a \
-             stock release binary. See docs/plugins.md."
-        );
-    }
     if let Some(reason) = retry
         && let Some(pick) = first_api_key(terminal, Some(&reason))?
     {
@@ -1021,11 +1013,7 @@ async fn check_credential(screen: &mut Screen, config: &Config, title: &str, sho
 /// One row of the provider menu.
 ///
 /// The row exists in the source; whether it is *offered* is a question for
-/// [`crate::llm::registry`]. That split is the whole of what this type is for:
-/// every backend is a plugin behind a cargo feature, so a menu written out as
-/// literals would offer whatever it was written with, and a build without
-/// `provider-anthropic` would still show a row that produces a config failing
-/// at `build()`, an entry that should never be on the screen.
+/// [`crate::llm::registry`].
 struct ProviderChoice<T = ProviderAnswers> {
     label: &'static str,
     detail: String,
@@ -1119,19 +1107,8 @@ pub enum LocalPlan {
 /// 3. Otherwise llama.cpp with the suggested tier: Wizard downloads the GGUF
 ///    and installs llama-server itself on first run.
 ///
-/// Each step is skipped when this build has no plugin for the backend it
-/// would pick. Both are on by default, so a stock build takes every step and
-/// `installed` changes nothing — but a `--features provider-ollama` build has
-/// no llama.cpp to fall back to, and steps 1 and 3 would otherwise hand back
-/// a config that fails at `build()`. That is the same never-offered entry
-/// the menu filter exists to keep out, one level down: the
-/// "Local" row is offered when *either* backend is present, so the row's own
-/// resolution has to respect which one that was.
-///
-/// [`None`] when neither is installed. Unreachable from the menu, which does
-/// not offer the row at all in that case, and returned rather than asserted
-/// because a caller that is wrong about the plugin set should get an answer
-/// it can report instead of a panic.
+/// Each step is skipped when `installed` lacks the backend it would pick.
+/// [`None`] when neither is installed.
 pub fn plan_local_auto(
     installed: &[ProviderKind],
     existing: &[PathBuf],
@@ -1214,7 +1191,7 @@ fn collect_local_auto(terminal: &mut Tui) -> Result<Option<ProviderAnswers>> {
         suggested,
         &suggested_tag,
     )
-    .context("the one-click local pick needs `provider-llamacpp` or `provider-ollama`")?;
+    .context("no local backend to pick")?;
     let answers = match plan {
         LocalPlan::LlamaCpp { gguf_path } => ProviderAnswers {
             provider_name: "local".to_string(),

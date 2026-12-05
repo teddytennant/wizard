@@ -19,12 +19,9 @@
 //! (`src/ext/plugins/host/mod.rs`) is that client and that guard reached from another
 //! caller, and `generate_image` (`src/tools/image.rs`) walks the same redirect
 //! chain with a stricter hop rule. Neither has anything to do with whether the
-//! model can call `web_fetch`, and a build with `--no-default-features` still
-//! grants `Capability::Network` and still downloads images. Moving the
-//! plumbing here would mean those two silently lost their SSRF guard on the
-//! day somebody left this feature out, which is exactly the failure the
-//! plugin boundary is supposed to make impossible rather than merely
-//! unlikely.
+//! model can call `web_fetch`, and `Capability::Network` and image downloads
+//! need the guard whether or not this plugin loads. Moving the plumbing here
+//! would tie them to it.
 //!
 //! This is the same split `src/llm/wire.rs` and `src/llm/providers/openai/` already
 //! made: protocol machinery several unrelated callers share is core, and the
@@ -60,7 +57,7 @@ use crate::tools::http::{
 };
 use crate::tools::{
     MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
+    truncate_output_without_spill,
 };
 
 /// Default number of search results.
@@ -372,7 +369,8 @@ impl Tool for WebFetchTool {
             // Defanged like the success path: an error body is page content
             // too, authored by the same stranger, and a 404 is the easiest
             // response in the world to control.
-            let snippet = truncate_output(String::from_utf8_lossy(&body).into_owned(), 1_000);
+            let snippet =
+                truncate_output_without_spill(String::from_utf8_lossy(&body).into_owned(), 1_000);
             return Ok(ToolOutput::error(defang(&format!(
                 "fetch of {url} returned HTTP {status}\n{snippet}"
             ))));
@@ -409,10 +407,9 @@ impl Tool for WebFetchTool {
         if capped {
             content.push_str(&format!("\n... [response capped at {cap} bytes]"));
         }
-        Ok(ToolOutput::ok(defang(&truncate_output(
-            content,
-            MAX_OUTPUT_BYTES,
-        ))))
+        Ok(ToolOutput::ok(defang(
+            &ctx.truncate(content, MAX_OUTPUT_BYTES),
+        )))
     }
 }
 
@@ -1460,10 +1457,9 @@ impl Tool for WebSearchTool {
         if results.is_empty() {
             return Ok(ToolOutput::ok("(no results)"));
         }
-        Ok(ToolOutput::ok(truncate_output(
-            render_results(&results),
-            MAX_OUTPUT_BYTES,
-        )))
+        Ok(ToolOutput::ok(
+            ctx.truncate(render_results(&results), MAX_OUTPUT_BYTES),
+        ))
     }
 }
 
@@ -1648,10 +1644,9 @@ impl Tool for XSearchTool {
         if results.is_empty() {
             return Ok(ToolOutput::ok("(no results)"));
         }
-        Ok(ToolOutput::ok(truncate_output(
-            render_results(&results),
-            MAX_OUTPUT_BYTES,
-        )))
+        Ok(ToolOutput::ok(
+            ctx.truncate(render_results(&results), MAX_OUTPUT_BYTES),
+        ))
     }
 }
 

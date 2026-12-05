@@ -23,7 +23,6 @@ pub fn command(command_line: &str) -> std::process::Command {
     for name in hidden_env() {
         command.env_remove(name);
     }
-    command.envs(session_env().iter().map(|(k, v)| (k, v)));
     command
 }
 
@@ -50,22 +49,6 @@ fn hidden_env() -> impl Iterator<Item = &'static str> {
         .chain(HARNESS_CREDENTIALS)
 }
 
-/// Variables every command line inherits on top of the process environment:
-/// the `env` map from Claude-format `settings.json` files. Set once per
-/// agent build; empty unless a settings file asks for some.
-static SESSION_ENV: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
-
-/// Replace the session environment (see [`SESSION_ENV`]).
-pub fn set_session_env(vars: Vec<(String, String)>) {
-    if let Ok(mut current) = SESSION_ENV.write() {
-        *current = vars;
-    }
-}
-
-fn session_env() -> Vec<(String, String)> {
-    SESSION_ENV.read().map(|v| v.clone()).unwrap_or_default()
-}
-
 /// [`command`], for the async half of the codebase. Same shell, same flag: the
 /// two must never drift, so they read the same [`invocation`].
 pub fn tokio_command(command_line: &str) -> tokio::process::Command {
@@ -75,7 +58,6 @@ pub fn tokio_command(command_line: &str) -> tokio::process::Command {
     for name in hidden_env() {
         command.env_remove(name);
     }
-    command.envs(session_env().iter().map(|(k, v)| (k, v)));
     command
 }
 
@@ -106,7 +88,6 @@ pub fn tokio_command_pipefail(command_line: &str) -> tokio::process::Command {
             for name in hidden_env() {
                 command.env_remove(name);
             }
-            command.envs(session_env().iter().map(|(k, v)| (k, v)));
             command
         }
         Pipefail::Unsupported => tokio_command(command_line),

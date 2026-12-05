@@ -184,6 +184,10 @@ fn unbound(table: &str, what: &str) -> anyhow::Error {
 
 #[async_trait::async_trait]
 impl HostBridge for WizardHost {
+    fn truncate(&self, text: String, max_bytes: usize) -> String {
+        self.context().truncate(text, max_bytes)
+    }
+
     /// One request, through the web tool's client and its SSRF guard.
     ///
     /// The body comes back as text rather than as the markdown `web_fetch`
@@ -401,6 +405,7 @@ impl HostBridge for WizardHost {
     async fn run(&self, plugin: &str, command: &str) -> anyhow::Result<String> {
         let ctx = self.context();
         let mut process = crate::platform::shell::tokio_command(command);
+        ctx.apply_env(&mut process);
         process.current_dir(&ctx.cwd);
         let timeout = Duration::from_secs(ctx.shell.timeout_secs.max(1));
         let label = format!("wizard.process.run({plugin})");

@@ -30,10 +30,6 @@ const KNOWN: &[(&str, &str)] = &[
     // process-wide state `ext` owns; no caller of `save` holds a handle on it.
     ("config/defaults.rs", "ext"),
     ("config/mod.rs", "ext"),
-    // A provider kind resolves through the plugin kernel, which loads the
-    // built-in providers on first lookup, so the registry has to ask for it.
-    ("llm/registry.rs", "ext"),
-    ("llm/server.rs", "ext"),
     // The ACP `/skin` and `/diff` commands are the TUI's own, answered over ACP.
     ("services/acp/command.rs", "tui"),
     ("services/acp/mod.rs", "tui"),

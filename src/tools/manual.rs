@@ -25,10 +25,7 @@ use serde_json::{Value, json};
 
 use crate::agent::prompts::{ManualPage, manual_page, manual_pages};
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Advertised name of the tool.
 ///
@@ -100,7 +97,7 @@ impl Tool for ManualTool {
         ToolAccess::ReadOnly
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let args: ManualArgs = parse_args(self.name(), args)?;
         let pages = manual_pages();
         let topic = args.topic.unwrap_or_default();
@@ -113,10 +110,9 @@ impl Tool for ManualTool {
         }
 
         match manual_page(topic) {
-            Some(page) => Ok(ToolOutput::ok(truncate_output(
-                render(&page),
-                MAX_OUTPUT_BYTES,
-            ))),
+            Some(page) => Ok(ToolOutput::ok(
+                ctx.truncate(render(&page), MAX_OUTPUT_BYTES),
+            )),
             // A miss is reported as one (the model asked for something that is
             // not there) but never as a dead end: the index rides along so the
             // retry is the next call rather than the next guess.

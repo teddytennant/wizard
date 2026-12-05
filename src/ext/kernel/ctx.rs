@@ -44,7 +44,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::commands::PluginCommand;
-use crate::llm::registry::ProviderDescriptor;
 use crate::tools::Tool;
 
 use super::bus::{Dispatch, Event, EventHandler, HandlerId};
@@ -157,8 +156,7 @@ impl Ctx {
     /// `ctx:command(spec)`, register a slash command.
     ///
     /// A [`PluginCommand`] rather than a type of the kernel's own, for the same
-    /// reason [`Ctx::provider`] takes a [`ProviderDescriptor`]: the consumer
-    /// defines the shape. What a slash command *is*, a name, an argument hint,
+    /// reason a tool is an `Arc<dyn Tool>`: the consumer defines the shape. What a slash command *is*, a name, an argument hint,
     /// a description, which surfaces run it, is `src/commands/`'s question,
     /// and a second answer here would be a second thing for the palette to
     /// merge.
@@ -170,32 +168,6 @@ impl Ctx {
     pub fn command(&self, command: PluginCommand) -> Result<(), KernelError> {
         let name = self.kernel.slots().insert_command(&self.plugin, command)?;
         self.ledger().record_command(name);
-        Ok(())
-    }
-
-    /// `ctx:provider(spec)` — register a backend `config.toml` can select.
-    ///
-    /// A [`ProviderDescriptor`] rather than a live
-    /// [`LlmProvider`](crate::llm::provider::LlmProvider), which is what this
-    /// took before and what made the call unreachable in practice: a provider
-    /// instance is bound to one base URL, one model and one key, and every one
-    /// of those comes out of the user's config. There was no way for a
-    /// `kind = "..."` to name an instance somebody had already constructed. A
-    /// descriptor is *how to build one from a config*, which is the thing the
-    /// config side has always needed.
-    ///
-    /// Registering here records the descriptor against this plugin so an
-    /// unload withdraws it, and writes it into the process-wide
-    /// [`crate::llm::registry`] in the same step, so a `kind = "..."` can
-    /// select it immediately. The two are written and swept together rather
-    /// than through a separate publish step; `Slots::insert_provider` has the
-    /// argument.
-    pub fn provider(&self, descriptor: ProviderDescriptor) -> Result<(), KernelError> {
-        let name = self
-            .kernel
-            .slots()
-            .insert_provider(&self.plugin, descriptor)?;
-        self.ledger().record_provider(name);
         Ok(())
     }
 

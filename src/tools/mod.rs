@@ -211,6 +211,13 @@ pub struct ToolContext {
     /// The report a subagent gave through `SubagentHandback`; the subagent
     /// loop returns it in place of the last message.
     pub handback: Arc<Mutex<Option<String>>>,
+    /// Extra environment for every command a tool runs: the `env` map of
+    /// Claude-format `settings.json` files, set at agent construction. Per
+    /// session, because one process hosts many (`wizard acp`, the gateway).
+    pub env: Arc<Vec<(String, String)>>,
+    /// Where this session's oversized tool output goes instead of being cut
+    /// (see [`spill`]). `None` outside an agent: plain truncation.
+    pub spill: Option<Arc<spill::SpillSink>>,
 }
 
 impl ToolContext {
@@ -236,6 +243,8 @@ impl ToolContext {
             parent_inbox: None,
             worktree: Arc::default(),
             handback: Arc::default(),
+            env: Arc::default(),
+            spill: None,
         }
     }
 
@@ -267,6 +276,29 @@ impl ToolContext {
     pub fn with_shell(mut self, shell: crate::config::ShellConfig) -> Self {
         self.shell = Arc::new(shell);
         self
+    }
+
+    /// This context with the session's command environment (agent
+    /// construction).
+    pub fn with_env(mut self, env: &[(String, String)]) -> Self {
+        self.env = Arc::new(env.to_vec());
+        self
+    }
+
+    /// `command` with the session's extra environment applied.
+    pub fn apply_env(&self, command: &mut tokio::process::Command) {
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
+    }
+
+    /// This context with the session's spill sink (agent construction).
+    pub fn with_spill(mut self, sink: spill::SpillSink) -> Self {
+        self.spill = Some(Arc::new(sink));
+        self
+    }
+
+    /// [`truncate_output`] into this session's spill sink.
+    pub(crate) fn truncate(&self, text: String, max_bytes: usize) -> String {
+        truncate_output(text, max_bytes, self.spill.as_deref())
     }
 
     /// This context with the draft store attached (agent construction).
@@ -518,17 +550,21 @@ const SPILL_FILE_NAME: &str = "tool-output.txt";
 /// keeping the head and a larger tail (build and test failures land at the end
 /// of output) around a marker that says how much was omitted.
 ///
-/// When a session has installed a spill sink ([`spill`]), the omitted bytes are
+/// When the session has a spill sink ([`spill`], `sink`), the omitted bytes are
 /// not lost: the full text goes to a private file, the marker becomes a path
 /// the model can `read_file` or `search_files`, and the preview that stays
 /// inline is `max_bytes`, or [`SPILL_PREVIEW_BYTES`] for text past
 /// [`MAX_OUTPUT_BYTES`]. Without a sink, and whenever
 /// spilling fails, this is the lossy truncation it has always been.
-pub(crate) fn truncate_output(text: String, max_bytes: usize) -> String {
+pub(crate) fn truncate_output(
+    text: String,
+    max_bytes: usize,
+    sink: Option<&spill::SpillSink>,
+) -> String {
     if text.len() <= max_bytes {
         return text;
     }
-    if let Some(framed) = spill_and_frame(&text, max_bytes) {
+    if let Some(framed) = sink.and_then(|sink| spill_and_frame(&text, max_bytes, sink)) {
         return framed;
     }
     truncate_output_without_spill(text, max_bytes)
@@ -575,7 +611,7 @@ pub(crate) fn truncate_output_without_spill(mut text: String, max_bytes: usize) 
 /// Every `None` here is a fall-through to plain truncation, never an error: a
 /// tool call that already produced too much output must not also fail because
 /// the scratch directory was read-only.
-fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
+fn spill_and_frame(text: &str, max_bytes: usize, sink: &spill::SpillSink) -> Option<String> {
     // Only a flood shrinks to the short preview. A result that would have fit
     // under the shared ceiling keeps everything up to its tool's own cap: cut
     // to 4 KB, a 20 KB grep or `sed -n` was run again or read back from the
@@ -590,7 +626,6 @@ fn spill_and_frame(text: &str, max_bytes: usize) -> Option<String> {
     if max_bytes <= TRUNCATION_MARKER_RESERVE {
         return None;
     }
-    let sink = spill::installed()?;
     let path = match sink.spill(text, SPILL_FILE_NAME) {
         Ok(path) => path,
         Err(err) => {
@@ -739,19 +774,14 @@ pub trait Tool: Send + Sync {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::spill::{SpillSink, hold_sink};
+    use super::spill::SpillSink;
     use super::*;
 
     /// The spill file a result *names*, taken out of the notice rather than by
     /// listing the directory.
     ///
-    /// Listing was the obvious way and it is wrong here. `hold_sink` serialises
-    /// the tests that install a sink, but eleven other files call
-    /// [`truncate_output`] in tests without taking that lock, and a spill from
-    /// any of them lands in whichever sink is installed at that moment -- this
-    /// test's directory. So "exactly one file is in the directory" is an
-    /// assertion about what else the suite happens to be running, which passed
-    /// alone and failed in the full run.
+    /// Listing the directory would do too, but a path named in the notice is
+    /// the contract: the model is told where its bytes went.
     ///
     /// Reading the path back out of the notice is also the stronger check: the
     /// contract is that the model is told where its bytes went, and a
@@ -781,8 +811,6 @@ mod tests {
     /// command's stdout is the answer, a directory listing is a signpost.
     #[test]
     fn a_signpost_tool_gets_less_of_the_window_than_the_answer_tools() {
-        // The marker text below is the no-sink one, so hold the slot empty.
-        let _hold = hold_sink(None);
         for budget in [MAX_DIFF_BYTES, MAX_SEARCH_BYTES, MAX_LISTING_BYTES] {
             assert!(
                 budget < MAX_OUTPUT_BYTES,
@@ -802,7 +830,7 @@ mod tests {
             MAX_LISTING_BYTES,
             MAX_ERROR_BYTES,
         ] {
-            let out = truncate_output("x".repeat(MAX_OUTPUT_BYTES * 2), budget);
+            let out = truncate_output("x".repeat(MAX_OUTPUT_BYTES * 2), budget, None);
             assert!(out.len() <= budget, "{budget}: {} bytes", out.len());
             assert!(out.contains("bytes omitted"), "{budget}: {out}");
         }
@@ -810,14 +838,13 @@ mod tests {
 
     #[test]
     fn truncate_leaves_short_text_alone() {
-        assert_eq!(truncate_output("short".to_string(), 1_000), "short");
+        assert_eq!(truncate_output("short".to_string(), 1_000, None), "short");
     }
 
     #[test]
     fn truncate_keeps_head_and_tail_and_counts_omitted_bytes() {
-        let _hold = hold_sink(None);
         let text = format!("HEAD{}TAIL", "x".repeat(10_000));
-        let out = truncate_output(text, 1_000);
+        let out = truncate_output(text, 1_000, None);
         assert!(
             out.len() <= 1_000,
             "stays within budget: {} bytes",
@@ -831,10 +858,8 @@ mod tests {
 
     #[test]
     fn truncate_tail_is_larger_than_head() {
-        // Counts letters, and a spill notice carries its own; keep it out.
-        let _hold = hold_sink(None);
         let text = "h".repeat(500) + &"t".repeat(10_000);
-        let out = truncate_output(text, 1_000);
+        let out = truncate_output(text, 1_000, None);
         let heads = out.chars().filter(|&c| c == 'h').count();
         let tails = out.chars().filter(|&c| c == 't').count();
         assert!(tails > heads, "tail-weighted: {heads} head vs {tails} tail");
@@ -843,7 +868,7 @@ mod tests {
     #[test]
     fn truncate_cuts_on_char_boundaries() {
         let text = "é".repeat(20_000);
-        let out = truncate_output(text, 1_001);
+        let out = truncate_output(text, 1_001, None);
         assert!(out.len() <= 1_001);
         assert!(out.contains("[output truncated]"));
     }
@@ -851,7 +876,7 @@ mod tests {
     #[test]
     fn truncate_tiny_budget_falls_back_to_head_cut() {
         let text = "x".repeat(500);
-        let out = truncate_output(text, 100);
+        let out = truncate_output(text, 100, None);
         assert!(out.starts_with("xxx"));
         assert!(out.ends_with("[output truncated]"));
     }
@@ -863,10 +888,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let text = format!("HEAD{}TAIL", "x".repeat(60_000));
-        let out = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
+        let out = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
 
         assert!(out.starts_with("HEAD"), "head kept: {}", &out[..16]);
         assert!(out.contains("TAIL"), "tail kept");
@@ -891,22 +915,40 @@ mod tests {
         );
     }
 
+    /// Two sessions in one process spill into their own directories, whichever
+    /// was built last.
+    #[test]
+    fn each_session_spills_into_its_own_sink() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let first = SpillSink::in_dir(tmp.path().join("first"));
+        let second = SpillSink::in_dir(tmp.path().join("second"));
+        let (first_dir, second_dir) = (first.dir().to_path_buf(), second.dir().to_path_buf());
+        let a = ToolContext::new(tmp.path()).with_spill(first);
+        let b = ToolContext::new(tmp.path()).with_spill(second);
+
+        let out = a.truncate("a".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &first_dir);
+        let out = b.truncate("b".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &second_dir);
+        let out = a.truncate("a".repeat(MAX_OUTPUT_BYTES * 2), MAX_OUTPUT_BYTES);
+        named_spill_file(&out, &first_dir);
+    }
+
     /// A result a little over its cap keeps all the cap allows; only one past
     /// the shared ceiling drops to the short preview.
     #[test]
     fn a_result_near_its_cap_keeps_the_cap_inline() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
-        let _hold = hold_sink(Some(sink));
 
-        let out = truncate_output("z".repeat(20_000), 16_000);
+        let out = truncate_output("z".repeat(20_000), 16_000, Some(&sink));
         assert!(out.contains("full result is at "), "spilled: {out:.200}");
         assert!(
             (SPILL_PREVIEW_BYTES..=16_000).contains(&out.len()) && out.len() > 15_000,
             "{} bytes inline",
             out.len()
         );
-        let flood = truncate_output("z".repeat(MAX_OUTPUT_BYTES + 1), 16_000);
+        let flood = truncate_output("z".repeat(MAX_OUTPUT_BYTES + 1), 16_000, Some(&sink));
         assert!(flood.len() <= SPILL_PREVIEW_BYTES, "{} bytes", flood.len());
     }
 
@@ -925,9 +967,8 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().expect("tempdir");
             let sink = SpillSink::in_dir(tmp.path().join("session"));
-            let _hold = hold_sink(Some(sink));
 
-            let out = truncate_output("é".repeat(MAX_OUTPUT_BYTES), budget);
+            let out = truncate_output("é".repeat(MAX_OUTPUT_BYTES), budget, Some(&sink));
             assert!(
                 out.len() <= budget,
                 "{budget}: result is {} bytes",
@@ -944,11 +985,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let text = "y".repeat(50_000);
-        let first = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
-        let second = truncate_output(text.clone(), MAX_OUTPUT_BYTES);
+        let first = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
+        let second = truncate_output(text.clone(), MAX_OUTPUT_BYTES, Some(&sink));
 
         let files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .expect("read the sink dir")
@@ -967,17 +1007,16 @@ mod tests {
     /// would be litter rather than a feature.
     #[test]
     fn without_a_sink_nothing_changes() {
-        let _hold = hold_sink(None);
         let text = format!("HEAD{}TAIL", "x".repeat(10_000));
 
         for budget in [MAX_OUTPUT_BYTES, MAX_ERROR_BYTES, 1_000, 100] {
             assert_eq!(
-                truncate_output(text.clone(), budget),
+                truncate_output(text.clone(), budget, None),
                 truncate_output_without_spill(text.clone(), budget),
                 "budget {budget} must be untouched by the spill path"
             );
         }
-        assert!(truncate_output(text, 1_000).contains("rerun a narrower"));
+        assert!(truncate_output(text, 1_000, None).contains("rerun a narrower"));
     }
 
     /// A path long enough that the notice cannot fit leaves the result as it
@@ -988,10 +1027,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let deep = tmp.path().join("d".repeat(120)).join("e".repeat(120));
         let sink = SpillSink::in_dir(&deep);
-        let _hold = hold_sink(Some(sink));
 
         let budget = TRUNCATION_MARKER_RESERVE + 8;
-        let out = truncate_output("z".repeat(20_000), budget);
+        let out = truncate_output("z".repeat(20_000), budget, Some(&sink));
 
         assert!(out.len() <= budget, "still capped: {} bytes", out.len());
         assert!(
@@ -1015,11 +1053,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let sink = SpillSink::in_dir(tmp.path().join("session"));
         let dir = sink.dir().to_path_buf();
-        let _hold = hold_sink(Some(sink));
 
         let big = tmp.path().join("big.txt");
         std::fs::write(&big, "line of text\n".repeat(4_000)).expect("write the big file");
-        let ctx = ToolContext::new(tmp.path());
+        let ctx = ToolContext::new(tmp.path()).with_spill(sink);
         let out = file::ReadFileTool
             .execute(serde_json::json!({ "path": "big.txt" }), &ctx)
             .await
@@ -1035,15 +1072,7 @@ mod tests {
             !out.content.contains("full result is at"),
             "no spill pointer in a read result"
         );
-        // And nothing of *this* call's was written to the sink.
-        //
-        // The claim is about these bytes rather than about the directory being
-        // untouched, and that is not fussiness. [`hold_sink`] serialises sink
-        // *installers*; the sink itself is process-wide, so any other test
-        // running concurrently that produces an oversized tool answer spills
-        // into whichever sink is installed, this one. Asserting the directory
-        // is empty made this test fail on what some unrelated test did, at a
-        // rate that depended on how many tests the suite happened to have.
+        // And nothing was written to the session's sink.
         let spilled: Vec<String> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()

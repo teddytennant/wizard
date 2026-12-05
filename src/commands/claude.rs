@@ -437,7 +437,7 @@ fn reply<S: CommandSurface + Send + ?Sized>(surface: &mut S, outcome: Result<Str
 }
 
 fn context_report(session: &super::surface::SessionSnapshot, root: &Path) -> String {
-    let instructions = crate::agent::instructions::load(root).map_or(0, |text| text.len());
+    let instructions = crate::agent::instructions::load(root, None).map_or(0, |text| text.len());
     let skills = crate::agent::load_skills().len();
     let commands = super::load(root).len();
     let servers = crate::config::Config::mcp_config_path()

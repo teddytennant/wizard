@@ -10,22 +10,15 @@
 //! it with `search_files`, tools it already has, at whatever granularity the
 //! question needs.
 //!
-//! ## Why the sink is ambient
+//! ## Whose sink it is
 //!
-//! `truncate_output` has around forty call sites and takes no context. Passing
-//! a spill directory to each of them would touch every tool in the tree to
-//! deliver one behaviour change, so the sink lives in a process-wide slot that
-//! a session installs once and `truncate_output` consults. An empty slot means
-//! the plain lossy truncation, byte for byte, which is what a unit test and a
-//! short-lived subprocess want: neither has a session, and neither should be
-//! scattering files under the temp dir.
-//!
-//! Nothing in this module installs the sink. A session does, by calling
-//! [`install`] with [`SpillSink::for_session`] once it knows its id: at agent
-//! construction, and again on `/clear`, which is where the image store is
-//! reopened for the same reason. Until that call exists every tool keeps the
-//! plain lossy truncation, which is why an uninstalled slot has to stay a
-//! supported state rather than a panic.
+//! A session owns its sink, on [`ToolContext::spill`](super::ToolContext::spill).
+//! `wizard acp` and the gateway host many sessions in one process, so a
+//! process-wide slot would send one conversation's oversized output into
+//! another's directory. A context with no sink (a unit test, a short-lived
+//! subprocess) gets the plain lossy truncation, byte for byte, and scatters no
+//! files under the temp dir. The agent builds the sink with
+//! [`SpillSink::for_session`] once it knows its id, and again on `/clear`.
 //!
 //! ## Why a spill can fail without anyone hearing about it
 //!
@@ -36,7 +29,6 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
@@ -69,16 +61,6 @@ const MAX_SUGGESTION_LEN: usize = 64;
 
 /// Name used when a suggestion sanitizes down to nothing.
 const FALLBACK_NAME: &str = "output";
-
-/// The process-wide sink, installed by the session and read by
-/// [`truncate_output`](super::truncate_output).
-///
-/// A `Mutex<Option<..>>` rather than a `OnceLock` because `/clear` starts a new
-/// session inside a running process, and a slot that can only be filled once
-/// would leave the second conversation writing into the first one's directory.
-/// A thread-local would not work at all: tool calls run on tokio's worker
-/// threads, not on the thread that built the agent.
-static SINK: Mutex<Option<Arc<SpillSink>>> = Mutex::new(None);
 
 /// Somewhere to put the bytes that did not fit, private to this user and
 /// scoped to one session.
@@ -146,31 +128,6 @@ impl SpillSink {
         }
         secrets::create_private_dir_strict(&self.dir)
     }
-}
-
-/// Install `sink` as the process-wide spill destination, replacing any
-/// previous one. Called once per session.
-pub fn install(sink: SpillSink) {
-    *lock() = Some(Arc::new(sink));
-}
-
-/// Remove the installed sink, restoring the plain-truncation behaviour.
-#[cfg(test)]
-pub fn clear() {
-    *lock() = None;
-}
-
-/// The installed sink, or `None` when nothing installed one.
-pub fn installed() -> Option<Arc<SpillSink>> {
-    lock().clone()
-}
-
-/// The sink slot, ignoring poisoning: a panic in a caller holding this lock
-/// says nothing about the `Option<Arc<..>>` inside it, and refusing to spill
-/// for the rest of the process because an unrelated test panicked would turn
-/// one failure into every later output being truncated lossily.
-fn lock() -> std::sync::MutexGuard<'static, Option<Arc<SpillSink>>> {
-    SINK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 /// Root directory for every session's spill files.
@@ -243,39 +200,6 @@ fn random_hex(n: usize) -> Result<String> {
     let mut bytes = vec![0u8; n];
     getrandom::fill(&mut bytes).context("gathering randomness for a spill file name")?;
     Ok(hex_lower(&bytes))
-}
-
-/// Exclusive, test-only hold on the process-wide sink slot.
-///
-/// The slot is shared by every test in the binary and the tests run in
-/// parallel, so a test that asserts "no sink installed means plain
-/// truncation" has to be the only one touching the slot while it runs. The
-/// mutex gives it that; `Drop` puts the slot back to empty, so a failing
-/// assertion cannot leave a sink pointed at a deleted temp directory for
-/// whichever test acquires the lock next.
-#[cfg(test)]
-pub(crate) struct SinkHold {
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-#[cfg(test)]
-impl Drop for SinkHold {
-    fn drop(&mut self) {
-        clear();
-    }
-}
-
-/// Take the sink slot for the duration of a test, installing `sink` (or
-/// leaving it empty for `None`).
-#[cfg(test)]
-pub(crate) fn hold_sink(sink: Option<SpillSink>) -> SinkHold {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    match sink {
-        Some(sink) => install(sink),
-        None => clear(),
-    }
-    SinkHold { _guard: guard }
 }
 
 #[cfg(test)]
