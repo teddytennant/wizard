@@ -18,6 +18,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Changed
 
+- `wizard -p` gives up on a dead server after about 30 seconds of backoff, where it took four minutes. A `429` with a `Retry-After` is still waited out.
 - The look called rune is now the Wizard TUI: the skin is `wizard` and the program is `wizard-tui`. `skin = "rune"`, `/ui rune`, `WIZARD_SKIN=rune`, `RUNEW_*` settings and an installed `wizard-ui-rune` keep working, and its saved state moves to `~/.local/state/wizard-tui`.
 - `wizard` opens the Wizard TUI (`wizard-tui`), Wizard's own look. The house look is gone: `[ui] skin = "wizard"` and `WIZARD_SKIN=wizard` mean the Wizard TUI. `wizard --prompt "task"` opens it with that first message, and `--resume`, `-c`, `--plan` and `--mode` reach it. When `wizard-tui` is missing, `wizard` says how to install it and draws the codex look. A minimal install and the nix package include it.
 - `!cmd` in the Wizard TUI runs through Wizard, under the same permission rules and hooks as the model's commands, and the command and its output stay in the conversation. In the Wizard TUI Ctrl-Y puts back what Ctrl-W, Ctrl-K or Ctrl-U cut (with nothing cut it still copies the last reply), Ctrl-C keeps the draft it clears for `↑`, Ctrl-F searches the session, and a command keeps its row with the first lines of its output.

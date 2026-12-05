@@ -321,6 +321,9 @@ pub(super) struct Policy {
     /// Retries allowed per model call after the first attempt; `None` climbs
     /// for as long as the breaker permits.
     pub retry_budget: Option<u32>,
+    /// Most backoff a run somebody is waiting on spends on one call before it
+    /// gives up. See [`retry::Ladder::patience`].
+    pub retry_patience: Option<Duration>,
     /// Whether a tripped endpoint breaker is an outage this run waits out
     /// rather than one it ends on. See [`retry::Ladder::wait_out_outage`].
     pub wait_out_outage: bool,
@@ -384,6 +387,15 @@ impl Policy {
             } else {
                 Some(RETRY_ATTEMPTS)
             },
+            // `wizard -p` is a script or a person waiting on one answer. A dead
+            // server should fail it in about the time pi takes (three tries,
+            // 14s), not in the four minutes the whole ladder adds up to. The
+            // other bar retries ten times from 0.5s doubling to 32s, about 2.5
+            // minutes, silently. 30s is two or three tries at the shipped 5s
+            // base, and `Retry-After` waits are not counted, so a 429 that
+            // names its deadline is still waited out.
+            retry_patience: (agent.print && !agent.config.continuous && !agent.unattended)
+                .then_some(PRINT_RETRY_PATIENCE),
             // A standing mission outlives any one outage: the breaker's job
             // there is to space the retries out, not to end the run. So does
             // a one-shot run started by a timer or a script, which would
@@ -446,6 +458,7 @@ impl Policy {
             reasoning_effort,
             breaker,
             retry_budget: Some(RETRY_ATTEMPTS),
+            retry_patience: None,
             // Declined: a sub-run is one tool call of a turn that is itself
             // waiting, and it is raced against a deadline from the outside
             // ([`spawn`](super::subagent::spawn)). Parking it in a cooldown
@@ -497,6 +510,9 @@ impl Policy {
 /// Retries allowed after the first attempt at one model call, outside
 /// continuous mode.
 pub(super) const RETRY_ATTEMPTS: u32 = 6;
+
+/// Backoff a print-mode run spends on one model call before giving up.
+const PRINT_RETRY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long a completion stream may produce *nothing at all* before the loop gives up on
 /// it and lets the retry ladder open a fresh one.
@@ -1641,6 +1657,7 @@ pub(super) async fn completion(
     let ladder = retry::Ladder {
         breaker: &policy.breaker,
         budget: policy.retry_budget,
+        patience: policy.retry_patience,
         wait_out_outage: policy.wait_out_outage,
         deadline: policy.deadline,
         base_secs: policy.retry_base_secs,
@@ -4083,6 +4100,7 @@ mod tests {
             reasoning_effort,
             breaker: _,
             retry_budget,
+            retry_patience,
             wait_out_outage,
             recover_truncation,
             retry_base_secs,
@@ -4107,6 +4125,7 @@ mod tests {
         assert!(native_tools);
         assert_eq!(reasoning_effort, None);
         assert_eq!(retry_budget, Some(RETRY_ATTEMPTS));
+        assert_eq!(retry_patience, None);
         assert_eq!((retry_base_secs, retry_max_secs), (1, 30));
         assert_eq!(byte_threshold, 48_000);
         assert_eq!(max_context_tokens, 150_000);

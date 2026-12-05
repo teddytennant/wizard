@@ -88,6 +88,11 @@ pub(super) struct Ladder<'a> {
     /// running out of patience does: cleanly, as an open breaker, so the step
     /// loop gets its turn to notice the deadline and say so properly.
     pub deadline: Option<std::time::Instant>,
+    /// Most the ladder's own backoff may add up to before the climb gives up,
+    /// for a run somebody is waiting on. A wait the server asked for with
+    /// `Retry-After` is not counted: a rate limit that names its deadline is
+    /// not a dead server, and gets waited out whatever this says.
+    pub patience: Option<Duration>,
     /// Raised mid-wait, ends the climb. `None` where something outside owns
     /// the interrupt, [`subagent::spawn`](super::subagent::spawn) races the
     /// whole sub-loop against the handle, so a second observation inside it
@@ -255,6 +260,8 @@ impl Ladder<'_> {
         let mut waited = Duration::ZERO;
         // Streams that ended early with garbage in them, this climb.
         let mut malformed: u32 = 0;
+        // The ladder's own backoff so far, which is what `patience` bounds.
+        let mut backed_off = Duration::ZERO;
         loop {
             // Whether an open breaker is still something to sit out, or whether
             // this climb has now spent as long in front of a silent endpoint as
@@ -360,6 +367,14 @@ impl Ladder<'_> {
                     // endpoint together.
                     let retry_after = err.downcast_ref::<RetryAfter>().map(|hint| hint.0);
                     let delay = retry_delay(attempt, self.base_secs, self.max_secs, retry_after);
+                    if retry_after.is_none() {
+                        backed_off += delay;
+                        if self.patience.is_some_and(|patience| backed_off > patience) {
+                            return Err(
+                                err.context(format!("gave up after {} attempts", attempt + 1))
+                            );
+                        }
+                    }
                     self.waiting(&err, delay, attempt + 1, retry_after).await;
                     waited += delay;
                     tokio::select! {
@@ -404,6 +419,7 @@ mod tests {
             budget,
             wait_out_outage: false,
             deadline: None,
+            patience: None,
             base_secs: 0,
             max_secs: 0,
             cancel: None,
@@ -469,6 +485,65 @@ mod tests {
             .expect_err("an open breaker refuses");
         assert!(err.is::<breaker::LlmBreakerOpen>(), "{err:#}");
         assert_eq!(*calls.lock().unwrap(), 8, "no call was made");
+    }
+
+    /// A run somebody is waiting on stops backing off after its patience, not
+    /// after the whole ladder, and says how many tries it made.
+    #[tokio::test(start_paused = true)]
+    async fn patience_bounds_the_backoff() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let calls = Mutex::new(0u32);
+        let started = tokio::time::Instant::now();
+        let ladder = Ladder {
+            base_secs: 5,
+            max_secs: 300,
+            patience: Some(Duration::from_secs(30)),
+            ..ladder(&breaker, Some(6), &sink)
+        };
+        let err = ladder
+            .climb(|| async {
+                *calls.lock().unwrap() += 1;
+                Err::<Climbed<()>, _>(transient())
+            })
+            .await
+            .expect_err("patience ends the climb");
+        assert!(format!("{err:#}").contains("gave up after"), "{err:#}");
+        assert!(
+            started.elapsed() <= Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(*calls.lock().unwrap() < 7, "fewer tries than the budget");
+    }
+
+    /// A 429 that names its deadline is waited out whatever the patience says.
+    #[tokio::test(start_paused = true)]
+    async fn patience_does_not_cut_a_rate_limit_short() {
+        let breaker = breaker::LlmBreaker::new();
+        let sink = sink();
+        let calls = Mutex::new(0u32);
+        let ladder = Ladder {
+            patience: Some(Duration::from_secs(1)),
+            ..ladder(&breaker, Some(6), &sink)
+        };
+        let outcome = ladder
+            .climb(|| async {
+                let mut calls = calls.lock().unwrap();
+                *calls += 1;
+                if *calls <= 3 {
+                    Err(crate::llm::http_error_with_retry_after(
+                        429,
+                        "slow down",
+                        Some(Duration::from_secs(20)),
+                    ))
+                } else {
+                    Ok(Climbed::Done(()))
+                }
+            })
+            .await
+            .expect("the rate limit is waited out");
+        assert!(matches!(outcome, Climbed::Done(())));
     }
 
     /// A continuous run must not stop in the night.
