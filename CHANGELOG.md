@@ -18,6 +18,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Changed
 
+- Over ACP, a provider that refuses the key ends the turn as `Authentication required` with the provider's message and what to do next, not `Internal error`. The Wizard TUI no longer prints the turn's error twice.
 - A retried answer replaces the partial one in the Wizard TUI instead of being written after it, and a turn that gives up no longer prints a stale "retrying" line after the give-up.
 - A plain `wizard -p` leaves stderr empty unless something went wrong. The banner, tool lines and `[turn done]` and `[run finished]` lines come with `--verbose`, and in sovereign, `--continuous`, `--loop` and `--max-hours` runs, which nobody is watching. A run that ends any way but finishing still prints its `[run finished]` line.
 - `total_cost_usd` and `modelUsage.costUSD` are `null` for a model with no known price, where they carried the fallback guess. `--max-budget-usd` still counts that guess.
