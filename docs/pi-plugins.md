@@ -69,6 +69,10 @@ start Node. `/reload` starts new extensions, stops removed ones, restarts ones w
 files changed, and retries ones that failed to load. Pi's host packages
 (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`, `typebox` and their old
 names) resolve to small built-in stand-ins, so write type imports as `import type`.
+Pi loads extensions with jiti, where `require`, `__filename` and `__dirname` exist in
+every file. Wizard runs them as ES modules and defines those three as globals for the
+entry file. In the package's other files they still name the entry, not that file: use
+`import.meta.dirname` or `createRequire(import.meta.url)` there.
 
 What works:
 

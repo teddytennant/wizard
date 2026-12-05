@@ -13,8 +13,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { register } from "node:module";
-import { join } from "node:path";
+import { createRequire, register } from "node:module";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -262,8 +262,13 @@ async function handle(request) {
 process.on("uncaughtException", (err) => console.error(err?.stack ?? String(err)));
 process.on("unhandledRejection", (err) => console.error(err?.stack ?? String(err)));
 
+// pi loads extensions with jiti, where `require`, `__filename` and `__dirname` exist in every
+// file. Here they are globals worth the entry file's, so a file that needs its own sets them.
+const entry = process.argv[2];
+Object.assign(globalThis, { require: createRequire(entry), __filename: entry, __dirname: dirname(entry) });
+
 try {
-	const module = await import(pathToFileURL(process.argv[2]).href);
+	const module = await import(pathToFileURL(entry).href);
 	if (typeof module.default !== "function") throw new Error("the extension has no default export function");
 	await module.default(pi);
 } catch (err) {

@@ -691,6 +691,22 @@ async fn a_pi_extension_command_answers_with_its_notifications() {
     );
 }
 
+#[tokio::test]
+async fn a_pi_extension_can_require_and_read_its_dirname() {
+    let Some(entry) = pi_example("require.ts") else {
+        return;
+    };
+    let ext = ext::start_for_test("require-test", &entry).await.unwrap();
+    let reply = ext
+        .request(serde_json::json!({"method": "command", "name": "where", "args": ""}))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["notes"],
+        serde_json::json!(["pi-extensions function"])
+    );
+}
+
 /// A hook engine with just the pi specs, firing into `extensions`.
 fn pi_hooks(extensions: &[std::sync::Arc<ext::Extension>]) -> crate::ext::hooks::HookEngine {
     ext::scope_for_test(extensions.to_vec());
