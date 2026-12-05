@@ -1434,3 +1434,61 @@ fn acp_an_extensions_message_is_sent_to_the_client() {
         }
     }
 }
+
+#[test]
+fn acp_an_extensions_command_works_as_the_first_prompt() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let extension = "export default (pi) => {\n\
+        pi.registerCommand('crit', { description: 'say hi', handler: async (_a, ctx) => ctx.ui.notify('hello from crit') });\n\
+        };\n";
+    let mut acp = AcpSession::start_in(
+        "command-first",
+        serde_json::json!({"wizard": {"questions": true}}),
+        |home| {
+            let dir = home.join(".wizard/extensions");
+            std::fs::create_dir_all(&dir).expect("create extensions dir");
+            std::fs::write(dir.join("crit.ts"), extension).expect("write the extension");
+        },
+    );
+    let params = serde_json::json!({
+        "sessionId": acp.session_id,
+        "prompt": [{"type": "text", "text": "/crit"}],
+    });
+    let (reply, mut frames) = acp.call("session/prompt", params);
+    assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+    // the command's words come from the extension's process, after the answer
+    while let Ok(line) = acp.lines.recv_timeout(Duration::from_secs(2)) {
+        frames.push(serde_json::from_str(&line).expect("JSON"));
+    }
+    let updates: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "session/update")
+        .map(|frame| &frame["params"]["update"])
+        .collect();
+    let text: String = updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .map(|u| u["content"]["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(text.trim(), "hello from crit", "{frames:?}");
+    let said = updates
+        .iter()
+        .find(|u| {
+            u["content"]["text"]
+                .as_str()
+                .is_some_and(|t| t.trim() == "hello from crit")
+        })
+        .expect("the notice");
+    assert_eq!(said["_meta"]["wizard"]["command"], true);
+    let advertised = updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "available_commands_update")
+        .any(|u| {
+            u["availableCommands"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|c| c["name"] == "crit"))
+        });
+    assert!(advertised, "{frames:?}");
+}

@@ -590,6 +590,8 @@ struct SessionEntry {
     /// [`crate::ext::pi::ext::generation`] when the agent's tools were
     /// built; the first prompt after extensions start rebuilds them.
     tools_generation: u64,
+    /// The same counter when the client was last told the commands.
+    commands_generation: u64,
     /// Where [`STEER_METHOD`] leaves a message: the inbox of the agent the
     /// newest prompt ran on.
     steer: Option<Arc<Inbox>>,
@@ -676,6 +678,7 @@ async fn open_session(
             unused_file: Some(unused_file),
             fusion: false,
             tools_generation: crate::ext::pi::ext::generation(),
+            commands_generation: crate::ext::pi::ext::generation(),
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
@@ -911,6 +914,7 @@ async fn load_session(
             unused_file: None,
             fusion: false,
             tools_generation: crate::ext::pi::ext::generation(),
+            commands_generation: crate::ext::pi::ext::generation(),
             steer: None,
             board: Arc::default(),
             busy: Busy::default(),
@@ -1082,6 +1086,37 @@ fn history_updates(messages: &[ChatMessage]) -> Vec<SessionUpdate> {
     updates
 }
 
+/// pi extensions start with the first prompt rather than with `session/new`, before anything
+/// in it is looked up: their commands are what a first `/name` must find. A client that was
+/// told the commands earlier is told again when the extensions added some.
+async fn start_extensions(
+    state: &State,
+    session_id: &SessionId,
+    connection: &ConnectionTo<Client>,
+) -> Result<(), acp::Error> {
+    let (_, failed) = crate::ext::pi::ext::start_deferred().await;
+    for why in failed {
+        connection.send_notification(SessionNotification::new(
+            session_id.clone(),
+            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(format!(
+                "error: {why}\n"
+            )))),
+        ))?;
+    }
+    let generation = crate::ext::pi::ext::generation();
+    let cwd = {
+        let mut sessions = state.sessions.lock().await;
+        let Some(entry) = sessions.get_mut(session_id.0.as_ref()) else {
+            return Ok(());
+        };
+        if std::mem::replace(&mut entry.commands_generation, generation) == generation {
+            return Ok(());
+        }
+        entry.cwd.clone()
+    };
+    advertise_commands(connection, session_id.clone(), &cwd)
+}
+
 async fn run_prompt(
     state: &State,
     args: PromptRequest,
@@ -1090,6 +1125,7 @@ async fn run_prompt(
     let session_id = args.session_id.clone();
     *state.prompting.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_id.clone());
     let text = prompt_text(&args.prompt);
+    start_extensions(state, &session_id, connection).await?;
     // `!cmd` typed in the client, marked `"_meta": {"wizard": {"shell": true}}`: run as the
     // user's own `execute` call, through the same permission rules and hooks as the model's.
     let shell = wizard_flag(args.meta.as_ref(), "shell");
@@ -1142,16 +1178,6 @@ async fn run_prompt(
         crate::commands::preprocess(&text, &custom, &cwd)
     };
 
-    // pi extensions start with the first prompt rather than with `session/new`.
-    let (_, failed) = crate::ext::pi::ext::start_deferred().await;
-    for why in failed {
-        connection.send_notification(SessionNotification::new(
-            session_id.clone(),
-            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(format!(
-                "error: {why}\n"
-            )))),
-        ))?;
-    }
     let (agent_cell, cancel, board, stale_tools) = {
         let mut sessions = state.sessions.lock().await;
         let entry = sessions
@@ -1704,12 +1730,15 @@ fn listen_to_extensions(state: Arc<State>) {
                         tracing::warn!("acp: extension dialog failed: {err}");
                     }
                 }
+                // A command's words come after its prompt has ended, so they are marked, and
+                // a client shows them as a notice instead of text of a turn that isn't there.
                 ToUser::Notice(text) => {
+                    let mut meta = Meta::new();
+                    meta.insert("wizard".into(), serde_json::json!({ "command": true }));
+                    let chunk = ContentChunk::new(ContentBlock::from(format!("{text}\n")));
                     let _ = connection.send_notification(SessionNotification::new(
                         session,
-                        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(
-                            format!("{text}\n"),
-                        ))),
+                        SessionUpdate::AgentMessageChunk(chunk.meta(meta)),
                     ));
                 }
                 ToUser::Message(text) => {
