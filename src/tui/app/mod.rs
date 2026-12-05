@@ -3208,6 +3208,8 @@ impl App {
             KeyCode::Char('k') if !filterable => {
                 picker.selected = if picker.selected == 0 {
                     visible_len.saturating_sub(1)
+            KeyCode::Home if visible_len > 0 => picker.selected = 0,
+            KeyCode::End if visible_len > 0 => picker.selected = visible_len - 1,
                 } else {
                     picker.selected - 1
                 };

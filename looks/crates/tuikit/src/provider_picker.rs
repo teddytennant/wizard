@@ -57,6 +57,8 @@ pub fn key_of(key: KeyEvent) -> Option<Key> {
     Some(match key.code {
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,
         KeyCode::Delete => Key::Delete,

@@ -364,6 +364,15 @@ fn menu_key(app: &mut App, key: KeyEvent) -> bool {
             m.down();
             true
         }
+        // on a list that keeps its own query the cursor has nowhere to go but the ends
+        KeyCode::Home if kind != Kind::Slash && kind != Kind::Files => {
+            m.first();
+            true
+        }
+        KeyCode::End if kind != Kind::Slash && kind != Kind::Files => {
+            m.last();
+            true
+        }
         KeyCode::Char('p') if ctrl => {
             m.up();
             true

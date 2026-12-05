@@ -568,8 +568,9 @@ impl<T> SelectState<T> {
             KeyCode::Char('n') if ctrl => self.move_by(1),
             KeyCode::PageUp => self.page_up(),
             KeyCode::PageDown => self.page_down(),
-            KeyCode::Home if ctrl => self.select_first(),
-            KeyCode::End if ctrl => self.select_last(),
+            // With nothing typed there is no filter cursor to move, so they go to the ends.
+            KeyCode::Home if ctrl || self.filter.text().is_empty() => self.select_first(),
+            KeyCode::End if ctrl || self.filter.text().is_empty() => self.select_last(),
             _ => {
                 let before = self.filter.text().to_string();
                 return match self.filter.apply_key(key) {
@@ -1206,6 +1207,16 @@ mod tests {
         assert_eq!(s.handle_key(key(KeyCode::F(5))), SelectEvent::Ignored);
         s.paste_query("x\ny");
         assert_eq!(s.query(), "agenx y");
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_ends_while_nothing_is_typed() {
+        let mut s = SelectState::new(items());
+        let last = items().len() - 1;
+        assert_eq!(s.handle_key(key(KeyCode::End)), SelectEvent::Changed);
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), SelectEvent::Submit(last));
+        assert_eq!(s.handle_key(key(KeyCode::Home)), SelectEvent::Changed);
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), SelectEvent::Submit(0));
     }
 
     #[test]

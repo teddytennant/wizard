@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 pub enum Key {
     Up,
     Down,
+    Home,
+    End,
     Enter,
     Esc,
     Delete,
@@ -317,6 +319,8 @@ impl Flow {
         match key {
             Key::Up if len > 0 => self.sel = (self.sel + len - 1) % len,
             Key::Down if len > 0 => self.sel = (self.sel + 1) % len,
+            Key::Home => self.sel = 0,
+            Key::End => self.sel = len.saturating_sub(1),
             _ => {}
         }
     }

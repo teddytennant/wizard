@@ -363,6 +363,14 @@ impl List {
         }
     }
 
+    pub fn first(&mut self) {
+        self.sel = 0;
+    }
+
+    pub fn last(&mut self) {
+        self.sel = self.shown.len().saturating_sub(1);
+    }
+
     pub fn down(&mut self) {
         if !self.shown.is_empty() {
             self.sel = (self.sel + 1) % self.shown.len();
@@ -418,14 +426,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slash_filters_by_name() {
-        let cmds = vec![
-            SlashCommand {
-                name: "model".into(),
-                description: "switch".into(),
-                input_hint: "<m>".into(),
-                ..Default::default()
-    #[test]
     fn only_a_required_argument_keeps_enter_from_running() {
         let cmd = |name: &str, hint: &str| SlashCommand {
             name: name.into(),
@@ -461,6 +461,14 @@ mod tests {
         assert_eq!(l.selected().unwrap().value, "a");
     }
 
+    #[test]
+    fn slash_filters_by_name() {
+        let cmds = vec![
+            SlashCommand {
+                name: "model".into(),
+                description: "switch".into(),
+                input_hint: "<m>".into(),
+                ..Default::default()
             },
             SlashCommand {
                 name: "compact".into(),

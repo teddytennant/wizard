@@ -133,6 +133,8 @@ pub(super) fn select(
                     selected + 1
                 };
             }
+            KeyCode::Home => selected = 0,
+            KeyCode::End => selected = options.len().saturating_sub(1),
             KeyCode::Enter => return Ok(Some(selected)),
             _ => {}
         }
