@@ -1255,6 +1255,10 @@ impl Agent {
             .with_checkpoints(Arc::clone(&checkpoints))
             .with_usage(Arc::clone(&usage))
             .with_env(hooks.env())
+            // Oversized tool output spills to a file this session owns, so the
+            // model can `read` or `grep` the part that did not fit instead of
+            // rerunning the command that produced it.
+            .with_spill(crate::tools::spill::SpillSink::for_session(&session.id))
             .with_cancel(cancel.clone());
         if let Ok(mut todos) = ctx.todos.lock() {
             *todos = crate::tools::todo::last_written(&prior);
@@ -1265,13 +1269,6 @@ impl Agent {
         if let Some(drafts) = open_draft_store(&session.id) {
             ctx = ctx.with_drafts(drafts);
         }
-        // Oversized tool output spills to a file this session owns, so the model
-        // can `read` or `grep` the part that did not fit instead of rerunning the
-        // command that produced it. Installed here, beside the image store, for
-        // the same reason: both are per-session, and a sink left pointing at the
-        // previous conversation would write one session's output into another's
-        // directory.
-        crate::tools::spill::install(crate::tools::spill::SpillSink::for_session(&session.id));
 
         let mut agent = Self {
             client,
@@ -1603,9 +1600,12 @@ impl Agent {
         // directory, and the old one's files stay where its transcript points.
         self.ctx.images = open_image_store(&self.session.id);
         self.ctx.drafts = open_draft_store(&self.session.id);
-        crate::tools::spill::install(crate::tools::spill::SpillSink::for_session(
-            &self.session.id,
-        ));
+        self.ctx = self
+            .ctx
+            .clone()
+            .with_spill(crate::tools::spill::SpillSink::for_session(
+                &self.session.id,
+            ));
         self.hooks.set_session_id(self.session.id.clone());
         self.history.truncate(1);
         self.dispatcher.reset_failures();
@@ -1663,6 +1663,11 @@ impl Agent {
             self.llm_breaker.clone(),
         );
         self.subagent_model = Some(handle);
+    }
+
+    /// The context its tools run in: command environment, spill sink.
+    pub fn tool_context(&self) -> &ToolContext {
+        &self.ctx
     }
 
     /// The lifecycle-hook engine this agent fires (shared for `/reload`

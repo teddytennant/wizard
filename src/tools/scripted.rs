@@ -203,7 +203,7 @@ impl Tool for ScriptedTool {
                         self.script_path.display()
                     )),
                 })?;
-            return luajit::run_scripted_async(
+            let mut output = luajit::run_scripted_async(
                 self.name(),
                 &source,
                 &self.script_path,
@@ -211,7 +211,9 @@ impl Tool for ScriptedTool {
                 &ctx.cwd,
                 timeout,
             )
-            .await;
+            .await?;
+            output.content = ctx.truncate(output.content, super::MAX_OUTPUT_BYTES);
+            return Ok(output);
         }
 
         let args_json = serde_json::to_string(&args).map_err(|err| ToolError::InvalidArgs {
@@ -237,7 +239,7 @@ impl Tool for ScriptedTool {
         command.arg(&args_json).current_dir(&ctx.cwd);
 
         let result = run_command(self.name(), command, timeout).await?;
-        Ok(render_command_result(&result))
+        Ok(render_command_result(&result, ctx))
     }
 }
 

@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 use crate::agent::turing;
 use crate::commands::TuringAction;
 
-use super::{
-    MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output,
-};
+use super::{MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 
 /// Native `turing` tool.
 pub struct TuringTool;
@@ -92,14 +90,14 @@ impl Tool for TuringTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let parsed: TuringArgs = parse_args(self.name(), args)?;
         let action = action_from_args(&parsed).map_err(|message| ToolError::InvalidArgs {
             tool: self.name().to_string(),
             message,
         })?;
         match turing::run(&action) {
-            Ok(text) => Ok(ToolOutput::ok(truncate_output(text, MAX_OUTPUT_BYTES))),
+            Ok(text) => Ok(ToolOutput::ok(ctx.truncate(text, MAX_OUTPUT_BYTES))),
             Err(err) => Ok(ToolOutput::error(format!("{err:#}"))),
         }
     }

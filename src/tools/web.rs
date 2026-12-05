@@ -60,7 +60,7 @@ use crate::tools::http::{
 };
 use crate::tools::{
     MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolOutput, parse_args,
-    truncate_output,
+    truncate_output_without_spill,
 };
 
 /// Default number of search results.
@@ -372,7 +372,8 @@ impl Tool for WebFetchTool {
             // Defanged like the success path: an error body is page content
             // too, authored by the same stranger, and a 404 is the easiest
             // response in the world to control.
-            let snippet = truncate_output(String::from_utf8_lossy(&body).into_owned(), 1_000);
+            let snippet =
+                truncate_output_without_spill(String::from_utf8_lossy(&body).into_owned(), 1_000);
             return Ok(ToolOutput::error(defang(&format!(
                 "fetch of {url} returned HTTP {status}\n{snippet}"
             ))));
@@ -409,10 +410,9 @@ impl Tool for WebFetchTool {
         if capped {
             content.push_str(&format!("\n... [response capped at {cap} bytes]"));
         }
-        Ok(ToolOutput::ok(defang(&truncate_output(
-            content,
-            MAX_OUTPUT_BYTES,
-        ))))
+        Ok(ToolOutput::ok(defang(
+            &ctx.truncate(content, MAX_OUTPUT_BYTES),
+        )))
     }
 }
 
@@ -1460,10 +1460,9 @@ impl Tool for WebSearchTool {
         if results.is_empty() {
             return Ok(ToolOutput::ok("(no results)"));
         }
-        Ok(ToolOutput::ok(truncate_output(
-            render_results(&results),
-            MAX_OUTPUT_BYTES,
-        )))
+        Ok(ToolOutput::ok(
+            ctx.truncate(render_results(&results), MAX_OUTPUT_BYTES),
+        ))
     }
 }
 
@@ -1648,10 +1647,9 @@ impl Tool for XSearchTool {
         if results.is_empty() {
             return Ok(ToolOutput::ok("(no results)"));
         }
-        Ok(ToolOutput::ok(truncate_output(
-            render_results(&results),
-            MAX_OUTPUT_BYTES,
-        )))
+        Ok(ToolOutput::ok(
+            ctx.truncate(render_results(&results), MAX_OUTPUT_BYTES),
+        ))
     }
 }
 

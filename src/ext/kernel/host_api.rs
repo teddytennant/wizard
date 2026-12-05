@@ -26,7 +26,7 @@ use crate::commands::surface::Surface;
 use crate::commands::{CommandFuture, CommandHandler, PluginCommand};
 use crate::tools::{
     MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolKind, ToolOutput,
-    truncate_output,
+    truncate_output_without_spill,
 };
 
 /// Longest a plugin may park in `wizard.sleep`. A sleeping plugin costs no CPU
@@ -191,10 +191,10 @@ pub(crate) fn limits() -> Value {
     })
 }
 
-/// `wizard.truncate(text, max_bytes)`, the head/tail framing and spill file a
-/// native tool's output gets.
+/// `wizard.truncate(text, max_bytes)`, the head/tail framing a native tool's
+/// output gets (a script has no session sink to spill into).
 pub(crate) fn truncate(text: String, max_bytes: Option<usize>) -> String {
-    truncate_output(text, max_bytes.unwrap_or(MAX_OUTPUT_BYTES).max(1))
+    truncate_output_without_spill(text, max_bytes.unwrap_or(MAX_OUTPUT_BYTES).max(1))
 }
 
 /// `wizard.paths`, for plugins with `filesystem`. Built from `Config`'s own
@@ -476,7 +476,7 @@ impl Tool for ScriptTool {
                 tool: self.name.clone(),
                 source,
             })?;
-        Ok(tool_output(value))
+        Ok(tool_output(value, ctx))
     }
 }
 
@@ -489,7 +489,7 @@ impl Tool for ScriptTool {
 ///
 /// Without an explicit `is_error`, content starting `error:` is a failure,
 /// the convention scripted tools already use.
-pub(crate) fn tool_output(value: Value) -> ToolOutput {
+pub(crate) fn tool_output(value: Value, ctx: &ToolContext) -> ToolOutput {
     let (content, declared) = match value {
         Value::Null => (String::new(), None),
         Value::String(text) => (text, None),
@@ -503,7 +503,7 @@ pub(crate) fn tool_output(value: Value) -> ToolOutput {
         let trimmed = content.trim_start();
         trimmed.starts_with("error:") || trimmed.starts_with("Error:")
     });
-    let content = truncate_output(content, MAX_OUTPUT_BYTES);
+    let content = ctx.truncate(content, MAX_OUTPUT_BYTES);
     if is_error {
         ToolOutput::error(content)
     } else {

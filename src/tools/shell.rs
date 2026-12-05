@@ -51,7 +51,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args, truncate_output};
+use super::{ConsoleAccess, Tool, ToolContext, ToolError, ToolOutput, parse_args};
 use crate::agent::{AgentEvent, ConsoleGate, ConsoleInput};
 use crate::platform::process::ProcessGroupExt;
 use crate::platform::shell;
@@ -923,7 +923,7 @@ pub(crate) async fn run_command_interactive(
 /// labelled stderr section, then the exit code when non-zero. `is_error`
 /// mirrors the exit status. A timed-out result is an error carrying the
 /// partial output.
-pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
+pub(crate) fn render_command_result(result: &CommandResult, ctx: &ToolContext) -> ToolOutput {
     let stdout = result.stdout.trim_end();
     let stderr = result.stderr.trim_end();
 
@@ -960,7 +960,7 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
              reads the tail now; task_kill({}) stops it.]",
             detached.after, detached.id, detached.id, detached.id, detached.id
         ));
-        return ToolOutput::ok(truncate_output(content, execute_cap()));
+        return ToolOutput::ok(ctx.truncate(content, execute_cap()));
     }
 
     if let Some(secs) = result.timed_out {
@@ -971,7 +971,7 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
             format!("command timed out after {secs}s and was killed; output above is partial")
         };
         content.push_str(&note);
-        return ToolOutput::error(truncate_output(content, execute_cap()));
+        return ToolOutput::error(ctx.truncate(content, execute_cap()));
     }
 
     match result.code {
@@ -979,21 +979,21 @@ pub(crate) fn render_command_result(result: &CommandResult) -> ToolOutput {
             if content.is_empty() {
                 content.push_str("(command succeeded with no output)");
             }
-            ToolOutput::ok(truncate_output(content, execute_cap()))
+            ToolOutput::ok(ctx.truncate(content, execute_cap()))
         }
         Some(code) => {
             if !content.is_empty() {
                 content.push('\n');
             }
             content.push_str(&format!("exit code: {code}"));
-            ToolOutput::error(truncate_output(content, execute_cap()))
+            ToolOutput::error(ctx.truncate(content, execute_cap()))
         }
         None => {
             if !content.is_empty() {
                 content.push('\n');
             }
             content.push_str("terminated by signal");
-            ToolOutput::error(truncate_output(content, execute_cap()))
+            ToolOutput::error(ctx.truncate(content, execute_cap()))
         }
     }
 }
@@ -1274,7 +1274,7 @@ impl Tool for ExecuteTool {
                 })
                 .await;
         }
-        let mut output = render_command_result(&result);
+        let mut output = render_command_result(&result, ctx);
         note_pipeline_failure(&mut output, &args.command, &result);
         Ok(output)
     }
@@ -1635,7 +1635,7 @@ mod tests {
         assert_eq!(result.timed_out, Some(1));
         assert!(result.detached.is_none());
         assert!(result.stdout.contains("spawned"), "{}", result.stdout);
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert!(
             out.content.contains("output above is partial"),
@@ -1795,7 +1795,7 @@ mod tests {
             timed_out: None,
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(!out.is_error);
         assert_eq!(out.content, "out line\nstderr:\nerr line");
     }
@@ -1809,7 +1809,7 @@ mod tests {
             timed_out: None,
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert_eq!(out.content, "terminated by signal");
     }
@@ -2531,17 +2531,20 @@ mod tests {
     /// task like any other, and the way to wait for one is `wait=true`.
     #[test]
     fn a_long_job_is_waited_for_not_detached() {
-        let moved = render_command_result(&CommandResult {
-            stdout: String::new(),
-            stderr: String::new(),
-            code: None,
-            timed_out: None,
-            detached: Some(Detached {
-                id: 1,
-                after: 30,
-                by_user: false,
-            }),
-        });
+        let moved = render_command_result(
+            &CommandResult {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: None,
+                timed_out: None,
+                detached: Some(Detached {
+                    id: 1,
+                    after: 30,
+                    by_user: false,
+                }),
+            },
+            &ToolContext::new("."),
+        );
         for text in [ExecuteTool.description(), moved.content.as_str()] {
             assert!(!text.contains("killed after"), "{text}");
             assert!(!text.contains("needs longer"), "{text}");
@@ -2558,7 +2561,7 @@ mod tests {
             timed_out: Some(30),
             detached: None,
         };
-        let out = render_command_result(&result);
+        let out = render_command_result(&result, &ToolContext::new(std::env::temp_dir()));
         assert!(out.is_error);
         assert_eq!(
             out.content,

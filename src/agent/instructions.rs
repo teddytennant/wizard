@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::tools::truncate_output;
+use crate::tools::truncate_output_without_spill as truncate_output;
 
 /// Instruction file names, in per-directory priority order (the first one
 /// that exists wins for that directory).

@@ -13,8 +13,7 @@ use tokio::process::Command;
 use super::shell::{render_command_result, run_command};
 use super::{
     MAX_ERROR_BYTES, MAX_LISTING_BYTES, MAX_OUTPUT_BYTES, MAX_SEARCH_BYTES, Tool, ToolAccess,
-    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output,
-    truncate_output_without_spill,
+    ToolContext, ToolError, ToolOutput, parse_args, resolve_path, truncate_output_without_spill,
 };
 
 /// Maximum number of lines a single `read_file` call returns.
@@ -711,7 +710,7 @@ impl Tool for ListFilesTool {
         }
 
         match args.glob {
-            None => list_single_level(self.name(), &dir),
+            None => list_single_level(self.name(), &dir, ctx),
             Some(glob) => {
                 let matcher = Glob::new(&glob)
                     .map_err(|err| ToolError::InvalidArgs {
@@ -719,7 +718,7 @@ impl Tool for ListFilesTool {
                         message: format!("invalid glob '{glob}': {err}"),
                     })?
                     .compile_matcher();
-                list_recursive(self.name(), &dir, &glob, &matcher).await
+                list_recursive(self.name(), &dir, &glob, &matcher, ctx).await
             }
         }
     }
@@ -727,7 +726,7 @@ impl Tool for ListFilesTool {
 
 /// Plain single-level listing (no glob): directories first with a trailing
 /// `/`, then files, both alphabetical.
-fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
+fn list_single_level(tool: &str, dir: &Path, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
     let entries = std::fs::read_dir(dir).map_err(|err| ToolError::Execution {
         tool: tool.to_string(),
         source: anyhow::Error::new(err).context(format!("reading {}", dir.display())),
@@ -761,7 +760,7 @@ fn list_single_level(tool: &str, dir: &Path) -> Result<ToolOutput, ToolError> {
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// Recursive glob listing. Prefers `git ls-files` (which respects
@@ -772,6 +771,7 @@ async fn list_recursive(
     dir: &Path,
     glob: &str,
     matcher: &GlobMatcher,
+    ctx: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
     let mut matches = match git_tracked_files(tool, dir).await {
         Some(files) => files
@@ -797,7 +797,7 @@ async fn list_recursive(
             "\n... [listing truncated at {MAX_LIST_ENTRIES} entries]"
         ));
     }
-    Ok(ToolOutput::ok(truncate_output(content, MAX_LISTING_BYTES)))
+    Ok(ToolOutput::ok(ctx.truncate(content, MAX_LISTING_BYTES)))
 }
 
 /// `git ls-files --cached --others --exclude-standard` relative to `dir`.
@@ -955,15 +955,14 @@ impl Tool for SearchFilesTool {
 
         // A timed-out search still reports the matches found so far.
         if result.timed_out.is_some() {
-            return Ok(render_command_result(&result));
+            return Ok(render_command_result(&result, ctx));
         }
 
         // Both rg and grep: 0 = matches, 1 = no matches, >1 = error.
         match result.code {
-            Some(0) => Ok(ToolOutput::ok(truncate_output(
-                result.stdout.trim_end().to_string(),
-                MAX_SEARCH_BYTES,
-            ))),
+            Some(0) => Ok(ToolOutput::ok(
+                ctx.truncate(result.stdout.trim_end().to_string(), MAX_SEARCH_BYTES),
+            )),
             Some(1) => Ok(ToolOutput::ok(format!(
                 "No matches for pattern '{}'.",
                 args.pattern
@@ -975,10 +974,9 @@ impl Tool for SearchFilesTool {
                 } else {
                     stderr
                 };
-                Ok(ToolOutput::error(truncate_output(
-                    detail.to_string(),
-                    MAX_ERROR_BYTES,
-                )))
+                Ok(ToolOutput::error(
+                    ctx.truncate(detail.to_string(), MAX_ERROR_BYTES),
+                ))
             }
         }
     }
