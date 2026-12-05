@@ -541,6 +541,7 @@ impl App {
             width,
             expanded: self.expanded,
             hide_thinking: self.hide_thinking,
+            think_preview: self.settings.thinking_preview_lines,
             out_pad: self.settings.output_padding,
             cwd: self.cwd.clone(),
             home: self.home.clone(),
@@ -2024,9 +2025,9 @@ impl App {
                 self.status(format!(
                     "Thinking blocks: {}",
                     if self.hide_thinking {
-                        "hidden"
+                        "collapsed"
                     } else {
-                        "visible"
+                        "expanded"
                     }
                 ));
             }

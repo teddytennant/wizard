@@ -9,11 +9,11 @@
  think
 
 
- Thinking...
+ The user wants a short answer.
 
  Done.
 
- Thinking blocks: hidden
+ Thinking blocks: expanded
 
 
 

@@ -161,7 +161,7 @@ fn status_lines_replace_each_other() {
     assert_eq!(t.matches("Tool output:").count(), 1, "{t}");
     assert!(t.contains("Tool output: collapsed"));
     h.ctrl('t');
-    assert!(h.text().contains("Thinking blocks: hidden"));
+    assert!(h.text().contains("Thinking blocks: expanded"));
 }
 
 #[test]

@@ -521,6 +521,7 @@ fn tool_rows(c: &agent_core::ToolCall, cwd: &str) -> Vec<String> {
         width: 100,
         expanded: false,
         hide_thinking: false,
+        think_preview: 3,
         out_pad: 1,
         cwd: cwd.into(),
         home: "/home/me".into(),

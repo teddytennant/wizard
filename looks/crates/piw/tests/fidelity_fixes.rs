@@ -628,6 +628,8 @@ mod clicks {
     #[test]
     fn a_click_on_a_thinking_block_hides_or_shows_that_run() {
         let mut h = Harness::new(120, 36);
+        h.app.hide_thinking = false;
+        h.app.settings.thinking_preview_lines = 0;
         h.app.send_prompt("think".into());
         h.event(Event::TurnStart);
         h.event(Event::ThoughtDelta("The user wants a short answer.".into()));
@@ -652,6 +654,38 @@ mod clicks {
         click(&mut h, 3, y);
         h.ctrl('t');
         assert!(h.app.think_hidden.is_empty());
+    }
+
+    #[test]
+    fn thinking_starts_collapsed_to_its_last_lines_and_a_click_opens_it() {
+        let mut h = Harness::new(120, 36);
+        assert!(h.app.hide_thinking);
+        h.app.send_prompt("think".into());
+        h.event(Event::TurnStart);
+        let thought: Vec<String> = (1..=8).map(|i| format!("step {i} of the plan")).collect();
+        h.event(Event::ThoughtDelta(thought.join("\n\n")));
+        // still streaming: the preview is the newest rows
+        let r = rows(&h.render());
+        assert!(
+            r.iter().any(|l| l.contains("step 8 of the plan")),
+            "{}",
+            r.join("\n")
+        );
+        assert!(!r.iter().any(|l| l.contains("step 6 of the plan")));
+        h.event(Event::TextDelta("Done.".into()));
+        h.event(Event::TurnEnd(StopReason::EndTurn));
+        let r = rows(&h.render());
+        let y = at(&r, "earlier lines, click to expand");
+        assert!(r.iter().any(|l| l.contains("step 7 of the plan")));
+        assert!(!r.iter().any(|l| l.contains("step 1 of the plan")));
+        click(&mut h, 3, y);
+        let r = rows(&h.render());
+        assert!(
+            r.iter().any(|l| l.contains("step 1 of the plan")),
+            "{}",
+            r.join("\n")
+        );
+        assert!(!r.iter().any(|l| l.contains("click to expand")));
     }
 
     #[test]

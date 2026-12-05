@@ -280,12 +280,12 @@ fn settings_rows_colours_and_live_changes() {
     for _ in 0..4 {
         h.key(KeyCode::Down);
     }
-    assert!(!h.app.hide_thinking);
-    h.key(KeyCode::Enter);
     assert!(h.app.hide_thinking);
+    h.key(KeyCode::Enter);
+    assert!(!h.app.hide_thinking);
     h.key(KeyCode::Esc);
     h.ctrl('t');
-    assert!(!h.app.hide_thinking);
+    assert!(h.app.hide_thinking);
 }
 
 #[test]

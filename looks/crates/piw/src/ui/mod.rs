@@ -40,6 +40,8 @@ pub struct Cx {
     pub expanded: bool,
     /// `hideThinkingBlock` (`ctrl+t`).
     pub hide_thinking: bool,
+    /// `thinkingPreviewLines`: rows a collapsed thinking block keeps.
+    pub think_preview: usize,
     /// `outputPad`: columns of left padding on message rows (setting, 0 or 1).
     pub out_pad: u16,
     pub cwd: String,
