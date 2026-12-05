@@ -1408,3 +1408,39 @@ fn subagents_have_live_rows_above_the_prompt() {
     hn.event(Event::Subagents(Vec::new()));
     assert!(!hn.render().plain().contains("worker ·"));
 }
+
+/// A reply that comes during a turn is a block like any other: what the turn writes next goes
+/// under it, so it is buried and Esc, which has no panel to close, still interrupts.
+#[test]
+fn a_reply_during_a_turn_is_buried_by_what_follows() {
+    let mut hn = harness();
+    hn.app.commands.push(agent_core::SlashCommand {
+        name: "usage".into(),
+        during_turn: agent_core::DuringTurn::Now,
+        ..Default::default()
+    });
+    hn.type_str("hello");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::TurnStart);
+    hn.event(Event::TextDelta("streaming".into()));
+    hn.type_str("/usage");
+    hn.press(KeyCode::Enter);
+    hn.event(Event::Notice {
+        level: NoticeLevel::Info,
+        text: "plan limits\nweek 40%".into(),
+    });
+    hn.event(Event::TextDelta("and more".into()));
+    let at = |hn: &Harness, f: fn(&Block) -> bool| hn.app.blocks.iter().rposition(f).unwrap();
+    let reply = at(
+        &hn,
+        |b| matches!(b, Block::Output { text, .. } if text.contains("week 40%")),
+    );
+    let after = at(
+        &hn,
+        |b| matches!(b, Block::Assistant { text, .. } if text == "and more"),
+    );
+    assert!(reply < after);
+    hn.sent();
+    hn.press(KeyCode::Esc);
+    assert!(hn.sent().contains(&Request::Cancel));
+}
