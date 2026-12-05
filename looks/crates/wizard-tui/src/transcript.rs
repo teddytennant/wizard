@@ -920,6 +920,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn single_newlines_stay_line_breaks() {
+        let rows: Vec<String> = markdown("a\nb\n\n- c\nd", 80)
+            .iter()
+            .map(|l| l.text())
+            .collect();
+        let rows: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+        assert_eq!(rows, ["a", "b", "", "- c", "d"]);
+    }
+
+    #[test]
     fn markdown_links_open_only_where_their_text_says() {
         let rows = markdown(
             "[docs](https://example.com/d) [x](javascript:y) [https://good.com](https://evil.com)",

@@ -328,3 +328,14 @@ fn empty_and_blank_input_render_nothing() {
     assert!(render("", 20, &t, Style::default()).is_empty());
     assert!(render("  \n ", 20, &t, Style::default()).is_empty());
 }
+
+#[test]
+fn single_newlines_stay_line_breaks() {
+    let rows = plain(&render(
+        "a\nb\n\n- c\nd\n\n> q\nr",
+        118,
+        &PiTheme::dark(),
+        Style::default(),
+    ));
+    assert_eq!(rows, ["a", "b", "", "- c", "  d", "", "│ q", "│ r"]);
+}
