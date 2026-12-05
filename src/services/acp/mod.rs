@@ -1354,7 +1354,7 @@ async fn run_prompt(
     for (line, save) in waiting {
         run_slash_command(state, &session_id, &line, save, connection).await?;
     }
-    let reason = result.map_err(internal)?;
+    let reason = result.map_err(prompt_failed)?;
     Ok(PromptResponse::new(stop_reason(
         reason,
         cancel.is_cancelled(),
@@ -2137,6 +2137,22 @@ fn internal<E: std::fmt::Display>(err: E) -> acp::Error {
     acp::util::internal_error(detail)
 }
 
+/// A turn that ended in error. The turn has already put its detail and what to
+/// do next in the transcript; a provider that refused the key is answered as
+/// the authentication failure it is, not as an internal one.
+fn prompt_failed(err: anyhow::Error) -> acp::Error {
+    let refused = err
+        .downcast_ref::<crate::llm::ProviderError>()
+        .is_some_and(|provider| matches!(provider.status, Some(401 | 403)));
+    if !refused {
+        return internal(err);
+    }
+    let advice = crate::config::providers::advice(&err).unwrap_or_default();
+    let detail = format!("{err:#}\n{advice}");
+    tracing::warn!("acp: {detail}");
+    acp::Error::auth_required().data(detail)
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -2716,5 +2732,22 @@ mod tests {
         let cut = truncate(&long, TOOL_OUTPUT_CAP);
         assert!(cut.ends_with("… (truncated)"));
         assert!(cut.len() < long.len());
+    }
+
+    /// A refused key is an authentication failure with what to do about it,
+    /// not an internal error; anything else stays internal.
+    #[test]
+    fn a_refused_key_is_an_auth_error() {
+        let refused: anyhow::Error = crate::llm::ProviderError::http(401, "bad key").into();
+        let err = prompt_failed(refused);
+        assert_eq!(err.code, acp::ErrorCode::AuthRequired);
+        let data = err.data.expect("detail rides in data").to_string();
+        assert!(
+            data.contains("bad key") && data.contains("/provider add"),
+            "{data}"
+        );
+
+        let other = prompt_failed(anyhow::anyhow!("disk full"));
+        assert_eq!(other.code, acp::ErrorCode::InternalError);
     }
 }

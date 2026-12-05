@@ -1116,8 +1116,19 @@ impl App {
             if let Some(turn) = &mut self.turn {
                 turn.retry = Some(retry_summary(&text));
                 turn.retry_text = text;
+                // the answer starts over: what the failed try wrote and is not yet in the
+                // scrollback goes, or the next try is written after it
+                if turn.tail_done == 0 {
+                    turn.text.truncate(turn.text_done);
+                }
             }
             return;
+        }
+        // a notice that is not a retry is the news now, not the retry before it
+        if !matches!(level, NoticeLevel::Info) {
+            if let Some(turn) = &mut self.turn {
+                turn.retry_text.clear();
+            }
         }
         if let Some(look) = agent_core::switched_look(&text) {
             if !matches!(look, "wizard" | "rune") {

@@ -79,6 +79,9 @@ struct Turn {
     text: String,
     /// Held-back message text of a command turn.
     buf: String,
+    /// What wizard already said as notices this turn: when the turn's error repeats
+    /// it, the error is only the label.
+    said: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -681,6 +684,7 @@ impl Core {
         self.turn = Some(Turn {
             text: text.clone(),
             buf: String::new(),
+            said: Vec::new(),
         });
         self.request(
             "session/prompt",
@@ -1098,7 +1102,15 @@ impl Core {
         }
         let reason = match err {
             Some(e) => {
-                self.notice(NoticeLevel::Error, wire::rpc_error_text(e));
+                let text = wire::rpc_error_text(e);
+                let label = str_of(e, "message");
+                // the detail is already above, as the turn printed it: say what kind it was
+                let repeats = text
+                    .strip_prefix(label)
+                    .and_then(|data| data.strip_prefix(": "))
+                    .is_some_and(|data| turn.said.iter().any(|said| said.contains(data)));
+                let shown = if repeats { label.to_string() } else { text };
+                self.notice(NoticeLevel::Error, shown);
                 StopReason::Error
             }
             None => wire::stop_reason(str_of(result, "stopReason")),
@@ -1291,6 +1303,9 @@ impl Core {
 
     fn on_text(&mut self, text: String) {
         if let Some((level, t)) = wire::wizard_notice(&text) {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.said.push(t.clone());
+            }
             return self.notice(level, t);
         }
         if let Some((_, buf)) = &mut self.rewind {

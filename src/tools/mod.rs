@@ -836,6 +836,16 @@ mod tests {
         }
     }
 
+    /// With no known window the byte ceiling is what makes a run compact. One
+    /// result at the largest inline size must stay under it, so a run never
+    /// compacts because of one big output alone.
+    #[test]
+    fn one_clipped_result_fits_under_the_compaction_ceiling() {
+        let ceiling = crate::config::Config::default().compact_threshold_bytes;
+        let clipped = truncate_output("seq\n".repeat(MAX_OUTPUT_BYTES), MAX_OUTPUT_BYTES, None);
+        assert!(clipped.len() < ceiling, "{} of {ceiling}", clipped.len());
+    }
+
     #[test]
     fn truncate_leaves_short_text_alone() {
         assert_eq!(truncate_output("short".to_string(), 1_000, None), "short");

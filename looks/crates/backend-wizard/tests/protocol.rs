@@ -317,6 +317,32 @@ fn prompt_error_becomes_notice_and_error_turn_end() {
 }
 
 #[test]
+fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let id = last_id(&run, "session/prompt");
+    run.line(&chunk(
+        "s1",
+        "agent_message_chunk",
+        "[wizard] 401 bad key\nReplace it.",
+    ));
+    run.line(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required","data":"401 bad key\nReplace it."}}));
+    let notices: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        ["401 bad key\nReplace it.", "Authentication required"]
+    );
+}
+
+#[test]
 fn option_change_rejected_by_the_server_is_a_warning() {
     let mut run = ready();
     drain(&mut run);

@@ -1613,9 +1613,9 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // terminal: sovereign mode, a continuous mission, or a deadline. A plain
     // `--print` is somebody (or a script) waiting on one answer, and it keeps
     // the retry limit it always had.
-    agent.set_unattended(
-        config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some(),
-    );
+    let unattended =
+        config.mode == crate::config::Mode::Sovereign || config.continuous || deadline.is_some();
+    agent.set_unattended(unattended);
     agent.set_print(true);
     // Quality gates (`--gate`, the `gates` config key, the project's
     // `.wizard/gates.toml`). `None` when none are configured, which is the
@@ -1708,6 +1708,12 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     // stdout line below).
     let spinner = Arc::new(crate::platform::progress::TurnSpinner::new());
     let text_mode = cli.output_format == crate::headless::output::OutputFormat::Text;
+    // A plain `-p` is one answer for somebody waiting on it, and stderr stays
+    // empty unless something went wrong, as with `claude -p` and `pi -p`. A run
+    // nobody watches, or one that loops, has its progress on stderr to show for
+    // itself, and `--verbose` asks for it.
+    let progress =
+        cli.claude.verbose || unattended || config.continuous || cli.loop_limit.unwrap_or(1) > 1;
 
     let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
     // The sink consumes every agent event off the run loop; it is returned
@@ -1724,7 +1730,10 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
     };
     let mut sink: Box<dyn crate::headless::output::EventSink> = match cli.output_format {
         crate::headless::output::OutputFormat::Text => {
-            let text = Box::new(crate::headless::output::TextSink::new(Arc::clone(&spinner)));
+            let text = Box::new(crate::headless::output::TextSink::new(
+                Arc::clone(&spinner),
+                progress,
+            ));
             match cli.claude.max_budget_usd {
                 Some(limit) => {
                     let info = run_info();
@@ -1760,7 +1769,7 @@ pub async fn run(mut config: Config, cli: Cli) -> Result<i32> {
         sink
     });
 
-    if text_mode {
+    if text_mode && progress {
         crate::headless::output::eprint_line(&format!(
             "wizard {} — model {model} @ {endpoint} — task: {goal}",
             config.mode
