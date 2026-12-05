@@ -88,6 +88,9 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("-n", "--name"),
 ];
 
+/// Read by `wizard acp`, which then asks as `--permission-mode` says.
+const PERMISSION_MODE_ENV: &str = "WIZARD_RUN_PERMISSION_MODE";
+
 const PERMISSION_MODES: &[&str] = &[
     "default",
     "acceptEdits",
@@ -111,6 +114,7 @@ pub struct Flags {
     pub effort: Option<String>,
     pub name: Option<String>,
     pub plan: bool,
+    pub permission_mode: Option<String>,
     pub continue_latest: bool,
     /// `--resume ID`.
     pub resume: Option<String>,
@@ -380,6 +384,10 @@ pub fn parse(look: &Look, args: impl IntoIterator<Item = String>) -> Result<Pars
                     return Err(format!("unknown permission mode {mode}"));
                 }
                 f.plan |= mode == "plan";
+                // The `wizard acp` this look starts is a child, so the mode reaches it as
+                // `wizard` itself passes it to a look.
+                std::env::set_var(PERMISSION_MODE_ENV, &mode);
+                f.permission_mode = Some(mode);
             }
             _ => {
                 return Err(format!(

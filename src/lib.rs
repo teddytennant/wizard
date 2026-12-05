@@ -461,6 +461,13 @@ async fn acp() -> Result<i32> {
     {
         config = apply_provider_name(config, name, false).await?;
     }
+    // `--permission-mode` of the `wizard` that started this look.
+    if let Some(mode) = std::env::var(tui::skin::ENV_PERMISSION_MODE)
+        .ok()
+        .and_then(|mode| mode.parse().ok())
+    {
+        config.run_permissions.mode = Some(mode);
+    }
     // Same resolution as the TUI: an editor session should not keep running a
     // stamped Grok the account has moved past.
     llm::xai_oauth::refresh_unpinned_flagship(&mut config).await;
@@ -547,6 +554,7 @@ async fn run_interactive(
                 &args,
                 handoff.take().as_ref(),
                 cli.provider.as_deref(),
+                cli.permission_mode,
             )
             .await
             {
