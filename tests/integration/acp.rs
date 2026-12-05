@@ -1425,6 +1425,11 @@ fn acp_commands_typed_during_a_turn_follow_the_table() {
             .map(|c| c["_meta"]["duringTurn"].clone())
     };
     assert_eq!(during("status"), Some(serde_json::json!("now")));
+    assert_eq!(
+        during("tasks"),
+        Some(serde_json::json!("now")),
+        "Claude's name for /bashes"
+    );
     assert_eq!(during("effort"), Some(serde_json::json!("at_end")));
     assert_eq!(during("compact"), Some(serde_json::json!("wait")));
 
