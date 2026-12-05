@@ -1524,6 +1524,49 @@ fn compact_view_keeps_the_latest_commands_of_a_long_run() {
     }
 }
 
+#[test]
+fn the_full_view_folds_a_long_run_of_finished_commands() {
+    use crate::agent::AgentEvent;
+    let _pins = pin_codex();
+    let mut app = App::new(crate::config::Config::default());
+    app.welcome_dismissed = true;
+    app.transcript.set_compact(false);
+    app.transcript.user("run the loop".to_string(), Vec::new());
+    for step in 1..=300 {
+        app.handle_agent_event(AgentEvent::ToolStarted {
+            name: "execute".to_string(),
+            args: serde_json::json!({ "command": format!("echo step-{step}.") }),
+        });
+        app.handle_agent_event(AgentEvent::ToolFinished {
+            name: "execute".to_string(),
+            output: crate::tools::ToolOutput::ok(format!("out-{step}.")),
+        });
+    }
+    let frame = frame_text(&app);
+    assert!(frame.contains("▸ ran 300 commands"), "{frame}");
+    assert!(!frame.contains("step-150."), "{frame}");
+    // A short run keeps its cards.
+    let mut short = App::new(crate::config::Config::default());
+    short.welcome_dismissed = true;
+    short.transcript.set_compact(false);
+    short.transcript.user("run two".to_string(), Vec::new());
+    for step in 1..=2 {
+        short.handle_agent_event(AgentEvent::ToolStarted {
+            name: "execute".to_string(),
+            args: serde_json::json!({ "command": format!("echo step-{step}.") }),
+        });
+        short.handle_agent_event(AgentEvent::ToolFinished {
+            name: "execute".to_string(),
+            output: crate::tools::ToolOutput::ok(format!("out-{step}.")),
+        });
+    }
+    let frame = frame_text(&short);
+    assert!(
+        frame.contains("step-1.") && !frame.contains("ran 2 commands"),
+        "{frame}"
+    );
+}
+
 /// An edit that failed changed nothing, so the summary never calls it one.
 #[test]
 fn a_failed_edit_is_not_reported_as_edited() {

@@ -216,9 +216,6 @@ impl TranscriptView {
     /// after the last one. `false` when there is nothing to focus or the
     /// composer just took the keys back.
     pub fn focus_next_group(&mut self) -> bool {
-        if !self.compact {
-            return false;
-        }
         let anchors = self.group_anchors();
         if anchors.is_empty() {
             self.group_focus = None;
@@ -244,10 +241,29 @@ impl TranscriptView {
     /// The summary line of each turn that has one, by the index of the turn's
     /// first tool.
     fn group_anchors(&self) -> Vec<usize> {
+        if !self.compact {
+            return self.runs().into_iter().map(|(start, _)| start).collect();
+        }
         self.turns()
             .into_iter()
             .filter_map(|(start, end)| self.turn(start, end).anchor)
             .collect()
+    }
+
+    /// The long runs of finished commands and reads the full view folds into one
+    /// line, as `[start, end)` item ranges. The first item is the run's anchor.
+    fn runs(&self) -> Vec<(usize, usize)> {
+        let items = self.items();
+        let mut runs = Vec::new();
+        let mut start = 0;
+        while start < items.len() {
+            let len = items[start..].iter().take_while(|item| quiet(item)).count();
+            if len >= FOLD_RUN {
+                runs.push((start, start + len));
+            }
+            start += len.max(1);
+        }
+        runs
     }
 
     /// Each turn as a range of items: from after one user message up to the
@@ -306,7 +322,7 @@ impl TranscriptView {
     pub fn shown(&self) -> Vec<(usize, Cow<'_, TranscriptItem>)> {
         let items = self.items();
         if !self.compact {
-            return items.iter().map(Cow::Borrowed).enumerate().collect();
+            return self.shown_full();
         }
         let mut shown = Vec::new();
         for (start, end) in self.turns() {
@@ -336,6 +352,46 @@ impl TranscriptView {
                 shown.push((end, Cow::Borrowed(user)));
             }
         }
+        shown
+    }
+
+    /// The full view: every item, except that a long run of finished commands
+    /// and reads is one `▸ ran 300 commands` line until it is opened.
+    fn shown_full(&self) -> Vec<(usize, Cow<'_, TranscriptItem>)> {
+        let items = self.items();
+        let mut shown = Vec::with_capacity(items.len());
+        let mut next = 0;
+        for (start, end) in self.runs() {
+            shown.extend(
+                items
+                    .iter()
+                    .map(Cow::Borrowed)
+                    .enumerate()
+                    .take(start)
+                    .skip(next),
+            );
+            let mut activity = Activity::default();
+            for item in &items[start..end] {
+                if let TranscriptItem::Tool(tool) = item {
+                    activity.add(tool, false);
+                }
+            }
+            let open = self.expanded.contains(&start);
+            let line = TranscriptItem::Notice(activity.line(open));
+            shown.push((start, Cow::Owned(line)));
+            if open {
+                shown.extend(
+                    items
+                        .iter()
+                        .map(Cow::Borrowed)
+                        .enumerate()
+                        .take(end)
+                        .skip(start),
+                );
+            }
+            next = end;
+        }
+        shown.extend(items.iter().map(Cow::Borrowed).enumerate().skip(next));
         shown
     }
 
@@ -607,6 +663,22 @@ impl TranscriptView {
 /// long run of them stays a tail of the latest under one summary line, not a
 /// page of every call.
 const RECENT_CARDS: usize = 5;
+
+/// A run of this many finished commands and reads folds into one line in the
+/// full view, so 300 steps are not 300 rows.
+const FOLD_RUN: usize = 5;
+
+/// A tool call that finished cleanly and ran a command or read something: the
+/// kind a long run of is worth one line for.
+fn quiet(item: &TranscriptItem) -> bool {
+    let TranscriptItem::Tool(tool) = item else {
+        return false;
+    };
+    tool.output
+        .as_ref()
+        .is_some_and(|output| !output.is_error && output.denial().is_none())
+        && matches!(kind(&tool.name), Work::Command | Work::Read)
+}
 
 /// One turn's tool calls, as compact view splits them.
 struct Turn {

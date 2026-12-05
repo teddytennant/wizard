@@ -479,6 +479,8 @@ pub struct App {
     /// Finished calls that only looked around, for the one row that says so, until something
     /// else goes into the conversation.
     pub fold: Vec<ToolCall>,
+    /// Commands that finished one after another, each with a row of its own so far.
+    pub commands_in_a_row: usize,
     /// Where the composer was drawn: its first row counted from the top of the pinned rows,
     /// the first row of the draft shown there, and how many are. `None` while it is hidden.
     pub composer_at: Option<(usize, usize, usize)>,
@@ -557,6 +559,12 @@ pub const QUEUE_SHOWN: usize = 3;
 
 impl App {
     pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
+/// The flash ctrl+b leaves until the turn goes on or ends.
+const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
+
+/// How many commands in a row keep a row of their own before the rest fold into one.
+const COMMAND_ROWS_KEPT: usize = 3;
+
         let branch = tuikit::git::head(&cwd).map_or_else(String::new, |h| h.short());
         App {
             caps,
@@ -642,6 +650,7 @@ impl App {
             fold: Vec::new(),
             composer_at: None,
             to_end: false,
+            commands_in_a_row: 0,
         }
     }
 
@@ -1341,7 +1350,13 @@ impl App {
     /// row; anything else has a row of its own, where it ran.
     fn commit_call(&mut self, piece: crate::piece::CallPiece) {
         let id = piece.call.id.clone();
-        if piece.quiet.is_none() && transcript::is_routine(&piece.call) {
+        // a long run of commands that worked is one row after the first few: 300 steps are not
+        // 300 rows
+        let long_run = self.commands_in_a_row >= COMMAND_ROWS_KEPT
+            && piece.call.kind == ToolKind::Execute
+            && piece.call.status == ToolStatus::Completed
+            && piece.call.diff.is_none();
+        if piece.quiet.is_none() && (transcript::is_routine(&piece.call) || long_run) {
             let mut call = piece.call;
             // the row only names it, and the log has its output
             call.output = None;
@@ -1352,8 +1367,7 @@ impl App {
         } else if let Some(turn) = self.turn.as_mut().filter(|t| t.order.contains(&id)) {
             turn.ended.insert(id, piece);
         } else {
-            self.gap(Block::of(&piece.call));
-            self.commits.push(Piece::Call(Box::new(piece)));
+            self.push_call(piece);
             return;
         }
         self.commit_ended(false);
@@ -1361,14 +1375,23 @@ impl App {
 
     /// Calls that ended go into the conversation, up to the first that is still running;
     /// with `all`, past it, because something else comes after them.
+    /// A call's own row goes into the scrollback.
+    fn push_call(&mut self, piece: crate::piece::CallPiece) {
+        self.gap(Block::of(&piece.call));
+        self.commands_in_a_row = match piece.call.kind {
+            ToolKind::Execute => self.commands_in_a_row + 1,
+            _ => 0,
+        };
+        self.commits.push(Piece::Call(Box::new(piece)));
+    }
+
     fn commit_ended(&mut self, all: bool) {
         let mut i = 0;
         while let Some(turn) = &mut self.turn {
             let Some(id) = turn.order.get(i) else { break };
             if let Some(piece) = turn.ended.remove(id) {
                 turn.order.remove(i);
-                self.gap(Block::of(&piece.call));
-                self.commits.push(Piece::Call(Box::new(piece)));
+                self.push_call(piece);
                 continue;
             }
             // one that may fold has no row of its own to keep
@@ -1395,6 +1418,9 @@ impl App {
         self.close_fold();
         if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
             self.commits.push(Piece::Blank);
+        if b != Block::Tool {
+            self.commands_in_a_row = 0;
+        }
         }
         self.last_block = b;
     }

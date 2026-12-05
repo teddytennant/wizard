@@ -1140,6 +1140,31 @@ fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
     call(&mut app, ToolKind::Other, "manual", "", true);
     call(&mut app, ToolKind::Search, "list_files", "src", true);
     app.on_event(Event::ThoughtDelta("hmm".into()));
+#[test]
+fn a_long_run_of_commands_is_one_row_after_the_first_few() {
+    use agent_core::{ToolKind, ToolStatus};
+    let (mut app, _rx) = app();
+    typed(&mut app, "loop");
+    key(&mut app, KeyCode::Enter);
+    for n in 1..=300 {
+        app.on_event(Event::Tool(agent_core::ToolCall {
+            id: format!("c{n}"),
+            kind: ToolKind::Execute,
+            name: "execute".into(),
+            title: format!("echo step {n}"),
+            output: Some(format!("step {n}")),
+            status: ToolStatus::Completed,
+            ..Default::default()
+        }));
+    }
+    app.on_event(Event::TextDelta("Done.".into()));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let sb = scrollback(&mut app);
+    assert!(sb.contains("run  echo step 3"), "{sb}");
+    assert!(!sb.contains("echo step 4"), "{sb}");
+    assert!(sb.contains("ran 297 commands"), "{sb}");
+}
+
     for f in ["a.rs", "b.rs", "a.rs"] {
         call(&mut app, ToolKind::Read, "read_file", f, true);
     }
