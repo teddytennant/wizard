@@ -553,18 +553,20 @@ pub struct Rewind {
     pub turn: usize,
     pub text: String,
     pub preview: Option<RewindPreview>,
+    /// The conversation from there on was summarized, not cut.
+    pub summarized: bool,
 }
 
 pub const QUEUE_SHOWN: usize = 3;
 
-impl App {
-    pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
 /// The flash ctrl+b leaves until the turn goes on or ends.
 const MOVING_TO_BACKGROUND: &str = "moving the running command to the background";
 
 /// How many commands in a row keep a row of their own before the rest fold into one.
 const COMMAND_ROWS_KEPT: usize = 3;
 
+impl App {
+    pub fn new(caps: Caps, cwd: PathBuf, tx: UnboundedSender<Request>) -> App {
         let branch = tuikit::git::head(&cwd).map_or_else(String::new, |h| h.short());
         App {
             caps,
@@ -648,9 +650,9 @@ const COMMAND_ROWS_KEPT: usize = 3;
             pastes: Default::default(),
             progress_at: Instant::now(),
             fold: Vec::new(),
+            commands_in_a_row: 0,
             composer_at: None,
             to_end: false,
-            commands_in_a_row: 0,
         }
     }
 
@@ -1373,8 +1375,6 @@ const COMMAND_ROWS_KEPT: usize = 3;
         self.commit_ended(false);
     }
 
-    /// Calls that ended go into the conversation, up to the first that is still running;
-    /// with `all`, past it, because something else comes after them.
     /// A call's own row goes into the scrollback.
     fn push_call(&mut self, piece: crate::piece::CallPiece) {
         self.gap(Block::of(&piece.call));
@@ -1385,6 +1385,8 @@ const COMMAND_ROWS_KEPT: usize = 3;
         self.commits.push(Piece::Call(Box::new(piece)));
     }
 
+    /// Calls that ended go into the conversation, up to the first that is still running;
+    /// with `all`, past it, because something else comes after them.
     fn commit_ended(&mut self, all: bool) {
         let mut i = 0;
         while let Some(turn) = &mut self.turn {
@@ -1416,11 +1418,11 @@ const COMMAND_ROWS_KEPT: usize = 3;
     /// kind changes. Tool rows in a run stay together; everything else is set apart.
     pub fn gap(&mut self, b: Block) {
         self.close_fold();
-        if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
-            self.commits.push(Piece::Blank);
         if b != Block::Tool {
             self.commands_in_a_row = 0;
         }
+        if self.last_block != Block::None && !(b == Block::Tool && self.last_block == Block::Tool) {
+            self.commits.push(Piece::Blank);
         }
         self.last_block = b;
     }
@@ -2356,6 +2358,7 @@ const COMMAND_ROWS_KEPT: usize = 3;
             turn,
             text,
             preview: None,
+            summarized: false,
         });
         self.send(Request::RewindPreview { turn });
     }
@@ -2364,16 +2367,30 @@ const COMMAND_ROWS_KEPT: usize = 3;
     /// (it is the terminal's, and it is true); a mark says where the session went back to, and
     /// the message comes back to the composer to be sent again or changed.
     pub fn do_rewind(&mut self, conversation: bool, files: bool) {
-        let Some(r) = self.rewind.take() else { return };
+        self.rewind_with(conversation, files, false);
+    }
+
+    /// Go back by summary: the messages from the picked one on become a short note, the
+    /// code stays. The conversation comes back like a cut one does.
+    pub fn do_summarize(&mut self) {
+        self.rewind_with(true, false, true);
+    }
+
+    fn rewind_with(&mut self, conversation: bool, files: bool, summarize: bool) {
+        let Some(mut r) = self.rewind.take() else {
+            return;
+        };
         if !conversation && !files {
             return;
         }
+        r.summarized = summarize;
         self.land_payout();
         self.kept.forget(&self.session_id);
         self.send(Request::Rewind {
             turn: r.turn,
-            conversation,
+            conversation: conversation && !summarize,
             files,
+            summarize,
         });
         self.rewinding = Some((r, conversation, files));
         if conversation {
@@ -2398,14 +2415,15 @@ const COMMAND_ROWS_KEPT: usize = 3;
             return;
         };
         let what = match (conversation, files) {
-            (true, true) => "code and conversation",
-            (true, false) => "conversation",
-            _ => "code",
+            _ if r.summarized => "summarized the conversation from",
+            (true, true) => "rewound the code and conversation to before",
+            (true, false) => "rewound the conversation to before",
+            _ => "rewound the code to before",
         };
         let mut row = Line::new(vec![
             plain(" ".repeat(INDENT)),
             plain("↶ "),
-            span(format!("rewound the {what} to before "), style::dim()),
+            span(format!("{what} "), style::dim()),
         ]);
         let first = crate::text::clean(r.text.lines().next().unwrap_or(""));
         row.push(span(format!("“{first}”"), style::bold()));

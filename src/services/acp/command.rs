@@ -23,7 +23,7 @@ use async_trait::async_trait;
 
 use super::models::{self, Selection};
 use crate::agent::session::Session;
-use crate::agent::{Agent, AgentView, RewindCandidate, ultra};
+use crate::agent::{Agent, AgentView, RewindCandidate, RewindWhat, ultra};
 use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface,
 };
@@ -378,24 +378,9 @@ impl CommandSurface for AcpSurface<'_> {
         }
     }
 
-    async fn rewind(&mut self, turn: u64) {
-        match self.agent.rewind_to(turn) {
-            Ok(files) => {
-                let files = match files.is_empty() {
-                    true => "no files needed restoring".to_string(),
-                    false => format!(
-                        "restored {}",
-                        files
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                };
-                self.say(format!(
-                    "rewound to before turn {turn}: {files}; conversation truncated"
-                ));
-            }
+    async fn rewind(&mut self, turn: u64, what: RewindWhat) {
+        match self.agent.rewind(turn, what).await {
+            Ok(said) => self.say(said),
             Err(err) => self.say(format!("rewind failed: {err:#}")),
         }
     }
@@ -816,7 +801,7 @@ impl CommandSurface for BusySurface<'_> {
         self.later();
     }
 
-    async fn rewind(&mut self, _turn: u64) {
+    async fn rewind(&mut self, _turn: u64, _what: RewindWhat) {
         self.later();
     }
 

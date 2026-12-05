@@ -2739,7 +2739,10 @@ mod tests {
                 "/mode sideways",
                 "unknown mode 'sideways' (genie|sovereign|chat)",
             ),
-            ("/rewind soon", "usage: /rewind [turn]"),
+            (
+                "/rewind soon",
+                "usage: /rewind [turn [code|conversation|both|summary]]",
+            ),
             ("/btw", "usage: /btw <question>"),
         ] {
             let reply = run_command(&mut agent, tmp.path(), line).await;

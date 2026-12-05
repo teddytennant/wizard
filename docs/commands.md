@@ -22,7 +22,7 @@ tool ([below](#what-the-agent-may-run)).
 |---------|--------------|-------|
 | `/clear` | Clear the conversation. The session file rotates; the old one stays in `~/.wizard/sessions/` | no |
 | `/compact` | Summarize older history into a progress note now, instead of waiting for the threshold ([usage.md](usage.md#compaction)) | yes |
-| `/rewind [turn]` | Restore files and history to before a turn; no argument opens the turn picker ([checkpoints.md](checkpoints.md)) | no |
+| `/rewind [turn [code\|conversation\|both\|summary]]` | Go back to before a turn: the code, the conversation, both (the default) or a summary from there; no argument opens the turn picker ([checkpoints.md](checkpoints.md)) | no |
 | `/resume [id]` | Reopen a past session; no argument opens the session picker | no |
 | `/resume-claude [id]` | Continue a conversation from Claude Code's history ([usage.md](usage.md#from-claude-code)) | no |
 | `/btw <question>` | Ask a side question against the conversation without adding it to history. Works while a turn runs | no |

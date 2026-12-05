@@ -68,6 +68,8 @@ pub enum PickerKind {
     Effort,
     /// A turn to rewind to (item values are turn ids).
     Rewind,
+    /// What to put back at that turn (item values are `<what> <turn>`).
+    RewindWhat,
     /// A past session to resume (item values are session ids).
     Resume,
     /// A Claude Code conversation to import and continue (item values are
@@ -230,6 +232,30 @@ pub(super) fn plugin_target_picker(spec: &str, pi_available: bool) -> Option<Pic
         selected: 0,
         filter: String::new(),
     })
+}
+
+/// Level 2 of a `/rewind` pick: what goes back to before `turn`.
+pub(super) fn rewind_what_picker(turn: u64) -> Picker {
+    let row = |word: &str, detail: &str| PickerItem {
+        value: format!("{word} {turn}"),
+        detail: detail.to_string(),
+        current: false,
+    };
+    Picker {
+        kind: PickerKind::RewindWhat,
+        title: format!(" before turn {turn} "),
+        items: vec![
+            row("both", "restore the code and the conversation"),
+            row(
+                "conversation",
+                "restore the conversation, keep the code as it is",
+            ),
+            row("code", "restore the code, keep the conversation"),
+            row("summary", "summarize the conversation from here"),
+        ],
+        selected: 0,
+        filter: String::new(),
+    }
 }
 
 /// Level 2 of a `/plugins list` pick: where to remove `name` from.

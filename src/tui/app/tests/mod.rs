@@ -842,11 +842,11 @@ fn rewind_parses_with_and_without_a_turn() {
     );
     assert_eq!(
         SlashCommand::parse("/rewind 7"),
-        Some(Ok(SlashCommand::Rewind(Some(7))))
+        Some(Ok(SlashCommand::Rewind(Some((7, RewindWhat::Both)))))
     );
     let parsed = SlashCommand::parse("/rewind soon").expect("is a slash command");
     let message = parsed.expect_err("non-numeric turn");
-    assert!(message.contains("/rewind [turn]"), "got: {message}");
+    assert!(message.contains("usage: /rewind [turn"), "got: {message}");
 }
 
 #[test]
@@ -1400,10 +1400,18 @@ fn rewind_picker_selection_becomes_a_rewind_command() {
         filter: String::new(),
     });
     press(&mut app, KeyCode::Down);
+    // The turn is not enough: the second picker asks what goes back.
+    assert!(press(&mut app, KeyCode::Enter).is_none());
+    let picker = app.picker.as_ref().expect("a second picker opened");
+    assert_eq!(picker.kind, PickerKind::RewindWhat);
+    press(&mut app, KeyCode::Down);
     let action = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         action,
-        Some(AppAction::Command(SlashCommand::Rewind(Some(8))))
+        Some(AppAction::Command(SlashCommand::Rewind(Some((
+            8,
+            RewindWhat::Conversation
+        )))))
     ));
     assert!(app.picker.is_none(), "the picker closed");
 }
@@ -2578,6 +2586,27 @@ fn picker_navigation_wraps_and_enter_selects() {
         other => panic!("expected model switch, got {other:?}"),
     }
     assert!(app.picker.is_none());
+}
+
+#[test]
+fn picker_home_and_end_go_to_the_ends() {
+    let mut app = app();
+    let item = |value: &str| PickerItem {
+        value: value.to_string(),
+        detail: String::new(),
+        current: false,
+    };
+    app.picker = Some(Picker {
+        kind: PickerKind::Mode,
+        title: " select mode ".to_string(),
+        items: vec![item("genie"), item("sovereign"), item("chat")],
+        selected: 1,
+        filter: String::new(),
+    });
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.picker.as_ref().expect("open").selected, 2);
+    press(&mut app, KeyCode::Home);
+    assert_eq!(app.picker.as_ref().expect("open").selected, 0);
 }
 
 #[test]

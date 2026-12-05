@@ -36,7 +36,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 
-use crate::agent::{Agent, RewindCandidate, ultra};
+use crate::agent::{Agent, RewindCandidate, RewindWhat, ultra};
 use crate::commands::surface::{CommandSurface, PlanState, SessionSnapshot, Surface, dispatch};
 use crate::commands::{ServerAction, SlashCommand};
 use crate::config::{Config, Mode, ReasoningEffort};
@@ -304,25 +304,9 @@ impl CommandSurface for GatewaySurface<'_, '_> {
         }
     }
 
-    async fn rewind(&mut self, turn: u64) {
-        let restored = self.agent.rewind_to(turn);
-        match restored {
-            Ok(files) => {
-                let files = match files.is_empty() {
-                    true => "no files needed restoring".to_string(),
-                    false => format!(
-                        "restored {}",
-                        files
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                };
-                self.say(format!(
-                    "rewound to before turn {turn} — {files}; conversation truncated"
-                ));
-            }
+    async fn rewind(&mut self, turn: u64, what: RewindWhat) {
+        match self.agent.rewind(turn, what).await {
+            Ok(said) => self.say(said),
             Err(err) => self.say(format!("rewind failed: {err:#}")),
         }
     }

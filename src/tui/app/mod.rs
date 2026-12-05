@@ -37,7 +37,7 @@ use crossterm::event::{
 };
 use serde_json::Value;
 
-use crate::agent::{Agent, AgentEvent, DoneReason, PlanVerdict, ultra};
+use crate::agent::{Agent, AgentEvent, DoneReason, PlanVerdict, RewindWhat, ultra};
 // The built-in command table and its parser live in [`crate::commands`].
 use crate::agent::session_registry::{self, SessionRecord, SessionState};
 use crate::claude::import::{self, ImportSelection};
@@ -57,7 +57,10 @@ use paste::{
     clipboard_image_bytes, looks_like_image_path_token, parse_data_image_url,
     resolve_pasted_image_path, save_image_bytes, save_pasted_image_bytes, sniff_image_ext,
 };
-use picker::{is_builtin_command, plugin_remove_picker, plugin_target_picker, split_target};
+use picker::{
+    is_builtin_command, plugin_remove_picker, plugin_target_picker, rewind_what_picker,
+    split_target,
+};
 use prompts::{
     AddRow, PROVIDER_ADD_ROW, PROVIDER_FOUND_MARK, PromptField, ULTRA_JUDGE_ROW, WEB_BACKENDS,
     prompt_question, provider_types, web_backend_label, web_backend_needs_key,
@@ -3205,11 +3208,11 @@ impl App {
                     picker.selected - 1
                 };
             }
+            KeyCode::Home if visible_len > 0 => picker.selected = 0,
+            KeyCode::End if visible_len > 0 => picker.selected = visible_len - 1,
             KeyCode::Char('k') if !filterable => {
                 picker.selected = if picker.selected == 0 {
                     visible_len.saturating_sub(1)
-            KeyCode::Home if visible_len > 0 => picker.selected = 0,
-            KeyCode::End if visible_len > 0 => picker.selected = visible_len - 1,
                 } else {
                     picker.selected - 1
                 };
@@ -3310,7 +3313,19 @@ impl App {
                         let Ok(turn) = item.value.parse::<u64>() else {
                             return Some(None);
                         };
-                        AppAction::Command(SlashCommand::Rewind(Some(turn)))
+                        self.picker = Some(rewind_what_picker(turn));
+                        return Some(None);
+                    }
+                    PickerKind::RewindWhat => {
+                        // Item values are `<what> <turn>`, as formatted above.
+                        let Some((what, turn)) = item.value.split_once(' ') else {
+                            return Some(None);
+                        };
+                        let (Some(what), Ok(turn)) = (RewindWhat::parse(what), turn.parse::<u64>())
+                        else {
+                            return Some(None);
+                        };
+                        AppAction::Command(SlashCommand::Rewind(Some((turn, what))))
                     }
                     PickerKind::Resume => match item.value.strip_prefix(CLAUDE_ROW) {
                         // A row from Claude Code's history: import a copy.

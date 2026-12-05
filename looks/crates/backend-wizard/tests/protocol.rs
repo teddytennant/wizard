@@ -876,7 +876,7 @@ fn rewind_maps_a_user_message_to_wizards_turn_and_reloads_the_session() {
         .expect("a preview");
     assert_eq!(
         (p.turn, p.files.clone(), p.together),
-        (1, vec!["lib.rs".to_string()], true)
+        (1, vec!["lib.rs".to_string()], false)
     );
     assert!(p.can_rewind_conversation && p.can_rewind_files);
     assert!(
@@ -891,8 +891,9 @@ fn rewind_maps_a_user_message_to_wizards_turn_and_reloads_the_session() {
         turn: 1,
         conversation: true,
         files: true,
+        summarize: false,
     });
-    assert_eq!(sent_text(&run), "/rewind 8");
+    assert_eq!(sent_text(&run), "/rewind 8 both");
     let id = run.core.rewind_request_id().unwrap();
     run.line(&chunk(
         "s1",
@@ -955,6 +956,7 @@ fn a_rewind_preview_names_the_files_of_every_later_message() {
         turn: 0,
         conversation: true,
         files: true,
+        summarize: false,
     });
     let id = run.core.rewind_request_id().unwrap();
     run.line(&chunk(

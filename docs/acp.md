@@ -130,7 +130,7 @@ Advertised:
 | `/mode <genie\|sovereign\|chat>`, `/genie`, `/sovereign`, `/chat` | switch mode |
 | `/effort <low\|medium\|high\|xhigh\|default>` | set reasoning effort |
 | `/plan`, `/omakase` | toggle plan mode (plans are auto-approved over ACP) |
-| `/rewind [turn]` | list rewindable turns, or restore files and history to before one |
+| `/rewind [turn [what]]` | list rewindable turns, or go back to before one: `code`, `conversation`, `both` or `summary` |
 | `/compact` | summarize older history now |
 | `/btw <question>` | side question that stays out of history |
 | `/fork <task>` | background side quest; its report lands on the next turn |

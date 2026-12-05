@@ -1399,6 +1399,10 @@ fn rewind_rows(app: &App) -> Vec<Line> {
         keys.push(span(" conversation only · ", style::dim()));
         keys.push(span("f", Style::default()));
         keys.push(span(" code only · ", style::dim()));
+        if p.can_summarize {
+            keys.push(span("s", Style::default()));
+            keys.push(span(" summarize from here · ", style::dim()));
+        }
     } else if p.can_rewind_conversation || p.can_rewind_files {
         keys.push(span("↵", Style::default()));
         keys.push(span(

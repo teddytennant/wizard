@@ -46,14 +46,18 @@ is plain files you can inspect or delete.
 
 ```
 /rewind          # open the turn picker
-/rewind 12       # rewind directly to before turn 12
+/rewind 12       # rewind directly to before turn 12: code and conversation
+/rewind 12 code          # only the files
+/rewind 12 conversation  # only the conversation
+/rewind 12 summary       # the conversation from turn 12 on, as one summary
 ```
 
 The picker lists the 20 most recent turns, newest first, each with its turn number, the
 first line of the prompt that started it (capped at 120 characters), and the base names
-of the files its edits touched. ↑/↓ select, Enter rewinds, Esc cancels.
+of the files its edits touched. ↑/↓ select, Enter picks the turn, Esc cancels. A second
+list then asks what goes back: both, the conversation, the code, or a summary from there.
 
-Rewinding to turn N:
+Rewinding both to turn N:
 
 - restores every snapshot from turn N onward (the earliest before-state of each file
   wins), and files that did not exist before are deleted;

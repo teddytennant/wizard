@@ -112,6 +112,7 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
         can_rewind_conversation: true,
         note: String::new(),
         together: false,
+        can_summarize: false,
         message: String::new(),
     }));
     scrollback(&mut app);
@@ -121,7 +122,8 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
         [Request::Rewind {
             turn: 0,
             conversation: true,
-            files: true
+            files: true,
+            summarize: false,
         }]
     );
     assert!(
@@ -138,6 +140,31 @@ fn esc_esc_rewinds_and_gives_the_message_back() {
     assert!(
         sb.contains("rewound the code and conversation to before “do the thing”"),
         "{sb}"
+    );
+}
+
+#[test]
+fn s_in_the_rewind_panel_summarizes_from_that_message() {
+    let (mut app, mut rx) = app();
+    typed(&mut app, "do the thing");
+    key(&mut app, KeyCode::Enter);
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    app.preview_rewind(0);
+    sent(&mut rx);
+    app.on_event(Event::RewindPreview(RewindPreview {
+        can_rewind_conversation: true,
+        can_summarize: true,
+        ..Default::default()
+    }));
+    key(&mut app, KeyCode::Char('s'));
+    assert_eq!(
+        sent(&mut rx),
+        [Request::Rewind {
+            turn: 0,
+            conversation: false,
+            files: false,
+            summarize: true,
+        }]
     );
 }
 
@@ -1122,27 +1149,26 @@ fn the_footer_counts_background_shells_and_ctrl_b_leaves_no_note_behind() {
     assert!(!footer(&mut app, &mut screen).contains("shell"));
     typed(&mut app, "hang");
     key(&mut app, KeyCode::Enter);
-    let mut n = 0;
-    let mut call = |app: &mut App, kind, name: &str, title: &str, ok: bool| {
-        n += 1;
-        app.on_event(Event::Tool(agent_core::ToolCall {
-            id: format!("c{n}"),
-            kind,
-            name: name.into(),
-            title: title.into(),
-            output: Some("Process, not slogans.".into()),
-            status: if ok {
-                ToolStatus::Completed
-            } else {
-                ToolStatus::Failed
-            },
-            ..Default::default()
-        }));
-    };
-    app.on_event(Event::ThoughtDelta("hm".into()));
-    call(&mut app, ToolKind::Other, "manual", "", true);
-    call(&mut app, ToolKind::Search, "list_files", "src", true);
-    app.on_event(Event::ThoughtDelta("hmm".into()));
+    sent(&mut rx);
+    app.background();
+    assert!(footer(&mut app, &mut screen).contains("moving the running command"));
+    app.on_event(Event::Usage(agent_core::Usage {
+        background_tasks: 1,
+        ..Default::default()
+    }));
+    app.on_event(Event::TurnEnd(StopReason::EndTurn));
+    let row = footer(&mut app, &mut screen);
+    assert!(
+        row.contains("1 shell") && !row.contains("moving the running"),
+        "{row}"
+    );
+    app.on_event(Event::Usage(agent_core::Usage {
+        background_tasks: 2,
+        ..Default::default()
+    }));
+    assert!(footer(&mut app, &mut screen).contains("2 shells"));
+}
+
 #[test]
 fn a_long_run_of_commands_is_one_row_after_the_first_few() {
     use agent_core::{ToolKind, ToolStatus};
@@ -1168,6 +1194,33 @@ fn a_long_run_of_commands_is_one_row_after_the_first_few() {
     assert!(sb.contains("ran 297 commands"), "{sb}");
 }
 
+#[test]
+fn routine_calls_fold_into_one_row_and_the_rest_stand_out() {
+    use agent_core::{ToolKind, ToolStatus};
+    let (mut app, _rx) = app();
+    typed(&mut app, "fix it");
+    key(&mut app, KeyCode::Enter);
+    let mut n = 0;
+    let mut call = |app: &mut App, kind, name: &str, title: &str, ok: bool| {
+        n += 1;
+        app.on_event(Event::Tool(agent_core::ToolCall {
+            id: format!("c{n}"),
+            kind,
+            name: name.into(),
+            title: title.into(),
+            output: Some("Process, not slogans.".into()),
+            status: if ok {
+                ToolStatus::Completed
+            } else {
+                ToolStatus::Failed
+            },
+            ..Default::default()
+        }));
+    };
+    app.on_event(Event::ThoughtDelta("hm".into()));
+    call(&mut app, ToolKind::Other, "manual", "", true);
+    call(&mut app, ToolKind::Search, "list_files", "src", true);
+    app.on_event(Event::ThoughtDelta("hmm".into()));
     for f in ["a.rs", "b.rs", "a.rs"] {
         call(&mut app, ToolKind::Read, "read_file", f, true);
     }

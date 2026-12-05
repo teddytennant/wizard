@@ -38,7 +38,7 @@ use super::{
     CommandSpec, Execution, FusionAction, PluginsAction, ProviderAction, ServerAction,
     SlashCommand, UltraAction, commands_for,
 };
-use crate::agent::RewindCandidate;
+use crate::agent::{RewindCandidate, RewindWhat};
 use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, StepBudget, UltraConfig};
 use crate::tools::tasks::Task;
@@ -356,8 +356,8 @@ pub trait CommandSurface {
     /// `/reload`: skills, scripted tools, and MCP servers.
     async fn reload(&mut self);
 
-    /// `/rewind <turn>`: restore the file checkpoints and truncate history.
-    async fn rewind(&mut self, turn: u64);
+    /// `/rewind <turn> [what]`: go back to before `turn`, as far as `what` says.
+    async fn rewind(&mut self, turn: u64, what: RewindWhat);
 
     /// `/btw <question>`: a side question that never enters history.
     async fn btw(&mut self, question: String);
@@ -604,7 +604,7 @@ pub async fn dispatch<S: CommandSurface + Send + ?Sized>(command: SlashCommand, 
                 surface.notice(text);
             }
         }
-        SlashCommand::Rewind(Some(turn)) => surface.rewind(turn).await,
+        SlashCommand::Rewind(Some((turn, what))) => surface.rewind(turn, what).await,
 
         SlashCommand::Resume(None) => choose(surface, Chooser::Resume, spec).await,
         SlashCommand::Resume(Some(id)) => surface.resume(id).await,
@@ -1115,7 +1115,10 @@ fn rewind_report(candidates: &[RewindCandidate]) -> String {
             rewind_detail(candidate)
         ));
     }
-    text.push_str("\n/rewind <turn> restores the files and truncates the conversation.");
+    text.push_str(
+        "\n/rewind <turn> goes back to before it: the code and the conversation. Add `code`, \
+         `conversation` or `summary` for just that.",
+    );
     text
 }
 
@@ -1306,7 +1309,7 @@ mod tests {
         async fn reload(&mut self) {
             self.verb("reload");
         }
-        async fn rewind(&mut self, _turn: u64) {
+        async fn rewind(&mut self, _turn: u64, _what: RewindWhat) {
             self.verb("rewind");
         }
         async fn btw(&mut self, _question: String) {
@@ -1675,8 +1678,8 @@ mod tests {
             async fn reload(&mut self) {
                 self.0.reload().await;
             }
-            async fn rewind(&mut self, turn: u64) {
-                self.0.rewind(turn).await;
+            async fn rewind(&mut self, turn: u64, what: RewindWhat) {
+                self.0.rewind(turn, what).await;
             }
             async fn btw(&mut self, question: String) {
                 self.0.btw(question).await;

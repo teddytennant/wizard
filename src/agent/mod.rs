@@ -66,7 +66,7 @@ pub use event::{
     AgentEvent, ConsoleGate, ConsoleHost, ConsoleInput, ConsoleWriter, InterviewGate,
     PermissionAnswer, PermissionGate, PlanGate,
 };
-use session::Session;
+use session::{Session, SessionEntry};
 pub use turn::parse_bash_record;
 
 /// Everything a `/btw` side question needs, owned so it can run without
@@ -1090,6 +1090,30 @@ pub fn chat_registry(full: &ToolRegistry, x_search: bool) -> ToolRegistry {
     registry
 }
 
+/// What `/rewind <turn>` puts back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RewindWhat {
+    /// The files and the conversation, as `/rewind <turn>` always did.
+    #[default]
+    Both,
+    Code,
+    Conversation,
+    /// The conversation from that turn on, replaced by a short summary.
+    Summary,
+}
+
+impl RewindWhat {
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "both" => Some(Self::Both),
+            "code" | "files" => Some(Self::Code),
+            "conversation" | "chat" => Some(Self::Conversation),
+            "summary" | "summarize" => Some(Self::Summary),
+            _ => None,
+        }
+    }
+}
+
 /// One row of the `/rewind` picker: a turn, the prompt that started it, and
 /// the files its tool calls snapshotted.
 #[derive(Debug, Clone)]
@@ -1524,10 +1548,21 @@ impl Agent {
     /// rewound turns from the session file, and reload the in-memory
     /// conversation to match. Returns the restored file paths.
     pub fn rewind_to(&mut self, turn: u64) -> Result<Vec<PathBuf>> {
-        let restored = self
-            .checkpoints
+        let restored = self.rewind_code(turn)?;
+        self.rewind_conversation(turn)?;
+        Ok(restored)
+    }
+
+    /// `/rewind <turn> code`: the files go back, the conversation stays.
+    pub fn rewind_code(&mut self, turn: u64) -> Result<Vec<PathBuf>> {
+        self.checkpoints
             .restore_turns_from(turn)
-            .context("restoring checkpoints")?;
+            .context("restoring checkpoints")
+    }
+
+    /// `/rewind <turn> conversation`: the session file and the history lose
+    /// everything from `turn` on; the files stay as they are.
+    pub fn rewind_conversation(&mut self, turn: u64) -> Result<()> {
         self.session
             .truncate_after(turn)
             .context("truncating session history")?;
@@ -1538,7 +1573,89 @@ impl Agent {
         self.history.truncate(1);
         self.history.extend(prior);
         self.dispatcher.reset_failures();
-        Ok(restored)
+        Ok(())
+    }
+
+    /// `/rewind <turn> summary`: everything from `turn` on becomes one note the
+    /// model writes. The conversation before it and the files stay. Returns how
+    /// many messages the note stands for.
+    pub async fn summarize_from(&mut self, turn: u64) -> Result<usize> {
+        let span: Vec<ChatMessage> = self
+            .session
+            .entries()?
+            .into_iter()
+            .skip_while(|entry| !matches!(entry, SessionEntry::Marker(m) if m.turn >= turn))
+            .filter_map(|entry| match entry {
+                SessionEntry::Message(record) => Some(record.message),
+                _ => None,
+            })
+            .collect();
+        anyhow::ensure!(!span.is_empty(), "nothing to summarize from turn {turn}");
+        let budget = context::Budget {
+            window: context::effective_window(
+                self.client.context_window(&self.model).await,
+                self.config.max_context_tokens,
+            ),
+            byte_threshold: self.config.compact_threshold_bytes,
+        };
+        let pass = context::Pass {
+            anchor: context::Anchor::Conversation,
+            budget,
+            client: &self.client,
+            model: &self.model,
+            backoff: (self.config.retry_base_secs, self.config.retry_max_secs),
+            pinned: None,
+            todos: None,
+            refused: None,
+            report: &|_, _| {},
+        };
+        let (summary, usage) = context::summarize(&span, &pass).await;
+        self.record_compaction_usage(&usage);
+        let summary = summary?;
+        self.rewind_conversation(turn)?;
+        self.push(ChatMessage::system(format!(
+            "[Summary of the conversation from here, which was rewound]\n{summary}"
+        )));
+        Ok(span.len())
+    }
+
+    /// `/rewind <turn> [what]`, in one line a surface can show.
+    pub async fn rewind(&mut self, turn: u64, what: RewindWhat) -> Result<String> {
+        let restored = |files: &[PathBuf]| match files.is_empty() {
+            true => "no files needed restoring".to_string(),
+            false => format!(
+                "restored {}",
+                files
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        Ok(match what {
+            RewindWhat::Both => {
+                let files = self.rewind_to(turn)?;
+                format!(
+                    "rewound to before turn {turn}: {}; conversation truncated",
+                    restored(&files)
+                )
+            }
+            RewindWhat::Code => {
+                let files = self.rewind_code(turn)?;
+                format!(
+                    "rewound the code to before turn {turn}: {}",
+                    restored(&files)
+                )
+            }
+            RewindWhat::Conversation => {
+                self.rewind_conversation(turn)?;
+                format!("rewound the conversation to before turn {turn}")
+            }
+            RewindWhat::Summary => {
+                let count = self.summarize_from(turn).await?;
+                format!("summarized {count} messages from turn {turn} on")
+            }
+        })
     }
 
     /// Set (or clear) this run's wall-clock budget (`--max-hours`, or a

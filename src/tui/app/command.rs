@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::agent::session::Session;
 use crate::agent::skills::Skill;
-use crate::agent::{Agent, RewindCandidate};
+use crate::agent::{Agent, RewindCandidate, RewindWhat};
 use crate::claude::import::{self, ImportSelection};
 use crate::commands::surface::{
     Chooser, CommandSurface, Panel, PlanState, SessionSnapshot, Surface, dispatch,
@@ -672,9 +672,9 @@ impl CommandContext<'_> {
         });
     }
 
-    /// `/rewind <turn>` (or a picker selection): restore the files and drop
-    /// the rewound turns from the session and the transcript.
-    fn rewind_to_turn(&mut self, turn: u64) {
+    /// `/rewind <turn> [what]` (or a picker selection): put back the files, the
+    /// conversation, both, or a summary, and show the conversation as it now is.
+    async fn rewind_to_turn(&mut self, turn: u64, what: RewindWhat) {
         if self.agent_unavailable("rewind") {
             return;
         }
@@ -682,27 +682,15 @@ impl CommandContext<'_> {
             self.app.notice("the agent is busy — try again in a moment");
             return;
         };
-        match agent.rewind_to(turn) {
-            Ok(restored) => {
-                // The rewound turns no longer exist: replay the truncated
-                // conversation into the transcript view (same as `/resume`).
-                let entries = agent.session().entries().unwrap_or_default();
-                self.app.load_transcript(&entries);
-                let files = if restored.is_empty() {
-                    "no files needed restoring".to_string()
-                } else {
-                    format!(
-                        "restored {}",
-                        restored
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                self.app.notice(format!(
-                    "rewound to before turn {turn} — {files}; conversation truncated"
-                ));
+        match agent.rewind(turn, what).await {
+            Ok(said) => {
+                if what != RewindWhat::Code {
+                    // The rewound turns no longer exist: replay the truncated
+                    // conversation into the transcript view (same as `/resume`).
+                    let entries = agent.session().entries().unwrap_or_default();
+                    self.app.load_transcript(&entries);
+                }
+                self.app.notice(said);
             }
             Err(err) => self.app.notice(format!("rewind failed: {err:#}")),
         }
@@ -2025,8 +2013,8 @@ impl CommandSurface for CommandContext<'_> {
         self.reload_extensions().await;
     }
 
-    async fn rewind(&mut self, turn: u64) {
-        self.rewind_to_turn(turn);
+    async fn rewind(&mut self, turn: u64, what: RewindWhat) {
+        self.rewind_to_turn(turn, what).await;
     }
 
     async fn btw(&mut self, question: String) {

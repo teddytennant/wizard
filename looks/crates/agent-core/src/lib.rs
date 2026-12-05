@@ -250,10 +250,13 @@ pub struct RewindPreview {
     pub can_rewind_conversation: bool,
     /// Why one of the two is not possible, empty when both are.
     pub note: String,
-    /// The backend can only put the code and the conversation back together (wizard's
-    /// `/rewind` does both), so a frontend offers the one choice.
+    /// The backend can only put the code and the conversation back together, so a
+    /// frontend offers the one choice.
     #[serde(default)]
     pub together: bool,
+    /// The backend can replace the conversation from that message on with a summary.
+    #[serde(default)]
+    pub can_summarize: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -467,6 +470,11 @@ pub enum Request {
         turn: usize,
         conversation: bool,
         files: bool,
+        /// Instead of cutting the conversation, replace it from that message on with a
+        /// summary (`conversation` and `files` are then false). The history comes back like a
+        /// cut one does.
+        #[serde(default)]
+        summarize: bool,
     },
 }
 

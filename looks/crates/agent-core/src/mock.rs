@@ -265,16 +265,20 @@ impl MockBackend {
                                 String::new()
                             },
                             together: false,
+                            can_summarize: true,
                             message: String::new(),
                         }));
                     }
                     Request::Rewind {
-                        turn, conversation, ..
+                        turn,
+                        conversation,
+                        summarize,
+                        ..
                     } => {
                         if let Some(h) = running.take() {
                             h.abort();
                         }
-                        if conversation {
+                        if conversation || summarize {
                             let items = seen
                                 .iter()
                                 .take(turn)
@@ -404,11 +408,11 @@ async fn scenario(
             context_tokens: 11_840,
             context_window: 200_000,
             cost_usd: Some(0.0412),
+            background_tasks: 0,
         }));
         let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
         return;
     }
-            background_tasks: 0,
     if p.contains("gallery") {
         let calls = gallery_calls();
         let live = p.contains("live");
@@ -1031,11 +1035,11 @@ async fn scenario(
         context_tokens: 11_840,
         context_window: 200_000,
         cost_usd: Some(0.0412),
+        background_tasks: 0,
     }));
     let _ = ev.send(Event::TurnEnd(StopReason::EndTurn));
 }
 
-        background_tasks: 0,
 async fn rich(ev: &mpsc::UnboundedSender<Event>) {
     stream(ev, "Running a few things. ").await;
     let send = |t: ToolCall| {

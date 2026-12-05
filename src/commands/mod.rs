@@ -41,6 +41,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agent::RewindWhat;
 use crate::claude::import::ImportSelection;
 use crate::config::{Config, Mode, ProviderKind, ReasoningEffort, UltraConfig};
 
@@ -89,9 +90,10 @@ pub enum SlashCommand {
     /// the approach itself and auto-approves its own plan, no interview, no
     /// review gate.
     Omakase,
-    /// `/rewind [turn]`, restore file checkpoints and truncate history.
-    /// `None` opens the turn picker; `Some` rewinds to before that turn.
-    Rewind(Option<u64>),
+    /// `/rewind [turn [what]]`: go back to before a turn, as far as `what` says
+    /// (the files, the conversation, both, or a summary of what follows).
+    /// `None` opens the turn picker.
+    Rewind(Option<(u64, RewindWhat)>),
     /// `/resume [id]` — reopen a past session and continue it. `None` opens
     /// the session picker; `Some` resumes that session id directly.
     Resume(Option<String>),
@@ -579,13 +581,21 @@ impl SlashCommand {
             "reload" => Ok(Self::Reload),
             "plan" => Ok(Self::Plan),
             "omakase" => Ok(Self::Omakase),
-            "rewind" => match args.first() {
-                None => Ok(Self::Rewind(None)),
-                Some(arg) => arg
-                    .parse::<u64>()
-                    .map(|turn| Self::Rewind(Some(turn)))
-                    .map_err(|_| "usage: /rewind [turn]".to_string()),
-            },
+            "rewind" => {
+                const USAGE: &str = "usage: /rewind [turn [code|conversation|both|summary]]";
+                let what = match args.get(1) {
+                    None => Some(RewindWhat::Both),
+                    Some(word) => RewindWhat::parse(word),
+                };
+                match (args.first(), what) {
+                    (None, _) => Ok(Self::Rewind(None)),
+                    (Some(arg), Some(what)) => arg
+                        .parse::<u64>()
+                        .map(|turn| Self::Rewind(Some((turn, what))))
+                        .map_err(|_| USAGE.to_string()),
+                    (Some(_), None) => Err(USAGE.to_string()),
+                }
+            }
             "resume" => Ok(Self::Resume(args.first().map(|s| s.to_string()))),
             "resume-claude" => Ok(Self::ResumeClaude(args.first().map(|s| s.to_string()))),
             "compact" => Ok(Self::Compact),
@@ -1261,8 +1271,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "rewind",
-        args: "[turn]",
-        description: "rewind files and conversation to before a turn",
+        args: "[turn [what]]",
+        description: "go back to before a turn: code, conversation, both or summary",
         takes_args: false,
         tui: Execution::Agent,
         gui: Execution::Agent,
@@ -2875,7 +2885,11 @@ mod tests {
     fn rewind_takes_a_turn_number_or_opens_the_picker() {
         let parse = |line: &str| SlashCommand::parse(line).expect("a slash command");
         assert_eq!(parse("/rewind"), Ok(SlashCommand::Rewind(None)));
-        assert_eq!(parse("/rewind 3"), Ok(SlashCommand::Rewind(Some(3))));
+        let some = |turn, what| Ok(SlashCommand::Rewind(Some((turn, what))));
+        assert_eq!(parse("/rewind 3"), some(3, RewindWhat::Both));
+        assert_eq!(parse("/rewind 3 code"), some(3, RewindWhat::Code));
+        assert_eq!(parse("/rewind 4 summary"), some(4, RewindWhat::Summary));
+        assert!(matches!(parse("/rewind 3 never"), Err(message) if message.contains("usage")));
         assert!(matches!(parse("/rewind three"), Err(message) if message.contains("usage")));
         assert!(matches!(parse("/rewind -1"), Err(message) if message.contains("usage")));
     }

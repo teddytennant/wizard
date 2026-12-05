@@ -1557,6 +1557,14 @@ async fn summarize_span(
     }
 }
 
+/// One summary of `span`, for `/rewind`'s "summarize from here": the same call a
+/// compaction makes, over a span the caller chose rather than the oldest one.
+pub async fn summarize(span: &[ChatMessage], pass: &Pass<'_>) -> (Result<String>, CompactUsage) {
+    let mut usage = CompactUsage::default();
+    let summary = summarize_span(span, pass, &mut usage).await;
+    (summary, usage)
+}
+
 /// One rolling summary of `transcript` in chunks of `chunk_chars`.
 async fn summarize_chunks(
     transcript: &str,

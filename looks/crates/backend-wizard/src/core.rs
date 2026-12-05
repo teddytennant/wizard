@@ -67,8 +67,9 @@ enum Pending {
 enum RewindJob {
     /// Bare `/rewind`, to answer [`Request::RewindPreview`] for this user message.
     Preview { turn: usize },
-    /// `/rewind <n>`: going back to before this user message.
-    Run { turn: usize },
+    /// `/rewind <n> [what]`: going back to before this user message. `reload` when the
+    /// conversation changed, so the frontend gets it again.
+    Run { turn: usize, reload: bool },
 }
 
 struct Turn {
@@ -500,9 +501,17 @@ impl Core {
                 turn,
                 conversation,
                 files,
+                summarize,
             } => {
-                if conversation || files {
-                    self.rewind_run(turn);
+                let what = match (summarize, conversation, files) {
+                    (true, ..) => Some("summary"),
+                    (_, true, true) => Some("both"),
+                    (_, true, false) => Some("conversation"),
+                    (_, false, true) => Some("code"),
+                    _ => None,
+                };
+                if let Some(what) = what {
+                    self.rewind_run(turn, what);
                 }
             }
             // `_meta.answers`, one per question in the order they were asked
@@ -1017,7 +1026,7 @@ impl Core {
                         let cands = wire::parse_rewind_list(&text);
                         let mut p = RewindPreview {
                             turn,
-                            together: true,
+                            can_summarize: true,
                             ..Default::default()
                         };
                         match wire::rewind_target(turn, &self.prompts, &cands) {
@@ -1036,9 +1045,12 @@ impl Core {
                         self.emit(Event::RewindPreview(p));
                         self.pump();
                     }
-                    RewindJob::Run { turn } => {
+                    RewindJob::Run { turn, reload } => {
                         let said = text.trim();
-                        if said.starts_with("rewound") {
+                        if said.starts_with("rewound") || said.starts_with("summarized") {
+                            if !reload {
+                                return self.pump();
+                            }
                             self.prompts.truncate(turn);
                             self.rewind_turns.clear();
                             // said after the reload, which starts the transcript over
@@ -1149,7 +1161,7 @@ impl Core {
     }
 
     /// `/rewind <n>` for the user message a preview mapped to wizard's turn `n`.
-    fn rewind_run(&mut self, turn: usize) {
+    fn rewind_run(&mut self, turn: usize, what: &str) {
         let Some(n) = self.rewind_turns.get(&turn).copied() else {
             return self.notice(NoticeLevel::Warn, "Nothing to rewind to for that message.");
         };
@@ -1159,7 +1171,11 @@ impl Core {
                 "Finish or stop the turn before rewinding.",
             );
         }
-        self.start_rewind(format!("/rewind {n}"), RewindJob::Run { turn });
+        let reload = what != "code";
+        self.start_rewind(
+            format!("/rewind {n} {what}"),
+            RewindJob::Run { turn, reload },
+        );
     }
 
     fn start_rewind(&mut self, text: String, job: RewindJob) {

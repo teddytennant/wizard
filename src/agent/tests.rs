@@ -1631,6 +1631,69 @@ async fn rewind_restores_an_overwritten_file_and_truncates_history() {
     );
 }
 
+/// One turn that overwrites `notes.txt`, then a second that only talks, so the
+/// rewind has files to put back and a conversation to cut.
+async fn overwritten_then_chatted(
+    tmp: &TempDir,
+    extra: Vec<Vec<ChatChunk>>,
+) -> (Agent, PathBuf, u64) {
+    let file = tmp.0.join("notes.txt");
+    std::fs::write(&file, "before").unwrap();
+    let mut script = vec![
+        vec![tool_call_chunk(
+            "write_file",
+            json!({ "path": "notes.txt", "content": "after" }),
+        )],
+        vec![final_chunk("overwritten")],
+        vec![final_chunk("hello back")],
+    ];
+    script.extend(extra);
+    let (mut agent, _provider) =
+        test_agent_in(tmp, script, Vec::new(), ToolRegistry::with_native_tools());
+    let (tx, mut rx) = mpsc::channel(256);
+    agent
+        .run_turn("overwrite notes.txt", tx.clone())
+        .await
+        .unwrap();
+    agent.run_turn("say hello", tx).await.unwrap();
+    drain_events(&mut rx);
+    let first = agent.rewind_candidates(10).last().unwrap().turn;
+    (agent, file, first)
+}
+
+#[tokio::test]
+async fn rewind_code_puts_the_file_back_and_keeps_the_conversation() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) = overwritten_then_chatted(&tmp, Vec::new()).await;
+    let before = agent.history().len();
+    let said = agent.rewind(turn, RewindWhat::Code).await.unwrap();
+    assert!(said.starts_with("rewound the code"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+    assert_eq!(agent.history().len(), before);
+}
+
+#[tokio::test]
+async fn rewind_conversation_cuts_history_and_keeps_the_file() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) = overwritten_then_chatted(&tmp, Vec::new()).await;
+    agent.rewind(turn, RewindWhat::Conversation).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    assert_eq!(agent.history().len(), 1);
+}
+
+#[tokio::test]
+async fn rewind_summary_replaces_the_rest_with_one_note() {
+    let tmp = TempDir::new();
+    let (mut agent, file, turn) =
+        overwritten_then_chatted(&tmp, vec![vec![final_chunk("it wrote the notes")]]).await;
+    let said = agent.rewind(turn, RewindWhat::Summary).await.unwrap();
+    assert!(said.starts_with("summarized"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    let history = agent.history();
+    assert_eq!(history.len(), 2, "the system prompt and the note");
+    assert!(history[1].text().contains("it wrote the notes"));
+}
+
 #[tokio::test]
 async fn rewind_deletes_a_file_the_turn_created() {
     let tmp = TempDir::new();
