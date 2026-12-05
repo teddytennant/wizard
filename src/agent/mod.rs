@@ -1173,7 +1173,7 @@ impl Agent {
         native_tools: bool,
         hooks: Arc<HookEngine>,
     ) -> Result<Self> {
-        let agents_md = crate::agent::instructions::load_with_style(&project_root);
+        let agents_md = crate::agent::instructions::load_with_style(&project_root, &hooks);
         let memory_index = read_memory_index(&project_root);
         let model = config.active().model;
         let mut load_warning = None;
@@ -1607,6 +1607,7 @@ impl Agent {
                 &self.session.id,
             ));
         self.hooks.set_session_id(self.session.id.clone());
+        crate::ext::pi::ext::set_session(&self.session.id);
         self.history.truncate(1);
         self.dispatcher.reset_failures();
         self.usage.clear_session();
@@ -2126,12 +2127,12 @@ impl Agent {
             "requested_model": model,
             "source": "command",
         });
-        crate::ext::hooks::emit_detached(
+        self.hooks.emit_detached(
             crate::ext::hooks::event::HookEvent::PreModelSwitch,
             Some(model.clone()),
             switch.clone(),
         );
-        crate::ext::hooks::emit_detached(
+        self.hooks.emit_detached(
             crate::ext::hooks::event::HookEvent::PostModelSwitch,
             Some(model.clone()),
             switch,
@@ -2970,7 +2971,8 @@ pub async fn assemble_agent(
         project_root,
         session.id.clone(),
     ));
-    crate::ext::hooks::set_ambient(&hooks);
+    crate::ext::hooks::register(&hooks);
+    crate::ext::pi::ext::set_session(&session.id);
     let (registry, subagent_model) = build_tool_registry(config, &client, &hooks, mcp).await?;
     crate::ext::hooks::backend::attach(
         &hooks,

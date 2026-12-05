@@ -314,9 +314,20 @@ async fn ask(question: InterviewQuestion) -> Option<String> {
         .filter(|answer| !answer.is_empty())
 }
 
-/// The session the extensions' `pi.appendEntry` entries belong to.
+/// The session the extensions' `pi.appendEntry` entries belong to. The
+/// extension host is one per process, so it follows the newest session.
+static SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// Point the extension host at the session `id`.
+pub fn set_session(id: &str) {
+    *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.to_string());
+}
+
 fn session() -> Option<String> {
-    crate::ext::hooks::ambient().map(|engine| engine.session_id())
+    SESSION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 fn running() -> Vec<Arc<Extension>> {

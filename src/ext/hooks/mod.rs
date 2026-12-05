@@ -201,53 +201,92 @@ pub fn engine_for(config: &Config, project_root: &Path, session_id: String) -> H
     engine
 }
 
-static AMBIENT: Mutex<Option<std::sync::Weak<HookEngine>>> = Mutex::new(None);
+/// The live sessions' engines, for the events that belong to the process and
+/// not to one session: a config file saved, a fleet worktree made. Each
+/// session's own events go through its own engine.
+static LIVE: Mutex<Vec<std::sync::Weak<HookEngine>>> = Mutex::new(Vec::new());
 
-/// Remember the session's engine so code with no handle on it (an
-/// instructions loader, the `todo` tool, the fleet) can still fire events.
-/// The last agent built wins; a gateway serving several projects at once
-/// reports these events to the newest.
-pub fn set_ambient(engine: &std::sync::Arc<HookEngine>) {
-    if let Ok(mut slot) = AMBIENT.lock() {
-        *slot = Some(std::sync::Arc::downgrade(engine));
+/// Count `engine` among the live sessions (see [`broadcast_detached`]).
+pub fn register(engine: &std::sync::Arc<HookEngine>) {
+    if let Ok(mut live) = LIVE.lock() {
+        live.retain(|engine| engine.strong_count() > 0);
+        live.push(std::sync::Arc::downgrade(engine));
     }
 }
 
-/// The engine [`set_ambient`] remembered, if its agent is still alive.
-pub fn ambient() -> Option<std::sync::Arc<HookEngine>> {
-    AMBIENT.lock().ok()?.as_ref()?.upgrade()
-}
-
-/// Fire an observational event on the ambient engine without waiting for it.
-/// Does nothing when no engine is registered, no hook listens for `event`, or
-/// there is no async runtime to run it on.
-pub fn emit_detached(event: HookEvent, subject: Option<String>, extra: Value) {
-    let Some(engine) = ambient() else { return };
-    if !engine.listens(event) {
-        return;
-    }
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return;
+/// Fire an observational event on every live session's engine without waiting.
+pub fn broadcast_detached(event: HookEvent, subject: Option<String>, extra: Value) {
+    let engines: Vec<_> = match LIVE.lock() {
+        Ok(mut live) => {
+            live.retain(|engine| engine.strong_count() > 0);
+            live.iter().filter_map(std::sync::Weak::upgrade).collect()
+        }
+        Err(_) => return,
     };
-    handle.spawn(async move {
-        engine
-            .emit(event, subject.as_deref(), extra, Mode::default(), None)
-            .await;
-    });
+    for engine in engines {
+        engine.emit_detached(event, subject.clone(), extra.clone());
+    }
 }
 
-/// `WorktreeCreate` for a worktree just added at `dest`.
+impl HookEngine {
+    /// Fire an observational event without waiting for it. Does nothing when
+    /// no hook listens for `event` or there is no async runtime to run it on.
+    pub fn emit_detached(
+        self: &std::sync::Arc<Self>,
+        event: HookEvent,
+        subject: Option<String>,
+        extra: Value,
+    ) {
+        if !self.listens(event) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let engine = std::sync::Arc::clone(self);
+        handle.spawn(async move {
+            engine
+                .emit(event, subject.as_deref(), extra, Mode::default(), None)
+                .await;
+        });
+    }
+
+    /// `WorktreeCreate` for a worktree just added at `dest`.
+    pub fn worktree_created(self: &std::sync::Arc<Self>, dest: &Path) {
+        self.emit_detached(
+            event::HookEvent::WorktreeCreate,
+            None,
+            worktree_created_payload(dest),
+        );
+    }
+
+    /// `WorktreeRemove` for the worktree at `path`, sent before it goes.
+    pub fn worktree_removing(self: &std::sync::Arc<Self>, path: &Path) {
+        self.emit_detached(
+            event::HookEvent::WorktreeRemove,
+            None,
+            serde_json::json!({ "worktree_path": path }),
+        );
+    }
+}
+
+fn worktree_created_payload(dest: &Path) -> Value {
+    serde_json::json!({ "name": dest.file_name().map(|n| n.to_string_lossy().into_owned()), "worktree_path": dest })
+}
+
+/// [`HookEngine::worktree_created`] on every live session, for the fleet,
+/// which belongs to the process.
 pub fn worktree_created(dest: &Path) {
-    emit_detached(
+    broadcast_detached(
         event::HookEvent::WorktreeCreate,
         None,
-        serde_json::json!({ "name": dest.file_name().map(|n| n.to_string_lossy().into_owned()), "worktree_path": dest }),
+        worktree_created_payload(dest),
     );
 }
 
-/// `WorktreeRemove` for the worktree at `path`, sent before it goes.
+/// [`HookEngine::worktree_removing`] on every live session.
 pub fn worktree_removing(path: &Path) {
-    emit_detached(
+    broadcast_detached(
         event::HookEvent::WorktreeRemove,
         None,
         serde_json::json!({ "worktree_path": path }),

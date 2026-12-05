@@ -118,6 +118,32 @@ async fn a_hook_gets_its_sessions_env() {
     assert_eq!(text, "a\nb\na\n");
 }
 
+/// An event detached from one session reaches that session's hooks, not the
+/// hooks of another session in the same process (the newest used to win).
+#[tokio::test]
+async fn a_detached_event_stays_in_its_session() {
+    let dir = std::env::temp_dir().join(format!("wizard-detached-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engines: Vec<_> = ["a", "b"]
+        .iter()
+        .map(|who| {
+            let cmd = format!("echo {who} >> {}", dir.join("log").display());
+            std::sync::Arc::new(engine(vec![claude(HookEvent::ConfigChange, None, &cmd)]))
+        })
+        .collect();
+    engines[0].emit_detached(HookEvent::ConfigChange, None, json!({}));
+    for _ in 0..100 {
+        if dir.join("log").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let text = std::fs::read_to_string(dir.join("log")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(text, "a\n");
+}
+
 #[tokio::test]
 async fn a_claude_hook_reads_claude_names_on_stdin() {
     let engine = engine(vec![claude(

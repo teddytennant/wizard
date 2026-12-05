@@ -18,7 +18,9 @@
 //! scope is left out, since nothing here injects per file.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::ext::hooks::HookEngine;
 use crate::tools::truncate_output_without_spill as truncate_output;
 
 /// Instruction file names, in per-directory priority order (the first one
@@ -34,7 +36,7 @@ const TOTAL_CAP: usize = 40_000;
 /// Load the full instruction hierarchy for `project_root`: the global
 /// `~/.wizard/WIZARD.md` plus one instruction file per ancestor directory,
 /// concatenated outermost-first. `None` when nothing exists.
-pub fn load(project_root: &Path) -> Option<String> {
+pub fn load(project_root: &Path, hooks: Option<&Arc<HookEngine>>) -> Option<String> {
     let mut globals: Vec<PathBuf> = Vec::new();
     if let Some(user) = crate::claude::dir::user_dir()
         && !crate::claude::dir::claude_mds_disabled()
@@ -49,18 +51,18 @@ pub fn load(project_root: &Path) -> Option<String> {
     if let Ok(dir) = crate::config::Config::wizard_dir() {
         globals.push(dir.join("WIZARD.md"));
     }
-    load_with(project_root, &globals)
+    load_with(project_root, &globals, hooks)
 }
 
 /// [`load`] plus the section for the output style in force, which is the text
 /// an `/output-style` choice adds to the system prompt.
-pub fn load_with_style(project_root: &Path) -> Option<String> {
+pub fn load_with_style(project_root: &Path, hooks: &Arc<HookEngine>) -> Option<String> {
     // `--bare` skips the automatic discovery and keeps only what the command
     // line named (`--append-system-prompt`, `--add-dir`).
     let instructions = if crate::claude::dir::bare() {
         None
     } else {
-        load(project_root)
+        load(project_root, Some(hooks))
     };
     let style = if crate::claude::dir::bare() {
         None
@@ -86,11 +88,15 @@ pub fn load_with_style(project_root: &Path) -> Option<String> {
 #[cfg(test)]
 fn load_with_global(project_root: &Path, global: Option<&Path>) -> Option<String> {
     let globals: Vec<PathBuf> = global.map(Path::to_path_buf).into_iter().collect();
-    load_with(project_root, &globals)
+    load_with(project_root, &globals, None)
 }
 
 /// The user's own instruction files, outermost first, then the project's chain.
-fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
+fn load_with(
+    project_root: &Path,
+    globals: &[PathBuf],
+    hooks: Option<&Arc<HookEngine>>,
+) -> Option<String> {
     let mut files: Vec<(PathBuf, Includes)> = Vec::new();
     for global in globals {
         if global.is_file() {
@@ -146,15 +152,17 @@ fn load_with(project_root: &Path, globals: &[PathBuf]) -> Option<String> {
 
     for (path, _) in &files {
         let global = globals.iter().any(|g| g == path);
-        crate::ext::hooks::emit_detached(
-            crate::ext::hooks::event::HookEvent::InstructionsLoaded,
-            Some("session_start".to_string()),
-            serde_json::json!({
-                "file_path": path,
-                "memory_type": if global { "User" } else { "Project" },
-                "load_reason": "session_start",
-            }),
-        );
+        if let Some(hooks) = hooks {
+            hooks.emit_detached(
+                crate::ext::hooks::event::HookEvent::InstructionsLoaded,
+                Some("session_start".to_string()),
+                serde_json::json!({
+                    "file_path": path,
+                    "memory_type": if global { "User" } else { "Project" },
+                    "load_reason": "session_start",
+                }),
+            );
+        }
     }
 
     // Read everything first (still outermost-first order), then budget from
