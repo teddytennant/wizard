@@ -208,6 +208,8 @@ pub struct App {
     /// Wizard's permission requests, one line over the foot of the transcript. Grok asks
     /// nothing of its own to copy; it owns the keyboard while one is up.
     pub asks: agent_core::ask::Asks,
+    /// A command's reply that came during a turn, shown over the composer.
+    pub reply: agent_core::reply::ReplyPanel,
     /// The provider picker, `/provider`.
     pub providers: tuikit::provider_picker::Picker,
     pub esc_armed: Option<Duration>,
@@ -303,6 +305,7 @@ impl App {
             banner: None,
             pending: None,
             asks: Default::default(),
+            reply: Default::default(),
             providers: Default::default(),
             esc_armed: None,
             modal: None,
@@ -694,6 +697,7 @@ impl App {
                 return;
             }
             Event::TurnEnd(_) => {
+                self.reply.end();
                 self.asks.clear();
                 self.retry = None;
                 self.tr.apply(&ev);
@@ -702,6 +706,7 @@ impl App {
                 return;
             }
             Event::Fatal(_) => {
+                self.reply.end();
                 self.asks.clear();
                 self.tr.apply(&ev);
                 self.turn = Turn::default();
@@ -720,6 +725,10 @@ impl App {
                 // `/ui <look>`: wizard saved it; leaving hands the terminal to that look
                 self.quit = true;
                 self.switched = true;
+                return;
+            }
+            Event::Notice { level, text } if self.reply.reply(*level, text) => {
+                self.dirty = true;
                 return;
             }
             Event::Notice { text, .. } => {

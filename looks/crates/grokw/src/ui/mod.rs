@@ -251,6 +251,7 @@ pub fn draw(buf: &mut Buffer, app: &mut App) {
     }
     // a toast belongs to the screen behind a window, which covers it
     footer::draw_toast(buf, app, &lay);
+    footer::draw_reply(buf, app, &lay);
     if app.screen == Screen::Home {
         worktree::draw(buf, app);
     }

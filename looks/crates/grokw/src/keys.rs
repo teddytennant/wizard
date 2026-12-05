@@ -35,6 +35,10 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.dirty = true;
+    if key.code == KeyCode::Esc && app.reply.esc() {
+        return;
+    }
+    app.reply.close();
     if app.providers.key(key) {
         return app.pump_providers();
     }

@@ -13,6 +13,7 @@ pub mod procs;
 pub mod provider_flow;
 pub mod providers;
 pub mod quiet;
+pub mod reply;
 pub mod status;
 pub mod subagents;
 pub mod transcript;

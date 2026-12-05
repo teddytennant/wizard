@@ -401,6 +401,8 @@ pub struct App {
     compacting: bool,
     /// Esc was pressed and the turn has not ended yet.
     aborting: bool,
+    /// A command's reply that came during a turn, shown over the editor.
+    pub reply: agent_core::reply::ReplyPanel,
     retrying: bool,
     warned_steer: bool,
     saw_error_notice: bool,
@@ -498,6 +500,7 @@ impl App {
             bash_ctx: Vec::new(),
             compacting: false,
             aborting: false,
+            reply: Default::default(),
             retrying: false,
             warned_steer: false,
             saw_error_notice: false,
@@ -1047,6 +1050,7 @@ impl App {
             }
             Event::TurnEnd(reason) => {
                 let reason = *reason;
+                self.reply.end();
                 self.asks.clear();
                 self.aborting = false;
                 self.transcript.apply(&ev);
@@ -1073,6 +1077,7 @@ impl App {
             }
             Event::Notice { level, text } => self.on_notice(*level, text),
             Event::Fatal(text) => {
+                self.reply.end();
                 self.asks.clear();
                 self.transcript.busy = false;
                 self.compacting = false;
@@ -1146,6 +1151,9 @@ impl App {
                 summary: text.to_string(),
             });
             self.context_unknown = true;
+            return;
+        }
+        if self.reply.reply(level, text) {
             return;
         }
         match level {
@@ -1310,6 +1318,7 @@ impl App {
 
     /// One of wizard's commands, sent as typed. It answers with a notice, no user block.
     fn send_command(&mut self, text: String) {
+        self.reply.sent(&self.backend_cmds, &text, self.busy());
         match split(&text) {
             Some(("compact", _)) => self.compacting = true,
             Some(("reload", _)) => self.reload_look(),
@@ -1808,6 +1817,10 @@ impl App {
         }
         self.dirty = true;
         self.sel.clear();
+        if key.code == KeyCode::Esc && self.reply.esc() {
+            return;
+        }
+        self.reply.close();
         if self.providers.key(key) {
             return self.pump_providers();
         }

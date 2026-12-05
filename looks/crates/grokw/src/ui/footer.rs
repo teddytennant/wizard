@@ -614,6 +614,40 @@ pub fn draw_ask(buf: &mut Buffer, app: &App, lay: &Layout) {
     put(buf, x, y, app.asks.keys(), st(th.gray).bg(th.bg_base));
 }
 
+/// A command's reply that came during a turn, over the bottom of the scrollback, above the
+/// composer. Esc closes it.
+pub fn draw_reply(buf: &mut Buffer, app: &App, lay: &Layout) {
+    let Some(text) = app.reply.text() else { return };
+    let th = &app.theme;
+    let room = lay.w.saturating_sub(lay.hpad * 2 + 2) as usize;
+    let mut rows: Vec<String> = text
+        .lines()
+        .flat_map(|l| tuikit::width::wrap(l, room.max(1)))
+        .collect();
+    let most = (lay.view.height as usize).saturating_sub(2).max(1);
+    let cut = rows.len() > most;
+    rows.truncate(most);
+    let hint = if cut {
+        "... Esc to close"
+    } else {
+        "Esc to close"
+    };
+    let top = lay.view.bottom().saturating_sub(rows.len() as u16 + 1);
+    let area = Rect::new(0, top, lay.w, rows.len() as u16 + 1);
+    tuikit::paint::fill(buf, area, Style::new().bg(th.bg_light));
+    for (i, row) in rows.iter().enumerate() {
+        put(
+            buf,
+            lay.hpad + 1,
+            top + i as u16,
+            row,
+            st(th.text_primary).bg(th.bg_light),
+        );
+    }
+    let y = top + rows.len() as u16;
+    put(buf, lay.hpad + 1, y, hint, st(th.gray).bg(th.bg_light));
+}
+
 pub fn draw_toast(buf: &mut Buffer, app: &App, lay: &Layout) {
     let Some(t) = &app.toast else { return };
     let th = &app.theme;
