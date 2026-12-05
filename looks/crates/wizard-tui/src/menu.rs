@@ -100,7 +100,9 @@ impl List {
                 label: format!("/{}", c.name),
                 detail: c.description.clone(),
                 value: c.name.clone(),
-                takes_arg: !c.input_hint.is_empty(),
+                // `<name>` is required, so Enter completes and waits; `[name]` is optional,
+                // so Enter runs the bare command, which opens its picker if it has one
+                takes_arg: c.input_hint.contains('<'),
             });
         }
         List::new(Kind::Slash, "commands", all)
@@ -423,6 +425,42 @@ mod tests {
                 description: "switch".into(),
                 input_hint: "<m>".into(),
                 ..Default::default()
+    #[test]
+    fn only_a_required_argument_keeps_enter_from_running() {
+        let cmd = |name: &str, hint: &str| SlashCommand {
+            name: name.into(),
+            input_hint: hint.into(),
+            ..Default::default()
+        };
+        let cmds = [
+            cmd("ui", "[name]"),
+            cmd("btw", "<question>"),
+            cmd("vim", ""),
+        ];
+        let l = List::slash(&cmds, &[]);
+        let takes: Vec<bool> = l.all.iter().map(|i| i.takes_arg).collect();
+        assert_eq!(takes, [false, true, false]);
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_ends_of_the_list() {
+        let item = |v: &str| Item {
+            label: v.into(),
+            detail: String::new(),
+            value: v.into(),
+            takes_arg: false,
+        };
+        let mut l = List::new(
+            Kind::Models,
+            "models",
+            vec![item("a"), item("b"), item("c")],
+        );
+        l.last();
+        assert_eq!(l.selected().unwrap().value, "c");
+        l.first();
+        assert_eq!(l.selected().unwrap().value, "a");
+    }
+
             },
             SlashCommand {
                 name: "compact".into(),
