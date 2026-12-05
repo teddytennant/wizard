@@ -430,7 +430,8 @@ impl CommandSurface for AcpSurface<'_> {
             false => crate::ext::evolve::EvolveTier::Runtime,
         };
         let request = crate::ext::evolve::EvolveRequest { description, tier };
-        let mut evolver = crate::ext::evolve::Evolver::new(self.config.clone());
+        let mut evolver = crate::ext::evolve::Evolver::new(self.config.clone())
+            .with_env(&self.agent.tool_context().env);
         match evolver.run(request).await {
             Ok(outcome) => self.say(crate::ext::evolve::describe_outcome(&outcome)),
             Err(err) => self.say(format!("evolve failed: {err:#}")),

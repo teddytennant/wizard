@@ -1148,7 +1148,12 @@ impl CommandContext<'_> {
         // The explicit `/evolve` command is the user's consent; the outcome
         // notice reports exactly what was added.
         let request = EvolveRequest { description, tier };
-        let mut evolver = Evolver::new(self.app.config.clone());
+        let env = self
+            .agent_slot
+            .as_ref()
+            .map(|agent| agent.tool_context().env.to_vec())
+            .unwrap_or_default();
+        let mut evolver = Evolver::new(self.app.config.clone()).with_env(&env);
         let notify = self.events.sender();
         tokio::spawn(async move {
             let message = match evolver.run(request).await {

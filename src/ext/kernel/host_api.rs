@@ -26,7 +26,6 @@ use crate::commands::surface::Surface;
 use crate::commands::{CommandFuture, CommandHandler, PluginCommand};
 use crate::tools::{
     MAX_OUTPUT_BYTES, Tool, ToolAccess, ToolContext, ToolError, ToolKind, ToolOutput,
-    truncate_output_without_spill,
 };
 
 /// Longest a plugin may park in `wizard.sleep`. A sleeping plugin costs no CPU
@@ -191,10 +190,10 @@ pub(crate) fn limits() -> Value {
     })
 }
 
-/// `wizard.truncate(text, max_bytes)`, the head/tail framing a native tool's
-/// output gets (a script has no session sink to spill into).
-pub(crate) fn truncate(text: String, max_bytes: Option<usize>) -> String {
-    truncate_output_without_spill(text, max_bytes.unwrap_or(MAX_OUTPUT_BYTES).max(1))
+/// `wizard.truncate(text, max_bytes)`, the head/tail framing and spill file a
+/// native tool's output gets.
+pub(crate) fn truncate(host: &dyn HostBridge, text: String, max_bytes: Option<usize>) -> String {
+    host.truncate(text, max_bytes.unwrap_or(MAX_OUTPUT_BYTES).max(1))
 }
 
 /// `wizard.paths`, for plugins with `filesystem`. Built from `Config`'s own

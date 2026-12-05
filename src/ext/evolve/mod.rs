@@ -106,6 +106,8 @@ pub struct Evolver {
     config: Config,
     /// Print progress and stream model output to stdout (CLI runs).
     verbose: bool,
+    /// The session's settings `env`, for the commands this runs.
+    env: Vec<(String, String)>,
 }
 
 impl Evolver {
@@ -113,7 +115,15 @@ impl Evolver {
         Self {
             config,
             verbose: false,
+            env: Vec::new(),
         }
+    }
+
+    /// Run commands with the session's settings `env` (see
+    /// [`crate::tools::ToolContext::env`]).
+    pub fn with_env(mut self, env: &[(String, String)]) -> Self {
+        self.env = env.to_vec();
+        self
     }
 
     /// Enable progress printing to stdout (used by the CLI entry point).

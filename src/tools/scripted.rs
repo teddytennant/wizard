@@ -401,6 +401,30 @@ mod tests {
         assert!(out.content.contains("luajit"), "{}", out.content);
     }
 
+    /// A Lua scripted tool's oversized output goes to the session's spill
+    /// sink, like a native tool's.
+    #[tokio::test]
+    async fn a_luajit_scripted_tool_spills_into_the_sessions_sink() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.0.join("big.lua"), "print(string.rep('x', 60000))\n").unwrap();
+        std::fs::write(
+            tmp.0.join("big.toml"),
+            "name = \"big\"\ndescription = \"big output\"\nscript = \"big.lua\"\n",
+        )
+        .unwrap();
+        let sink = crate::tools::spill::SpillSink::in_dir(tmp.0.join("spill"));
+        let ctx = ToolContext::new(&tmp.0).with_spill(sink);
+
+        let tool = ScriptedTool::load(&tmp.0.join("big.toml")).unwrap();
+        let out = tool.execute(serde_json::json!({}), &ctx).await.unwrap();
+        assert!(
+            out.content.contains("full result is at "),
+            "{:.300}",
+            out.content
+        );
+        assert_eq!(std::fs::read_dir(tmp.0.join("spill")).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn runtime_field_forces_luajit_even_for_non_lua_extension() {
         let tmp = TempDir::new();

@@ -184,6 +184,10 @@ fn unbound(table: &str, what: &str) -> anyhow::Error {
 
 #[async_trait::async_trait]
 impl HostBridge for WizardHost {
+    fn truncate(&self, text: String, max_bytes: usize) -> String {
+        self.context().truncate(text, max_bytes)
+    }
+
     /// One request, through the web tool's client and its SSRF guard.
     ///
     /// The body comes back as text rather than as the markdown `web_fetch`

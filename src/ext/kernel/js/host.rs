@@ -295,8 +295,9 @@ fn install_wizard<'js>(js: &JsCtx<'js>, ctx: &Ctx, caps: &CapabilitySet) -> rqui
 
     install_fs(js, &wizard, ctx, caps)?;
     wizard.set("limits", json_to_js(js, &host_api::limits())?)?;
-    let truncate = Function::new(js.clone(), |text: String, max_bytes: Opt<usize>| {
-        host_api::truncate(text, max_bytes.0)
+    let truncate_host = ctx.host();
+    let truncate = Function::new(js.clone(), move |text: String, max_bytes: Opt<usize>| {
+        host_api::truncate(&*truncate_host, text, max_bytes.0)
     })?;
     wizard.set("truncate", truncate)?;
 

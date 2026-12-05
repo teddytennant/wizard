@@ -223,8 +223,9 @@ fn install_host(lua: &Lua, ctx: &Ctx, caps: &CapabilitySet) -> mlua::Result<()> 
     wizard.set("log", log)?;
 
     wizard.set("limits", to_lua(lua, &host_api::limits())?)?;
-    let truncate = lua.create_function(|_, (text, max_bytes): (String, Option<usize>)| {
-        Ok(host_api::truncate(text, max_bytes))
+    let truncate_host = ctx.host();
+    let truncate = lua.create_function(move |_, (text, max_bytes): (String, Option<usize>)| {
+        Ok(host_api::truncate(&*truncate_host, text, max_bytes))
     })?;
     wizard.set("truncate", truncate)?;
 

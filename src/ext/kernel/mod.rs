@@ -77,6 +77,12 @@ pub trait HostBridge: Send + Sync {
     /// keeps a failing command's output, and an argv has no quoting for a
     /// model-supplied path to break out of.
     async fn exec(&self, plugin: &str, request: ExecRequest) -> anyhow::Result<ExecOutcome>;
+    /// `wizard.truncate`: `text` cut to `max_bytes` with head and tail kept.
+    /// A host with a session spills the rest to the session's spill sink;
+    /// the default only cuts.
+    fn truncate(&self, text: String, max_bytes: usize) -> String {
+        crate::tools::truncate_output_without_spill(text, max_bytes)
+    }
 }
 
 /// One program to run, from a plugin.

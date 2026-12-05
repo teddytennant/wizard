@@ -380,7 +380,8 @@ impl CommandSurface for GatewaySurface<'_, '_> {
             false => crate::ext::evolve::EvolveTier::Runtime,
         };
         let request = crate::ext::evolve::EvolveRequest { description, tier };
-        let mut evolver = crate::ext::evolve::Evolver::new(self.ctx.config.clone());
+        let mut evolver = crate::ext::evolve::Evolver::new(self.ctx.config.clone())
+            .with_env(&self.agent.tool_context().env);
         let outcome = evolver.run(request).await;
         match outcome {
             Ok(outcome) => self.say(crate::ext::evolve::describe_outcome(&outcome)),
