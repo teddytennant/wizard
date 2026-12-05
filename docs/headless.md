@@ -6,7 +6,7 @@ A sovereign run (`wizard --mode sovereign -p "task"`, or any `-p` run without a 
 
 stdout is the model's answer, written once when the run ends, and nothing else: `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold what `claude -p` would hold. The answer is the text of the last model reply. Text the model said before a tool call is progress, not the answer.
 
-Everything else goes to stderr as it happens, so a log that captures both streams (`2>&1`, a service's journal) still shows a long run's progress live:
+A plain `wizard -p` writes nothing else to stderr unless something went wrong: errors, warnings and notices still show, as with `claude -p` and `pi -p`. Progress goes to stderr as it happens when you pass `--verbose`, and in a run nobody is watching (`--mode sovereign`, `--continuous`, `--loop`, `--max-hours`), so a log that captures both streams (`2>&1`, a service's journal) still shows a long run live:
 
 ```
 wizard sovereign — model grok-4.7 @ https://api.x.ai/v1 — task: fix the build

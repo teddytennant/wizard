@@ -18,6 +18,7 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Changed
 
+- A plain `wizard -p` leaves stderr empty unless something went wrong. The banner, tool lines and `[turn done]` and `[run finished]` lines come with `--verbose`, and in sovereign, `--continuous`, `--loop` and `--max-hours` runs, which nobody is watching. A run that ends any way but finishing still prints its `[run finished]` line.
 - `total_cost_usd` and `modelUsage.costUSD` are `null` for a model with no known price, where they carried the fallback guess. `--max-budget-usd` still counts that guess.
 - `wizard -p` gives up on a dead server after about 30 seconds of backoff, where it took four minutes. A `429` with a `Retry-After` is still waited out.
 - The look called rune is now the Wizard TUI: the skin is `wizard` and the program is `wizard-tui`. `skin = "rune"`, `/ui rune`, `WIZARD_SKIN=rune`, `RUNEW_*` settings and an installed `wizard-ui-rune` keep working, and its saved state moves to `~/.local/state/wizard-tui`.

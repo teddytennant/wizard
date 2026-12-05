@@ -134,10 +134,13 @@ impl EventSink for BudgetSink {
 
 /// The default printer. stdout gets the model's answer and nothing else, so
 /// `answer=$(wizard -p "...")` and `wizard -p "..." > out.txt` hold exactly
-/// what `claude -p` would hold. Everything else is progress and goes to stderr
-/// as it happens: the banner, tool one-liners, what the model said before a
-/// tool call, reasoning, notices, turn and run status. It auto-approves plans
-/// and shares the run's busy spinner so lines never tear it.
+/// what `claude -p` would hold. Progress goes to stderr as it happens, but
+/// only when asked for (`--verbose`) or when nobody is at the other end of a
+/// one-shot answer (a loop, a mission, a deadline): tool one-liners, what the
+/// model said before a tool call, reasoning, turn and run status. A plain
+/// `wizard -p` leaves stderr to errors and warnings, as `claude -p` and `pi -p`
+/// do. It auto-approves plans and shares the run's busy spinner so lines never
+/// tear it.
 ///
 /// The answer is the text of the last model reply, held back until the run
 /// ends because nothing before that says it is the last. A reply followed by a
@@ -162,11 +165,14 @@ pub struct TextSink {
     mid_line: bool,
     /// The tool call in flight was refused by policy, not run.
     denied: bool,
+    /// Progress goes to stderr; without it only errors and warnings do.
+    progress: bool,
 }
 
 impl TextSink {
-    pub fn new(spinner: Arc<TurnSpinner>) -> Self {
+    pub fn new(spinner: Arc<TurnSpinner>, progress: bool) -> Self {
         Self {
+            progress,
             spinner,
             prompt_tokens: 0,
             completion_tokens: 0,
@@ -196,9 +202,22 @@ impl TextSink {
         }
     }
 
+    /// One line of progress.
+    fn note(&self, line: &str) {
+        if self.progress {
+            self.spinner.println(line);
+        }
+    }
+
     /// Move the held reply to stderr, where progress goes.
     fn narrate(&mut self) {
         let text = std::mem::take(&mut self.reply);
+        if self.progress {
+            self.say(&text);
+        }
+    }
+
+    fn say(&self, text: &str) {
         if !text.trim().is_empty() {
             self.spinner.println(text.trim_end_matches('\n'));
         }
@@ -209,7 +228,8 @@ impl Drop for TextSink {
     /// A run that dies before `finish` (a hard error) still shows what the
     /// model had said, on stderr: it is no answer, but it is not nothing.
     fn drop(&mut self) {
-        self.narrate();
+        let text = std::mem::take(&mut self.reply);
+        self.say(&text);
     }
 }
 
@@ -224,6 +244,7 @@ impl EventSink for TextSink {
                 self.model_active();
                 self.reply.push_str(&delta);
             }
+            AgentEvent::ThinkingDelta(_) if !self.progress => self.model_active(),
             AgentEvent::ThinkingDelta(delta) => {
                 self.model_active();
                 self.spinner.hide();
@@ -240,7 +261,7 @@ impl EventSink for TextSink {
                 self.model_active();
                 // Said before a tool call: narration, not the answer.
                 self.narrate();
-                self.spinner.println(&format!("→ {name} {args}"));
+                self.note(&format!("→ {name} {args}"));
                 // The tool may run for a while: keep the verb spinning.
                 self.spinner.show();
             }
@@ -253,13 +274,13 @@ impl EventSink for TextSink {
                 } else {
                     "ok"
                 };
-                self.spinner.println(&format!("← {name} [{status}]"));
+                self.note(&format!("← {name} [{status}]"));
                 // Back to the model: it is thinking about the result.
                 self.spinner.show();
             }
             AgentEvent::Images { source, images } => {
                 for line in image_lines(&source, &images) {
-                    self.spinner.println(&line);
+                    self.note(&line);
                 }
             }
             AgentEvent::SubagentRunStarted { run, name, .. } => {
@@ -272,19 +293,18 @@ impl EventSink for TextSink {
             } => {
                 let who = self.subagent_name(run).to_string();
                 for line in image_lines(&source, &images) {
-                    self.spinner.println(&format!("{who} ▸ {line}"));
+                    self.note(&format!("{who} ▸ {line}"));
                 }
             }
             AgentEvent::SubagentRunToolStarted { run, name, args } => {
                 let who = self.subagent_name(run);
-                self.spinner.println(&format!("→ {who} ▸ {name} {args}"));
+                self.note(&format!("→ {who} ▸ {name} {args}"));
                 self.spinner.show();
             }
             AgentEvent::SubagentRunToolFinished { run, name, output } => {
                 let who = self.subagent_name(run);
                 let status = if output.is_error { "error" } else { "ok" };
-                self.spinner
-                    .println(&format!("← {who} ▸ {name} [{status}]"));
+                self.note(&format!("← {who} ▸ {name} [{status}]"));
                 self.spinner.show();
             }
             AgentEvent::SubagentRunDone { run, .. } => {
@@ -313,14 +333,12 @@ impl EventSink for TextSink {
                 command,
                 outcome,
             } => {
-                self.spinner
-                    .println(&format!("~ hook {event}: {outcome} ({command})"));
+                self.note(&format!("~ hook {event}: {outcome} ({command})"));
             }
             AgentEvent::PlanReady { plan, gate } => {
                 // Headless: print the plan and approve it, so the turn moves
                 // from planning to execution on its own.
-                self.spinner
-                    .println(&format!("\n=== plan ===\n{plan}\n=== plan approved ==="));
+                self.note(&format!("\n=== plan ===\n{plan}\n=== plan approved ==="));
                 gate.answer(PlanVerdict::approve());
                 self.spinner.show();
             }
@@ -334,7 +352,7 @@ impl EventSink for TextSink {
                 gate.decline();
             }
             AgentEvent::OmakaseProceeding { plan } => {
-                self.spinner.println(&format!(
+                self.note(&format!(
                     "\n=== plan (omakase — chef's choice) ===\n{plan}\n=== proceeding ==="
                 ));
                 self.spinner.show();
@@ -345,7 +363,7 @@ impl EventSink for TextSink {
             // what it cost, because that is the part a headless reader cannot
             // otherwise see.
             AgentEvent::UltraGuidance { label, .. } => {
-                self.spinner.println(&format!("~ {label}"));
+                self.note(&format!("~ {label}"));
             }
             AgentEvent::Usage {
                 prompt_tokens,
@@ -358,8 +376,7 @@ impl EventSink for TextSink {
             // Context-meter update (TUI only); headless has no live meter.
             AgentEvent::ContextSize { .. } => {}
             AgentEvent::TodoUpdated(items) => {
-                self.spinner
-                    .println(&crate::tools::todo::summary_line(&items));
+                self.note(&crate::tools::todo::summary_line(&items));
             }
             AgentEvent::TaskStarted { .. } | AgentEvent::UserMessageRead(_) => {}
             AgentEvent::TaskFinished {
@@ -367,7 +384,7 @@ impl EventSink for TextSink {
                 command,
                 status,
             } => {
-                self.spinner.println(&format!(
+                self.note(&format!(
                     "⏺ background task #{id} finished ({}): {command}",
                     status.describe()
                 ));
@@ -385,7 +402,7 @@ impl EventSink for TextSink {
                 } else {
                     "background subagent"
                 };
-                self.spinner.println(&format!(
+                self.note(&format!(
                     "⏺ {kind} #{id} '{name}' {}: {task}",
                     if completed {
                         "finished"
@@ -397,7 +414,7 @@ impl EventSink for TextSink {
             AgentEvent::CommandRequested(line) => {
                 // No interactive menu to drive in a headless run: report the
                 // request but make clear it isn't applied.
-                self.spinner.println(&format!(
+                self.note(&format!(
                     "~ agent requested {line} (slash commands apply only in the interactive TUI)"
                 ));
             }
@@ -413,7 +430,7 @@ impl EventSink for TextSink {
             | AgentEvent::ConsoleClosed { .. } => {}
             AgentEvent::Done { reason } => {
                 self.spinner.hide();
-                self.spinner.println(&format!("[turn done: {reason:?}]"));
+                self.note(&format!("[turn done: {reason:?}]"));
                 self.turn_over = true;
             }
         }
@@ -426,6 +443,10 @@ impl EventSink for TextSink {
                 answer.push('\n');
             }
             print_str(&answer);
+        }
+        // A run that ended any way but finishing is news even to a quiet one.
+        if !self.progress && reason == DoneReason::Completed {
+            return;
         }
         if self.prompt_tokens > 0 || self.completion_tokens > 0 {
             eprint_line(&format!(
@@ -693,7 +714,7 @@ pub(crate) mod tests {
     // --- text ---
 
     fn held_after(events: Vec<AgentEvent>) -> String {
-        let mut sink = TextSink::new(Arc::new(TurnSpinner::new()));
+        let mut sink = TextSink::new(Arc::new(TurnSpinner::new()), true);
         for event in events {
             sink.event(event);
         }
@@ -751,7 +772,7 @@ pub(crate) mod tests {
     fn text_sink_accumulates_usage_and_approves_plans() {
         // The text sink prints to the real stdout (it shares the run's
         // spinner), so this asserts its event handling, not captured bytes.
-        let mut sink = TextSink::new(Arc::new(TurnSpinner::new()));
+        let mut sink = TextSink::new(Arc::new(TurnSpinner::new()), true);
         sink.event(AgentEvent::Usage {
             prompt_tokens: 7,
             completion_tokens: 3,

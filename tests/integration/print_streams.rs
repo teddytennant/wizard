@@ -259,6 +259,41 @@ fn a_plain_answer_is_all_stdout_holds() {
     );
 }
 
+/// The other tests run sovereign, which nobody watches and so shows its
+/// progress. A plain run is one answer for whoever is waiting, and
+/// `claude -p` and `pi -p` leave stderr empty for it.
+#[test]
+fn a_plain_run_is_quiet_on_stderr_unless_verbose() {
+    let mock = Mock::start(vec![
+        Reply::ToolCall {
+            thinking: "hmm, a shell",
+            text: "Let me look around.",
+            command: "echo hi",
+        },
+        Reply::Text("the final answer"),
+    ]);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say bash", "--mode", "genie"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "the final answer\n");
+    assert_eq!(text(&out.stderr), "");
+
+    let mock = Mock::start(vec![Reply::Status(401)]);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say hi", "--mode", "genie"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.contains("scripted failure"), "errors still show: {err}");
+    assert!(!err.contains("— model"), "{err}");
+
+    let mock = Mock::start(vec![Reply::Text("hello there")]);
+    let home = Home::new(&mock);
+    let out = home.run(&["-p", "say hi", "--mode", "genie", "--verbose"]);
+    let err = text(&out.stderr);
+    assert!(err.contains("— model fake-model"), "{err}");
+    assert!(err.contains("[run finished: Completed"), "{err}");
+}
+
 #[test]
 fn text_said_before_a_tool_call_is_progress_not_the_answer() {
     let mock = Mock::start(vec![
