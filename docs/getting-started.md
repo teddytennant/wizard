@@ -270,6 +270,7 @@ The keys most people change:
 | `max_steps` | Model-to-tool round trips allowed per turn. `0` (default) means no limit |
 | `[ui] skin` | Terminal chrome: `wizard`, `codex` or `grok`. `/ui` sets it ([UI skins](ui-skins.md)) |
 | `[ui] vim` | `true` starts the composer in vim mode |
+| `[ui] splash` | `false` turns off the hat that `wizard-tui` draws in an empty session. It plays once, only on a new session in a window with room, and holds still; the pointer can turn it and a click pokes it. `WIZARD_REDUCED_MOTION` shows the still and nothing else |
 | `[ui] spinner_verbs` | Words shown beside the busy spinner, one picked per turn, such as `["Pondering", "Musing"]` |
 | `[update]` | `notify` (default `true`), `auto` (default `false`), `repo`, `interval_hours` (default `24`). See [Updating](#updating) |
 

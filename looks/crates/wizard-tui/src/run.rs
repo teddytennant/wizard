@@ -214,6 +214,7 @@ pub async fn run(
     let input_ctl = input.control();
     let mut pump = EventPump::<Msg>::spawn_raw(input, Duration::ZERO, msg_rx);
     let mut dirty = true;
+    let mut drawn = Instant::now();
     let mut own_stop = false;
     // not a status the TUI would post, so the first frame says "idle" too
     let mut last_status = unsent_status();
@@ -222,6 +223,7 @@ pub async fn run(
     loop {
         if dirty {
             dirty = false;
+            drawn = Instant::now();
             // the size the terminal has now, not the one the last resize event said: a frame
             // drawn at the old width after the terminal has reflowed lands on the wrong rows
             if let Some((c, r)) = term_size() {
@@ -311,6 +313,7 @@ pub async fn run(
                         }
                         tuikit::input::EditorOutcome::Failed(e) => app.flash(e),
                     }
+                    app.splash.forget_motion();
                     app.send_progress();
                     screen.forget();
                 }
@@ -351,6 +354,7 @@ pub async fn run(
                         }
                     }
                     let _ = guard.resume();
+                    app.splash.forget_motion();
                     app.send_progress();
                     screen.forget();
                     // the terminal dropped the status when the job stopped: send it again
@@ -365,6 +369,7 @@ pub async fn run(
                         // the tty back in cooked mode, so take it again
                         guard.suspend();
                         let _ = guard.resume();
+                        app.splash.forget_motion();
                         app.send_progress();
                         screen.forget();
                         last_status = unsent_status();
@@ -403,20 +408,26 @@ pub async fn run(
             None => pump.next().await,
         };
         let Some(first) = first else { break };
+        let mut quiet = only_moved(&first);
         handle(app, &mut screen, first);
         // take what is already waiting before drawing: a burst of deltas is one frame, not one
         // frame each. Not for long, or what comes faster than it is taken is never drawn
         let began = Instant::now();
         while !app.quit && began.elapsed() < BURST {
             match pump.next().now_or_never() {
-                Some(Some(e)) => handle(app, &mut screen, e),
+                Some(Some(e)) => {
+                    quiet &= only_moved(&e);
+                    handle(app, &mut screen, e)
+                }
                 Some(None) => {
                     app.quit = true;
                 }
                 None => break,
             }
         }
-        dirty = true;
+        // the pointer moving alone changes nothing but the hat, and only while it moves: then at
+        // most every 30 ms, and the tick draws what is left
+        dirty = !quiet || (app.splash.moving() && drawn.elapsed() >= Duration::from_millis(30));
     }
     if (app.view.take().is_some() || in_view) && !screen.is_full() {
         termcap::emit(crate::view::LEAVE);
@@ -463,6 +474,14 @@ fn draw(app: &mut App, screen: &mut Render) {
     for _ in 0..2 {
         let (live, cursor, flow) = live::build(app);
         let commits = std::mem::take(&mut app.commits);
+        let splash = match &*screen {
+            Render::Full(f) => crate::splash::show(app, f.pieces() + commits.len()),
+            Render::Inline(_) => None,
+        };
+        // every movement of the pointer is asked for only while there is a hat to answer it
+        if let Some(on) = app.splash.motion_change() {
+            tuikit::term::motion(on);
+        }
         let ctx = crate::piece::Ctx {
             caps: &app.caps,
             cwd: &app.cwd,
@@ -473,6 +492,7 @@ fn draw(app: &mut App, screen: &mut Render) {
                 f.start_over();
             }
             f.overlay = std::mem::take(&mut app.overlay);
+            f.splash = splash;
         }
         let bytes = screen.frame(commits, &ctx, &live, flow, cursor);
         termcap::emit(&bytes);
@@ -573,10 +593,22 @@ fn handle(app: &mut App, screen: &mut Render, ev: TermEvent<Msg>) {
     }
 }
 
+/// A movement of the pointer with no button down, and nothing else.
+fn only_moved(ev: &TermEvent<Msg>) -> bool {
+    matches!(ev, TermEvent::Mouse(m) if m.kind == crossterm::event::MouseEventKind::Moved)
+}
+
 fn mouse(app: &mut App, screen: &mut Render, m: crossterm::event::MouseEvent) {
     use crossterm::event::{MouseButton::Left, MouseEventKind as Kind};
     let Render::Full(f) = screen else { return };
     let (row, col) = (m.row as usize, m.column as usize);
+    if let Some((left, top)) = f.splash_at() {
+        let press = matches!(m.kind, Kind::Down(Left));
+        if press || m.kind == Kind::Moved || matches!(m.kind, Kind::Drag(_)) {
+            let (c, r) = (col as i32 - left as i32, row as i32 - top as i32);
+            app.splash.touch(app.ms(), c, r, press);
+        }
+    }
     if let Some(text) = app.view.as_mut().and_then(|v| v.mouse(m)) {
         app.copy_selected(&text);
         if let Some(v) = app.view.as_mut() {

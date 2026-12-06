@@ -443,6 +443,8 @@ pub struct App {
     pub sessions_loaded: bool,
     /// Drawn on the whole screen (the default) rather than inline.
     pub fullscreen: bool,
+    /// The hat drawn in the empty start of a session.
+    pub splash: crate::splash::Splash,
     /// How the last turn ended, when that was out of sight and still is.
     pub missed: Option<Payout>,
     /// Rows of the transcript below the window, when full screen is scrolled up.
@@ -627,6 +629,7 @@ impl App {
             denials: 0,
             sessions_loaded: false,
             fullscreen: true,
+            splash: Default::default(),
             missed: None,
             below: 0,
             sessions_before: 0,
@@ -795,13 +798,15 @@ impl App {
             || self.payout.is_some()
             || self.flash.is_some()
             || self.quit_armed.is_some()
+            || self.splash.moving()
     }
 
     /// How long until the next frame, while something moves.
     pub fn frame(&self) -> Duration {
         let turn = self.turn.as_ref().filter(|t| !t.stopping);
         let glides = self.payout.is_some()
-            || turn.is_some_and(|t| t.motion.glides(t.ms(), !t.running.is_empty()));
+            || turn.is_some_and(|t| t.motion.glides(t.ms(), !t.running.is_empty()))
+            || self.splash.moving();
         match glides && !self.caps.reduced_motion {
             true => feel::GLIDE,
             false => feel::TICK,

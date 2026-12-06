@@ -167,6 +167,9 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     let mut app = App::new(caps, o.cwd.clone(), tx.clone());
     app.fullscreen = !o.inline;
     app.hold = o.resume.as_ref().map(|_| wizard_tui::app::Hold::Start);
+    if o.resume.is_some() || o.prompt.is_some() {
+        app.splash.off();
+    }
     if !o.mock || env("STATE_DIR").is_some() {
         if let Some(d) = state_dir() {
             app.load_history(d.join("history.jsonl"));
