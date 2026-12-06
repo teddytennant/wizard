@@ -66,19 +66,20 @@ RC_N_WIZ="32 ms"; RC_N_CC="432 ms"; RC_N_PI="347 ms"; RC_N_OC="2.6 s"
 # and that stretch is skipped. The frames are static from 32.7 to 34.5.
 P_DONE=11.4           # task fully typed (one line), kill command armed below it
 # the live work before the kill: "Fixing top ..." streams in at 31.1, the edit header at 32.4
-KILL_FROM=32.40       # the kill Enter is at 32.48, "Killed" at 32.54; the pane scrolls at about 34.6
+LAND_FROM=32.40       # the edit header lands at 32.45, the kill Enter is at 32.48, "Killed" at 32.54, the card is whole by 32.6
+LAND_TO=32.80         # 0.4 s of that, slowed to 0.3x so the card, the kill and "Killed" can be seen; the pane scrolls at about 34.6
 R_TYPE=35.95          # cleared pane, wizard -c about to be typed
 R_ENTER=36.45         # wizard -c typed, Enter at ~36.4; 36.5-37.2 is a header-only frame and is cut
 R_RESTORED=37.26      # conversation drawn, "Fixing top ..." and the edit tally.py block from before the kill
 G_TYPED=40.6; G_FAST=41.4; G_DONE=49.4                # "keep going" (Enter 41.23), working, turn done 49.41
-T_START=52.7                  # pytest typed 52.9, "5 passed" 53.7, bottom pane
+T_START=52.85                 # pytest being typed (52.1 to 53.35), "5 passed" 53.5, bottom pane
 SKIPPED="skipped 20 s: reading files"   # 12.16 Enter to 32.48 first edit
 
 # phone crops: x y w h in source pixels, every one framed on whole lines (the TUI's lines are 29 px
 # apart, centred on 17 + 29n). The crop is scaled to the canvas width, so the narrower it is the bigger it reads.
 CROP_PROMPT="28 868 1322 126"     # the task and the armed kill command
-CROP_LIVE="40 467 1020 174"       # "Fixing top ...", the spinner and the edit header arriving
-CROP_KILL="28 872 822 148"        # "Killed  wizard --provider cursor" and the kill command
+CROP_KB="28 497 1100 522"         # the whole kill beat: "Fixing top ...", the edit card, the spinner, the input box and the
+                                  # kill command, all in one crop (it never shows the red test block above)
 CROP_TYPE="28 20 760 56"          # wizard -c typed at the top of the cleared pane
 CROP_RESTORED="40 322 1020 265"   # "Fixing top ..." line, the restored edit header, diff lines 1-6
 BOX_RESTORED="46 376 1008 209"    # the green box: the edit tally.py block, lines 1-6
@@ -322,14 +323,14 @@ race() {
 
 # badge TEXT FADE_IN FADE_OUT [T1] : corner pill for sped-up stretches, near-white on solid dark, green rim
 badge() {
-    local t1=${4:-end} bw bh r; bw=$(ai "int(250*$S)"); bh=$(ai "int(110*$S)"); r=$(ai "(4*$S<3?3:4*$S)")
-    layer "$(ai "int($W-30*$S-$bw)") $(ai "int($BAND+26*$S)") $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$XB" "$(ai "int(76*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
+    local t1=${4:-end} bw bh r by; bw=$(ai "int(250*$S)"); bh=$(ai "int(110*$S)"); r=$(ai "(4*$S<3?3:4*$S)"); by=${OVERY:-$(ai "int($BAND+26*$S)")}
+    layer "$(ai "int($W-30*$S-$bw)") $by $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$XB" "$(ai "int(76*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
 }
 
 # a wide pill for a short label, in the corner under the caption band, near-white on dark with a green rim
 pill() {
-    local t1=${4:-end} bw bh r; bw=$(ai "int(${#1}*0.6*44*$S+60*$S)"); bh=$(ai "int(84*$S)"); r=$(ai "(4*$S<3?3:4*$S)")
-    layer "$(ai "int($W-30*$S-$bw)") $(ai "int($BAND+26*$S)") $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$MD" "$(ai "int(44*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
+    local t1=${4:-end} bw bh r by; bw=$(ai "int(${#1}*0.6*44*$S+60*$S)"); bh=$(ai "int(84*$S)"); r=$(ai "(4*$S<3?3:4*$S)"); by=${OVERY:-$(ai "int($BAND+26*$S)")}
+    layer "$(ai "int($W-30*$S-$bw)") $by $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$MD" "$(ai "int(44*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
 }
 
 # the real-model beats. Per cut: PROMPT_HOLD LIVE_FROM K_TO TYPE_HOLD REST_TO KEEP_FAST KEEP_BADGE DONE_END TESTS_TO TESTS_HOLD
@@ -349,13 +350,20 @@ take_part() {
     basedt "$(dt 'and a --json flag, with a test for each"' "$CAPFONT" "$qs" "$CAPCOL_USE" '(w-text_w)/2' "$qy2")"
     piece prompt "$P_DONE" "$(aw "$P_DONE+0.05")" 1 "$FIT $FIT" "$PROMPT_HOLD"
     # the 20 s of reading files is skipped, the label says so; then the work, live, up to the kill
+    # one crop holds the whole beat: "Fixing top ...", the edit card, the spinner, the input box, the kill command.
+    # The labels sit on the right, in the rows the pane leaves empty.
+    OVERY=$(ai "int(580*$S)")
     pill "$SKIPPED" 1 1
-    STRIP=$CROP_LIVE
-    piece live "$LIVE_FROM" "$KILL_FROM" 1 "$FIT $FIT"
+    STRIP=$CROP_KB
+    piece live "$LIVE_FROM" "$LAND_FROM" 1 "$FIT $FIT"
 
     cap "kill -9, mid-turn."
-    STRIP=$CROP_KILL
-    piece kill "$KILL_FROM" "$K_TO" 1 "$FIT $FIT"
+    badge "0.3x" 1 1
+    STRIP=$CROP_KB
+    piece land "$LAND_FROM" "$LAND_TO" 0.3 "$FIT $FIT"
+    STRIP=$CROP_KB
+    piece kill "$LAND_TO" "$K_TO" 1 "$FIT $FIT"
+    OVERY=""
 
     cap "wizard -c. Conversation back, mid-turn."
     STRIP=$CROP_TYPE
@@ -386,10 +394,9 @@ build_x() {
     begin_cut x 1920 1080 108 60
     CAPSIZE=64 CAPFONT=$XB CAPCOL_USE=$CAPCOL SUBSIZE=44
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
-    race 0.4 1
     race 1.7
-    PROMPT_HOLD=1.7 LIVE_FROM=31.5 K_TO=34.5 TYPE_HOLD=0 REST_TO=38.9
-    KEEP_FAST=5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=1.0
+    PROMPT_HOLD=1.7 LIVE_FROM=31.1 K_TO=34.5 TYPE_HOLD=0 REST_TO=38.9
+    KEEP_FAST=5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=0.6
     take_part
     cap_end
     # end card, about 3 s. Two lines each for the tagline and the stats: one line cannot hold them at 70+ px.
@@ -416,10 +423,9 @@ build_readme() {
     begin_cut readme 1280 720 56 30
     CAPSIZE=34 CAPFONT=$BD CAPCOL_USE=0xd8d4cb SUBSIZE=24
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
-    race 0.4 1
     race 1.9
     PROMPT_HOLD=1.5 LIVE_FROM=30.9 K_TO=34.3 TYPE_HOLD=0 REST_TO=38.5
-    KEEP_FAST=6 DONE_END=49.8 TESTS_TO=54.1 TESTS_HOLD=0.6
+    KEEP_FAST=6 DONE_END=49.8 TESTS_TO=54.1 TESTS_HOLD=0.9
     take_part
     cap_end
     # ends on the "Tests pass." shot; the loop goes straight back to frame 0 of the race
