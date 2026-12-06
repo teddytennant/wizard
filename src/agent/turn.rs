@@ -2593,6 +2593,27 @@ impl Agent {
             return CallOutcome::ended("(not executed — turn ended early)", DoneReason::Stopped);
         }
 
+        // Under the floor a pass would bust the prompt cache for little gain,
+        // so touch nothing and say so.
+        let reading = self.context_pressure().await;
+        if reading.below_compact_floor() {
+            let output = ToolOutput::ok(format!(
+                "Context is at {}%; nothing was compacted. Compaction happens \
+                 automatically when the context is nearly full.",
+                (reading.fill * 100.0).round() as i32
+            ));
+            if !sink.tool_finished(name, &output).await {
+                return CallOutcome::ended(result_body(&output), DoneReason::Stopped);
+            }
+            return CallOutcome {
+                body: result_body(&output),
+                failed: false,
+                images: Vec::new(),
+                nudge: None,
+                done: None,
+            };
+        }
+
         let outcome = self.compact_now().await;
         let pressure = self.context_pressure().await;
         let body = match &outcome {

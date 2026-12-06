@@ -25,10 +25,11 @@ impl Tool for CompactTool {
     }
 
     fn description(&self) -> &str {
-        "Summarize older conversation history into a progress note now, keeping \
-         the recent tail verbatim. Works mid-turn in every mode, unlike `/compact`. \
-         Use it after a long investigation, a finished sub-goal, or when the \
-         context pressure line says elevated or higher. No parameters."
+        "Summarize older conversation history into a progress note, keeping the \
+         recent tail verbatim. Works mid-turn in every mode, unlike `/compact`. \
+         Only acts when the context is nearly full (past 60%); below that it \
+         changes nothing, and compaction happens on its own near the limit. \
+         No parameters."
     }
 
     fn parameters(&self) -> Value {
