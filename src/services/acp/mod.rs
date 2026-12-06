@@ -1828,6 +1828,18 @@ fn tool_answer(
     }
 }
 
+/// One of wizard's own lines in the message stream: `[wizard] text`, with
+/// `_meta.wizard.level` (`info` or `error`) telling a client which it is. The
+/// prefix stays so a client that ignores the field still strips it and shows a
+/// warning, as before.
+fn wizard_chunk(text: &str, level: &str) -> SessionUpdate {
+    let mut meta = Meta::new();
+    meta.insert("wizard".into(), serde_json::json!({ "level": level }));
+    SessionUpdate::AgentMessageChunk(
+        ContentChunk::new(ContentBlock::from(format!("[wizard] {text}"))).meta(meta),
+    )
+}
+
 /// Translates one turn's [`AgentEvent`] stream into ACP `session/update`
 /// notifications, synthesizing stable tool-call ids.
 struct Translator {
@@ -1998,16 +2010,11 @@ impl Translator {
                 // the way `/plan` does, or a client that tracks plan mode from those notices
                 // keeps showing it while the agent writes.
                 if name == crate::tools::plan::EXIT_PLAN_TOOL_NAME && !output.is_error {
-                    self.send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                        ContentBlock::from("[wizard] plan mode off".to_string()),
-                    )));
+                    self.send(wizard_chunk("plan mode off", "info"));
                 }
             }
-            AgentEvent::Error(message) | AgentEvent::Notice(message) => {
-                self.send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                    ContentBlock::from(format!("[wizard] {message}")),
-                )));
-            }
+            AgentEvent::Error(message) => self.send(wizard_chunk(&message, "error")),
+            AgentEvent::Notice(message) => self.send(wizard_chunk(&message, "info")),
             // A dead stream is re-generated from scratch, and the deltas above
             // have already left the building: an ACP client paints each chunk
             // as it arrives, so there is no partial buffer here to discard.
@@ -2519,6 +2526,49 @@ mod tests {
             ["[wizard] plan mode off"]
         );
         assert!(texts(crate::tools::ToolOutput::error("the plan was not accepted")).is_empty());
+    }
+
+    /// A notice and an error share the `[wizard]` prefix; `_meta.wizard.level` is what tells a
+    /// client which one it holds.
+    #[test]
+    fn notices_and_errors_carry_their_level() {
+        let (updates, mut rx) = mpsc::unbounded_channel();
+        let mut translator = Translator {
+            session_id: SessionId::new("session-1"),
+            updates,
+            next_call_id: Arc::new(AtomicU64::new(1)),
+            open_calls: HashMap::new(),
+            ask: true,
+            questions: false,
+            asked: HashMap::new(),
+        };
+        translator.handle(AgentEvent::Notice("elided 2 results".into()));
+        translator.handle(AgentEvent::Error("401 bad key".into()));
+        let mut seen = Vec::new();
+        while let Ok(Outgoing::Update(n)) = rx.try_recv() {
+            if let SessionUpdate::AgentMessageChunk(chunk) = n.update
+                && let ContentBlock::Text(t) = &chunk.content
+            {
+                let level = chunk
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m["wizard"]["level"].as_str());
+                seen.push((t.text.clone(), level.map(str::to_string)));
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (
+                    "[wizard] elided 2 results".to_string(),
+                    Some("info".to_string())
+                ),
+                (
+                    "[wizard] 401 bad key".to_string(),
+                    Some("error".to_string())
+                ),
+            ]
+        );
     }
 
     #[test]

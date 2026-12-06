@@ -1263,7 +1263,12 @@ impl Core {
             {
                 self.notice(NoticeLevel::Info, chunk_text());
             }
-            "agent_message_chunk" => self.on_text(chunk_text()),
+            "agent_message_chunk" => self.on_text(
+                chunk_text(),
+                update
+                    .pointer("/_meta/wizard/level")
+                    .and_then(Value::as_str),
+            ),
             "agent_thought_chunk" if self.probe.is_none() => {
                 self.emit(Event::ThoughtDelta(chunk_text()));
             }
@@ -1320,8 +1325,8 @@ impl Core {
         }
     }
 
-    fn on_text(&mut self, text: String) {
-        if let Some((level, t)) = wire::wizard_notice(&text) {
+    fn on_text(&mut self, text: String, level: Option<&str>) {
+        if let Some((level, t)) = wire::wizard_notice(&text, level) {
             if let Some(turn) = self.turn.as_mut() {
                 turn.said.push(t.clone());
             }

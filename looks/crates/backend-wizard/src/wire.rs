@@ -698,14 +698,17 @@ pub fn parse_usage(text: &str) -> Option<Usage> {
 
 /// Wizard routes its own errors and notices into the message stream as
 /// `[wizard] text`; returns the text and a level when a chunk is one of those.
-pub fn wizard_notice(chunk: &str) -> Option<(NoticeLevel, String)> {
+/// `level` is the chunk's `_meta.wizard.level` (`info` for a notice, `error`
+/// for an error), absent from an older wizard.
+pub fn wizard_notice(chunk: &str, level: Option<&str>) -> Option<(NoticeLevel, String)> {
     let rest = chunk
         .trim_start_matches('\n')
         .strip_prefix("[wizard] ")?
         .trim();
-    // `plan mode off` after an approved plan is news like `/plan`'s answer, not a warning
-    let level = match rest {
-        "plan mode off" => NoticeLevel::Info,
+    // An older wizard sends no level; `plan mode off` after an approved plan is news like
+    // `/plan`'s answer, not a warning
+    let level = match (level, rest) {
+        (Some("info"), _) | (None, "plan mode off") => NoticeLevel::Info,
         _ => NoticeLevel::Warn,
     };
     Some((level, rest.to_string()))

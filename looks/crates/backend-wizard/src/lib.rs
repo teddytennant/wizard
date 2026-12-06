@@ -50,8 +50,9 @@
 //! * **Edits.** wizard sends no diff blocks, so `ToolCall::diff` is rebuilt from
 //!   the arguments: `edit_file` gives the replaced snippet (`old_string` to
 //!   `new_string`), `write_file` gives the new content with `old: None`.
-//! * **`[wizard] ...` chunks** (wizard's own retry and error lines, which it
-//!   injects into the message stream) become `Notice(Warn)`.
+//! * **`[wizard] ...` chunks** (wizard's own notices and error lines, which it
+//!   injects into the message stream) become `Notice(Info)` when the chunk's
+//!   `_meta.wizard.level` is `info`, and `Notice(Warn)` otherwise.
 
 pub mod core;
 pub mod tools;
