@@ -339,7 +339,14 @@ take_part() {
 
     cap "Real model: $MODEL_NAME. Real task."
     # the task, as typed, with the kill already armed in the pane below it
+    # the terminal line alone is thin, so the prompt, exactly as typed, is also set big in the empty area above it
     STRIP=$CROP_PROMPT
+    local qs qf qy1 qy2 qh
+    qs=$(ai "int(56*$S)")
+    qh=$(aw "$(set -- $CROP_PROMPT; echo "${4}*$W/${3}")")
+    qy1=$(ai "int($BAND+($AH-$qh)/2/2-$qs*1.3)"); qy2=$(ai "$qy1+int($qs*1.35)")
+    basedt "$(dt '› "the test fails. fix it, then add a --min-len N flag' "$CAPFONT" "$qs" "$CAPCOL_USE" '(w-text_w)/2' "$qy1")"
+    basedt "$(dt 'and a --json flag, with a test for each"' "$CAPFONT" "$qs" "$CAPCOL_USE" '(w-text_w)/2' "$qy2")"
     piece prompt "$P_DONE" "$(aw "$P_DONE+0.05")" 1 "$FIT $FIT" "$PROMPT_HOLD"
     # the 20 s of reading files is skipped, the label says so; then the work, live, up to the kill
     pill "$SKIPPED" 1 1
@@ -381,7 +388,7 @@ build_x() {
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
     race 0.4 1
     race 1.7
-    PROMPT_HOLD=1.8 LIVE_FROM=31.5 K_TO=34.5 TYPE_HOLD=0 REST_TO=38.9
+    PROMPT_HOLD=1.7 LIVE_FROM=31.5 K_TO=34.5 TYPE_HOLD=0 REST_TO=38.9
     KEEP_FAST=5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=1.0
     take_part
     cap_end
@@ -411,7 +418,7 @@ build_readme() {
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
     race 0.4 1
     race 1.9
-    PROMPT_HOLD=1.2 LIVE_FROM=30.9 K_TO=34.3 TYPE_HOLD=0 REST_TO=38.5
+    PROMPT_HOLD=1.5 LIVE_FROM=30.9 K_TO=34.3 TYPE_HOLD=0 REST_TO=38.5
     KEEP_FAST=6 DONE_END=49.8 TESTS_TO=54.1 TESTS_HOLD=0.6
     take_part
     cap_end
