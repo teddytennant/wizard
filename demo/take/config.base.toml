@@ -1,0 +1,14 @@
+active_provider = "cursor"
+mode = "genie"
+
+[[providers]]
+name = "cursor"
+kind = "cursor"
+base_url = ""
+model = "composer-2.5"
+usd_per_mtok_in = 0.0
+usd_per_mtok_out = 0.0
+
+[update]
+notify = false
+auto = false
