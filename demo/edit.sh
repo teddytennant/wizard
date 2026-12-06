@@ -57,7 +57,8 @@ TAKE_QUIET=${TAKE_QUIET:-999}
 [ -n "$TAKE_FROM" ] && [ -n "$TAKE_DONE" ] || { echo "no 'task typing start' / 'turn done' in $EVENTS; set TAKE_FROM and TAKE_DONE" >&2; exit 1; }
 
 aw() { awk "BEGIN{printf \"%.3f\", $*}"; }
-R_FROM=$(aw "$RACE_ENTER-0.1")                          # three output frames of nothing, then the Enter
+LEAD=1.2                                                # the typed, not-yet-started panes show this long before the Enter
+R_FROM=$(aw "$RACE_ENTER-$LEAD")
 R_LEN=$(aw "$RACE_END-$R_FROM")
 R_NUMS=$(aw "$RACE_LAST-$R_FROM")               # output time opencode's number lands
 # crop the recorder's padding off the grid, keeping 16:9; fit(W,H) scales that to W x H
@@ -75,16 +76,16 @@ mask() {
     ffmpeg -v error -y -f lavfi -i "color=c=black:s=${1}x${2},format=gray,geq=lum='255*clip($3+0.5-hypot(max(abs(X+0.5-W/2)-(W/2-$3),0),max(abs(Y+0.5-H/2)-(H/2-$3),0)),0,1)'" -frames:v 1 "$4"
 }
 
-# A 1920x1080 stage: backdrop, a soft shadow and a 1 px border around a W x H window at X,Y.
+# A stage (1920x1080 unless CW x CH is given): backdrop, a soft shadow and a 1 px border around a W x H window at X,Y.
 # Writes $WORK/NAME_stage.png and $WORK/NAME_win.png (the window's corner mask).
 stage() {
-    local n=$1 w=$2 h=$3 x=$4 y=$5
+    local n=$1 w=$2 h=$3 x=$4 y=$5 cw=${6:-1920} ch=${7:-1080}
     mask "$w" "$h" 10 "$WORK/${n}_win.png"
     mask $((w + 2)) $((h + 2)) 11 "$WORK/${n}_plate.png"
-    ffmpeg -v error -y -f lavfi -i "$(solid 1920x1080 $BACK_RGB),format=rgba" -f lavfi -i "$(solid $((w + 2))x$((h + 2)) 0:0:0)" \
+    ffmpeg -v error -y -f lavfi -i "$(solid ${cw}x$ch $BACK_RGB),format=rgba" -f lavfi -i "$(solid $((w + 2))x$((h + 2)) 0:0:0)" \
         -f lavfi -i "$(solid $((w + 2))x$((h + 2)) $BORDER_RGB)" -i "$WORK/${n}_plate.png" -frames:v 1 -filter_complex "
         [3]format=gray,split[pm][pn];
-        [1][pm]alphamerge,format=rgba,pad=1920:1080:$((x - 1)):$((y + 9)):color=black@0,gblur=sigma=22,colorchannelmixer=aa=0.45[sh];
+        [1][pm]alphamerge,format=rgba,pad=$cw:$ch:$((x - 1)):$((y + 9)):color=black@0,gblur=sigma=22,colorchannelmixer=aa=0.45[sh];
         [2][pn]alphamerge,format=rgba[pl];
         [0][sh]overlay=format=auto[a];[a][pl]overlay=$((x - 1)):$((y - 1)):format=auto,format=rgb24" "$WORK/${n}_stage.png"
 }
@@ -111,22 +112,22 @@ fades() {
 take_len() { aw "$TAKE_DONE+$1-$TAKE_FROM"; }
 take_end() { awk "BEGIN{a=$TAKE_DONE+$1; b=$TAKE_QUIET; print (a<b?a:b)}"; }
 
-# Both shots of X share one window, 1496x842 at 212,14, with three caption lines under it that end
+# Both shots of X share one window, 1424x801 at 248,52, with three caption lines under it that end
 # 90 px above the bottom edge. Lines 1 and 2 stay for the whole race; line 3 is empty until opencode lands.
 build_x() {
     local hold=5.0 b_len c_len=3.3
-    stage win 1496 842 212 14
+    stage win 1424 801 248 52
     b_len=$(take_len $hold)
     local g="
-      $(race "$(fit 1496 842)" r)
-      [3:v]format=gray[m1];[r][m1]alphamerge[rm];[2:v]format=yuv420p[st];[st][rm]overlay=212:14:format=yuv420:shortest=1,
-        $(txt L1 "$REG" 34 $QUIET 872),
-        $(txt L2 "$REG" 34 $QUIET 914),
-        $(txt L2B "$REG" 34 $BRIGHT 956 "gte(t,$R_NUMS)")[a];
+      $(race "$(fit 1424 801)" r)
+      [3:v]format=gray[m1];[r][m1]alphamerge[rm];[2:v]format=yuv420p[st];[st][rm]overlay=248:52:format=yuv420:shortest=1,
+        $(txt L1 "$REG" 34 $QUIET 869),
+        $(txt L2 "$REG" 34 $QUIET 911),
+        $(txt L2B "$REG" 34 $BRIGHT 953 "gte(t,$R_NUMS)")[a];
       $(fades a A $R_LEN 0 0.15 1920x1080)
-      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1496:842:flags=lanczos[t];
-      [5:v]format=gray[m2];[t][m2]alphamerge[tm];[4:v]format=yuv420p[sb];[sb][tm]overlay=212:14:format=yuv420:shortest=1,
-        $(txt CAP_TAKE "$REG" 28 $QUIET 872 "lt(t,4)")[b];
+      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1424:801:flags=lanczos[t];
+      [5:v]format=gray[m2];[t][m2]alphamerge[tm];[4:v]format=yuv420p[sb];[sb][tm]overlay=248:52:format=yuv420:shortest=1,
+        $(txt CAP_TAKE "$REG" 28 $QUIET 869 "lt(t,4)")[b];
       $(fades b B $b_len 0.15 0.3 1920x1080)
       $(solid 1920x1080 $BACK_RGB),trim=duration=$c_len,format=yuv420p,
         $(txt CARD1 "$MED" 120 $WHITE 400),
@@ -141,24 +142,29 @@ build_x() {
     echo "x: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT_X") s, $(stat -c %s "$OUT_X") bytes"
 }
 
-# README: race and take both sit in a 1120x630 window above a 90 px caption strip, same three lines as X.
-# The loop seam fades through the backdrop, 0.15 s out and 0.15 s in.
+# README: race and take share a 1048x590 window at 116,28 with a border, three caption lines under it.
+# The video starts on the before-state frame with no fade, and its last 0.5 s crossfades into that same
+# frame, so the loop has no flash and no cut.
 build_readme() {
     local hold=5.0 b_len master="$WORK/readme_master.mp4"
     b_len=$(take_len $hold)
     local total=$(aw "$R_LEN+$b_len")
+    stage rwin 1048 590 116 28 1280 720
     local g="
-      $(race "$(fit 1120 630)" r)
-      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1120:630:flags=lanczos[t];
+      $(race "$(fit 1048 590)" r)
+      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1048:590:flags=lanczos[t];
       [r][t]concat=n=2:v=1:a=0[rt];
-      $(solid 1280x720 $BACK_RGB),trim=duration=$(aw "$total+1"),format=yuv420p[bg];
-      [bg][rt]overlay=80:0:format=yuv420:shortest=1,
-        $(txt L1 "$REG" 24 $QUIET 634 "lt(t,$R_LEN)"),
-        $(txt L2 "$REG" 24 $QUIET 663 "lt(t,$R_LEN)"),
-        $(txt L2B "$REG" 24 $BRIGHT 692 "between(t,$R_NUMS,$R_LEN)"),
-        $(txt CAP_TAKE "$REG" 22 $QUIET 645 "between(t,$R_LEN,$(aw "$R_LEN+4"))")[ab];
-      $(fades ab o $total 0.15 0.15 1280x720)"
-    ffmpeg -v error -y -i "$RACE" -i "$TAKE" -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -qp 0 \
+      [3:v]format=gray[m];[rt][m]alphamerge[rm];[2:v]format=yuv420p[st];
+      [st][rm]overlay=116:28:format=yuv420:shortest=1,
+        $(txt L1 "$REG" 22 $QUIET 630 "lt(t,$R_LEN)"),
+        $(txt L2 "$REG" 22 $QUIET 657 "lt(t,$R_LEN)"),
+        $(txt L2B "$REG" 22 $BRIGHT 684 "between(t,$R_NUMS,$R_LEN)"),
+        $(txt CAP_TAKE "$REG" 22 $QUIET 630 "between(t,$R_LEN,$(aw "$R_LEN+4"))"),
+        split[f1][f2];
+      [f2]trim=end_frame=1,setpts=PTS-STARTPTS,loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=$(aw "$total+1")[first];
+      [f1][first]blend=shortest=1:all_expr='A*(1-min(max((T-$(aw "$total-0.5"))/0.5,0),1))+B*min(max((T-$(aw "$total-0.5"))/0.5,0),1)'[o]"
+    ffmpeg -v error -y -i "$RACE" -i "$TAKE" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_stage.png" -loop 1 -framerate 30 -t "$total" -i "$WORK/rwin_win.png" \
+        -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -qp 0 \
         -pix_fmt yuv420p -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -an "$master"
     local crf
     for crf in 16 18 20 22 24 26 28 30 32 34; do
