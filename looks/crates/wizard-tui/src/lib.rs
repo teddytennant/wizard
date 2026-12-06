@@ -19,6 +19,7 @@ pub mod pop;
 pub mod run;
 pub mod screen;
 pub mod select;
+pub mod splash;
 pub mod statusline;
 #[path = "../../../../src/claude/statusline.rs"]
 pub mod statusline_run;

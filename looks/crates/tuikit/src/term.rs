@@ -97,6 +97,8 @@ const F_G2027: u16 = 2048;
 const F_WHEEL: u16 = 4096;
 /// An OSC 9;4 progress report is showing.
 const F_PROGRESS: u16 = 8192;
+/// Mode 1003: every movement of the pointer, asked for on top of the wheel's modes.
+const F_MOTION: u16 = 16384;
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static KBD_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
@@ -262,6 +264,25 @@ fn flag_set(flag: u16, on: bool) {
     }
 }
 
+/// Ask the terminal for every movement of the pointer (mode 1003), or go back to the buttons,
+/// drags and wheel (1002) it was asked for before. Some terminals have one tracking mode, so
+/// turning this off is not enough: they are told the earlier one again. Undone like the rest if
+/// the program leaves with it on.
+pub fn motion(on: bool) {
+    if on == (ACTIVE.load(Ordering::SeqCst) & F_MOTION != 0) || leaving() {
+        return;
+    }
+    let wheel = ACTIVE.load(Ordering::SeqCst) & F_WHEEL != 0;
+    let seq: &[u8] = match (on, wheel) {
+        (true, _) => b"\x1b[?1003h",
+        (false, true) => b"\x1b[?1003l\x1b[?1002h",
+        (false, false) => b"\x1b[?1003l",
+    };
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(seq).and_then(|()| out.flush());
+    flag_set(F_MOTION, on);
+}
+
 /// Write the escape sequences that undo `flags`. Order matters: leave the alternate screen last
 /// so the cursor lands where the user's shell expects it.
 fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
@@ -297,6 +318,9 @@ fn write_leave(w: &mut impl Write, flags: u16) -> io::Result<()> {
     }
     if flags & F_MOUSE != 0 {
         queue!(w, DisableMouseCapture)?;
+    }
+    if flags & F_MOTION != 0 {
+        w.write_all(b"\x1b[?1003l")?;
     }
     if flags & F_WHEEL != 0 {
         w.write_all(b"\x1b[?1006l\x1b[?1002l\x1b[?1000l")?;
@@ -979,6 +1003,20 @@ mod tests {
         let mut v = Vec::new();
         write_leave(&mut v, F_KBD).unwrap();
         assert!(String::from_utf8(v).unwrap().contains("\x1b[<1u"));
+    }
+
+    #[test]
+    fn a_leave_takes_every_movement_off_before_the_wheel() {
+        let mut v = Vec::new();
+        write_leave(&mut v, F_WHEEL | F_MOTION).unwrap();
+        let s = String::from_utf8(v).unwrap();
+        assert!(
+            s.find("\x1b[?1003l").unwrap() < s.find("\x1b[?1002l").unwrap(),
+            "{s:?}"
+        );
+        let mut v = Vec::new();
+        write_leave(&mut v, F_WHEEL).unwrap();
+        assert!(!String::from_utf8(v).unwrap().contains("1003"));
     }
 
     #[test]

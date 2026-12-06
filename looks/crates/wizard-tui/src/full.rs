@@ -39,6 +39,10 @@ pub struct Full {
     below: usize,
     /// Where the cursor was left, `None` when hidden.
     cursor_at: Option<(usize, usize)>,
+    /// A picture for the empty space of a session that has said nothing yet, if there is room.
+    pub splash: Option<std::sync::Arc<[Line]>>,
+    /// Where its top left cell is on the screen, as of the last frame.
+    splash_at: Option<(usize, usize)>,
 }
 
 impl Full {
@@ -60,7 +64,19 @@ impl Full {
             overlay: Vec::new(),
             below: 0,
             cursor_at: None,
+            splash: None,
+            splash_at: None,
         }
+    }
+
+    /// Where the picture's top left cell is, column and row, if the last frame drew it.
+    pub fn splash_at(&self) -> Option<(usize, usize)> {
+        self.splash_at
+    }
+
+    /// How many pieces the transcript has.
+    pub fn pieces(&self) -> usize {
+        self.pieces.len()
     }
 
     pub fn cols(&self) -> u16 {
@@ -254,6 +270,23 @@ impl Full {
                 None => screen.push(String::new()),
             }
         }
+        self.splash_at = None;
+        if let Some(art) = self
+            .splash
+            .as_ref()
+            .filter(|_| content.len() <= 1 && self.overlay.is_empty())
+        {
+            // in the free rows, a little above the middle, and across from the middle
+            let free = view.saturating_sub(content.len());
+            if free > art.len() + 1 && w >= crate::splash::W {
+                let top = content.len() + (free - art.len()) * 2 / 5;
+                let left = (w.saturating_sub(crate::splash::W)) / 2;
+                self.splash_at = Some((left, top));
+                for (i, l) in art.iter().enumerate() {
+                    screen[top + i] = encode(&l.clone().indent(left).truncate(w), self.enc);
+                }
+            }
+        }
         let over = self.overlay.len().min(view);
         for (i, l) in self.overlay[self.overlay.len() - over..].iter().enumerate() {
             screen[view - over + i] = encode(&l.clone().truncate(w), self.enc);
@@ -433,5 +466,28 @@ mod tests {
         f.resize(80, 10);
         let wide = f.transcript_text(&ctx(&e));
         assert_eq!(wide.iter().filter(|r| !r.is_empty()).count(), 1, "{wide:?}");
+    }
+
+    #[test]
+    fn a_picture_fills_the_free_rows_of_an_empty_start_and_only_there() {
+        let e = env();
+        let art: std::sync::Arc<[Line]> = (0..4).map(|i| l(&format!("art {i}"))).collect();
+        let live = [l("────"), l("› "), l("footer")];
+        let mut f = Full::new(80, 20, Encoding::default());
+        f.push(vec![rows(&["header"])], &ctx(&e));
+        f.splash = Some(art.clone());
+        let s = Term::new(20, 80).show(f.frame(&ctx(&e), &live, 0, None));
+        let at = s.iter().position(|r| r.contains("art 0")).expect("drawn");
+        assert!(at > 1 && s[at + 3].contains("art 3"), "{s:?}");
+        assert!(s[at].starts_with(' '), "centered across: {:?}", s[at]);
+        // a second row in the transcript, or no room, and it is not drawn
+        f.push(vec![rows(&["a notice"])], &ctx(&e));
+        let s = Term::new(20, 80).show(f.frame(&ctx(&e), &live, 0, None));
+        assert!(!s.iter().any(|r| r.contains("art")), "{s:?}");
+        let mut small = Full::new(80, 8, Encoding::default());
+        small.push(vec![rows(&["header"])], &ctx(&e));
+        small.splash = Some(art);
+        let s = Term::new(8, 80).show(small.frame(&ctx(&e), &live, 0, None));
+        assert!(!s.iter().any(|r| r.contains("art")), "{s:?}");
     }
 }

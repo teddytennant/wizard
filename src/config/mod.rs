@@ -309,6 +309,10 @@ pub struct UiConfig {
     /// never set it picks up the default.
     #[serde(default = "default_compact", skip_serializing_if = "is_true")]
     pub compact: bool,
+    /// The wizard's hat that `wizard-tui` draws in the empty start of a session. On by default;
+    /// `false` leaves the space empty. Other looks ignore it.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub splash: bool,
     /// Which coding agent's terminal chrome the TUI wears: `wizard` (default),
     /// `codex`, `grok`, `opencode`, `pi`, or `claude` (`jcode` opens the Wizard TUI, and `rune` is the old name of `wizard`). See [`crate::tui::skin`], which owns the
     /// glyphs, and `/ui` to change it live.
@@ -366,6 +370,7 @@ impl Default for UiConfig {
             spinner_verbs: Vec::new(),
             vim: false,
             compact: true,
+            splash: true,
             skin: None,
             mux: MuxMode::Auto,
             mux_prefix: None,
