@@ -15,7 +15,7 @@ set -euo pipefail
 
 HERE=$(dirname "$(readlink -f "$0")")
 RAW=${RAW:-${TMPDIR:-/tmp}/wizard-demo}
-RACE=${RACE:-$RAW/race/race_1600.mp4}
+RACE=${RACE:-$RAW/race/race_stub.mp4}
 TAKE=${TAKE:-$RAW/take/take4.mp4}
 EVENTS=${EVENTS:-$RAW/take/events4.txt}
 OUT_X=${OUT_X:-$HOME/wizard-demo-x/wizard-x.mp4}
@@ -33,20 +33,24 @@ for f in "$RACE" "$TAKE" "$REG" "$MED"; do [ -f "$f" ] || { echo "missing $f" >&
 mkdir -p "$WORK" "$(dirname "$OUT_X")"
 
 BACK_RGB=18:18:16; BORDER_RGB=44:43:39      # #121210 backdrop, #2c2b27 border
-QUIET=0x8a867e; BRIGHT=0xc9c5bc; WHITE=0xe9e6df
-L1="time from one keypress to an input prompt"
-L2="warm start, same machine, local stub model, closest of 3 runs to the median"
-L3="20 ms after the keypress"
-L2B="wizard 20 ms   pi 320 ms   claude code 386 ms   opencode 2590 ms"
+QUIET=0x8a867e; BRIGHT=0xc9c5bc; WHITE=0xe9e6df; CARD_GREY=0xb5b1a8
 CAP_TAKE="claude-opus-5-5, unedited, real time"
 CARD1="wizard"; CARD2="a coding agent for the terminal, written in Rust"
 
-# Race, seconds into race_1600.mp4 (60 fps, frame-stepped).
-RACE_ENTER=1.433       # the one Enter
-RACE_ONLY=1.55         # wizard's prompt is up, nothing else is yet
-RACE_LAST=4.117        # opencode's number lands
-RACE_END=6.617         # 2.5 s after that
-FREEZE=1.0             # the "only wizard is ready" frame is held this long
+# Race, seconds into the race video (60 fps, frame-stepped) and the controller's numbers in ms.
+# These are the values of the current take; the numbers on screen come from race_ctl.py, not the video.
+RACE_ENTER=${RACE_ENTER:-1.483}   # the one Enter
+RACE_ONLY=${RACE_ONLY:-1.667}      # wizard's prompt is up, nothing else is yet
+RACE_LAST=${RACE_LAST:-4.117}     # opencode's number lands
+WIZ_MS=${WIZ_MS:-30}; PI_MS=${PI_MS:-336}; CC_MS=${CC_MS:-376}; OC_MS=${OC_MS:-2591}
+RACE_PAD=${RACE_PAD:-16}          # the recorder's padding around the grid, cropped off
+NUMS_HOLD=3.5                     # the numbers row stays this long (the last frame is held if the video ends first)
+FREEZE=1.0                        # the "only wizard is ready" frame is held this long
+RACE_END=$(awk "BEGIN{print $RACE_LAST+$NUMS_HOLD}")
+L1="time from one keypress to an input prompt"
+L2="warm start, same machine, local stub model"
+L3="wizard: input prompt $WIZ_MS ms after the keypress"
+L2B="wizard $WIZ_MS ms   pi $PI_MS ms   claude code $CC_MS ms   opencode $OC_MS ms"
 # Take, seconds into the take video: just before the task is typed (the TUI is already drawn), the turn done, and the last frame before a later
 # keystroke (leave at 999 when nothing follows). Defaults come from the take's event log.
 ev() { awk -v k="$1" '$0 ~ k { gsub(/s$/, "", $1); print $1; exit }' "$EVENTS" 2>/dev/null || true; }
@@ -57,9 +61,13 @@ TAKE_QUIET=${TAKE_QUIET:-999}
 
 aw() { awk "BEGIN{printf \"%.3f\", $*}"; }
 R_FROM=$(aw "$RACE_ENTER-0.1")                          # three output frames of nothing, then the Enter
-R_SPLIT=$(aw "$RACE_ONLY-$R_FROM")                      # output time of the frozen frame
+R_SPLIT=$(aw "$RACE_ONLY-1/120-$R_FROM")                      # output time of the frozen frame
 R_LEN=$(aw "$RACE_END-$R_FROM+$FREEZE")
 R_NUMS=$(aw "$RACE_LAST-$R_FROM+$FREEZE")               # output time opencode's number lands
+# crop the recorder's padding off the grid, keeping 16:9; fit(W,H) scales that to W x H
+IFS=x read -r RW RH < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$RACE")
+CW=$((RW - 2 * RACE_PAD)); CH=$((CW * 9 / 16 / 2 * 2)); CY=$(((RH - CH) / 2))
+fit() { echo "crop=$CW:$CH:$RACE_PAD:$CY,scale=$1:$2:flags=lanczos"; }
 
 for t in L1 L2 L3 L2B CAP_TAKE CARD1 CARD2; do printf %s "${!t}" > "$WORK/$t.txt"; done
 
@@ -88,14 +96,18 @@ stage() {
 # txt FILE FONT SIZE COLOR Y [ENABLE] : one centred drawtext
 txt() { echo "drawtext=fontfile=$2:textfile=$WORK/$1.txt:fontsize=$3:fontcolor=$4:x=(w-text_w)/2:y=$5${6:+:enable='$6'}"; }
 
-# race SRC_LABEL: the race with its frozen frame, 30 fps, yuv420p, W x H as given by the caller's scale
+# race SCALE OUT: the race with its frozen frame, 30 fps, yuv420p. The frozen frame is the one source
+# frame whose timestamp is nearest RACE_ONLY: cutting half a frame either side of it picks exactly one
+# frame at 60 fps (a cut right at RACE_ONLY can pick none), the hold repeats it, and the race resumes
+# with the frame after it.
 race() {
-    local sc=$1 out=$2
+    local sc=$1 out=$2 f0 f1
+    f0=$(aw "$RACE_ONLY-1/120"); f1=$(aw "$RACE_ONLY+1/120")
     echo "[0:v]split=3[s1][s2][s3];
-      [s1]trim=start=$R_FROM:end=$RACE_ONLY,setpts=PTS-STARTPTS,fps=30[p1];
-      [s2]trim=start=$RACE_ONLY:end=$(aw "$RACE_ONLY+0.01"),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=$(aw "$FREEZE-1/30")[p2];
-      [s3]trim=start=$(aw "$RACE_ONLY+1/60"):end=$RACE_END,setpts=PTS-STARTPTS,fps=30[p3];
-      [p1][p2][p3]concat=n=3:v=1:a=0,format=yuv420p${sc:+,$sc}[$out];"
+      [s1]trim=start=$R_FROM:end=$f0,setpts=PTS-STARTPTS,fps=30[p1];
+      [s2]trim=start=$f0:end=$f1,setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=$(aw "$FREEZE-1/30")[p2];
+      [s3]trim=start=$f1:end=$RACE_END,setpts=PTS-STARTPTS,fps=30[p3];
+      [p1][p2][p3]concat=n=3:v=1:a=0,format=yuv420p${sc:+,$sc},tpad=stop_mode=clone:stop_duration=10,trim=duration=$R_LEN[$out];"
 }
 
 # fades IN OUT LEN FADE_IN FADE_OUT SIZE: a shot fades to and from the backdrop colour. The fade runs on
@@ -111,31 +123,31 @@ fades() {
 take_len() { aw "$TAKE_DONE+$1-$TAKE_FROM"; }
 take_end() { awk "BEGIN{a=$TAKE_DONE+$1; b=$TAKE_QUIET; print (a<b?a:b)}"; }
 
+# Both shots of X share one window: 1616x909 at 152,20, with the caption strip below it.
 build_x() {
-    local hold=3.0 b_len c_len=4.1
-    stage race 1600 900 160 20
-    stage take 1760 990 80 45
+    local hold=5.0 b_len c_len=3.3
+    stage win 1616 909 152 20
     b_len=$(take_len $hold)
     local g="
-      $(race "" r)
-      [3:v]format=gray[m1];[r][m1]alphamerge[rm];[2:v]format=yuv420p[st];[st][rm]overlay=160:20:format=yuv420:shortest=1,
-        $(txt L1 "$REG" 38 $QUIET 934),
-        $(txt L2 "$REG" 38 $QUIET 982 "lt(t,$R_NUMS)"),
-        $(txt L2B "$REG" 38 $BRIGHT 982 "gte(t,$R_NUMS)"),
-        $(txt L3 "$REG" 38 $QUIET 1030 "between(t,$R_SPLIT,$(aw "$R_SPLIT+$FREEZE"))")[a];
+      $(race "$(fit 1616 909)" r)
+      [3:v]format=gray[m1];[r][m1]alphamerge[rm];[2:v]format=yuv420p[st];[st][rm]overlay=152:20:format=yuv420:shortest=1,
+        $(txt L1 "$REG" 38 $QUIET 940),
+        $(txt L2 "$REG" 38 $QUIET 986 "lt(t,$R_NUMS)"),
+        $(txt L2B "$REG" 38 $BRIGHT 986 "gte(t,$R_NUMS)"),
+        $(txt L3 "$REG" 38 $QUIET 1032 "between(t,$R_SPLIT,$(aw "$R_SPLIT+$FREEZE"))")[a];
       $(fades a A $R_LEN 0 0.15 1920x1080)
-      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1760:990:flags=lanczos[t];
-      [5:v]format=gray[m2];[t][m2]alphamerge[tm];[4:v]format=yuv420p[sb];[sb][tm]overlay=80:45:format=yuv420:shortest=1,
-        $(txt CAP_TAKE "$REG" 24 $QUIET 1049 "lt(t,4)")[b];
+      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1616:909:flags=lanczos[t];
+      [5:v]format=gray[m2];[t][m2]alphamerge[tm];[4:v]format=yuv420p[sb];[sb][tm]overlay=152:20:format=yuv420:shortest=1,
+        $(txt CAP_TAKE "$REG" 30 $QUIET 945 "lt(t,4)")[b];
       $(fades b B $b_len 0.15 0.3 1920x1080)
       $(solid 1920x1080 $BACK_RGB),trim=duration=$c_len,format=yuv420p,
-        $(txt CARD1 "$MED" 64 $WHITE 430),
-        $(txt CARD2 "$REG" 32 $QUIET 540)[c];
+        $(txt CARD1 "$MED" 120 $WHITE 400),
+        $(txt CARD2 "$REG" 56 $CARD_GREY 580)[c];
       $(fades c C $c_len 0.3 0.3 1920x1080)
       [A][B][C]concat=n=3:v=1:a=0[o]"
     ffmpeg -v error -y -i "$RACE" -i "$TAKE" \
-        -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/race_stage.png" -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/race_win.png" \
-        -loop 1 -framerate 30 -t "$b_len" -i "$WORK/take_stage.png" -loop 1 -framerate 30 -t "$b_len" -i "$WORK/take_win.png" \
+        -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$R_LEN" -i "$WORK/win_win.png" \
+        -loop 1 -framerate 30 -t "$b_len" -i "$WORK/win_stage.png" -loop 1 -framerate 30 -t "$b_len" -i "$WORK/win_win.png" \
         -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -profile:v high -preset slow -crf 18 -pix_fmt yuv420p \
         -colorspace smpte170m -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart -an "$OUT_X"
     echo "x: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT_X") s, $(stat -c %s "$OUT_X") bytes"
@@ -144,18 +156,19 @@ build_x() {
 # README: the race grid (1120x630) sits above a 90 px caption strip; the take fills the 1280x720 frame.
 # The loop seam fades through the backdrop, 0.15 s out and 0.15 s in.
 build_readme() {
-    local hold=2.5 b_len master="$WORK/readme_master.mp4"
+    local hold=5.0 b_len master="$WORK/readme_master.mp4"
     b_len=$(take_len $hold)
     local total=$(aw "$R_LEN+$b_len")
     local g="
-      $(race "scale=1120:630:flags=lanczos" r)
+      $(race "$(fit 1120 630)" r)
       $(solid 1280x720 $BACK_RGB),trim=duration=$(aw "$R_LEN+1"),format=yuv420p[bg];
       [bg][r]overlay=80:0:format=yuv420:shortest=1,
         $(txt L1 "$REG" 24 $QUIET 634),
         $(txt L2 "$REG" 24 $QUIET 663 "lt(t,$R_NUMS)"),
         $(txt L2B "$REG" 24 $BRIGHT 663 "gte(t,$R_NUMS)"),
         $(txt L3 "$REG" 24 $QUIET 692 "between(t,$R_SPLIT,$(aw "$R_SPLIT+$FREEZE"))")[A];
-      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1280:720:flags=lanczos[B];
+      [1:v]trim=start=$TAKE_FROM:end=$(take_end $hold),setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=10,trim=duration=$b_len,format=yuv420p,scale=1280:720:flags=lanczos,
+        drawtext=fontfile=$REG:textfile=$WORK/CAP_TAKE.txt:fontsize=16:fontcolor=$QUIET:x=w-text_w-24:y=22:enable='lt(t,4)'[B];
       [A][B]concat=n=2:v=1:a=0[ab];
       $(fades ab o $total 0.15 0.15 1280x720)"
     ffmpeg -v error -y -i "$RACE" -i "$TAKE" -filter_complex "$g" -map "[o]" -r 30 -c:v libx264 -preset slow -crf 14 \

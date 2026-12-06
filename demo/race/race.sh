@@ -41,7 +41,7 @@ agent_env() {
     local base="env -i PATH=$BASEPATH TERM=tmux-256color COLORTERM=truecolor LANG=en_US.UTF-8 SHELL=/run/current-system/sw/bin/bash USER=demo LOGNAME=demo __NIXOS_SET_ENVIRONMENT_DONE=1 HOME=$H"
     case $a in
         wz) echo "$base WIZARD_HOME=$H/.wizard WIZARD_DEV_SKILLS=/nonexistent";;
-        cc) echo "$base CLAUDE_CONFIG_DIR=$H/.claude ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=$FAKEKEY ANTHROPIC_MODEL=fake-model ANTHROPIC_SMALL_FAST_MODEL=fake-model CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1";;
+        cc) echo "$base CLAUDE_CONFIG_DIR=$H/.claude ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=$FAKEKEY ANTHROPIC_MODEL=stub ANTHROPIC_SMALL_FAST_MODEL=stub CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1";;
         pi) echo "$base PI_OFFLINE=1";;
         oc) echo "$base XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache XDG_STATE_HOME=$H/.local/state";;
     esac
@@ -50,14 +50,14 @@ agent_env() {
 mkwz() {
     mkdir -p "$1/.wizard"
     cat > "$1/.wizard/config.toml" <<EOT
-model = "fake-model"
-active_provider = "fake"
+model = "stub"
+active_provider = "stub"
 
 [[providers]]
-name = "fake"
+name = "stub"
 kind = "openai"
 base_url = "http://127.0.0.1:$PORT/v1"
-model = "fake-model"
+model = "stub"
 
 [update]
 notify = false
@@ -78,17 +78,17 @@ EOT
 mkpi() {
     mkdir -p "$1/.pi/agent"
     cat > "$1/.pi/agent/models.json" <<EOT
-{"providers": {"fake": {"baseUrl": "http://127.0.0.1:$PORT/v1", "api": "openai-completions", "apiKey": "fake-key-not-real", "models": [{"id": "fake-model"}]}}}
+{"providers": {"stub": {"baseUrl": "http://127.0.0.1:$PORT/v1", "api": "openai-completions", "apiKey": "fake-key-not-real", "models": [{"id": "stub"}]}}}
 EOT
     cat > "$1/.pi/agent/settings.json" <<EOT
-{"defaultProvider": "fake", "defaultModel": "fake-model"}
+{"defaultProvider": "stub", "defaultModel": "stub"}
 EOT
 }
 mkoc() {
     mkdir -p "$1/.config/opencode"
     cat > "$1/.config/opencode/opencode.json" <<EOT
-{"\$schema":"https://opencode.ai/config.json","autoupdate":false,"model":"fake/fake-model","small_model":"fake/fake-model",
- "provider":{"fake":{"npm":"@ai-sdk/openai-compatible","name":"fake","options":{"baseURL":"http://127.0.0.1:$PORT/v1","apiKey":"fake-key-not-real"},"models":{"fake-model":{"name":"fake-model"}}}}}
+{"\$schema":"https://opencode.ai/config.json","autoupdate":false,"model":"stub/stub","small_model":"stub/stub",
+ "provider":{"stub":{"npm":"@ai-sdk/openai-compatible","name":"stub","options":{"baseURL":"http://127.0.0.1:$PORT/v1","apiKey":"fake-key-not-real"},"models":{"stub":{"name":"stub"}}}}}
 EOT
 }
 
@@ -101,7 +101,9 @@ pane_cmd() {
 start_fake() {
     if [ -f $S/fake.pid ] && kill -0 "$(cat $S/fake.pid)" 2>/dev/null; then return; fi
     mkdir -p $S/ctrl
-    nohup python3 $FAKE_SERVER $PORT $S/ctrl > $S/fake.log 2>&1 &
+    # a copy of the server whose model ids read `stub`, so no screen shows the word "fake"
+    sed -e "s/fake-model/stub/g" -e "s/fake-other/stub-other/g" $FAKE_SERVER > $S/stub_server.py
+    nohup python3 $S/stub_server.py $PORT $S/ctrl > $S/fake.log 2>&1 &
     echo $! > $S/fake.pid
     sleep 1
     kill -0 "$(cat $S/fake.pid)" || { echo "fake server failed"; cat $S/fake.log; exit 1; }
@@ -181,19 +183,22 @@ warmup() {
     T kill-server
 }
 
-# the numbers mean little if something else is eating the CPU: wait for >= 90% idle over 2 s (up to 15 min)
+# the numbers mean little if something else is eating the CPU: wait for 3 samples in a row (2 s each) at
+# >= 95% idle, up to 40 min
 wait_quiet() {
     python3 - <<'PY'
 import time
 def cpu():
     v = list(map(int, open('/proc/stat').readline().split()[1:]))
     return v[3] + v[4], sum(v)
-t_end = time.time() + 900
+t_end = time.time() + 2400
+ok = 0
 while True:
     i0, t0 = cpu(); time.sleep(2); i1, t1 = cpu()
     idle = (i1 - i0) / max(t1 - t0, 1)
-    if idle >= 0.90 or time.time() > t_end:
-        print('cpu idle %.0f%%' % (idle * 100)); break
+    ok = ok + 1 if idle >= 0.95 else 0
+    if ok >= 3 or time.time() > t_end:
+        print('cpu idle %.0f%% (gate %s)' % (idle * 100, 'passed' if ok >= 3 else 'TIMED OUT')); break
 PY
 }
 
