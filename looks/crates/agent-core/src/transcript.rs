@@ -101,6 +101,43 @@ impl Transcript {
         &mut self.messages[at]
     }
 
+    /// Indices of the open turn's assistant messages, newest first: the open one `assistant()`
+    /// streams into, then any it was split from by [`Self::break_open`]. Notices between them
+    /// are skipped; a user prompt ends the run.
+    fn open_run(&self) -> impl Iterator<Item = usize> + '_ {
+        let newest = self
+            .messages
+            .iter()
+            .rposition(|m| m.role == Role::Assistant)
+            .filter(|&i| self.messages[i].took.is_none());
+        let end = newest.map_or(0, |i| i + 1);
+        self.messages[..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, m)| m.role != Role::User)
+            .filter(|(_, m)| m.role == Role::Assistant && m.took.is_none())
+            .map(|(i, _)| i)
+    }
+
+    /// Start a new assistant message for what streams next, leaving the open one as it is.
+    ///
+    /// For a look that draws a notice in the middle of a turn: the open message is one item that
+    /// keeps growing, so a notice placed after it ends up above everything that follows. The
+    /// open message stays open (a tool in it may still be running) and `TurnEnd` closes the lot.
+    /// Nothing happens when no message is open or the open one has nothing in it yet.
+    pub fn break_open(&mut self) {
+        let Some(open) = self.open_run().next() else {
+            return;
+        };
+        if self.messages[open].parts.is_empty() {
+            return;
+        }
+        self.messages
+            .push(Message::new(Role::Assistant, &self.model));
+        self.rev += 1;
+    }
+
     /// Close an open thought so its duration is fixed when something else arrives.
     fn close_thought(m: &mut Message) {
         if let Some(Part::Thought { took, started, .. }) = m.parts.last_mut() {
@@ -158,14 +195,25 @@ impl Transcript {
             }
             Event::Tool(call) => {
                 self.busy = true;
+                // a call may be updated after a notice split its message
+                let at = self.open_run().find(|&i| {
+                    self.messages[i]
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Part::Tool(c) if c.id == call.id))
+                });
                 let m = self.assistant();
                 Self::close_thought(m);
-                let slot = m.parts.iter_mut().find_map(|p| match p {
-                    Part::Tool(c) if c.id == call.id => Some(c),
-                    _ => None,
-                });
-                match slot {
-                    Some(c) => *c = call.clone(),
+                match at {
+                    Some(i) => {
+                        let slot = self.messages[i].parts.iter_mut().find_map(|p| match p {
+                            Part::Tool(c) if c.id == call.id => Some(c),
+                            _ => None,
+                        });
+                        if let Some(c) = slot {
+                            *c = call.clone();
+                        }
+                    }
                     None => m.parts.push(Part::Tool(call.clone())),
                 }
             }
@@ -183,12 +231,10 @@ impl Transcript {
                 self.busy = false;
                 // A slash command's notice can land after the assistant message its turn opened,
                 // so close the newest open one rather than only the last message.
-                if let Some(m) = self
-                    .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|m| m.role == Role::Assistant && m.took.is_none())
-                {
+                // and a notice may have split the turn into several messages
+                let open: Vec<usize> = self.open_run().collect();
+                for i in open {
+                    let m = &mut self.messages[i];
                     Self::close_thought(m);
                     m.took = Some(m.started.elapsed());
                     m.stop = Some(*reason);
@@ -391,6 +437,34 @@ mod tests {
         assert_eq!(t.messages.len(), 4);
         assert!(matches!(&t.messages[1].parts[..], [Part::Text(s)] if s == "old"));
         assert!(matches!(&t.messages[3].parts[..], [Part::Text(s)] if s == "new"));
+    }
+
+    #[test]
+    fn a_break_splits_the_turn_and_a_late_tool_update_finds_its_call() {
+        let mut t = Transcript::new();
+        t.push_user("hi");
+        t.apply(&Event::TurnStart);
+        t.break_open(); // nothing in the message yet: no split
+        t.apply(&Event::TextDelta("one".into()));
+        t.apply(&Event::Tool(call("a", ToolStatus::Running)));
+        t.break_open();
+        t.break_open(); // the new message is empty: still one split
+        t.apply(&Event::TextDelta("two".into()));
+        t.apply(&Event::Tool(call("a", ToolStatus::Completed)));
+        t.apply(&Event::TurnEnd(StopReason::EndTurn));
+        assert_eq!(t.messages.len(), 3, "user, then the turn in two");
+        let tools: Vec<_> = t
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                Part::Tool(c) => Some(c.status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools, [ToolStatus::Completed]);
+        assert!(matches!(&t.messages[2].parts[..], [Part::Text(s)] if s == "two"));
+        assert!(t.messages[1..].iter().all(|m| m.took.is_some()));
     }
 
     #[test]

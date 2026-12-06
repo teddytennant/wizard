@@ -342,6 +342,48 @@ fn a_turn_error_that_repeats_what_was_said_is_only_the_label() {
     );
 }
 
+/// An elision line is a notice, an error is a warning: the chunk's `_meta.wizard.level` says which,
+/// and an older wizard that sends neither field still gets a warning.
+#[test]
+fn a_notice_is_info_and_an_error_is_a_warning() {
+    let mut run = ready();
+    drain(&mut run);
+    run.request(Request::Prompt("hi".into()));
+    let say = |run: &mut common::Run, text: &str, level: Option<&str>| {
+        let mut line = chunk("s1", "agent_message_chunk", text);
+        if let Some(level) = level {
+            line["params"]["update"]["_meta"] = json!({"wizard": {"level": level}});
+        }
+        run.line(&line);
+    };
+    say(
+        &mut run,
+        "[wizard] elided 2 oversized or stale tool results; no summarization call needed",
+        Some("info"),
+    );
+    say(&mut run, "[wizard] 401 bad key", Some("error"));
+    say(&mut run, "[wizard] from an older wizard", None);
+    let levels: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Notice { level, text } => Some((*level, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            (
+                NoticeLevel::Info,
+                "elided 2 oversized or stale tool results; no summarization call needed"
+            ),
+            (NoticeLevel::Warn, "401 bad key"),
+            (NoticeLevel::Warn, "from an older wizard"),
+        ]
+    );
+}
+
 #[test]
 fn option_change_rejected_by_the_server_is_a_warning() {
     let mut run = ready();

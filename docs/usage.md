@@ -567,8 +567,8 @@ about it:
 
 | Situation | What the agent does |
 |-----------|---------------------|
-| Long investigation, a finished sub-goal, or old tool output crowding the task | Calls the `compact` tool. It works mid-turn on every surface, and the note is also written to the session file |
-| Pressure `elevated` (half the window), `high` (70%) or `critical` (past the compaction trigger) | Compacts soon, or before more tool work; automatic compaction still fires at the trigger |
+| Old tool output crowding the task, with the window past 60% full | Calls the `compact` tool. It works mid-turn on every surface, and the note is also written to the session file. Below 60% it does nothing, so the cached prompt stays intact |
+| Pressure `high` (70%) or `critical` (past the compaction trigger) | Compacts before more tool work; automatic compaction still fires at the trigger |
 | You switch to an unrelated task | Saves lasting facts with `memory`, rewrites the todo list, then compacts |
 | The new task must not see the old work | Asks you for `/clear`, which it cannot run. The old session file is kept |
 | Noisy multi-step work | Uses `spawn_subagent`, so only the report enters its context |

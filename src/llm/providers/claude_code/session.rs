@@ -50,6 +50,8 @@ pub struct Session {
     /// where its closing run of user messages began.
     seen: usize,
     from: usize,
+    /// Fingerprint of the messages before `from`, what the child has read and kept.
+    head: u64,
     /// Tool calls the child is waiting on. Empty once its turn has ended.
     pending: Vec<String>,
     calls: Vec<ToolCall>,
@@ -96,6 +98,7 @@ pub async fn chat(cli: &Cli, request: ChatRequest, keyless: bool) -> Result<Chat
         .count();
     session.seen = messages.len();
     session.from = messages.len() - closing;
+    session.head = fingerprint(&messages[..session.from]);
     session.pending.clear();
     session.said.clear();
 
@@ -123,6 +126,18 @@ fn key(cli: &Cli, request: &ChatRequest, system: &str, keyless: bool) -> u64 {
     system.hash(&mut hasher);
     keyless.hash(&mut hasher);
     serde_json::to_string(&request.tools)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the messages say, as one number. The child keeps what it was sent, so
+/// a history edited behind it (an old tool result elided, a result cut down)
+/// is not the conversation it holds, and its next prompt count would still be
+/// the old, larger one.
+fn fingerprint(messages: &[ChatMessage]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(messages)
         .unwrap_or_default()
         .hash(&mut hasher);
     hasher.finish()
@@ -234,6 +249,7 @@ impl Session {
             _files: [system_file, config_file],
             seen: 0,
             from: 0,
+            head: 0,
             pending: Vec::new(),
             calls: Vec::new(),
             said: String::new(),
@@ -258,6 +274,9 @@ impl Session {
     /// the loop sends its per-step notes (how full the context is, the clock)
     /// last and drops them again, and the child has already read them.
     fn continues(&self, messages: &[ChatMessage]) -> Option<Next> {
+        if fingerprint(messages.get(..self.from)?) != self.head {
+            return None;
+        }
         let kept = messages
             .get(self.from..)?
             .iter()
@@ -580,6 +599,48 @@ mod tests {
         assert_eq!(fake.read("starts").lines().count(), 2);
         let sent = fake.read("stdin");
         assert!(sent.lines().last().expect("a line").contains("[assistant]"));
+    }
+
+    /// An elision keeps every message where it was and only shortens an old
+    /// message, so the length and the tail check out. The child still holds
+    /// the full result, and its prompt count reads as if nothing was cut: the
+    /// session that called `compact` 19 times at 15% was reading that count and
+    /// then summarized 20k tokens of history on its way to a 150k trigger.
+    #[tokio::test]
+    async fn an_elided_old_result_starts_a_new_child() {
+        let _serial = SERIAL.lock().await;
+        let fake = FakeClaude::signed_in();
+        fake.write("call-events", "");
+        fake.write("call", "{}");
+        fake.write("events", EVENTS);
+        let cli = Cli::find_in(Some(&fake.path()), None).expect("the fake");
+
+        let mut messages = vec![
+            ChatMessage::system("You are Wizard."),
+            ChatMessage::user("a long file ".repeat(100)),
+            ChatMessage::assistant("noted"),
+            ChatMessage::user("two"),
+        ];
+        reply(&cli, &messages).await;
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("three"));
+        reply(&cli, &messages).await;
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            1,
+            "an untouched history continues"
+        );
+
+        messages[1] = ChatMessage::user("[elided]");
+        messages.push(ChatMessage::assistant("Plinth."));
+        messages.push(ChatMessage::user("four"));
+        reply(&cli, &messages).await;
+        assert_eq!(
+            fake.read("starts").lines().count(),
+            2,
+            "an edited one does not"
+        );
+        close_idle();
     }
 
     /// The main loop's child waits on a tool result while subagents run and

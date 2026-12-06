@@ -210,6 +210,9 @@ ends, and runs then, before that turn's `session/prompt` is answered; `wait` is 
 "a turn is running", for the client to queue. What a command said during a turn comes as an
 `agent_message_chunk` with `_meta.wizard.command` true, so it is not taken for the turn's text.
 
+Wizard's own lines in the message stream (`[wizard] text`) carry `_meta.wizard.level`: `info` for a
+notice, `error` for an error. A client that ignores it shows every one as a warning, as before.
+
 A `session/prompt` no longer waits for background subagents: it is answered
 when the main agent's turn ends.
 

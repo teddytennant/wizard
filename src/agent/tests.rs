@@ -2667,21 +2667,26 @@ async fn byte_threshold_never_trips_critical_when_window_is_known() {
 #[tokio::test]
 async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     let tmp = TempDir::new();
-    let provider = ScriptedProvider::new(vec![
-        vec![tool_call_chunk("compact", json!({}))],
-        vec![final_chunk("a terse progress note")], // summarization
-        vec![final_chunk("done after compact")],
-    ]);
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("a terse progress note")], // summarization
+            vec![final_chunk("done after compact")],
+        ],
+        10_000,
+    );
     let mut agent = test_agent_with(
         &tmp,
         provider.clone(),
         Vec::new(),
         ToolRegistry::with_native_tools(),
     );
-    // Enough history that compact has a middle span.
+    // Enough history that compact has a middle span, and a window 70% full:
+    // past the floor the tool is allowed to act.
     for i in 0..(KEEP_RECENT + 5) {
         agent.history.push(ChatMessage::user(format!("old {i}")));
     }
+    agent.usage.record(Some(7_000), Some(1));
 
     let (tx, mut rx) = mpsc::channel(64);
     let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
@@ -2722,6 +2727,137 @@ async fn compact_tool_runs_mid_turn_and_feeds_result_back() {
     assert!(saw_started, "ToolStarted for compact");
     assert!(saw_finished, "ToolFinished for compact");
     assert!(saw_context, "ContextSize after compact");
+}
+
+#[tokio::test]
+async fn compact_tool_is_a_noop_below_the_pressure_floor() {
+    let tmp = TempDir::new();
+    // Only two responses: a summarization call would run the script dry.
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("done without compacting")],
+        ],
+        10_000,
+    );
+    let mut agent = test_agent_with(
+        &tmp,
+        provider.clone(),
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    // Plenty of history to cut, but the window is only 30% full.
+    for i in 0..(KEEP_RECENT + 5) {
+        agent.history.push(ChatMessage::user(format!("old {i}")));
+    }
+    agent.usage.record(Some(3_000), Some(1));
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    // Every earlier message is still there, untouched.
+    for i in 0..(KEEP_RECENT + 5) {
+        let want = format!("old {i}");
+        assert!(
+            agent.history.iter().any(|m| m.text() == want),
+            "{want} was rewritten"
+        );
+    }
+    assert!(
+        agent
+            .history
+            .iter()
+            .all(|m| !m.text().contains(COMPACT_SUMMARY_HEADING)),
+        "no summary note below the floor"
+    );
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        2,
+        "no summary call"
+    );
+
+    let mut saw_result = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::ToolFinished { name, output } if name == "compact" => {
+                saw_result = true;
+                assert!(!output.is_error, "{}", output.content);
+                assert!(output.content.contains("30%"), "{}", output.content);
+                assert!(
+                    output.content.contains("nothing was compacted"),
+                    "{}",
+                    output.content
+                );
+            }
+            AgentEvent::Notice(text) => panic!("unexpected notice: {text}"),
+            AgentEvent::ContextSize { .. } => panic!("history did not change"),
+            _ => {}
+        }
+    }
+    assert!(saw_result, "ToolFinished for compact");
+}
+
+/// The shape of the session that called `compact` 19 times: a 150k window about a fifth full,
+/// with enough stale and oversized results in it that an elision or a summary has plenty to cut.
+/// Neither may happen, so the cached prefix stays whole.
+#[tokio::test]
+async fn compact_tool_leaves_a_fifth_full_150k_window_alone() {
+    let tmp = TempDir::new();
+    let provider = ScriptedProvider::with_context_window(
+        vec![
+            vec![tool_call_chunk("compact", json!({}))],
+            vec![final_chunk("done without compacting")],
+        ],
+        150_000,
+    );
+    let mut agent = test_agent_with(
+        &tmp,
+        provider.clone(),
+        Vec::new(),
+        ToolRegistry::with_native_tools(),
+    );
+    let body = "line\n".repeat(3_000);
+    for i in 0..20 {
+        let mut read = ChatMessage::assistant("");
+        let call = ToolCall::new("read_file", json!({ "path": "src/x.rs" }));
+        let id = call.id.clone();
+        read.push_tool_call(call);
+        agent.history.push(read);
+        agent.history.push(ChatMessage::tool_result(
+            &id,
+            "read_file",
+            format!("{i} {body}"),
+        ));
+        agent.history.push(ChatMessage::user(format!("step {i}")));
+    }
+    agent.usage.record(Some(30_000), Some(1));
+    let before: Vec<String> = agent.history.iter().map(ChatMessage::text).collect();
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let reason = agent.run_turn("please compact", tx).await.expect("turn ok");
+    assert_eq!(reason, DoneReason::Completed);
+
+    let after: Vec<String> = agent.history.iter().map(ChatMessage::text).collect();
+    assert_eq!(after[..before.len()], before[..], "history was rewritten");
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        2,
+        "no summary call"
+    );
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AgentEvent::ToolFinished { name, output } if name == "compact" => {
+                assert!(
+                    output.content.contains("nothing was compacted"),
+                    "{}",
+                    output.content
+                );
+            }
+            AgentEvent::Notice(text) => panic!("unexpected notice: {text}"),
+            _ => {}
+        }
+    }
 }
 
 #[tokio::test]

@@ -180,10 +180,21 @@ const PRUNE_OMISSION_MARKER: &str = "\n\n[... middle of this tool result elided 
      to reclaim context; run the tool again if you need the part that is \
      missing ...]\n\n";
 
-/// Soft pressure band: the model is nudged to call `compact` once fill crosses
-/// this fraction of the known window (auto-compact still waits for
+/// Soft pressure band: the pressure line starts to show once fill crosses this
+/// fraction of the known window (auto-compact still waits for
 /// [`COMPACT_WINDOW_FRACTION`]).
 pub(crate) const PRESSURE_ELEVATED_FRACTION: f64 = 0.5;
+
+/// Fill below which the `compact` tool does nothing.
+///
+/// A pass rewrites messages mid-history, which throws away the provider's
+/// cached prefix, so the next step pays full price for the whole prompt. Early
+/// in a window that costs more than the room it frees: one real session called
+/// the tool 46 times at 12 to 26% fill. 60% sits between the `elevated` band
+/// (50%) and `high` (70%), so it is past the point where a prompt is a real
+/// cost and still a margin short of the 80% auto-compact trigger, which is the
+/// safety net.
+pub(crate) const COMPACT_TOOL_MIN_FILL: f64 = 0.6;
 
 /// Strong pressure band: the model is told to compact *before* more tool work.
 const PRESSURE_HIGH_FRACTION: f64 = 0.7;
@@ -257,8 +268,8 @@ pub struct ContextPressure {
 pub enum PressureLevel {
     /// Comfortable headroom.
     Ok,
-    /// Crossing ~50% of the window (or half the byte threshold), compact when
-    /// convenient.
+    /// Crossing ~50% of the window (or half the byte threshold), nothing to do
+    /// yet: the `compact` tool stays idle below [`COMPACT_TOOL_MIN_FILL`].
     Elevated,
     /// Crossing ~70%, compact before more tool work.
     High,
@@ -278,6 +289,12 @@ impl PressureLevel {
 }
 
 impl ContextPressure {
+    /// Whether the `compact` tool should leave the history alone: fill is under
+    /// [`COMPACT_TOOL_MIN_FILL`].
+    pub fn below_compact_floor(&self) -> bool {
+        self.fill < COMPACT_TOOL_MIN_FILL
+    }
+
     /// One-line note the model sees each step (ephemeral, not persisted).
     pub fn signal_line(&self) -> String {
         let tokens = crate::llm::usage::format_tokens(self.tokens);
@@ -288,7 +305,7 @@ impl ContextPressure {
         let pct = (self.fill * 100.0).round() as i32;
         let advice = match self.level {
             PressureLevel::Ok => "headroom ok",
-            PressureLevel::Elevated => "consider calling compact soon",
+            PressureLevel::Elevated => "no action needed",
             PressureLevel::High => "call compact before more tool work",
             PressureLevel::Critical => "auto-compact imminent — call compact now",
         };
