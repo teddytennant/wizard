@@ -16,7 +16,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('sock'); ap.add_argument('out')
 ap.add_argument('--no-client', action='store_true', help='do not wait for a visible (VHS) client')
 ap.add_argument('--lead', type=float, default=1.5, help='seconds between pre-typed commands and Enter')
-ap.add_argument('--tail', type=float, default=1.5, help='keep going this long after the last ready')
+ap.add_argument('--tail', type=float, default=2.5, help='keep going this long after the last ready')
 ap.add_argument('--poll', type=float, default=0.005)
 ap.add_argument('--trace', default=None, help='dump every distinct screen seen, with ms, to this file')
 ap.add_argument('--timeout', type=float, default=30)
@@ -26,9 +26,9 @@ args = ap.parse_args()
 AGENTS = [
     # name, typed command, ready regex (applied to capture-pane -p of that pane)
     ('wizard',      'wizard',   r'(?m)^› '),
-    ('Claude Code', 'claude',   r'(?m)^❯'),
+    ('claude code', 'claude',   r'(?m)^❯'),
     ('pi',          'pi',       r'(?m)^~/tally \(main\)\s*$'),
-    ('OpenCode',    'opencode', r'(?ms)Ask anything.*ctrl\+p commands'),
+    ('opencode',    'opencode', r'(?ms)Ask anything.*ctrl\+p commands'),
 ]
 RX = [re.compile(a[2]) for a in AGENTS]
 PROMPT = re.compile(r'~/tally> *(\S+)?')
@@ -113,10 +113,7 @@ time.sleep(args.lead)
 t0 = time.perf_counter_ns()
 wall0 = time.time_ns()
 send('send-keys -t race:0.0 Enter')                       # one Enter, synchronized to all four panes
-for p, a in zip(panes, AGENTS):
-    send("select-pane -t %s -T '%s  starting…'" % (p, a[0]))
-for _ in range(5):   # replies to the Enter and the four title changes
-    reply()
+reply()   # reply to the Enter
 ready = {}
 seen = {p: None for p in panes}
 trace = open(args.trace, 'w') if args.trace else None
@@ -144,7 +141,7 @@ while True:
         if a[0] not in ready and RX[i].search(s):
             ms = (t - t0) / 1e6
             ready[a[0]] = ms
-            send("select-pane -t %s -T '%s  ready %d ms'" % (p, a[0], round(ms)))
+            send("select-pane -t %s -T '%s  %d ms'" % (p, a[0], round(ms)))
             reply()
     polls += 1
     next_tick += args.poll

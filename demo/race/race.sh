@@ -41,7 +41,7 @@ agent_env() {
     local base="env -i PATH=$BASEPATH TERM=tmux-256color COLORTERM=truecolor LANG=en_US.UTF-8 SHELL=/run/current-system/sw/bin/bash USER=demo LOGNAME=demo __NIXOS_SET_ENVIRONMENT_DONE=1 HOME=$H"
     case $a in
         wz) echo "$base WIZARD_HOME=$H/.wizard WIZARD_DEV_SKILLS=/nonexistent";;
-        cc) echo "$base CLAUDE_CONFIG_DIR=$H/.claude ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=$FAKEKEY DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1";;
+        cc) echo "$base CLAUDE_CONFIG_DIR=$H/.claude ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT ANTHROPIC_API_KEY=$FAKEKEY ANTHROPIC_MODEL=fake-model ANTHROPIC_SMALL_FAST_MODEL=fake-model CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1";;
         pi) echo "$base PI_OFFLINE=1";;
         oc) echo "$base XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache XDG_STATE_HOME=$H/.local/state";;
     esac
@@ -88,7 +88,7 @@ mkoc() {
     mkdir -p "$1/.config/opencode"
     cat > "$1/.config/opencode/opencode.json" <<EOT
 {"\$schema":"https://opencode.ai/config.json","autoupdate":false,"model":"fake/fake-model","small_model":"fake/fake-model",
- "provider":{"fake":{"npm":"@ai-sdk/openai-compatible","name":"Fake","options":{"baseURL":"http://127.0.0.1:$PORT/v1","apiKey":"fake-key-not-real"},"models":{"fake-model":{"name":"Fake"}}}}}
+ "provider":{"fake":{"npm":"@ai-sdk/openai-compatible","name":"fake","options":{"baseURL":"http://127.0.0.1:$PORT/v1","apiKey":"fake-key-not-real"},"models":{"fake-model":{"name":"fake-model"}}}}}
 EOT
 }
 
@@ -164,30 +164,55 @@ warmup() {
         T send-keys -t $pane -l "${CMD[$a]}"; T send-keys -t $pane Enter
         i=$((i+1))
     done
-    sleep 25
-    i=0
-    for a in $AGENTS; do
+    sleep 20
+    for i in 0 1 2 3; do
         pane=$(T list-panes -t race -F '#{pane_id}' | sed -n "$((i+1))p")
-        echo "=== $a"; T capture-pane -p -t $pane | grep -v '^\s*$' | head -20
-        i=$((i+1))
+        T send-keys -t $pane -l "say hello"; sleep 0.2; T send-keys -t $pane Enter
     done
+    sleep 8
+    for i in 0 1 2 3; do
+        pane=$(T list-panes -t race -F '#{pane_id}' | sed -n "$((i+1))p")
+        echo "=== pane $i"; T capture-pane -p -t $pane | grep -v '^\s*$' | head -12
+    done
+    # quit them all: /exit for wizard and Claude Code, ctrl+d for pi, ctrl+c twice for OpenCode
+    T send-keys -t %0 -l "/exit"; T send-keys -t %1 -l "/exit"; sleep 0.5
+    T send-keys -t %0 Enter; T send-keys -t %1 Enter; T send-keys -t %2 C-d; T send-keys -t %3 C-c; sleep 1; T send-keys -t %3 C-c
+    sleep 3
+    T kill-server
+}
+
+# the numbers mean little if something else is eating the CPU: wait for >= 90% idle over 2 s (up to 15 min)
+wait_quiet() {
+    python3 - <<'PY'
+import time
+def cpu():
+    v = list(map(int, open('/proc/stat').readline().split()[1:]))
+    return v[3] + v[4], sum(v)
+t_end = time.time() + 900
+while True:
+    i0, t0 = cpu(); time.sleep(2); i1, t1 = cpu()
+    idle = (i1 - i0) / max(t1 - t0, 1)
+    if idle >= 0.90 or time.time() > t_end:
+        print('cpu idle %.0f%%' % (idle * 100)); break
+PY
 }
 
 # take W H FS N: one recorded run. Writes takes/race_<H>_run<N>.{mp4,json}
 take() {
     local w=$1 h=$2 fs=$3 n=$4 d=$R/takes
     mkdir -p $d
+    wait_quiet
     mk_session 200 50
     sleep 1
     rm -rf $d/frames_${h}_run$n
-    sed -e "s|@OUT@|$d/frames_${h}_run$n|" -e "s|@FS@|$fs|" -e "s|@W@|$w|" -e "s|@H@|$h|" $R/race.tape.in > $d/race_${h}_run$n.tape
+    sed -e "s|@OUT@|$d/frames_${h}_run$n|" -e "s|@FS@|$fs|" -e "s|@W@|$w|" -e "s|@H@|$h|" $HERE/race.tape.in > $d/race_${h}_run$n.tape
     ( cd $R && nix shell nixpkgs#vhs nixpkgs#ttyd nixpkgs#ffmpeg -c vhs $d/race_${h}_run$n.tape > $d/vhs_${h}_run$n.log 2>&1 ) &
     local vp=$!
-    python3 $R/race_ctl.py $SOCK $d/race_${h}_run$n.json --lead 1.5 --tail 1.5
+    python3 $HERE/race_ctl.py $SOCK $d/race_${h}_run$n.json --lead 1.5 --tail 2.5
     wait $vp
     echo "vhs exit $?"
     # VHS plays its frames back at the wrong speed; rebuild real time from the frame mtimes
-    nix shell nixpkgs#ffmpeg -c python3 $R/retime.py $d/frames_${h}_run$n $d/race_${h}_run$n.mp4 $d/frames_${h}_run$n.json 60 $w $h
+    nix shell nixpkgs#ffmpeg -c python3 $HERE/retime.py $d/frames_${h}_run$n $d/race_${h}_run$n.mp4 $d/frames_${h}_run$n.json 60 $w $h
     ls -la $d/race_${h}_run$n.mp4
 }
 

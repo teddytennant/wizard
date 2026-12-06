@@ -1,6 +1,7 @@
 #!/bin/bash
 # Private mount+UTS namespace: /home/demo is a tmpfs home, uid 1000 is called "demo" in /etc/passwd,
-# the host is "workstation". Only the cursor sign-in dir is bind-mounted in (not copied).
+# the host is "workstation". The cursor sign-in dir is bind-mounted in (not copied); `claude` finds its own
+# sign-in through CLAUDE_CONFIG_DIR (setup.sh), with no mount.
 HERE=$(dirname "$(readlink -f "$0")")
 REAL=${REAL_HOME:-$HOME}                 # the real home; only the cursor sign-in dir is borrowed from it
 T=$HERE

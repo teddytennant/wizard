@@ -21,6 +21,6 @@ Wait+Screen@30s /~.tally> opencode/
 Show
 
 # the controller waits a 1.5 s lead after the commands appear, then the race runs; stop
-# 1.5 s after the last pane (OpenCode) says ready
-Wait+Screen@40s /OpenCode +ready [0-9]+ ms/
-Sleep 1.5s
+# 2.5 s after the last pane (opencode) shows its time
+Wait+Screen@40s /opencode +[0-9]+ ms/
+Sleep 2.5s
