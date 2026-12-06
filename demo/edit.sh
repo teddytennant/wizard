@@ -3,7 +3,7 @@
 # JetBrains Mono fonts. Terminal frames are only trimmed, scaled and placed; nothing in them is redrawn.
 #
 #   1. record the race  demo/race/race.sh setup; demo/race/race.sh take 1600 900 16 1
-#                       (retime.py rebuilds real time; keep the take as $RAW/race/race_1600.mp4)
+#                       (retime.py rebuilds real time; keep the take as $RAW/race/race_stub.mp4)
 #   2. record the take  demo/take/run.sh (1120x630), retime the frames into $RAW/take/take4.mp4 and keep
 #                       its event log as $RAW/take/events4.txt (see take.tape)
 #   3. edit             demo/edit.sh
