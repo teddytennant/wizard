@@ -6,9 +6,9 @@
 #   1. record the race    demo/race/race.sh setup; demo/race/race.sh take 1920 1080 16 1
 #                         keep the take whose numbers sit closest to the median, retimed to
 #                         60 fps by retime.py. See demo/race/ for the details.
-#   2. record the take    nix shell nixpkgs#vhs nixpkgs#ttyd nixpkgs#ffmpeg -c vhs demo/take/take.tape
-#                         with events.py logging the wall clock of each step (the cut points below
-#                         were read off that log and checked frame by frame).
+#   2. record the take    demo/take/run.sh   (vhs take.tape with events.py logging the wall clock of each
+#                         step; the cut points below were read off that log and checked frame by frame).
+#                         Retime the frames like the race and keep it as take/take2_1080.mp4.
 #   3. edit               demo/edit.sh
 #
 # Cuts: wizard-x.mp4 (1920x1080, 60 fps, X) and demo/wizard.mp4 + demo/wizard.webp (1280x720, README).
@@ -61,28 +61,31 @@ RC_N_WIZ="32 ms"; RC_N_CC="432 ms"; RC_N_PI="347 ms"; RC_N_OC="2.6 s"
 # ================================================================ real-model take (take2_1080.mp4)
 # Cut points, seconds into the take (events2.txt, then checked frame by frame).
 # The kill command is typed into the bottom pane before the task is sent, and sits there armed.
-W_FIRST=26.72         # the first tool call is drawn (26.71); the 12.2-26.7 wait on the model is cut
-W_MID=30.5; W_SLOW=31.5
-K_ENTER=32.45         # the first edit is drawn at 32.48, on the same frame the kill goes in
-K_END=34.5            # the pane scrolls at about 34.6, so stop before it
+# Enter is at 12.16; the model reads files and runs a first test command until the edit lands at 32.48,
+# and that stretch is skipped. The frames are static from 32.7 to 34.5.
+P_DONE=11.4           # task fully typed (one line), kill command armed below it
+FIX_FROM=32.7         # "Fixing top ..." and the edit tally.py header, first diff lines
+KILL_FROM=32.6               # "Killed", the kill command; the pane scrolls at about 34.6, so stop by 34.5
 R_TYPE=35.95          # cleared pane, wizard -c about to be typed
 R_ENTER=36.45         # wizard -c typed, Enter at ~36.4; 36.5-37.2 is a header-only frame and is cut
 R_RESTORED=37.26      # conversation drawn, the tally.py edit from before the kill is back
 G_TYPED=40.4; G_FAST=41.5; G_DONE=49.3                # "keep going" (Enter 41.23), working, turn done 49.41
-T_START=52.7; T_END=55.0     # pytest typed 52.9, "5 passed" 53.7, bottom pane
-# the tally.py diff block in source pixels (x y w h): before the kill, and after the restore
-DIFF_PRE="40 322 1440 393"
-DIFF_POST="40 380 1440 393"
+T_START=52.7                 # pytest typed 52.9, "5 passed" 53.7, bottom pane
+SKIPPED="skipped 20 s: reading files"   # 12.16 Enter to 32.48 first edit
 
-# camera: "zoom cx cy" in source pixels; zoom 1 shows the whole frame
+# phone crops: x y w h in source pixels, every one framed on whole lines. The crop is scaled to the
+# canvas width, so the narrower it is the bigger it reads.
+CROP_PROMPT="28 868 1322 126"     # the task and the armed kill command
+CROP_FIX="40 262 1020 263"        # "Fixing top ..." line, the edit header, diff lines 1-6
+CROP_KILL="28 872 822 148"        # "Killed  wizard --provider cursor" and the kill command
+CROP_TYPE="28 20 760 56"          # wizard -c typed at the top of the cleared pane
+CROP_RESTORED="40 322 1020 265"   # "Fixing top ..." line, the restored edit header, diff lines 1-6
+BOX_RESTORED="46 376 1008 209"    # the green box: the edit tally.py block, lines 1-6
+CROP_TESTS="28 958 822 90"        # python -m pytest -q | tail -n 1, 5 passed in 0.01s
+
+# camera for the speed-through, "zoom cx cy" in source pixels; zoom 1 shows the whole frame
 FIT="1 960 540"
-WTOP="1.6 700 270"                # top of the transcript: the task line and the first tool call, big
-WORK_CAM="1.12 960 500"
-KILL_CAM="1.42 750 690"           # the diff, "Killed" and the kill command in one view
-KILL_PUNCH="2.6 415 930"          # "Killed  wizard --provider cursor" and the kill command, large
-TOP_CAM="2.2 490 245"             # top-left: wizard -c being typed
 HOLD_CAM="1.12 960 520"
-TESTS_STRIP="0 750 960 330"       # x y w h: the bottom pane and the line above it, shown at 2x
 
 # ---------------------------------------------------------------- per-cut state
 # begin_cut NAME W H BAND FPS
@@ -93,7 +96,7 @@ begin_cut() {
     OUTDIR=$WORK/$CUT; rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
     : > "$OUTDIR/list.txt"
     T=0; NP=0; CAPS=(); CAPOPEN=""; SUBS=(); SUBOPEN=""
-    LAYERS=(); BASEDT=""; FADEOUT=0; STRIP=""
+    LAYERS=(); BASEDT=""; FADEOUT=0; STRIP=""; INSET=""
 }
 
 # use_src FILE W H : the footage the next pieces are cut from; BOT is a strip reserved below it
@@ -118,7 +121,7 @@ camfilter() {
 }
 
 # dt TEXT FONT SIZE COLOR X Y : a drawtext filter
-dt() { echo "drawtext=fontfile=$2:text='$1':fontsize=$3:fontcolor=$4:x=$5:y=$6"; }
+dt() { local t=${1//:/\\:}; echo "drawtext=fontfile=$2:text='$t':fontsize=$3:fontcolor=$4:x=$5:y=$6"; }
 
 # basedt FILTER : add a filter to the footage of the next piece (drawn under the layers)
 basedt() { BASEDT+="${BASEDT:+,}$1"; }
@@ -138,6 +141,15 @@ hl_src() {
     basedt "drawbox=x=${a[0]}:y=${a[1]}:w=${a[2]}:h=${a[3]}:color=$GREEN:t=$(ai "(5*$S<3?3:5*$S)"):enable='between(t,$6,$7)'"
 }
 
+# hl_strip "SX SY SW SH" "CROP x y w h" T0 T1 : outline a source rectangle inside a crop shown as a strip
+hl_strip() {
+    local r; r=$(awk -v b="$1" -v c="$2" -v w="$W" -v ah="$AH" -v band="$BAND" 'BEGIN{
+        split(b, q, " "); split(c, r, " "); sc=w/r[3]; top=(ah-r[4]*sc)/2;
+        printf "%d %d %d %d", (q[1]-r[1])*sc, band+top+(q[2]-r[2])*sc, q[3]*sc, q[4]*sc }')
+    local a=($r)
+    basedt "drawbox=x=${a[0]}:y=${a[1]}:w=${a[2]}:h=${a[3]}:color=$GREEN:t=$(ai "(5*$S<3?3:5*$S)"):enable='between(t,$3,$4)'"
+}
+
 # layer X Y W H FADE_IN FADE_OUT T0 T1 FILTERS...  (T1=end means until the piece ends)
 # An opaque plate with text on it, faded in and out. Consumed by the next piece.
 layer() { LAYERS+=("$*"); }
@@ -154,6 +166,7 @@ piece() {
     local fc="[0:v]setpts=(PTS-STARTPTS)/$speed,fps=$FPS,format=yuv444p"
     # the freeze is made before the camera, so the camera can still move during it
     [ "$hold" != 0 ] && fc+=",tpad=stop_mode=clone:stop_duration=$hold"
+    [ -n "$INSET" ] && fc+="[s0];[s0]split=2[sa][sb];[sa]null"
     if [ -n "$STRIP" ]; then
         local s=($STRIP) sc
         sc=$(aw "$W/${s[2]}")
@@ -167,7 +180,15 @@ piece() {
     fc+=",format=rgba"
     [ -n "$BASEDT" ] && fc+=",$BASEDT"
     [ "$FADEOUT" != 0 ] && fc+=",fade=t=out:st=$(aw "$dur-$FADEOUT"):d=$FADEOUT:color=0x1a1a17"
-    fc+="[b0]"
+    if [ -n "$INSET" ]; then
+        # a magnified copy of a rectangle of the footage, laid over the frame for a moment
+        local n=($INSET)   # sx sy sw sh scale x y t0 t1
+        fc+="[bpre];[sb]crop=${n[2]}:${n[3]}:${n[0]}:${n[1]},scale=$(ai "${n[2]}*${n[4]}"):$(ai "${n[3]}*${n[4]}"):flags=bicubic,format=rgba"
+        fc+=",drawbox=x=0:y=0:w=iw:h=ih:color=$GREEN:t=$(ai "(3*$S<2?2:3*$S)")[ins]"
+        fc+=";[bpre][ins]overlay=x=${n[5]}:y=${n[6]}:format=auto:enable='between(t,${n[7]},${n[8]})'[b0]"
+    else
+        fc+="[b0]"
+    fi
     local i=0 spec
     for spec in "${LAYERS[@]+"${LAYERS[@]}"}"; do
         local lx ly lw lh fi fo t0 t1 rest
@@ -185,14 +206,14 @@ piece() {
     echo "file '$out'" >> "$OUTDIR/list.txt"
     local nb; nb=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$out")
     T=$(aw "$T+$nb/$FPS")
-    LAYERS=(); BASEDT=""; FADEOUT=0; STRIP=""
+    LAYERS=(); BASEDT=""; FADEOUT=0; STRIP=""; INSET=""
 }
 
 # cap "text" : starts at the current time and ends the previous one. cap_end closes without a new one.
-cap() { cap_end; CAPOPEN="$T|$1"; }
+cap() { cap_end; CAPOPEN="$T|${2:-0}|$1"; }   # cap "text" [px kept free on the right]
 cap_end() {
     [ -z "$CAPOPEN" ] && return 0
-    CAPS+=("${CAPOPEN%%|*}|$T|${CAPOPEN#*|}"); CAPOPEN=""
+    CAPS+=("${CAPOPEN%%|*}|$T|${CAPOPEN#*|}"); CAPOPEN=""   # start|end|reserve|text
 }
 
 # sub "text" : a smaller line on the right of the caption band, from the current time; sub_end closes it
@@ -207,12 +228,12 @@ finish() {
     local out=$1; shift
     cap_end; sub_end
     ffmpeg -v error -y -f concat -safe 0 -i "$OUTDIR/list.txt" -c copy "$OUTDIR/master.mp4"
-    local vf="" c a b txt al sz n sc sa sb stxt reserve
+    local vf="" c a b txt al sz n sc sa sb stxt reserve capres
     for c in "${CAPS[@]}"; do
-        a=${c%%|*}; c=${c#*|}; b=${c%%|*}; txt=${c#*|}; txt=${txt//:/\\:}
+        a=${c%%|*}; c=${c#*|}; b=${c%%|*}; c=${c#*|}; capres=${c%%|*}; txt=${c#*|}; txt=${txt//:/\\:}
         awk -v a="$a" -v b="$b" -v t="$txt" 'BEGIN{ if (b-a < 1.2) { printf "caption too short (%.2fs): %s\n", b-a, t > "/dev/stderr"; exit 1 } }'
         # a caption that shares the band with a sub line leaves room for it
-        reserve=0
+        reserve=$capres
         for sc in "${SUBS[@]+"${SUBS[@]}"}"; do
             sa=${sc%%|*}; sc=${sc#*|}; sb=${sc%%|*}; stxt=${sc#*|}
             if [ "$(awk "BEGIN{print ($sa < $b && $sb > $a) ? 1 : 0}")" = 1 ]; then reserve=$(awk "BEGIN{print 0.6*$SUBSIZE*${#stxt} + 60*$S}"); fi
@@ -220,7 +241,7 @@ finish() {
         # shrink a long caption to fit the width (monospace: 0.6 em a character)
         n=${#txt}
         sz=$(awk "BEGIN{m=int(($W-2*60*$S-$reserve)/(0.6*$n)); s=$CAPSIZE; if (m<s) s=m; print s}")
-        if [ "$(aw "$a<0.01")" = 1 ]; then al="clip(($b-t)/0.13,0,1)"; else al="min(clip((t-$a)/0.13,0,1),clip(($b-t)/0.13,0,1))"; fi
+        if [ "$(awk "BEGIN{print ($a < 0.01) ? 1 : 0}")" = 1 ]; then al="clip(($b-t)/0.13,0,1)"; else al="min(clip((t-$a)/0.13,0,1),clip(($b-t)/0.13,0,1))"; fi
         vf+="${vf:+,}drawtext=fontfile=$CAPFONT:text='$txt':fontsize=$sz:fontcolor=$CAPCOL_USE:x=$(aw "60*$S"):y=($BAND-text_h)/2:alpha='$al':enable='between(t,$a,$b)'"
     done
     for sc in "${SUBS[@]+"${SUBS[@]}"}"; do
@@ -271,6 +292,8 @@ race() {
     layer "$rx $ry $rw $rh 1 0 $(aw "$e0-$s0") end drawbox=x=0:y=0:w=$rw:h=$rh:color=$GREEN:t=$rim:replace=0,$(dt "${ratio}x faster to a prompt than Claude Code" "$XB" "$(ai "int(64*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
     local v="round(min(max(t-0.4\\,0)\\,$RC_MEAS)*10)"
     basedt "drawtext=fontfile=$XB:text='%{eif\\:trunc($v/10)\\:d}.%{eif\\:mod($v\\,10)\\:d} s':fontsize=$(ai "int(80*$S)"):fontcolor=$CAPCOL_USE:x=w-$(ai "int(60*$S)")-text_w:y=($BAND-text_h)/2"
+    # proof: when wizard lands, its own pane title ("wizard  ready 32 ms") magnified at about 3x
+    INSET="28 22 250 26 $(aw "3.3*$S") $(ai "int($W/2+(30-960)*$k+10*$S)") $(ai "int($BAND+(125-$cy0)*$k)") $tw $(aw "$tw+0.8")"
     piece race "$s0" "$e0" 1 "$z 960 $cmy $z 960 $cmy" "$hold"
     BOT=0
 }
@@ -281,29 +304,37 @@ badge() {
     layer "$(ai "int($W-30*$S-$bw)") $(ai "int($BAND+26*$S)") $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$XB" "$(ai "int(76*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
 }
 
-# the real-model beats; REST_END, KEEP_SPEED, DONE_END, TESTS_END are per cut
+# a wide pill for a short label, in the corner under the caption band, near-white on dark with a green rim
+pill() {
+    local t1=${4:-end} bw bh r; bw=$(ai "int(${#1}*0.6*44*$S+60*$S)"); bh=$(ai "int(84*$S)"); r=$(ai "(4*$S<3?3:4*$S)")
+    layer "$(ai "int($W-30*$S-$bw)") $(ai "int($BAND+26*$S)") $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$MD" "$(ai "int(44*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
+}
+
+# the real-model beats. Per cut: PROMPT_HOLD FIX_TO K_TO TYPE_HOLD REST_TO KEEP_SPEED DONE_END TESTS_TO TESTS_HOLD
 take_part() {
     BOT=0
     use_src "$TAKE" 1920 1080
 
     cap "Real model: $MODEL_NAME. Real task."
-    # straight onto the frame where the task is submitted and the first tool call is drawn
-    local w1; w1=$(aw "$W_FIRST+1.0")
-    piece work0 "$W_FIRST" "$w1" 1 "$WTOP $WTOP"
-    badge "5x" 1 0
-    piece work1 "$w1" "$W_MID" 5 "$WTOP $WTOP"
-    badge "2x" 0 1
-    piece work2 "$W_MID" "$W_SLOW" 2 "$WTOP $KILL_CAM 0 0.5"
+    # the task, as typed, with the kill already armed in the pane below it
+    STRIP=$CROP_PROMPT
+    piece prompt "$P_DONE" "$(aw "$P_DONE+0.05")" 1 "$FIT $FIT" "$PROMPT_HOLD"
+    # the 20 s of reading files is skipped, the label says so; then the edit and the first diff lines
+    pill "$SKIPPED" 1 1 "$(aw "($FIX_TO-$FIX_FROM)*0.8")"
+    STRIP=$CROP_FIX
+    piece fix "$FIX_FROM" "$FIX_TO" 1 "$FIT $FIT"
 
     cap "kill -9, mid-turn."
-    piece kill1 "$W_SLOW" "$K_ENTER" 1 "$KILL_CAM $KILL_CAM"
-    hl_src $DIFF_PRE "$KILL_CAM" 0 0.85
-    piece kill2 "$K_ENTER" "$K_END" 1 "$KILL_CAM $KILL_PUNCH 0.85 1.15"
+    STRIP=$CROP_KILL
+    piece kill "$KILL_FROM" "$K_TO" 1 "$FIT $FIT"
 
     cap "wizard -c. Session back, edits intact."
-    piece resume1 "$R_TYPE" "$R_ENTER" 1 "$TOP_CAM $TOP_CAM"
-    hl_src $DIFF_POST "$KILL_CAM" 0.6 99
-    piece resume2 "$R_RESTORED" "$REST_END" 1 "$TOP_CAM $KILL_CAM 0.05 0.45"
+    STRIP=$CROP_TYPE
+    piece type "$R_TYPE" "$R_ENTER" 1 "$FIT $FIT" "$TYPE_HOLD"
+    # the restored conversation, the edit from before the kill boxed
+    hl_strip "$BOX_RESTORED" "$CROP_RESTORED" 0.1 99
+    STRIP=$CROP_RESTORED
+    piece restored "$R_RESTORED" "$REST_TO" 1 "$FIT $FIT"
     sub "one nudge: keep going"
     piece keep "$G_TYPED" "$G_FAST" "$KEEP_SPEED" "$HOLD_CAM $HOLD_CAM"
     badge "5x" 1 0
@@ -313,17 +344,18 @@ take_part() {
     sub_end
 
     cap "Tests pass."
-    STRIP=$TESTS_STRIP
-    piece tests "$T_START" "$TESTS_END" 1.1 "$FIT $FIT"
+    STRIP=$CROP_TESTS
+    piece tests "$T_START" "$TESTS_TO" 1 "$FIT $FIT" "$TESTS_HOLD"
 }
 
 # ================================================================ cut 1: X, 1920x1080
 build_x() {
     begin_cut x 1920 1080 108 60
     CAPSIZE=64 CAPFONT=$XB CAPCOL_USE=$CAPCOL SUBSIZE=44
-    cap "Same Enter key. Four coding agents."
+    cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
     race 1.4
-    REST_END=39.2 KEEP_SPEED=1 DONE_END=50.3 TESTS_END=55.0
+    PROMPT_HOLD=1.8 FIX_TO=34.4 K_TO=34.5 TYPE_HOLD=0.8 REST_TO=38.9
+    KEEP_SPEED=1 DONE_END=50.3 TESTS_TO=54.1 TESTS_HOLD=1.0
     take_part
     cap_end
     # end card, about 3 s
@@ -332,9 +364,9 @@ build_x() {
     local fc="color=c=0x1a1a17:s=${W}x${H}:r=60:d=$d,format=rgba"
     fc+=",drawtext=fontfile=$XB:text='wizard':fontsize=$fs:fontcolor=$GREEN:x=(w-text_w)/2:y=220:alpha='clip((t-0.1)/0.25,0,1)'"
     fc+=",drawbox=x=$cur:y=232:w=100:h=168:color=$GREEN:t=fill:replace=1:enable='gte(t,0.4)*lt(mod(t-0.4,1.0),0.62)'"
-    fc+=",drawtext=fontfile=$MD:text='A coding agent for the terminal. One Rust binary.':fontsize=46:fontcolor=$WHITE:x=(w-text_w)/2:y=520:alpha='clip((t-0.4)/0.25,0,1)'"
-    fc+=",drawtext=fontfile=$MD:text='32 ms to a prompt  ·  survives kill -9':fontsize=40:fontcolor=$MUTED:x=(w-text_w)/2:y=610:alpha='clip((t-0.7)/0.25,0,1)'"
-    fc+=",drawtext=fontfile=$XB:text='repo link in the post ↓':fontsize=52:fontcolor=0xf6f4ee:x=(w-text_w)/2:y=770:alpha='clip((t-1.0)/0.25,0,1)',format=yuv420p[o]"
+    fc+=",drawtext=fontfile=$MD:text='A coding agent for the terminal. One Rust binary.':fontsize=46:fontcolor=$MUTED:x=(w-text_w)/2:y=500:alpha='clip((t-0.4)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='32 ms to a prompt  ·  survives kill -9':fontsize=76:fontcolor=$WHITE:x=(w-text_w)/2:y=590:alpha='clip((t-0.7)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='repo link in the post ↓':fontsize=60:fontcolor=$GREEN:x=(w-text_w)/2:y=790:alpha='clip((t-1.0)/0.25,0,1)',format=yuv420p[o]"
     NP=$((NP + 1)); local out=$OUTDIR/$(printf %02d $NP)_end.mp4
     ffmpeg -v error -y -filter_complex "$fc" -map "[o]" -c:v libx264 -preset veryfast -crf 11 -pix_fmt yuv420p -r 60 -an "$out"
     echo "file '$out'" >> "$OUTDIR/list.txt"
@@ -347,9 +379,10 @@ build_x() {
 build_readme() {
     begin_cut readme 1280 720 56 30
     CAPSIZE=34 CAPFONT=$BD CAPCOL_USE=0xd8d4cb SUBSIZE=24
-    cap "Same Enter key. Four coding agents."
+    cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
     race 1.4
-    REST_END=38.6 KEEP_SPEED=1.5 DONE_END=49.9 TESTS_END=55.0
+    PROMPT_HOLD=1.2 FIX_TO=33.8 K_TO=34.0 TYPE_HOLD=0.6 REST_TO=38.5
+    KEEP_SPEED=1.5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=0.7
     take_part
     cap_end
     # ends on the "Tests pass." shot; the loop goes straight back to frame 0 of the race
