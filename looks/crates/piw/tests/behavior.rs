@@ -610,3 +610,66 @@ fn outside_a_turn_the_reply_goes_in_the_transcript() {
         "{t}"
     );
 }
+
+/// A notice that arrives mid-turn sits where it happened: after the text streamed so far and
+/// before the text that follows, not after the whole reply.
+#[test]
+fn a_notice_mid_turn_renders_in_stream_order() {
+    let mut h = Harness::new(100, 30);
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.event(Event::TurnStart);
+    h.event(Event::TextDelta("before the notice".into()));
+    h.event(Event::Notice {
+        level: NoticeLevel::Warn,
+        text: "mid-turn warning".into(),
+    });
+    h.event(Event::TextDelta("after the notice".into()));
+    h.event(Event::TurnEnd(StopReason::EndTurn));
+    let text = h.text();
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in {text}"))
+    };
+    assert!(at("before the notice") < at("mid-turn warning"), "{text}");
+    assert!(at("mid-turn warning") < at("after the notice"), "{text}");
+}
+
+/// A tool call that starts before a notice and finishes after it is still one call, in the
+/// message it began in.
+#[test]
+fn a_tool_that_finishes_after_a_notice_is_not_drawn_twice() {
+    let mut h = Harness::new(100, 30);
+    h.type_str("go");
+    h.press(KeyCode::Enter);
+    h.event(Event::TurnStart);
+    let mut call = tool(
+        "t1",
+        "bash",
+        ToolKind::Execute,
+        "echo hi",
+        serde_json::json!({}),
+        None,
+    );
+    call.status = agent_core::ToolStatus::Running;
+    h.event(Event::Tool(call.clone()));
+    h.event(Event::Notice {
+        level: NoticeLevel::Warn,
+        text: "mid-turn warning".into(),
+    });
+    call.status = agent_core::ToolStatus::Completed;
+    call.output = Some("hi".into());
+    h.event(Event::Tool(call));
+    h.event(Event::TextDelta("done".into()));
+    h.event(Event::TurnEnd(StopReason::EndTurn));
+    let calls = h
+        .app
+        .transcript
+        .messages
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .filter(|p| matches!(p, agent_core::transcript::Part::Tool(_)))
+        .count();
+    assert_eq!(calls, 1);
+    assert!(h.text().contains("done"));
+}

@@ -1147,6 +1147,7 @@ impl App {
         if self.compacting && level == NoticeLevel::Info && !text.starts_with("nothing to compact")
         {
             let tokens = first_number_before(text, "token");
+            self.transcript.break_open();
             self.items.push(Item::Compaction {
                 tokens,
                 summary: text.to_string(),
@@ -1157,6 +1158,9 @@ impl App {
         if self.reply.reply(level, text) {
             return;
         }
+        // The item goes in below the reply so far; what streams next opens a message after it
+        // (the open one is a single item that would otherwise keep growing above the notice).
+        self.transcript.break_open();
         match level {
             NoticeLevel::Info => {
                 if text.contains('\n') {
