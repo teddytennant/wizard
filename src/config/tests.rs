@@ -1852,3 +1852,43 @@ fn plugins_table_hands_each_plugin_its_slice() {
     );
     assert_eq!(Config::plugins_table("not = [toml"), serde_json::json!({}));
 }
+
+#[test]
+fn signing_in_again_activates_the_existing_account_entry() {
+    let mut config = Config {
+        providers: vec![
+            ProviderConfig {
+                name: "grok".to_string(),
+                kind: ProviderKind::XAI_OAUTH,
+                base_url: "https://api.x.ai/v1".to_string(),
+                model: "grok-4.7".to_string(),
+                ..ProviderConfig::default()
+            },
+            ProviderConfig {
+                name: "local".to_string(),
+                ..ProviderConfig::default()
+            },
+        ],
+        active_provider: Some("local".to_string()),
+        ..Config::default()
+    };
+    let fresh = ProviderConfig {
+        name: "xai".to_string(),
+        kind: ProviderKind::XAI_OAUTH,
+        model: "grok-4.6".to_string(),
+        ..ProviderConfig::default()
+    };
+    assert_eq!(config.adopt(fresh), "grok");
+    assert_eq!(config.providers.len(), 2);
+    assert_eq!(config.active().name, "grok");
+    assert_eq!(config.active().model, "grok-4.7");
+
+    // An API-key provider is not an account: same name replaces, new name adds.
+    let keyed = ProviderConfig {
+        name: "xai-key".to_string(),
+        kind: ProviderKind::XAI,
+        ..ProviderConfig::default()
+    };
+    assert_eq!(config.adopt(keyed), "xai-key");
+    assert_eq!(config.providers.len(), 3);
+}

@@ -175,11 +175,10 @@ fn meta_str<'a>(meta: &'a serde_json::Map<String, Value>, key: &str) -> Option<&
         .filter(|value| !value.is_empty())
 }
 
-/// Make `provider` the active one, replacing a same-named entry.
+/// Make `provider` the active one, replacing a same-named entry; a sign-in to
+/// an account that already has an entry activates that entry instead.
 fn adopt(config: &mut Config, provider: ProviderConfig) {
-    config.providers.retain(|p| p.name != provider.name);
-    config.active_provider = Some(provider.name.clone());
-    config.providers.push(provider);
+    config.adopt(provider);
 }
 
 #[cfg(test)]
@@ -225,14 +224,14 @@ mod tests {
     }
 
     #[test]
-    fn adopting_a_provider_replaces_its_namesake_and_activates_it() {
+    fn adopting_an_account_keeps_its_entry_and_activates_it() {
         let mut config = Config::default();
         let mut old = crate::llm::xai_oauth::provider_config();
-        old.model = "old".to_string();
+        old.model = "picked".to_string();
         config.providers.push(old);
         adopt(&mut config, crate::llm::xai_oauth::provider_config());
         assert_eq!(config.providers.len(), 1);
-        assert_ne!(config.providers[0].model, "old");
+        assert_eq!(config.providers[0].model, "picked");
         assert_eq!(config.active().name, config.providers[0].name);
     }
 }
