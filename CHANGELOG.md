@@ -44,6 +44,9 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ### Fixed
 
+- The `compact` tool does nothing below 60% of the window (it says how full the context is), so a model that called it at 15% no longer rewrites history and loses the prompt cache for a couple of results. The pressure line no longer suggests compacting at `elevated`.
+- With the claude-code provider, a history edited behind the running child process (an old tool result elided or cut) now starts a new child. The old one kept the full result, so its prompt count stayed high and a nearly empty window could read as full and be summarized.
+- Wizard's notices (an elision line, a compaction note) show as notices in the looks, not as warnings; errors stay warnings. In pi, a notice that arrives mid-turn sits where it happened instead of after the final reply.
 - A dialog title in the Wizard TUI wraps at the width of the window and keeps its line breaks (pi's `ctx.ui.confirm` joins title and message), and a long header wraps too.
 - A look whose provider was down, signed out or missing got no session at all, so nothing typed could switch away from it. The session starts, and a prompt is answered with what is wrong and what to do.
 - `/model` lists the models of every ready provider, the one in use first, and a pick on another provider switches to it. A provider with no key or no server is left out.
