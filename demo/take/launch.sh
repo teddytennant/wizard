@@ -15,6 +15,6 @@ sudo unshare -m -u bash -c '
   mount --bind '$T'/passwd.fake /etc/passwd
   [ -d /run/nscd ] && mount -t tmpfs tmpfs /run/nscd
   exec setsid -w setpriv --reuid='$UID_' --regid='$GID_' --clear-groups env -i PATH="'"$PATH"'" HOME=/home/demo USER=demo LOGNAME=demo \
-    XDG_RUNTIME_DIR=/run/user/'$UID_' TMUX_TMPDIR=/run/user/'$UID_' REAL_HOME='$REAL' TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 \
+    XDG_RUNTIME_DIR=/run/user/'$UID_' TMUX_TMPDIR=/run/user/'$UID_' REAL_HOME='$REAL' EXTRA_PYTHONPATH='$EXTRA_PYTHONPATH' TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 \
     CURSOR_AGENT_PATH='$CA' bash '$T'/setup.sh
 '

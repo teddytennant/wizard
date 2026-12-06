@@ -8,19 +8,16 @@ EV = [
  ("shell visible",       r"~/tally> ", None),
  ("wizard typed",        r"~/tally> wizard\s*$|~/tally> wizard\n", "shell visible"),
  ("TUI drawn",           r"\? for shortcuts", "shell visible"),
+ ("task typing start",   r"(?m)^\s*› t", "TUI drawn"),
  ("task typed",          r"› the test fails\. find out why and fix it", "TUI drawn"),
  ("task Enter (busy)",   r"esc to interrupt|waiting for the model", "task typed"),
  ("turn done",           r"✦ \w+ for", "task Enter (busy)"),
- ("/ui codex typed",     r"› /ui codex", "turn done"),
- ("/ui codex drawn",     r"composer-2\.5 default|claude-opus-5-5 default · ~/tally", "/ui codex typed"),
- ("/ui wizard typed",    r"› /ui wizard", "/ui codex drawn"),
- ("/ui wizard drawn",    r"claude-opus-5-5 · ⎇ main", "/ui wizard typed"),
 ]
 TOOL = re.compile(r"(?m)^\s+(?:[●✕] )?(run|edit|write|overwrite|read|listed)\b[^\n]*")
 done = {}; out = open(sys.argv[1], "w"); seen = set(); seen_res = set(); diff = False
 def log(n, extra=""):
     t = time.time(); out.write(f"{t:.2f}\t{n}{extra}\n"); out.flush(); return t
-while "/ui wizard drawn" not in done:
+while "turn done" not in done:
     time.sleep(0.05); s = cap()
     if s is None: continue
     for n, rx, req in EV:

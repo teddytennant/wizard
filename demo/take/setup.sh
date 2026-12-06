@@ -5,6 +5,7 @@ set -e
 T=$(dirname "$(readlink -f "$0")")
 S=$T/../sample-project
 rm -rf ~/tally && cp -r $S ~/tally && cd ~/tally
+echo '# tally' > README.md   # so a model that cats the README does not hit a red exit
 git init -q -b main && git add -A
 git -c user.name=Demo -c user.email=demo@example.com commit -qm initial
 W=$T/wh; rm -rf $W; mkdir -p $W; cp $T/config.toml $W/config.toml
