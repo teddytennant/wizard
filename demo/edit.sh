@@ -40,6 +40,7 @@ for f in "$RACE" "$TAKE" "$XB" "$BD" "$MD"; do [ -f "$f" ] || { echo "missing $f
 mkdir -p "$WORK" "$(dirname "$OUT_X")"
 
 GREEN=0xb8c79a
+STATC=0xe9e6df
 WHITE=0xe9e6df
 CAPCOL=0xf1eee6
 MUTED=0xa8a49b
@@ -64,23 +65,24 @@ RC_N_WIZ="32 ms"; RC_N_CC="432 ms"; RC_N_PI="347 ms"; RC_N_OC="2.6 s"
 # Enter is at 12.16; the model reads files and runs a first test command until the edit lands at 32.48,
 # and that stretch is skipped. The frames are static from 32.7 to 34.5.
 P_DONE=11.4           # task fully typed (one line), kill command armed below it
-FIX_FROM=32.7         # "Fixing top ..." and the edit tally.py header, first diff lines
-KILL_FROM=32.6               # "Killed", the kill command; the pane scrolls at about 34.6, so stop by 34.5
+# the live work before the kill: "Fixing top ..." streams in at 31.1, the edit header at 32.4
+KILL_FROM=32.40       # the kill Enter is at 32.48, "Killed" at 32.54; the pane scrolls at about 34.6
 R_TYPE=35.95          # cleared pane, wizard -c about to be typed
 R_ENTER=36.45         # wizard -c typed, Enter at ~36.4; 36.5-37.2 is a header-only frame and is cut
-R_RESTORED=37.26      # conversation drawn, the tally.py edit from before the kill is back
-G_TYPED=40.4; G_FAST=41.5; G_DONE=49.3                # "keep going" (Enter 41.23), working, turn done 49.41
-T_START=52.7                 # pytest typed 52.9, "5 passed" 53.7, bottom pane
+R_RESTORED=37.26      # conversation drawn, "Fixing top ..." and the edit tally.py block from before the kill
+G_TYPED=40.6; G_FAST=41.4; G_DONE=49.4                # "keep going" (Enter 41.23), working, turn done 49.41
+T_START=52.7                  # pytest typed 52.9, "5 passed" 53.7, bottom pane
 SKIPPED="skipped 20 s: reading files"   # 12.16 Enter to 32.48 first edit
 
-# phone crops: x y w h in source pixels, every one framed on whole lines. The crop is scaled to the
-# canvas width, so the narrower it is the bigger it reads.
+# phone crops: x y w h in source pixels, every one framed on whole lines (the TUI's lines are 29 px
+# apart, centred on 17 + 29n). The crop is scaled to the canvas width, so the narrower it is the bigger it reads.
 CROP_PROMPT="28 868 1322 126"     # the task and the armed kill command
-CROP_FIX="40 262 1020 263"        # "Fixing top ..." line, the edit header, diff lines 1-6
+CROP_LIVE="40 467 1020 174"       # "Fixing top ...", the spinner and the edit header arriving
 CROP_KILL="28 872 822 148"        # "Killed  wizard --provider cursor" and the kill command
 CROP_TYPE="28 20 760 56"          # wizard -c typed at the top of the cleared pane
 CROP_RESTORED="40 322 1020 265"   # "Fixing top ..." line, the restored edit header, diff lines 1-6
 BOX_RESTORED="46 376 1008 209"    # the green box: the edit tally.py block, lines 1-6
+CROP_KEEP="28 323 1540 695"       # the lower part of the transcript and the panes: new edits, Changes, 5 passed
 CROP_TESTS="28 958 822 90"        # python -m pytest -q | tail -n 1, 5 passed in 0.01s
 
 # camera for the speed-through, "zoom cx cy" in source pixels; zoom 1 shows the whole frame
@@ -242,6 +244,8 @@ finish() {
         n=${#txt}
         sz=$(awk "BEGIN{m=int(($W-2*60*$S-$reserve)/(0.6*$n)); s=$CAPSIZE; if (m<s) s=m; print s}")
         if [ "$(awk "BEGIN{print ($a < 0.01) ? 1 : 0}")" = 1 ]; then al="clip(($b-t)/0.13,0,1)"; else al="min(clip((t-$a)/0.13,0,1),clip(($b-t)/0.13,0,1))"; fi
+        # the caption that runs to the last frame does not fade out over a static terminal
+        if [ "$(awk "BEGIN{print ($b >= $T - 0.01) ? 1 : 0}")" = 1 ]; then al="clip((t-$a)/0.13,0,1)"; [ "$(awk "BEGIN{print ($a < 0.01) ? 1 : 0}")" = 1 ] && al=1; fi
         vf+="${vf:+,}drawtext=fontfile=$CAPFONT:text='$txt':fontsize=$sz:fontcolor=$CAPCOL_USE:x=$(aw "60*$S"):y=($BAND-text_h)/2:alpha='$al':enable='between(t,$a,$b)'"
     done
     for sc in "${SUBS[@]+"${SUBS[@]}"}"; do
@@ -255,46 +259,64 @@ finish() {
 }
 
 # ---------------------------------------------------------------- shared shots
-# race HOLD : four identical name cards from frame 0, numbers land on them, stopwatch, footnote, result line
+# race HOLD [POSTER] : four identical name cards from frame 0, numbers land on them, stopwatch, footnote,
+# the Claude Code chip, the result line. With POSTER=1 it is the finished board instead (every number, the
+# chip, the result line, the headline), a few frames of it held, for the opening thumbnail.
 # The grid is cropped to source y 22..1000 so it fills the width under the caption band.
 race() {
-    local hold=$1
-    local s0 e0; s0=$(aw "$RC_ENTER-0.4"); e0=$(aw "$RC_T_OC+0.15")
+    local hold=$1 poster=${2:-0}
+    local s0 e0; e0=$(aw "$RC_T_OC+0.15")
+    if [ "$poster" = 1 ]; then s0=$(aw "$e0-0.1"); else s0=$(aw "$RC_ENTER-0.4"); fi
     BOT=$(ai "int(132*$S)")
     use_src "$RACE" 1920 1080
     local cy0=22 cy1=1000 z k cmy
     z=$(aw "1080/($cy1-$cy0)"); k=$(aw "$KF*$z"); cmy=$(aw "($cy0+$cy1)/2")
     local pw ph; pw=$(ai "int(620*$S)"); ph=$(ai "int(76*$S)")
     local rim; rim=$(ai "(3*$S<2?2:3*$S)")
+    # rt SECONDS : when, in this piece, something that lands at that race time shows (0 on the poster)
+    rt() { if [ "$poster" = 1 ]; then echo 0; else aw "$1-$s0"; fi; }
+    local fadeflag=1; [ "$poster" = 1 ] && fadeflag=0
     # card NAME NUMBER COLOR SRCX SRCY T_LAND : the same card in every quadrant, the number lands on it
     card() {
         local name=$1 num=$2 col=$3 sx=$4 sy=$5 tt=$6
         local lx ly
         lx=$(ai "int($W/2+($sx-960)*$k-$pw/2)"); ly=$(ai "int($BAND+($sy-$cy0)*$k-$ph/2)")
         local fn; fn=$(ai "int(32*$S)")
-        layer "$lx $ly $pw $ph 0 0 0 $tt drawbox=x=0:y=0:w=$(ai "int(8*$S)"):h=$ph:color=0x8a867d:t=fill:replace=1,$(dt "$name" "$MD" "$fn" "$WHITE" "$(ai "int(34*$S)")" "(h-text_h)/2"),$(dt "…" "$XB" "$(ai "int(52*$S)")" "0x8a867d" "w-text_w-$(ai "int(30*$S)")" "(h-text_h)/2")"
+        if [ "$poster" != 1 ]; then
+            layer "$lx $ly $pw $ph 0 0 0 $tt drawbox=x=0:y=0:w=$(ai "int(8*$S)"):h=$ph:color=0x8a867d:t=fill:replace=1,$(dt "$name" "$MD" "$fn" "$WHITE" "$(ai "int(34*$S)")" "(h-text_h)/2"),$(dt "…" "$XB" "$(ai "int(52*$S)")" "0x8a867d" "w-text_w-$(ai "int(30*$S)")" "(h-text_h)/2")"
+        fi
         local extra=""
         [ "$col" = "$GREEN" ] && extra=",drawbox=x=0:y=0:w=$pw:h=$ph:color=$GREEN:t=$rim"
-        layer "$lx $ly $pw $ph 1 0 $tt end drawbox=x=0:y=0:w=$(ai "int(8*$S)"):h=$ph:color=$col:t=fill:replace=1$extra,$(dt "$name" "$MD" "$fn" "$col" "$(ai "int(34*$S)")" "(h-text_h)/2"),$(dt "$num" "$XB" "$(ai "int(52*$S)")" "$col" "w-text_w-$(ai "int(30*$S)")" "(h-text_h)/2")"
+        layer "$lx $ly $pw $ph $fadeflag 0 $tt end drawbox=x=0:y=0:w=$(ai "int(8*$S)"):h=$ph:color=$col:t=fill:replace=1$extra,$(dt "$name" "$MD" "$fn" "$col" "$(ai "int(34*$S)")" "(h-text_h)/2"),$(dt "$num" "$XB" "$(ai "int(52*$S)")" "$col" "w-text_w-$(ai "int(30*$S)")" "(h-text_h)/2")"
     }
-    local tt
-    tt=$(aw "$RC_T_WIZ-$s0"); card wizard "$RC_N_WIZ" $GREEN 480 340 "$tt"
-    local tw=$tt
-    tt=$(aw "$RC_T_CC-$s0"); card "Claude Code" "$RC_N_CC" $WHITE 1425 340 "$tt"
-    tt=$(aw "$RC_T_PI-$s0"); card pi "$RC_N_PI" $WHITE 480 780 "$tt"
-    tt=$(aw "$RC_T_OC-$s0"); card OpenCode "$RC_N_OC" $WHITE 1425 950 "$tt"
+    local tw tcc tpi toc
+    tw=$(rt "$RC_T_WIZ"); tcc=$(rt "$RC_T_CC"); tpi=$(rt "$RC_T_PI"); toc=$(rt "$RC_T_OC")
+    card wizard "$RC_N_WIZ" $GREEN 480 360 "$tw"
+    card "Claude Code" "$RC_N_CC" $WHITE 1425 360 "$tcc"
+    card pi "$RC_N_PI" $WHITE 480 780 "$tpi"
+    card OpenCode "$RC_N_OC" $WHITE 1425 950 "$toc"
     # the method, in the strip under the grid, from the first number to the end
     local fs; fs=$(ai "int(44*$S)")
-    layer "0 $((H - BOT)) $W $BOT 1 0 $tw end $(dt "warm start · same machine · same local stub model" "$MD" "$fs" 0xdedad0 "(w-text_w)/2" "$(ai "int(14*$S)")"),$(dt "time from Enter to input prompt, measured live" "$MD" "$fs" 0xdedad0 "(w-text_w)/2" "$(ai "int(14*$S+$fs*1.45)")")"
-    # the result, over the final hold
+    layer "0 $((H - BOT)) $W $BOT $fadeflag 0 $tw end $(dt "warm start · same machine · same local stub model" "$MD" "$fs" 0xdedad0 "(w-text_w)/2" "$(ai "int(14*$S)")"),$(dt "time from Enter to input prompt, measured live" "$MD" "$fs" 0xdedad0 "(w-text_w)/2" "$(ai "int(14*$S+$fs*1.45)")")"
+    # Claude Code's header says "Opus 5.5 · API Usage Billing" while the footnote says stub: say so next to it
+    local cw ch cx cyy cf
+    cf=$(ai "int(25*$S)"); cw=$(ai "int(39*0.6*$cf+26*$S)"); ch=$(ai "int(42*$S)")
+    cx=$(ai "int($W/2+(1070-960)*$k)"); cyy=$(ai "int($BAND+(152-$cy0)*$k-$ch/2)")
+    layer "$cx $cyy $cw $ch $fadeflag 0 $tcc end drawbox=x=0:y=0:w=$cw:h=$ch:color=$GREEN:t=$(ai "(2*$S<1?1:2*$S)"):replace=1,$(dt "default label · requests go to the stub" "$MD" "$cf" 0xe9e6df "(w-text_w)/2" "(h-text_h)/2")"
+    # the result, once OpenCode has landed
     local ratio=$((RC_MS_CC / RC_MS_WIZ)) rw rh rx ry
-    rw=$(ai "int(1640*$S)"); rh=$(ai "int(112*$S)"); rx=$(ai "int(($W-$rw)/2)"); ry=$(ai "int($BAND+(176-$cy0)*$k-$rh/2)")
-    layer "$rx $ry $rw $rh 1 0 $(aw "$e0-$s0") end drawbox=x=0:y=0:w=$rw:h=$rh:color=$GREEN:t=$rim:replace=0,$(dt "${ratio}x faster to a prompt than Claude Code" "$XB" "$(ai "int(64*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
-    local v="round(min(max(t-0.4\\,0)\\,$RC_MEAS)*10)"
-    basedt "drawtext=fontfile=$XB:text='%{eif\\:trunc($v/10)\\:d}.%{eif\\:mod($v\\,10)\\:d} s':fontsize=$(ai "int(80*$S)"):fontcolor=$CAPCOL_USE:x=w-$(ai "int(60*$S)")-text_w:y=($BAND-text_h)/2"
-    # proof: when wizard lands, its own pane title ("wizard  ready 32 ms") magnified at about 3x
-    INSET="28 22 250 26 $(aw "3.3*$S") $(ai "int($W/2+(30-960)*$k+10*$S)") $(ai "int($BAND+(125-$cy0)*$k)") $tw $(aw "$tw+0.8")"
-    piece race "$s0" "$e0" 1 "$z 960 $cmy $z 960 $cmy" "$hold"
+    rw=$(ai "int(1640*$S)"); rh=$(ai "int(112*$S)"); rx=$(ai "int(($W-$rw)/2)"); ry=$(ai "int($BAND+(245-$cy0)*$k-$rh/2)")
+    layer "$rx $ry $rw $rh $fadeflag 0 $toc end drawbox=x=0:y=0:w=$rw:h=$rh:color=$GREEN:t=$rim:replace=0,$(dt "${ratio}x faster to a prompt than Claude Code" "$XB" "$(ai "int(64*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
+    if [ "$poster" = 1 ]; then
+        basedt "drawtext=fontfile=$XB:text='2.6 s':fontsize=$(ai "int(80*$S)"):fontcolor=$CAPCOL_USE:x=w-$(ai "int(60*$S)")-text_w:y=($BAND-text_h)/2"
+        piece poster "$s0" "$e0" 1 "$z 960 $cmy $z 960 $cmy" "$hold"
+    else
+        local v="round(min(max(t-0.4\\,0)\\,$RC_MEAS)*10)"
+        basedt "drawtext=fontfile=$XB:text='%{eif\\:trunc($v/10)\\:d}.%{eif\\:mod($v\\,10)\\:d} s':fontsize=$(ai "int(80*$S)"):fontcolor=$CAPCOL_USE:x=w-$(ai "int(60*$S)")-text_w:y=($BAND-text_h)/2"
+        # proof: when wizard lands, its own pane title ("wizard  ready 32 ms") magnified at about 3x
+        INSET="28 22 250 26 $(aw "3.3*$S") $(ai "int($W/2+(30-960)*$k+10*$S)") $(ai "int($BAND+(125-$cy0)*$k)") $tw $(aw "$tw+0.8")"
+        piece race "$s0" "$e0" 1 "$z 960 $cmy $z 960 $cmy" "$hold"
+    fi
     BOT=0
 }
 
@@ -310,7 +332,7 @@ pill() {
     layer "$(ai "int($W-30*$S-$bw)") $(ai "int($BAND+26*$S)") $bw $bh $2 $3 0 $t1 drawbox=x=0:y=0:w=$bw:h=$bh:color=$GREEN:t=$r:replace=1,$(dt "$1" "$MD" "$(ai "int(44*$S)")" 0xf6f4ee "(w-text_w)/2" "(h-text_h)/2")"
 }
 
-# the real-model beats. Per cut: PROMPT_HOLD FIX_TO K_TO TYPE_HOLD REST_TO KEEP_SPEED DONE_END TESTS_TO TESTS_HOLD
+# the real-model beats. Per cut: PROMPT_HOLD LIVE_FROM K_TO TYPE_HOLD REST_TO KEEP_FAST KEEP_BADGE DONE_END TESTS_TO TESTS_HOLD
 take_part() {
     BOT=0
     use_src "$TAKE" 1920 1080
@@ -319,28 +341,32 @@ take_part() {
     # the task, as typed, with the kill already armed in the pane below it
     STRIP=$CROP_PROMPT
     piece prompt "$P_DONE" "$(aw "$P_DONE+0.05")" 1 "$FIT $FIT" "$PROMPT_HOLD"
-    # the 20 s of reading files is skipped, the label says so; then the edit and the first diff lines
-    pill "$SKIPPED" 1 1 "$(aw "($FIX_TO-$FIX_FROM)*0.8")"
-    STRIP=$CROP_FIX
-    piece fix "$FIX_FROM" "$FIX_TO" 1 "$FIT $FIT"
+    # the 20 s of reading files is skipped, the label says so; then the work, live, up to the kill
+    pill "$SKIPPED" 1 1
+    STRIP=$CROP_LIVE
+    piece live "$LIVE_FROM" "$KILL_FROM" 1 "$FIT $FIT"
 
     cap "kill -9, mid-turn."
     STRIP=$CROP_KILL
     piece kill "$KILL_FROM" "$K_TO" 1 "$FIT $FIT"
 
-    cap "wizard -c. Session back, edits intact."
+    cap "wizard -c. Conversation back, mid-turn."
     STRIP=$CROP_TYPE
     piece type "$R_TYPE" "$R_ENTER" 1 "$FIT $FIT" "$TYPE_HOLD"
-    # the restored conversation, the edit from before the kill boxed
+    # the restored conversation opens on "Fixing top ..." and the edit from before the kill, boxed
     hl_strip "$BOX_RESTORED" "$CROP_RESTORED" 0.1 99
     STRIP=$CROP_RESTORED
     piece restored "$R_RESTORED" "$REST_TO" 1 "$FIT $FIT"
+    # one nudge, then the rest of the turn at speed, cropped below the old red test block
     sub "one nudge: keep going"
-    piece keep "$G_TYPED" "$G_FAST" "$KEEP_SPEED" "$HOLD_CAM $HOLD_CAM"
-    badge "5x" 1 0
-    piece keepfast "$G_FAST" "$G_DONE" 5 "$HOLD_CAM $HOLD_CAM"
-    badge "5x" 0 1
-    piece done "$G_DONE" "$DONE_END" 1 "$HOLD_CAM $HOLD_CAM"
+    STRIP=$CROP_KEEP
+    badge "2x" 1 1
+    piece keep "$G_TYPED" "$G_FAST" 2 "$FIT $FIT"
+    badge "${KEEP_FAST}x" 1 1
+    STRIP=$CROP_KEEP
+    piece keepfast "$G_FAST" "$G_DONE" "$KEEP_FAST" "$FIT $FIT"
+    STRIP=$CROP_KEEP
+    piece done "$G_DONE" "$DONE_END" 1 "$FIT $FIT"
     sub_end
 
     cap "Tests pass."
@@ -353,20 +379,23 @@ build_x() {
     begin_cut x 1920 1080 108 60
     CAPSIZE=64 CAPFONT=$XB CAPCOL_USE=$CAPCOL SUBSIZE=44
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
-    race 1.4
-    PROMPT_HOLD=1.8 FIX_TO=34.4 K_TO=34.5 TYPE_HOLD=0.8 REST_TO=38.9
-    KEEP_SPEED=1 DONE_END=50.3 TESTS_TO=54.1 TESTS_HOLD=1.0
+    race 0.4 1
+    race 1.7
+    PROMPT_HOLD=1.8 LIVE_FROM=31.5 K_TO=34.5 TYPE_HOLD=0 REST_TO=38.9
+    KEEP_FAST=5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=1.0
     take_part
     cap_end
-    # end card, about 3 s
-    local d=3.0 nb fs=230 cw cur
-    cw=$(aw "$fs*0.6*6"); cur=$(ai "int(($W+$cw)/2+18)")
+    # end card, about 3 s. Two lines each for the tagline and the stats: one line cannot hold them at 70+ px.
+    local d=3.0 nb fs=190 cw cur
+    cw=$(aw "$fs*0.6*6"); cur=$(ai "int(($W+$cw)/2+16)")
     local fc="color=c=0x1a1a17:s=${W}x${H}:r=60:d=$d,format=rgba"
-    fc+=",drawtext=fontfile=$XB:text='wizard':fontsize=$fs:fontcolor=$GREEN:x=(w-text_w)/2:y=220:alpha='clip((t-0.1)/0.25,0,1)'"
-    fc+=",drawbox=x=$cur:y=232:w=100:h=168:color=$GREEN:t=fill:replace=1:enable='gte(t,0.4)*lt(mod(t-0.4,1.0),0.62)'"
-    fc+=",drawtext=fontfile=$MD:text='A coding agent for the terminal. One Rust binary.':fontsize=46:fontcolor=$MUTED:x=(w-text_w)/2:y=500:alpha='clip((t-0.4)/0.25,0,1)'"
-    fc+=",drawtext=fontfile=$XB:text='32 ms to a prompt  ·  survives kill -9':fontsize=76:fontcolor=$WHITE:x=(w-text_w)/2:y=590:alpha='clip((t-0.7)/0.25,0,1)'"
-    fc+=",drawtext=fontfile=$XB:text='repo link in the post ↓':fontsize=60:fontcolor=$GREEN:x=(w-text_w)/2:y=790:alpha='clip((t-1.0)/0.25,0,1)',format=yuv420p[o]"
+    fc+=",drawtext=fontfile=$XB:text='wizard':fontsize=$fs:fontcolor=$GREEN:x=(w-text_w)/2:y=70:alpha='clip((t-0.1)/0.25,0,1)'"
+    fc+=",drawbox=x=$cur:y=84:w=84:h=140:color=$GREEN:t=fill:replace=1:enable='gte(t,0.4)*lt(mod(t-0.4,1.0),0.62)'"
+    fc+=",drawtext=fontfile=$XB:text='A coding agent for the terminal.':fontsize=76:fontcolor=$STATC:x=(w-text_w)/2:y=330:alpha='clip((t-0.4)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='One Rust binary.':fontsize=76:fontcolor=$STATC:x=(w-text_w)/2:y=425:alpha='clip((t-0.4)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='32 ms to a prompt':fontsize=76:fontcolor=$STATC:x=(w-text_w)/2:y=580:alpha='clip((t-0.7)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='resumes mid-turn after kill -9':fontsize=76:fontcolor=$STATC:x=(w-text_w)/2:y=675:alpha='clip((t-0.7)/0.25,0,1)'"
+    fc+=",drawtext=fontfile=$XB:text='repo link in the post ↓':fontsize=60:fontcolor=$GREEN:x=(w-text_w)/2:y=860:alpha='clip((t-1.0)/0.25,0,1)',format=yuv420p[o]"
     NP=$((NP + 1)); local out=$OUTDIR/$(printf %02d $NP)_end.mp4
     ffmpeg -v error -y -filter_complex "$fc" -map "[o]" -c:v libx264 -preset veryfast -crf 11 -pix_fmt yuv420p -r 60 -an "$out"
     echo "file '$out'" >> "$OUTDIR/list.txt"
@@ -380,9 +409,10 @@ build_readme() {
     begin_cut readme 1280 720 56 30
     CAPSIZE=34 CAPFONT=$BD CAPCOL_USE=0xd8d4cb SUBSIZE=24
     cap "wizard vs Claude Code, pi, OpenCode. Same Enter." "$(ai "330*$S")"
-    race 1.4
-    PROMPT_HOLD=1.2 FIX_TO=33.8 K_TO=34.0 TYPE_HOLD=0.6 REST_TO=38.5
-    KEEP_SPEED=1.5 DONE_END=49.9 TESTS_TO=54.1 TESTS_HOLD=0.7
+    race 0.4 1
+    race 1.9
+    PROMPT_HOLD=1.2 LIVE_FROM=30.9 K_TO=34.3 TYPE_HOLD=0 REST_TO=38.5
+    KEEP_FAST=6 DONE_END=49.8 TESTS_TO=54.1 TESTS_HOLD=0.6
     take_part
     cap_end
     # ends on the "Tests pass." shot; the loop goes straight back to frame 0 of the race
