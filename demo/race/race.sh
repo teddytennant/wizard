@@ -7,6 +7,10 @@
 #
 # Every agent runs in a scratch HOME ($S/h/<agent>) with a `tally` project in it, under `env -i`,
 # pointed at a fake model server. No credential of the real user is read.
+#
+# The ready times come from race_ctl.py, which polls every pane with capture-pane every 5 ms
+# from one tmux client that also sent the Enter. The video is captured through ttyd and VHS
+# screenshots every 17-60 ms, so a pane appears on video 30-130 ms after its measured time.
 set -u
 HERE=$(dirname "$(readlink -f "$0")")
 # Everything below is a variable so another box can point it at its own installs.
@@ -16,9 +20,9 @@ PORT=18795
 SOCK=demo-race
 HOME_REAL=${HOME_REAL:-$HOME}
 SAMPLE=${SAMPLE:-$HERE/../sample-project}
-# A fake model server: `python3 $FAKE_SERVER PORT CTRL_DIR`, answering the OpenAI chat API and the
-# Anthropic messages API with a short canned reply. Not part of this repo; any stub will do.
-FAKE_SERVER=${FAKE_SERVER:?set FAKE_SERVER to a fake model server script}
+# The stub model server: `python3 $FAKE_SERVER PORT CTRL_DIR`, answering the OpenAI chat API and the
+# Anthropic messages API with a short canned reply.
+FAKE_SERVER=${FAKE_SERVER:-$HERE/stub_server.py}
 WZ=${WZ:-$(command -v wizard)}
 CC=${CC:-$(command -v claude)}
 PI=${PI:-$(command -v pi)}
