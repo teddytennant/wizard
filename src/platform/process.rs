@@ -54,6 +54,125 @@ impl ProcessGroupExt for tokio::process::Command {
     }
 }
 
+/// Spawn configuration: have the kernel signal the child when this process
+/// dies, however it dies (`kill -9`, `exit`, a panic that aborts).
+///
+/// Linux only, through `PR_SET_PDEATHSIG`. macOS has no equivalent, so there
+/// this does nothing and the child has to notice for itself (see
+/// [`exit_with_parent`], or stdin reaching EOF for a server that reads it).
+pub trait DieWithParentExt {
+    /// `signal` is what the child receives, `libc::SIGKILL` for a server that
+    /// has nothing to clean up and `libc::SIGTERM` for one that restores a
+    /// terminal or removes files on the way out.
+    fn die_with_parent(&mut self, signal: i32) -> &mut Self;
+}
+
+/// The `prctl` has to run in the child after the fork, so it is a `pre_exec`
+/// hook, where only async-signal-safe calls are allowed. The parent check
+/// closes the window in which the parent dies before the `prctl` lands: the
+/// signal would never be sent for a death that already happened.
+#[cfg(target_os = "linux")]
+fn pdeathsig(signal: i32) -> impl FnMut() -> std::io::Result<()> {
+    // SAFETY: `getpid` is a plain getter.
+    let parent = unsafe { libc::getpid() };
+    move || {
+        // SAFETY: `prctl`, `getppid` and `kill` are async-signal-safe and
+        // take no pointers.
+        unsafe {
+            libc::prctl(libc::PR_SET_PDEATHSIG, signal as libc::c_ulong, 0, 0, 0);
+            if libc::getppid() != parent {
+                libc::kill(libc::getpid(), signal);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl DieWithParentExt for std::process::Command {
+    fn die_with_parent(&mut self, signal: i32) -> &mut Self {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: the hook only makes the calls `pdeathsig` lists.
+            unsafe { self.pre_exec(pdeathsig(signal)) };
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = signal;
+        self
+    }
+}
+
+impl DieWithParentExt for tokio::process::Command {
+    fn die_with_parent(&mut self, signal: i32) -> &mut Self {
+        #[cfg(target_os = "linux")]
+        // SAFETY: the hook only makes the calls `pdeathsig` lists.
+        unsafe {
+            self.pre_exec(pdeathsig(signal))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = signal;
+        self
+    }
+}
+
+/// Set in a child's environment by a parent that wants it to die with it:
+/// the parent's pid.
+pub const PARENT_ENV: &str = "WIZARD_PARENT_PID";
+
+/// How often a child looks at who its parent is.
+const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a child gets to leave after it has been told, before it goes.
+const PARENT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Child side of [`PARENT_ENV`]: when the parent that named itself there is
+/// gone, send this process SIGTERM so it leaves the way it does for any
+/// termination, and `_exit` if it has not left after a few seconds.
+///
+/// Where `PR_SET_PDEATHSIG` is missing (macOS), or when the thread that
+/// spawned the child has exited (the kernel ties the signal to the thread, not
+/// the process), this is what notices. A parent that has already died is
+/// caught by the first look. Does nothing without [`PARENT_ENV`], which a
+/// `wizard acp` started by an editor does not have.
+///
+/// The variable is removed so the processes this one starts do not inherit a
+/// pid that is not their parent's. Call it before any thread starts.
+pub fn exit_with_parent() {
+    #[cfg(unix)]
+    {
+        let Some(raw) = std::env::var_os(PARENT_ENV) else {
+            return;
+        };
+        // SAFETY: the caller runs this before spawning threads.
+        unsafe { std::env::remove_var(PARENT_ENV) };
+        let Some(parent) = raw.to_str().and_then(|raw| raw.parse::<libc::pid_t>().ok()) else {
+            return;
+        };
+        let orphaned = move || {
+            // SAFETY: a plain getter.
+            unsafe { libc::getppid() != parent }
+        };
+        let leave = || {
+            // SAFETY: `raise` and `_exit` take no pointers.
+            unsafe { libc::raise(libc::SIGTERM) };
+            std::thread::sleep(PARENT_GRACE);
+            unsafe { libc::_exit(128 + libc::SIGTERM) };
+        };
+        if orphaned() {
+            leave();
+        }
+        let _ = std::thread::Builder::new()
+            .name("parent-watch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(PARENT_POLL);
+                    if orphaned() {
+                        leave();
+                    }
+                }
+            });
+    }
+}
+
 /// SIGKILL every process in the group led by `leader`.
 ///
 /// `leader` is the pid of a child spawned with [`ProcessGroupExt::own_process_group`];
@@ -293,6 +412,78 @@ mod tests {
             "the grandchild outlived the group kill and wrote {}",
             marker.display()
         );
+    }
+
+    /// Gone, or a zombie nobody has reaped.
+    #[cfg(unix)]
+    fn ended(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit(") ")
+                .next()
+                .is_some_and(|rest| rest.starts_with('Z')),
+            // No /proc (macOS): a signal to a pid that is gone fails.
+            Err(_) => unsafe { libc::kill(pid, 0) != 0 },
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_until_ended(pid: i32, within: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if ended(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ended(pid)
+    }
+
+    /// The child half of [`exit_with_parent_ends_a_child_whose_parent_was_killed`]:
+    /// asks to die with the parent named in the environment, then waits to be
+    /// told. Inert unless that test starts it.
+    #[cfg(unix)]
+    #[test]
+    fn exit_with_parent_probe() {
+        if std::env::var_os("WIZARD_EXIT_PROBE").is_none() {
+            return;
+        }
+        exit_with_parent();
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_with_parent_ends_a_child_whose_parent_was_killed() {
+        use std::io::{BufRead, BufReader};
+
+        // `sh` is the parent: it names its own pid and starts the probe, which
+        // prints nothing the test needs, so the shell reports the probe's pid.
+        let mut parent = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"WIZARD_PARENT_PID=$$ WIZARD_EXIT_PROBE=1 "$0" exit_with_parent_probe --nocapture >/dev/null 2>&1 & echo $!; wait"#,
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(parent.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let probe: i32 = line
+            .trim()
+            .parse()
+            .expect("the shell prints the probe's pid");
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!ended(probe), "the probe left while its parent was alive");
+        // No destructor, no signal handler: what `kill -9` does.
+        parent.kill().unwrap();
+        let _ = parent.wait();
+        let gone = wait_until_ended(probe, std::time::Duration::from_secs(10));
+        unsafe { libc::kill(probe, libc::SIGKILL) };
+        assert!(gone, "the probe outlived its parent");
     }
 
     /// Environment variable naming the script the child half of

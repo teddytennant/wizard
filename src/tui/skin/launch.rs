@@ -13,6 +13,7 @@ use super::handoff::{self, Handoff};
 use crate::agent::permissions::PermissionMode;
 use crate::claude::statusline::PROJECT_ENV as PROJECT_STATUS_LINE;
 use crate::claude::trust::{self, Gate};
+use crate::platform::process::{DieWithParentExt, PARENT_ENV};
 
 /// The looks run this binary as `wizard acp`, and read its path from here.
 const WIZARD_BIN: &str = "WIZARD_BIN";
@@ -34,6 +35,17 @@ pub async fn run(
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(args);
     cmd.env(WIZARD_BIN, &wizard);
+    // `kill -9` of this process must not leave the look drawing on a terminal
+    // the shell has taken back. SIGTERM, not SIGKILL: the look puts the
+    // terminal right on the way out. Only wizard-tui reads the pid, to notice
+    // where there is no pdeathsig; the other looks get the Linux half.
+    #[cfg(unix)]
+    cmd.die_with_parent(libc::SIGTERM);
+    if skin == Skin::Wizard {
+        cmd.env(PARENT_ENV, std::process::id().to_string());
+    } else {
+        cmd.env_remove(PARENT_ENV);
+    }
     // The look must not see WIZARD_SKIN: its own `wizard acp` children would
     // inherit it, and the choice it already made is the one being run.
     cmd.env_remove(super::ENV_SKIN);

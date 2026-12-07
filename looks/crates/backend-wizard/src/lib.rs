@@ -234,6 +234,30 @@ const CANCEL_EVERY: Duration = Duration::from_millis(150);
 /// may start its command again before it sees the cancel.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
+/// Ask the kernel for SIGTERM when this process ends, however it ends. Runs between fork and
+/// exec; if this process died before the call landed, the signal is sent now.
+#[cfg(target_os = "linux")]
+fn die_with_parent(command: &mut Command) {
+    // SAFETY: a plain getter.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0,
+                0,
+                0,
+            );
+            if libc::getppid() != parent {
+                libc::kill(libc::getpid(), libc::SIGTERM);
+            }
+            Ok(())
+        });
+    }
+}
+
 /// The child process and the tasks that feed it.
 struct Proc {
     child: Child,
@@ -244,20 +268,26 @@ struct Proc {
 }
 
 fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .arg("acp")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| {
-            format!(
-                "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
-                bin.to_string_lossy()
-            )
-        })?;
+        .kill_on_drop(true);
+    // This process killed outright (`kill -9`) must not leave `wizard acp` running: SIGTERM from
+    // the kernel on Linux (it drops its session files and tool processes on that), and the
+    // pid in the environment so it notices by itself where there is no pdeathsig.
+    command.env(agent_core::parent::ENV, std::process::id().to_string());
+    #[cfg(target_os = "linux")]
+    die_with_parent(&mut command);
+    let mut child = command.spawn().with_context(|| {
+        format!(
+            "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
+            bin.to_string_lossy()
+        )
+    })?;
     let stdin = child.stdin.take().context("no stdin on wizard acp")?;
     let stdout = child.stdout.take().context("no stdout on wizard acp")?;
     let stderr = child.stderr.take().context("no stderr on wizard acp")?;

@@ -12,6 +12,9 @@
 use std::io::Write;
 
 fn main() {
+    // A child of `wizard-tui` leaves when its parent does, even by `kill -9`.
+    // Before the runtime: it edits the environment.
+    wizard::platform::process::exit_with_parent();
     // The clock for `--timing` starts here; nothing is written unless the
     // flag, the config or the environment turns it on.
     wizard::platform::logging::timing::begin();
