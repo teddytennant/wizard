@@ -18,8 +18,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot, watch};
 
-#[cfg(unix)]
-use crate::platform::process::DieWithParentExt;
 use crate::platform::process::ProcessGroupExt;
 
 /// How long `initialize` may take.
@@ -146,16 +144,12 @@ impl Server {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .own_process_group();
-        // The server must not outlive Wizard however Wizard ends, `exit` and
-        // `kill -9` included. SIGKILL: it has nothing to save.
-        #[cfg(unix)]
-        command.die_with_parent(libc::SIGKILL);
         let mut child = command
             .spawn()
             .map_err(|err| format!("could not start {}: {err}", spec.command))?;
         let group = child.id();
-        // pdeathsig reaches only the server itself, and macOS has none. This
-        // reaches whatever the server started too.
+        // The server and whatever it started must not outlive Wizard, `kill -9`
+        // included, when no destructor runs. A watcher outside us does that.
         #[cfg(unix)]
         if let Some(group) = group {
             crate::platform::process::reap_group_with(std::process::id(), group);

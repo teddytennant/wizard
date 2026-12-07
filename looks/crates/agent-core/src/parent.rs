@@ -3,10 +3,9 @@
 //! `wizard` starts `wizard-tui`, and `wizard-tui` starts `wizard acp`. A `kill -9` of the
 //! parent runs nothing in it, so without help the child is reparented and keeps running.
 //!
-//! Two halves. The parent names itself in [`ENV`] and, on Linux, asks the kernel to send
-//! SIGTERM when it dies (`PR_SET_PDEATHSIG`, see [`die_with_parent`]). The child calls
-//! [`exit_with_parent`] first thing, which also covers macOS, where there is no pdeathsig,
-//! and a parent whose spawning thread ended before the process did.
+//! Two halves. The parent names itself in [`ENV`], and the child calls [`exit_with_parent`]
+//! first thing, which polls for the parent and leaves when it is gone. That works on macOS,
+//! where there is no pdeathsig, and is not fooled by the spawning thread ending early.
 
 use std::time::Duration;
 

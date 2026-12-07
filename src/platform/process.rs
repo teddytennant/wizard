@@ -60,6 +60,10 @@ impl ProcessGroupExt for tokio::process::Command {
 /// Linux only, through `PR_SET_PDEATHSIG`. macOS has no equivalent, so there
 /// this does nothing and the child has to notice for itself (see
 /// [`exit_with_parent`], or stdin reaching EOF for a server that reads it).
+///
+/// The kernel ties the signal to the spawning thread, not the process, so only
+/// spawn from a thread that lives as long as Wizard: the main runtime's
+/// workers, never a side runtime's thread.
 pub trait DieWithParentExt {
     /// `signal` is what the child receives, `libc::SIGKILL` for a server that
     /// has nothing to clean up and `libc::SIGTERM` for one that restores a
@@ -85,20 +89,6 @@ fn pdeathsig(signal: i32) -> impl FnMut() -> std::io::Result<()> {
             }
         }
         Ok(())
-    }
-}
-
-impl DieWithParentExt for std::process::Command {
-    fn die_with_parent(&mut self, signal: i32) -> &mut Self {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: the hook only makes the calls `pdeathsig` lists.
-            unsafe { self.pre_exec(pdeathsig(signal)) };
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = signal;
-        self
     }
 }
 
