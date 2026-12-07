@@ -173,6 +173,31 @@ pub fn exit_with_parent() {
     }
 }
 
+/// Kill the group led by `leader` once the process `parent` is gone, from a
+/// small shell of its own that outlives us.
+///
+/// What [`DieWithParentExt`] does not cover: it signals only the child, and
+/// not at all on macOS, so a helper the child started is left running. A
+/// `kill -9` of this process runs no destructor, so nothing else would ever
+/// signal it. The shell looks once a second, stops by itself when the group
+/// has ended first, and never signals a group it has not seen go with its
+/// parent.
+pub fn reap_group_with(parent: u32, leader: u32) {
+    #[cfg(unix)]
+    {
+        const SCRIPT: &str = "while kill -s 0 \"$1\" 2>/dev/null && kill -s 0 -- \"-$2\" 2>/dev/null; do sleep 1; done; kill -s 0 \"$1\" 2>/dev/null || kill -s KILL -- \"-$2\" 2>/dev/null";
+        let _ = std::process::Command::new("sh")
+            .args(["-c", SCRIPT, "sh", &parent.to_string(), &leader.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .own_process_group()
+            .spawn();
+    }
+    #[cfg(not(unix))]
+    let _ = (parent, leader);
+}
+
 /// SIGKILL every process in the group led by `leader`.
 ///
 /// `leader` is the pid of a child spawned with [`ProcessGroupExt::own_process_group`];
@@ -437,6 +462,49 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         ended(pid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watcher_kills_the_group_once_its_parent_is_gone() {
+        // `parent` stands in for Wizard and dies by itself after a second.
+        let mut parent = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        let mut server = std::process::Command::new("sleep")
+            .arg("300")
+            .own_process_group()
+            .spawn()
+            .unwrap();
+        reap_group_with(parent.id(), server.id());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !ended(server.id() as i32),
+            "killed before its parent was gone"
+        );
+        let _ = parent.wait();
+        let gone = wait_until_ended(server.id() as i32, std::time::Duration::from_secs(5));
+        let _ = server.kill();
+        let _ = server.wait();
+        assert!(gone, "the group outlived its parent");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watcher_leaves_a_group_alone_while_its_parent_lives() {
+        let mut server = std::process::Command::new("sleep")
+            .arg("300")
+            .own_process_group()
+            .spawn()
+            .unwrap();
+        // Our own pid is alive for the whole test.
+        reap_group_with(std::process::id(), server.id());
+        std::thread::sleep(std::time::Duration::from_millis(2_500));
+        let alive = !ended(server.id() as i32);
+        kill_group(server.id());
+        let _ = server.wait();
+        assert!(alive, "the watcher killed a group whose parent was alive");
     }
 
     /// The child half of [`exit_with_parent_ends_a_child_whose_parent_was_killed`]:

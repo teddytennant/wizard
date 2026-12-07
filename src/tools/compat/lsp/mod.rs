@@ -380,6 +380,8 @@ impl Tool for EnterPlanModeTool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[tokio::test]
@@ -621,6 +623,130 @@ while True:
             "{}",
             out.content
         );
+    }
+
+    /// A server that answers `initialize`, starts a helper the way
+    /// typescript-language-server starts tsserver, and writes both pids to the
+    /// file it is given.
+    #[cfg(unix)]
+    fn server_with_a_helper(dir: &Path) -> ServerSpec {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("with_helper.sh");
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#;
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf 'Content-Length: {}\\r\\n\\r\\n%s' '{body}'\n\
+                 sleep 300 &\necho \"$$ $!\" > \"$1\"\nwait\n",
+                body.len()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ServerSpec {
+            name: "helper".to_string(),
+            command: script.display().to_string(),
+            args: vec![dir.join("pids").display().to_string()],
+            languages: vec![(".zz".to_string(), "zz".to_string())],
+        }
+    }
+
+    /// The server and its helper, once the server has written them down.
+    #[cfg(unix)]
+    async fn pids_of(dir: &Path) -> Vec<i32> {
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(dir.join("pids")) {
+                let pids: Vec<i32> = text
+                    .split_whitespace()
+                    .filter_map(|word| word.parse().ok())
+                    .collect();
+                if pids.len() == 2 {
+                    return pids;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the server never wrote its pids");
+    }
+
+    /// Gone, or a zombie nobody has reaped yet.
+    #[cfg(unix)]
+    fn ended(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit(") ")
+                .next()
+                .is_some_and(|rest| rest.starts_with('Z')),
+            // No /proc (macOS): a signal to a pid that is gone fails.
+            Err(_) => unsafe { libc::kill(pid, 0) != 0 },
+        }
+    }
+
+    #[cfg(unix)]
+    async fn wait_until_ended(pids: &[i32], within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if pids.iter().all(|pid| ended(*pid)) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        pids.iter().all(|pid| ended(*pid))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_and_its_helpers_end_when_the_server_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = server_with_a_helper(dir.path());
+        let server = client::Server::start(&spec, dir.path()).await.unwrap();
+        let pids = pids_of(dir.path()).await;
+        assert!(
+            pids.iter().all(|pid| !ended(*pid)),
+            "{pids:?} should be running"
+        );
+        drop(server);
+        assert!(
+            wait_until_ended(&pids, Duration::from_secs(5)).await,
+            "{pids:?} outlived the server handle"
+        );
+    }
+
+    /// The other half of the test below: the process that starts a server and
+    /// then waits to be killed. Does nothing unless the test below starts it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lsp_probe_starts_a_server_and_waits() {
+        let Some(dir) = std::env::var_os("WIZARD_LSP_PROBE_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let spec = server_with_a_helper(&dir);
+        let _server = client::Server::start(&spec, &dir).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_server_ends_when_wizard_is_killed_outright() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut probe = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["lsp_probe_starts_a_server_and_waits", "--nocapture"])
+            .env("WIZARD_LSP_PROBE_DIR", dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pids = pids_of(dir.path()).await;
+        // No destructor runs for this, which is the point.
+        probe.kill().unwrap();
+        let _ = probe.wait();
+        let gone = wait_until_ended(&pids, Duration::from_secs(5)).await;
+        for pid in &pids {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+        assert!(gone, "{pids:?} outlived the process that started them");
     }
 
     #[tokio::test]

@@ -18,6 +18,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot, watch};
 
+#[cfg(unix)]
+use crate::platform::process::DieWithParentExt;
+use crate::platform::process::ProcessGroupExt;
+
 /// How long `initialize` may take.
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the first request waits for a fresh server to finish indexing.
@@ -79,7 +83,19 @@ pub struct Server {
     stderr: Arc<std::sync::Mutex<String>>,
     /// Closes once the reader has everything the server wrote to stderr.
     stderr_read: watch::Receiver<()>,
+    /// The server's process group, led by the server. Its helpers (tsserver
+    /// under typescript-language-server) are in it, and `kill_on_drop` only
+    /// reaches the leader.
+    group: Option<u32>,
     _child: Child,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(group) = self.group {
+            crate::platform::process::kill_group(group);
+        }
+    }
 }
 
 /// `file://` URI for an absolute path.
@@ -121,15 +137,29 @@ pub fn uri_to_path(uri: &str) -> String {
 impl Server {
     /// Start `spec` rooted at `root` and complete the `initialize` handshake.
     pub async fn start(spec: &ServerSpec, root: &Path) -> Result<Arc<Self>, String> {
-        let mut child = Command::new(&spec.command)
+        let mut command = Command::new(&spec.command);
+        command
             .args(&spec.args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
+            .own_process_group();
+        // The server must not outlive Wizard however Wizard ends, `exit` and
+        // `kill -9` included. SIGKILL: it has nothing to save.
+        #[cfg(unix)]
+        command.die_with_parent(libc::SIGKILL);
+        let mut child = command
             .spawn()
             .map_err(|err| format!("could not start {}: {err}", spec.command))?;
+        let group = child.id();
+        // pdeathsig reaches only the server itself, and macOS has none. This
+        // reaches whatever the server started too.
+        #[cfg(unix)]
+        if let Some(group) = group {
+            crate::platform::process::reap_group_with(std::process::id(), group);
+        }
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stdin = Arc::new(Mutex::new(stdin));
@@ -164,6 +194,7 @@ impl Server {
             ready: Mutex::new(false),
             stderr: stderr_tail,
             stderr_read,
+            group,
             _child: child,
         });
         let params = json!({
