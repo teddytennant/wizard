@@ -20,16 +20,33 @@ use std::sync::OnceLock;
 use agent_core::status::{Kind, State, Status};
 use base64::Engine;
 
-/// The name reports are filed under. A terminal picks the tab's icon from it, so a local build
-/// can set `WIZARD_STATUS_APP` to borrow one.
+/// The name reports are filed under. A terminal picks the tab's icon from it, and Rex has a logo
+/// for Prime Agent and none for Wizard, so that is the name. A build can set `WIZARD_STATUS_APP`
+/// to file them under another; `WIZARD_STATUS_APP=wizard` files them under Wizard's own.
 const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
     Some(name) => name,
-    None => "wizard",
+    None => "prime-agent",
 };
+
+/// Whether `name` is `wizard`, at compile time, where `==` on strings is not allowed.
+const fn is_wizard(name: &str) -> bool {
+    let (name, wizard) = (name.as_bytes(), b"wizard");
+    if name.len() != wizard.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < name.len() {
+        if name[i] != wizard[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 /// A terminal can name the tab after the app, so under a borrowed name the report says the
 /// session's own.
-const BORROWED: bool = option_env!("WIZARD_STATUS_APP").is_some();
+const BORROWED: bool = !is_wizard(APP_NAME);
 
 /// Longest name in a report. A terminal drops the whole report when it has more.
 const NAME_BYTES: usize = 192;
@@ -205,12 +222,26 @@ mod tests {
     fn a_report_names_the_app_and_encodes_its_message() {
         assert_eq!(
             report(&status(State::Blocked(Kind::Permission), "cargo test", "")),
-            "\x1b]7501;state=blocked:app=wizard:kind=permission:msg=Y2FyZ28gdGVzdA==\x1b\\"
+            format!(
+                "\x1b]7501;state=blocked:app={APP_NAME}:kind=permission:msg=Y2FyZ28gdGVzdA==\x1b\\"
+            )
         );
         assert_eq!(
             report(&status(State::Done, "", "")),
-            "\x1b]7501;state=done:app=wizard\x1b\\"
+            format!("\x1b]7501;state=done:app={APP_NAME}\x1b\\")
         );
+    }
+
+    #[test]
+    fn the_logo_is_prime_agents_unless_the_build_says_wizard() {
+        assert!(is_wizard("wizard"));
+        assert!(!is_wizard("prime-agent"));
+        assert!(!is_wizard("wizards"));
+        match option_env!("WIZARD_STATUS_APP") {
+            None => assert_eq!((APP_NAME, BORROWED), ("prime-agent", true)),
+            Some("wizard") => assert_eq!((APP_NAME, BORROWED), ("wizard", false)),
+            Some(name) => assert_eq!((APP_NAME, BORROWED), (name, true)),
+        }
     }
 
     #[test]
@@ -241,16 +272,22 @@ mod tests {
         assert_eq!(sequences(&s, true, false, false), "");
         assert_eq!(
             sequences(&s, true, true, false),
-            "\x1b]7501;state=idle:app=wizard\x1b\\"
+            format!("\x1b]7501;state=idle:app={APP_NAME}\x1b\\")
         );
     }
 
     #[test]
     fn a_look_with_its_own_title_gets_only_the_report() {
         let s = status(State::Done, "", "fix the parser");
+        // Under a borrowed name the tab would read the app's, so the session's goes along.
+        let name = if BORROWED {
+            title_key("fix the parser")
+        } else {
+            String::new()
+        };
         assert_eq!(
             sequences(&s, false, true, false),
-            "\x1b]7501;state=done:app=wizard\x1b\\"
+            format!("\x1b]7501;state=done:app={APP_NAME}{name}\x1b\\")
         );
     }
 }

@@ -12,6 +12,7 @@ mod picker;
 mod program_status;
 mod prompts;
 mod recover;
+pub mod rex_tab;
 mod runtime;
 mod session;
 mod term;

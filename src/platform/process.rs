@@ -105,6 +105,20 @@ impl DieWithParentExt for tokio::process::Command {
     }
 }
 
+impl DieWithParentExt for std::process::Command {
+    fn die_with_parent(&mut self, signal: i32) -> &mut Self {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: the hook only makes the calls `pdeathsig` lists.
+            unsafe { self.pre_exec(pdeathsig(signal)) };
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = signal;
+        self
+    }
+}
+
 /// Set in a child's environment by a parent that wants it to die with it:
 /// the parent's pid.
 pub const PARENT_ENV: &str = "WIZARD_PARENT_PID";

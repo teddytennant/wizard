@@ -25,16 +25,33 @@ use crate::agent::transcript::TranscriptItem;
 
 use super::App;
 
-/// The name reports are filed under. A terminal picks the tab's icon from it, so a local build
-/// can set `WIZARD_STATUS_APP` to borrow one.
-const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
+/// The name reports are filed under. A terminal picks the tab's icon from it, and Rex has a logo
+/// for Prime Agent and none for Wizard, so that is the name. A build can set `WIZARD_STATUS_APP`
+/// to file them under another; `WIZARD_STATUS_APP=wizard` files them under Wizard's own.
+pub(super) const APP_NAME: &str = match option_env!("WIZARD_STATUS_APP") {
     Some(name) => name,
-    None => "wizard",
+    None => "prime-agent",
 };
+
+/// Whether `name` is `wizard`, at compile time, where `==` on strings is not allowed.
+pub(super) const fn is_wizard(name: &str) -> bool {
+    let (name, wizard) = (name.as_bytes(), b"wizard");
+    if name.len() != wizard.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < name.len() {
+        if name[i] != wizard[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 /// A terminal can name the tab after the app, so under a borrowed name the report says the
 /// session's own.
-const BORROWED: bool = option_env!("WIZARD_STATUS_APP").is_some();
+const BORROWED: bool = !is_wizard(APP_NAME);
 
 /// Longest name in a report. A terminal drops the whole report when it has more.
 const NAME_BYTES: usize = 192;
@@ -242,6 +259,9 @@ impl Reporter {
         if self.sent.as_ref() == Some(&now) {
             return;
         }
+        if self.sent.as_ref().is_none_or(|sent| sent.1 != now.1) {
+            super::rex_tab::show(&now.1);
+        }
         let _ = write!(out, "\x1b]2;{}\x1b\\", now.1);
         if self.supported {
             let _ = out.write_all(now.2.sequence(&now.1).as_bytes());
@@ -298,10 +318,18 @@ mod tests {
             state: State::Blocked(Kind::Permission),
             msg: "waiting for permission".to_string(),
         };
+        // Under a borrowed name the tab would read the app's, so the session's goes along.
+        let name = if BORROWED {
+            title_key("fix it")
+        } else {
+            String::new()
+        };
         assert_eq!(
             report.sequence("fix it"),
-            "\x1b]7501;state=blocked:app=wizard:kind=permission:\
-             msg=d2FpdGluZyBmb3IgcGVybWlzc2lvbg==\x1b\\"
+            format!(
+                "\x1b]7501;state=blocked:app={APP_NAME}:kind=permission{name}:\
+                 msg=d2FpdGluZyBmb3IgcGVybWlzc2lvbg==\x1b\\"
+            )
         );
         let done = Report {
             state: State::Done,
@@ -309,8 +337,26 @@ mod tests {
         };
         assert_eq!(
             done.sequence("fix it"),
-            "\x1b]7501;state=done:app=wizard\x1b\\"
+            format!("\x1b]7501;state=done:app={APP_NAME}{name}\x1b\\")
         );
+        // A session with no name yet sends none: the tab falls back to its own.
+        assert_eq!(
+            done.sequence(UNTITLED),
+            format!("\x1b]7501;state=done:app={APP_NAME}\x1b\\")
+        );
+    }
+
+    #[test]
+    fn the_logo_is_prime_agents_unless_the_build_says_wizard() {
+        assert!(is_wizard("wizard"));
+        assert!(!is_wizard("prime-agent"));
+        assert!(!is_wizard("wizards"));
+        assert!(!is_wizard(""));
+        match option_env!("WIZARD_STATUS_APP") {
+            None => assert_eq!((APP_NAME, BORROWED), ("prime-agent", true)),
+            Some("wizard") => assert_eq!((APP_NAME, BORROWED), ("wizard", false)),
+            Some(name) => assert_eq!((APP_NAME, BORROWED), (name, true)),
+        }
     }
 
     #[test]
@@ -329,7 +375,10 @@ mod tests {
 
         let first = synced(&mut reporter, 0, &app);
         assert!(first.starts_with("\x1b]2;Wizard\x1b\\"), "{first:?}");
-        assert!(first.contains("state=idle:app=wizard\x1b\\"), "{first:?}");
+        assert!(
+            first.contains(&format!("state=idle:app={APP_NAME}\x1b\\")),
+            "{first:?}"
+        );
         assert_eq!(
             synced(&mut reporter, 0, &app),
             "",
@@ -337,10 +386,14 @@ mod tests {
         );
 
         app.status.busy = true;
-        assert!(synced(&mut reporter, 0, &app).contains("state=working:app=wizard:msg="));
+        assert!(
+            synced(&mut reporter, 0, &app).contains(&format!("state=working:app={APP_NAME}:msg="))
+        );
 
         app.status.busy = false;
-        assert!(synced(&mut reporter, 0, &app).contains("state=done:app=wizard\x1b\\"));
+        assert!(
+            synced(&mut reporter, 0, &app).contains(&format!("state=done:app={APP_NAME}\x1b\\"))
+        );
     }
 
     #[test]
