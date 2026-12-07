@@ -43,7 +43,13 @@ fn once_from(state: &Path, version: &str, changelog: &str) -> Option<String> {
     let _ = std::fs::create_dir_all(state);
     let _ = std::fs::write(&file, version.trim());
     seen?;
-    let h = headline(changelog, version.trim())?;
+    // a build cut ahead of its changelog section is what Unreleased describes
+    let own = format!("## [{}]", version.trim());
+    let h = if changelog.lines().any(|l| l.starts_with(&own)) {
+        headline(changelog, version.trim())
+    } else {
+        headline(changelog, "Unreleased")
+    }?;
     Some(format!("new in {} · {h}", version.trim()))
 }
 
@@ -81,6 +87,7 @@ mod tests {
     use super::*;
 
     const LOG: &str = "# Changelog\n\n## [Unreleased]\n\n<!-- headline: soon -->\n\n\
+        ## [2026.12.20] - 2026-12-20\n\n### Fixed\n\n- z\n\n\
         ## [2026.12.7] - 2026-12-07\n\n<!-- headline: /provider is one list now -->\n\n### Added\n\n- x\n\n\
         ## [2026.12.2] - 2026-12-02\n\n### Added\n\n- y\n<!-- headline: not this one's -->\n\n\
         ## [2026.11.27] - 2026-11-27\n\n<!-- headline: it -->\n";
@@ -132,11 +139,16 @@ mod tests {
             std::fs::read_to_string(dir.join("seen-version")).unwrap(),
             "2026.12.7"
         );
-        // a release without a headline says nothing, and is still seen
-        assert_eq!(once_from(&dir, "2026.12.10", LOG), None);
+        // a build ahead of the changelog gets Unreleased's headline
+        assert_eq!(
+            once_from(&dir, "2026.12.10", LOG).as_deref(),
+            Some("new in 2026.12.10 · soon")
+        );
+        // a release with a section but no headline says nothing, and is still seen
+        assert_eq!(once_from(&dir, "2026.12.20", LOG), None);
         assert_eq!(
             std::fs::read_to_string(dir.join("seen-version")).unwrap(),
-            "2026.12.10"
+            "2026.12.20"
         );
         assert_eq!(once_from(&dir, "dev", LOG), None);
         let _ = std::fs::remove_dir_all(&dir);
