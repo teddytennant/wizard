@@ -259,6 +259,9 @@ impl Reporter {
         if self.sent.as_ref() == Some(&now) {
             return;
         }
+        if self.sent.as_ref().is_none_or(|sent| sent.1 != now.1) {
+            super::rex_tab::show(&now.1);
+        }
         let _ = write!(out, "\x1b]2;{}\x1b\\", now.1);
         if self.supported {
             let _ = out.write_all(now.2.sequence(&now.1).as_bytes());
