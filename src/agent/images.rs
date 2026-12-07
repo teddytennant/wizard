@@ -40,6 +40,25 @@ pub struct ImageRef {
     pub bytes: usize,
 }
 
+impl ImageRef {
+    /// A reference to an image file already on disk, such as one the user
+    /// attached to a prompt. Reads only the header, to sniff the media type.
+    /// `None` when the file is unreadable or not an image we know.
+    pub fn from_file(path: &Path) -> Option<ImageRef> {
+        use std::io::Read as _;
+        let meta = std::fs::metadata(path).ok()?;
+        let mut head = [0u8; 16];
+        let mut file = std::fs::File::open(path).ok()?;
+        let read = file.read(&mut head).ok()?;
+        let mime = crate::llm::sniff_mime(&head[..read])?;
+        Some(ImageRef {
+            path: path.to_path_buf(),
+            mime: mime.to_string(),
+            bytes: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+        })
+    }
+}
+
 /// Where one session's images land. Cheap to share behind an `Arc`; all
 /// methods take `&self`. The directory is created on the first save, so a
 /// session that never sees an image leaves nothing behind.

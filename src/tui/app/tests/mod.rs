@@ -2087,6 +2087,38 @@ fn an_image_from_the_model_and_one_from_a_tool_both_render_with_their_file() {
 }
 
 #[test]
+fn a_pasted_image_is_drawn_under_the_prompt_it_was_sent_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = red_png(dir.path());
+    let mut app = app();
+    app.welcome_dismissed = true;
+    app.project_root = dir.path().to_path_buf();
+
+    app.handle_paste(&image.path.display().to_string());
+    type_str(&mut app, " what is this");
+    let action = press(&mut app, KeyCode::Enter);
+    assert!(matches!(action, Some(AppAction::Submit(_))), "{action:?}");
+
+    assert!(
+        matches!(
+            app.transcript.items().last(),
+            Some(TranscriptItem::User { images, .. })
+                if images.len() == 1 && images[0].mime == "image/png"
+        ),
+        "{:?}",
+        app.transcript.items()
+    );
+
+    let buf = screen(&app, 80, 40);
+    let text: String = (0..buf.area.height)
+        .map(|y| row_text(&buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(pixel_rows(&buf).len(), 3, "one image block:\n{text}");
+    assert!(text.contains("Image #1 · image/png"), "{text}");
+}
+
+#[test]
 fn a_scrolled_image_is_clipped_to_the_transcript_and_leaves_nothing_behind() {
     let dir = tempfile::tempdir().unwrap();
     let image = red_png(dir.path());

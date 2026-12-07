@@ -43,7 +43,7 @@ impl App {
     pub fn queue_goal_turn(&mut self, prompt: String) {
         self.drop_queued_goal_turn();
         self.expected_goal_prompt = Some(prompt.clone());
-        self.record_prompt(prompt.clone());
+        self.record_prompt(prompt.clone(), &[]);
         self.message_queue
             .push_back(crate::commands::Preprocessed::text_only(prompt));
     }
