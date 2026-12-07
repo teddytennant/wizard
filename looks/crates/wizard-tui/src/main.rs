@@ -241,6 +241,9 @@ fn wizard_version() -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    // Before the runtime: it edits the environment, and `wizard` may be dead already.
+    #[cfg(unix)]
+    agent_core::parent::exit_with_parent();
     if let Some(bin) = env("WIZARD_BIN") {
         std::env::set_var("OPENW_WIZARD_BIN", bin);
     }

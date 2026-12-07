@@ -244,20 +244,24 @@ struct Proc {
 }
 
 fn launch(bin: &OsString, cwd: &std::path::Path) -> anyhow::Result<Proc> {
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .arg("acp")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| {
-            format!(
-                "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
-                bin.to_string_lossy()
-            )
-        })?;
+        .kill_on_drop(true);
+    // This process killed outright (`kill -9`) must not leave `wizard acp` running. It watches
+    // the pid in its environment and leaves when that parent is gone. Not PR_SET_PDEATHSIG:
+    // that fires when the spawning thread exits, which can be long before this process does.
+    command.env(agent_core::parent::ENV, std::process::id().to_string());
+    let mut child = command.spawn().with_context(|| {
+        format!(
+            "could not start `{} acp` (set WIZARD_BIN to the wizard binary)",
+            bin.to_string_lossy()
+        )
+    })?;
     let stdin = child.stdin.take().context("no stdin on wizard acp")?;
     let stdout = child.stdout.take().context("no stdout on wizard acp")?;
     let stderr = child.stderr.take().context("no stderr on wizard acp")?;
