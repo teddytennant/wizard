@@ -8,6 +8,8 @@ Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-07
+
 ### Added
 
 - `/provider` is one list in Wizard's own screen and in every look (opencode's Connect provider row opens it too): every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).

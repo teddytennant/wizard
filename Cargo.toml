@@ -1,6 +1,6 @@
 [package]
 name = "wizard"
-version = "2026.12.6"
+version = "2026.12.7"
 edition = "2024"
 # AND, not OR: Wizard is MIT, the terminal-UI ports listed in NOTICE stay Apache-2.0.
 license = "MIT AND Apache-2.0"
