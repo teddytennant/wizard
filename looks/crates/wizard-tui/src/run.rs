@@ -492,6 +492,7 @@ fn draw(app: &mut App, screen: &mut Render) {
                 f.start_over();
             }
             f.overlay = std::mem::take(&mut app.overlay);
+            f.note = splash.as_ref().and_then(|_| crate::splash::note(app));
             f.splash = splash;
         }
         let bytes = screen.frame(commits, &ctx, &live, flow, cursor);

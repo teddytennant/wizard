@@ -284,8 +284,21 @@ pub fn show(app: &mut App, pieces: usize) -> Option<Arc<[Line]>> {
         .rows(ms, calm, app.vim_config.as_deref(), reduced)
 }
 
+/// The dim line under the hat: what is new on the first launch after an update, else the
+/// last session in this directory. Nothing in a directory with no earlier session.
+pub fn note(app: &App) -> Option<Line> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let text = app
+        .news
+        .clone()
+        .or_else(|| crate::news::last_here(&app.sessions, &app.cwd, &app.session_id, now))?;
+    Some(Line::new(vec![span(text, style::dim())]))
+}
+
 /// `[ui] splash = false` in wizard's config turns it off.
-fn enabled(config: Option<&Path>) -> bool {
+pub fn enabled(config: Option<&Path>) -> bool {
     let off = || {
         let doc: toml_edit::DocumentMut = std::fs::read_to_string(config?).ok()?.parse().ok()?;
         doc.get("ui")?.get("splash")?.as_bool()

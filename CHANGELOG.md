@@ -6,10 +6,15 @@ Versions are `YEAR.MONTH.DAY`, the UTC date the release shipped: `2026.11.15` we
 
 Releases before 2.0.0 (v1.6.0 through v1.8.0) predate this file; their notes are on their [GitHub release pages](https://github.com/teddytennant/wizard/releases).
 
+A release can carry a `<!-- headline: ... -->` line under its heading. The Wizard TUI shows it once under the hat, on the first launch after the update; a release without one says nothing there.
+
 ## [Unreleased]
+
+<!-- headline: /provider is one list now, with every provider and its state -->
 
 ### Added
 
+- Under the hat, the Wizard TUI shows one dim line: what is new on the first launch after an update, otherwise the last session in this directory and how long ago it was (`/resume` opens it). A new directory still gets just the hat, and `[ui] splash = false` turns off both.
 - `/provider` is one list in Wizard's own screen and in every look (opencode's Connect provider row opens it too): every provider with its state (ready, needs key, signed out, not installed, not running), Enter to switch, Del twice to remove it and its stored key. Its last row lists what can be added, with exported keys, a running Ollama and an installed `claude` or `cursor-agent` first; a row asks only for what it needs (a key typed hidden, a URL for a server), Wizard checks it with one request before storing anything, and the list comes back on the new provider ([docs/getting-started.md](docs/getting-started.md#providers)).
 - `/provider add <name|url> [key]` does the same from a script and in every look. A key typed this way is left out of a look's history.
 - The first run offers a key that is already exported as its first row.

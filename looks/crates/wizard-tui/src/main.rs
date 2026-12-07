@@ -195,6 +195,21 @@ async fn real_main(o: Opts) -> anyhow::Result<()> {
     } else {
         wizard_version().unwrap_or_default()
     };
+    // the line under the hat, only when the hat will be drawn: news is said once, so a
+    // resumed session or a one-shot prompt must not use it up
+    let hat = !o.mock
+        && app.fullscreen
+        && o.resume.is_none()
+        && o.prompt.is_none()
+        && wizard_tui::splash::enabled(app.vim_config.as_deref());
+    if hat {
+        if let Some(d) = state_dir() {
+            app.news = wizard_tui::news::once(&d, &app.version);
+        }
+        if app.news.is_none() {
+            let _ = tx.send(Request::ListSessions);
+        }
+    }
     app.commit_header();
     if let Some(plan) = agent_core::handed_plan() {
         app.quiet_command(plan);

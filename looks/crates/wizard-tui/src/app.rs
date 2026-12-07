@@ -445,6 +445,8 @@ pub struct App {
     pub fullscreen: bool,
     /// The hat drawn in the empty start of a session.
     pub splash: crate::splash::Splash,
+    /// What is new in this release, on the first launch after an update, for under the hat.
+    pub news: Option<String>,
     /// How the last turn ended, when that was out of sight and still is.
     pub missed: Option<Payout>,
     /// Rows of the transcript below the window, when full screen is scrolled up.
@@ -630,6 +632,7 @@ impl App {
             sessions_loaded: false,
             fullscreen: true,
             splash: Default::default(),
+            news: None,
             missed: None,
             below: 0,
             sessions_before: 0,

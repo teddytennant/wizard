@@ -13,6 +13,7 @@ pub mod live;
 pub mod menu;
 pub mod modal;
 pub mod motion;
+pub mod news;
 pub mod paste;
 pub mod piece;
 pub mod pop;

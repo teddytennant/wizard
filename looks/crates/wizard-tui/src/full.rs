@@ -43,6 +43,8 @@ pub struct Full {
     pub splash: Option<std::sync::Arc<[Line]>>,
     /// Where its top left cell is on the screen, as of the last frame.
     splash_at: Option<(usize, usize)>,
+    /// One line centered under the picture, when there is a row free for it.
+    pub note: Option<Line>,
 }
 
 impl Full {
@@ -66,6 +68,7 @@ impl Full {
             cursor_at: None,
             splash: None,
             splash_at: None,
+            note: None,
         }
     }
 
@@ -284,6 +287,12 @@ impl Full {
                 self.splash_at = Some((left, top));
                 for (i, l) in art.iter().enumerate() {
                     screen[top + i] = encode(&l.clone().indent(left).truncate(w), self.enc);
+                }
+                // a blank row under the hat, then the note
+                if let Some(note) = self.note.as_ref().filter(|_| free > art.len() + 3) {
+                    let left = w.saturating_sub(note.width()) / 2;
+                    screen[top + art.len() + 1] =
+                        encode(&note.clone().indent(left).truncate(w), self.enc);
                 }
             }
         }
