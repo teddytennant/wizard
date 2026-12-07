@@ -678,8 +678,16 @@ while True:
                 .rsplit(") ")
                 .next()
                 .is_some_and(|rest| rest.starts_with('Z')),
-            // No /proc (macOS): a signal to a pid that is gone fails.
-            Err(_) => unsafe { libc::kill(pid, 0) != 0 },
+            // No /proc (macOS): ask ps. A zombie still answers `kill(pid, 0)`.
+            Err(_) => std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .map(|out| {
+                    let stat = String::from_utf8_lossy(&out.stdout);
+                    let stat = stat.trim();
+                    stat.is_empty() || stat.starts_with('Z')
+                })
+                .unwrap_or(false),
         }
     }
 
