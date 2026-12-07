@@ -4162,7 +4162,7 @@ impl App {
             inbox.push(crate::tools::subagent_tasks::FROM_USER, prepared.text);
             self.push_history(&input);
             self.clear_input();
-            self.record_prompt(input);
+            self.record_prompt(input, &[]);
             self.notice(if self.foreground_command() {
                 "queued: the agent reads it at its next step; ctrl+enter moves the running command to the background now"
             } else {
@@ -4181,7 +4181,7 @@ impl App {
             }
             self.push_history(&input);
             self.clear_input();
-            self.record_prompt(input);
+            self.record_prompt(input, &prepared.images);
             let position = self.message_queue.len() + 1;
             self.message_queue.push_back(prepared);
             self.notice(format!("queued: will send after this turn (#{position})"));
@@ -4189,21 +4189,19 @@ impl App {
         }
         self.push_history(&input);
         self.clear_input();
-        self.record_prompt(input);
+        self.record_prompt(input, &prepared.images);
         Some(AppAction::Submit(prepared))
     }
 
-    /// Record a prompt in the conversation and jump to it.
-    ///
-    /// Attachments are deliberately not passed along. A staged image is a
-    /// `PathBuf` at this point, not the
-    /// [`ImageRef`](crate::agent::images::ImageRef) a rendered row needs, and the TUI
-    /// has never drawn a thumbnail of what the *user* sent, only of what the
-    /// turn produced. Handing the model half a reference so the renderer could
-    /// ignore it would put a difference between a live turn and its replay
-    /// that no screen shows.
-    fn record_prompt(&mut self, text: String) {
-        self.transcript.user(text, Vec::new());
+    /// Record a prompt in the conversation and jump to it, with the images
+    /// attached to it, which the transcript draws under the message the same
+    /// way a resumed session replays them.
+    pub(super) fn record_prompt(&mut self, text: String, images: &[PathBuf]) {
+        let images = images
+            .iter()
+            .filter_map(|path| crate::agent::images::ImageRef::from_file(path))
+            .collect();
+        self.transcript.user(text, images);
         self.scroll_to_bottom();
     }
 
@@ -4224,7 +4222,7 @@ impl App {
             ));
             return;
         }
-        self.record_prompt(prompt.clone());
+        self.record_prompt(prompt.clone(), &[]);
         self.message_queue
             .push_back(crate::commands::Preprocessed::text_only(prompt));
     }

@@ -603,6 +603,39 @@ fn image_caption(source: &ImageSource, image: &ImageRef) -> Vec<Line<'static>> {
     ]
 }
 
+/// Append the images the user attached to a prompt to that prompt's rows:
+/// the reserved block for each one the terminal can draw, then a one-line
+/// caption, which is all a terminal without graphics gets.
+fn push_user_images(
+    out: &mut rows::ItemRows,
+    images: &[ImageRef],
+    cache: &mut ImageCache,
+    budget: ImageBox,
+) {
+    for (n, image) in images.iter().enumerate() {
+        if let Some(block) = cache.layout(image, budget) {
+            let slot = out.images.len();
+            for row in 0..block.rows {
+                out.lines.push(Line::raw(""));
+                out.tags.push(RowTag::Image { slot, row });
+                out.indents.push(0);
+            }
+            out.images.push(block);
+        }
+        out.lines.push(Line::from(Span::styled(
+            format!(
+                "  Image #{} · {} · {} KB",
+                n + 1,
+                image.mime,
+                image.bytes.div_ceil(1024)
+            ),
+            dim().italic(),
+        )));
+        out.tags.push(RowTag::Text);
+        out.indents.push(0);
+    }
+}
+
 /// Lay a conversation out item by item, tagging each row with what it
 /// belongs to and reserving the rows an image block will be painted into.
 ///
@@ -646,6 +679,8 @@ fn items_stack(
         let is_tool = matches!(item, TranscriptItem::Tool(_));
         let is_notice = matches!(item, TranscriptItem::Notice(_)) && !summary;
         let is_image = matches!(item, TranscriptItem::Images { .. });
+        let has_images =
+            is_image || matches!(item, TranscriptItem::User { images, .. } if !images.is_empty());
         // Comfortable spacing between turns; runs of tool cards or notices
         // stay tight so they read as one group. An image is always tight: it
         // belongs to whatever produced it, so it hangs directly under that
@@ -658,7 +693,7 @@ fn items_stack(
         // A running tool moves with the clock, and an image's rows depend on
         // what the terminal turned out to be able to draw.
         let live = summary
-            || is_image
+            || has_images
             || matches!(item, TranscriptItem::Tool(tool) if tool.output.is_none());
         let key = (!live).then(|| rows::Key {
             index,
@@ -722,10 +757,8 @@ fn item_rows(
 
     let content: Vec<Line<'static>> = match item {
         TranscriptItem::TurnMarker { .. } => Vec::new(),
-        // The user's own attachments have no row, which is what the live
-        // path does with them too (see `App::record_prompt`): drawing one
-        // on replay would make a resumed conversation look unlike the one
-        // it resumed.
+        // The user's attachments go under the message, after decoration;
+        // see `push_user_images` at the end of this function.
         TranscriptItem::User { text, .. } => {
             let ink = muted();
             wrap_all(
@@ -814,6 +847,11 @@ fn item_rows(
         for row in 0..rows {
             out.tags[at + row as usize] = RowTag::Image { slot, row };
         }
+    }
+    if let TranscriptItem::User { images, .. } = item
+        && !summary
+    {
+        push_user_images(&mut out, images, cache, budget);
     }
     out
 }
